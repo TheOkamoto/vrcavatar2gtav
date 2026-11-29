@@ -278,6 +278,8 @@ Este repositório contém **apenas scripts de automação em Python, código C# 
 
 ### 10.1 Avatares Base, Roupas, Cabelos e Acessórios
 
+> **Nota de Compatibilidade:** Os assets listados abaixo são apenas as **configurações testadas dos avatares de referência** usadas no desenvolvimento e validação do projeto. A intenção é **funcionar com qualquer avatar**, sem exigir esses assets específicos.
+
 | Categoria | Nome do Asset | Criador / Loja | Personagem | Link Oficial |
 | :--- | :--- | :--- | :--- | :--- |
 | **Avatar Base & Roupa Casual** | オリジナル3Dモデル「しなの」 (*Shinano*) | ポンデロニウム研究所 (`ponderogen`) | Michael, Franklin | [BOOTH](https://ponderogen.booth.pm/items/6106863) / [Loja](https://ponderogen.booth.pm/) |

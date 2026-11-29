@@ -283,6 +283,8 @@ This repository contains **only automation scripts, C# Unity Editor plugin code,
 
 ### 10.1 Avatars, Outfits, Hair & Eye Textures
 
+> **Compatibility Note:** The assets listed below correspond to the **tested reference avatar configurations** used during development and validation. The project is designed to **work generically with any VRChat/Unity avatar**, without requiring these specific assets.
+
 | Category | Asset Name | Creator / Shop | Used On | Official Link |
 | :--- | :--- | :--- | :--- | :--- |
 | **Base Avatar & Casual Outfit** | オリジナル3Dモデル「しなの」 (*Shinano*) | ポンデロニウム研究所 (`ponderogen`) | Michael, Franklin | [BOOTH](https://ponderogen.booth.pm/items/6106863) / [Shop](https://ponderogen.booth.pm/) |

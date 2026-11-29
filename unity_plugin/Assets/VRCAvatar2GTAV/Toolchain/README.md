@@ -235,6 +235,8 @@ All third-party 3D models, outfits, hair, eye textures, Unity packages, and conv
 
 ### 3D Avatar, Outfit, Hair & Eye Assets (BOOTH)
 
+> **Compatibility Note:** The assets and presets listed below are specifically the **tested reference avatar configurations** used to develop and validate the project. The pipeline itself is **designed to work generically with any humanoid VRChat/Unity avatar** (the *(Required)* labels below apply only if you want to reproduce those exact tested configurations).
+
 | GTA V Protagonist(s) | Category | Asset Name | Creator / Circle | BOOTH Link |
 | :--- | :--- | :--- | :--- | :--- |
 | Michael, Franklin | Base Avatar & Casual Outfit *(Required)* | **オリジナル3Dモデル「しなの」 (*Shinano*)** | ポンデロニウム研究所 (`ponderogen`) | [Item #6106863](https://ponderogen.booth.pm/items/6106863) · [Shop](https://ponderogen.booth.pm/) |

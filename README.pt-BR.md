@@ -234,6 +234,8 @@ Todos os modelos 3D, roupas, cabelos, texturas oculares, pacotes Unity e ferrame
 
 ### Avatares 3D, Roupas, Cabelos e Texturas de Olhos (BOOTH)
 
+> **Nota de Compatibilidade:** Os assets e montagens listados abaixo correspondem às **configurações testadas dos avatares** usadas no desenvolvimento e validação do projeto, mas a intenção do pipeline é **funcionar com qualquer avatar** (as indicações de *(Obrigatório)* abaixo valem apenas para reproduzir exatamente essas configurações testadas).
+
 | Protagonista(s) | Categoria | Asset | Autor / Loja | Link BOOTH |
 | :--- | :--- | :--- | :--- | :--- |
 | Michael, Franklin | Avatar Base e Roupa Casual *(Obrigatório)* | **オリジナル3Dモデル「しなの」 (*Shinano*)** | ポンデロニウム研究所 (`ponderogen`) | [Item #6106863](https://ponderogen.booth.pm/items/6106863) · [Loja](https://ponderogen.booth.pm/) |
