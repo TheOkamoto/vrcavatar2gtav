@@ -301,7 +301,7 @@ float3 EvaluateLilToonSurface(
             ? lutMaskSample.b * matSlot.matcapColor.w * ((specMask > 0.01) ? lerp(0.55, 1.0, specMask) : 1.0)
             : lutMaskSample.b * matSlot.matcapColor.w;
         float mcGain = (matSlot.flagsMisc.x > 5.5) ? 0.48
-                     : (isSkinSlot ? 0.95 : (isFaceSlot ? 0.45 : (isHairSlot ? 0.55 : 0.25)));
+                     : (isSkinSlot ? 0.95 : (isFaceSlot ? 0.45 : (isHairSlot ? 0.55 : 0.90)));
         outColor += mcSample * matSlot.matcapColor.rgb * lightColor * (mcMask * mcGain);
     }
 
@@ -695,22 +695,17 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     int slotIdx = clamp((int)round(lutMask.r * 15.0), 0, 15);
     VToonMaterialData matSlot = activeMaterials[slotIdx];
     bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
-    if (isHairSlot) {
-        float liftedZ = lerp(surfNormal.z, max(surfNormal.z, 0.05), 0.75);
-        surfNormal = normalize(float3(surfNormal.xy, liftedZ));
-    }
 
-    float ambFactor = max(0.0, surfNormal.z + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
+    float ambNormZ = isHairSlot ? lerp(surfNormal.z, max(surfNormal.z, 0.25), 0.80) : surfNormal.z;
+    float3 evalNormal = isHairSlot ? normalize(float3(surfNormal.xy, ambNormZ)) : surfNormal;
+    float ambFactor = max(0.0, ambNormZ + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
     float3 natBase = gLightNaturalAmbient0.xyz * ambFactor + gLightNaturalAmbient1.xyz;
     float3 intAmb = gLightArtificialInt0.xyz * ambFactor + gLightArtificialInt1.xyz;
     float3 extAmb = gLightArtificialExt0.xyz * ambFactor + gLightArtificialExt1.xyz;
     float natScale = saturate(globalScalars.z);
     float intWeight = saturate(globalScalars2.z);
     float extWeight = 1.0 - intWeight;
-    float ambientZ = saturate(surfNormal.z * 0.5 + 0.5);
-    if (isHairSlot) {
-        ambientZ = max(ambientZ, 0.45);
-    }
+    float ambientZ = saturate(ambNormZ * 0.5 + 0.5);
     float vertAo = max(inputData.vertColor0.r, 0.25);
     float hemiNat = (abs(gDynamicBakesAndWetness.x) + abs(gDynamicBakesAndWetness.y) > 0.001)
         ? saturate(ambientZ * gDynamicBakesAndWetness.y + gDynamicBakesAndWetness.x)
@@ -721,7 +716,7 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     float artRaw = saturate(vertAo * globalScalars.y * (ambientZ + 0.3) * max(artGate, 0.25));
     float artAo = artRaw * artRaw;
     float3 dirAxis = float3(gLightArtificialInt1.w, gLightArtificialExt0.w, gLightArtificialExt1.w);
-    float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, surfNormal)) + natBase;
+    float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, evalNormal)) + natBase;
     float3 artAmb = lerp(extAmb, intAmb, intWeight) * artAo;
     float3 combinedAmbient = artAmb + skyAmb * naturalAo;
 
@@ -737,13 +732,13 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     float3 rayDir = -viewVec;
     float3 camRight = normalize(cross(rayDir, float3(0.0, 0.0, 1.0) + float3(1e-5, 0.0, 0.0)));
     float3 camUp = normalize(cross(camRight, rayDir));
-    float specHairMask = isHairSlot ? 0.55 : 0.0;
+    float specHairMask = 0.0;
 
     float3 baseRgb = saturate(texSample.rgb * matColorScale[0].x);
     float3 linearAlbedo = baseRgb * baseRgb;
     float3 shadedHdr = EvaluateLilToonSurface(
         linearAlbedo,
-        surfNormal,
+        evalNormal,
         viewVec,
         sunDir,
         sunCol,
@@ -784,12 +779,21 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
         float atten = normDist / max(falloff, 1e-4);
         float spotCos = dot(-lightDir, dirFall.xyz);
         float spotFactor = saturate(spotCos * gLightConeScaleArr[lightIdx].x + gLightConeOffsetArr[lightIdx].x);
-        float ndlWrap = saturate(dot(surfNormal, lightDir) * 0.75 + 0.25);
-        localLightAccum += max(colCap.xyz, float3(0.0, 0.0, 0.0)) * (atten * spotFactor * ndlWrap);
+        float ndlWrap = saturate(dot(evalNormal, lightDir) * 0.5 + 0.5);
+        localLightAccum += max(colCap.xyz, float3(0.0, 0.0, 0.0)) * (atten * spotFactor * ndlWrap * 0.31831);
     }
     shadedHdr = clamp(shadedHdr + clamp(linearAlbedo * matSlot.colorTint.rgb * localLightAccum, 0.0, 24.0), 0.0, 64.0);
 
-    return float4(shadedHdr * max(globalScalars3.z, 0.001), finalAlpha);
+    bool isGlassSlot = (matSlot.flagsMisc.x > 7.5);
+    float sceneRefLum = max(dot(combinedAmbient + sunCol * 0.25, float3(0.2126, 0.7152, 0.0722)), 0.05);
+    float hdrShoulder = saturate(log2(max(sceneRefLum, 1.0)) * 0.28);
+    float midAlphaWeight = smoothstep(0.92, 0.42, finalAlpha);
+    float transExp = isHairSlot
+        ? lerp(1.0, 1.22, hdrShoulder)
+        : (isGlassSlot ? lerp(1.0, 1.45, hdrShoulder) : lerp(1.05, lerp(1.12, 1.95, midAlphaWeight), hdrShoulder));
+    float compAlpha = 1.0 - pow(max(1.0 - finalAlpha, 0.0), transExp);
+
+    return float4(shadedHdr * max(globalScalars3.z, 0.001), compAlpha);
 }
 )HLSL";
 

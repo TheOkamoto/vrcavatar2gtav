@@ -966,7 +966,14 @@ def composite_unity_material_textures(
             continue
         layer_tex_key = f"_Main{idx_str}Tex"
         layer_entry = tex_envs.get(layer_tex_key)
-        if not layer_entry or not layer_entry.get("path") or not os.path.isfile(layer_entry["path"]):
+        has_layer_tex = bool(
+            layer_entry and layer_entry.get("path") and os.path.isfile(layer_entry["path"])
+        )
+        mask_entry = tex_envs.get(mask_key)
+        has_layer_mask = bool(
+            mask_entry and mask_entry.get("path") and os.path.isfile(mask_entry["path"])
+        )
+        if not has_layer_tex and not has_layer_mask:
             continue
         layer_col = colors.get(col_key, [1.0, 1.0, 1.0, 1.0])
         layer_img, layer_scale, layer_off = _load_slot_rgba((layer_tex_key,), (255, 255, 255, 255))

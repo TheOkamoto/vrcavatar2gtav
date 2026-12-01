@@ -403,9 +403,43 @@ public:
         bool okThirteen = ReadCbFloats(d3dCtx, 13u, cbThirteen, 24u);
         int numFwdLights = 0;
         if (okThree) std::memcpy(&numFwdLights, &cbThree[8], sizeof(int));
+        int zwVal = -1, dfVal = -1, beVal = -1, sbVal = -1, dbVal = -1, cullVal = -1;
+        ID3D11DepthStencilState* curDs = nullptr;
+        UINT dsRef = 0u;
+        d3dCtx->OMGetDepthStencilState(&curDs, &dsRef);
+        if (curDs) {
+            D3D11_DEPTH_STENCIL_DESC dsDesc{};
+            curDs->GetDesc(&dsDesc);
+            zwVal = static_cast<int>(dsDesc.DepthWriteMask);
+            dfVal = static_cast<int>(dsDesc.DepthFunc);
+            curDs->Release();
+        }
+        ID3D11BlendState* curBs = nullptr;
+        float bsFac[4] = {};
+        UINT bsMask = 0xFFFFFFFFu;
+        d3dCtx->OMGetBlendState(&curBs, bsFac, &bsMask);
+        if (curBs) {
+            D3D11_BLEND_DESC bDesc{};
+            curBs->GetDesc(&bDesc);
+            beVal = static_cast<int>(bDesc.RenderTarget[0].BlendEnable);
+            sbVal = static_cast<int>(bDesc.RenderTarget[0].SrcBlend);
+            dbVal = static_cast<int>(bDesc.RenderTarget[0].DestBlend);
+            curBs->Release();
+        }
+        ID3D11RasterizerState* curRs = nullptr;
+        d3dCtx->RSGetState(&curRs);
+        if (curRs) {
+            D3D11_RASTERIZER_DESC rDesc{};
+            curRs->GetDesc(&rDesc);
+            cullVal = static_cast<int>(rDesc.CullMode);
+            curRs->Release();
+        }
         LogVToonMessage("LiveSnap FwdAlpha char=" + std::to_string(charId) + " shift=" + std::to_string(miscShift) +
             " csm=" + std::to_string(hasCsm ? 1 : 0) +
             " nL=" + std::to_string(numFwdLights) +
+            " zw=" + std::to_string(zwVal) + " df=" + std::to_string(dfVal) +
+            " be=" + std::to_string(beVal) + " sb=" + std::to_string(sbVal) +
+            " db=" + std::to_string(dbVal) + " cull=" + std::to_string(cullVal) +
             " cb2[12..14]=" + (okTwo ? (FmtVec4(&cbTwo[48]) + " " + FmtVec4(&cbTwo[52]) + " " + FmtVec4(&cbTwo[56])) : "none") +
             " cb3[0..1]=" + (okThree ? (FmtVec4(&cbThree[0]) + " " + FmtVec4(&cbThree[4])) : "none") +
             " cb3[3/19]=" + (okThree ? (FmtVec4(&cbThree[12]) + " " + FmtVec4(&cbThree[76])) : "none") +

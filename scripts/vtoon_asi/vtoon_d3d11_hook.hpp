@@ -438,6 +438,19 @@ public:
             d3dCtx->PSSetConstantBuffers(7, 1, &activeGlobalCb);
             d3dCtx->PSSetShaderResources(17, 2, srvs);
             d3dCtx->PSSetSamplers(13, 1, &linearClampSamp_);
+            ID3D11DepthStencilState* origDepthState = nullptr;
+            UINT origStencilRef = 0u;
+            d3dCtx->OMGetDepthStencilState(&origDepthState, &origStencilRef);
+            if (origDepthState) {
+                D3D11_DEPTH_STENCIL_DESC depthDesc{};
+                origDepthState->GetDesc(&depthDesc);
+                if (depthDesc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) {
+                    if (ID3D11DepthStencilState* noWriteDepth = GetOrCreateNoWriteDepthState(depthDesc)) {
+                        d3dCtx->OMSetDepthStencilState(noWriteDepth, origStencilRef);
+                    }
+                }
+                origDepthState->Release();
+            }
             diagState_.fwdAlphaCalls.fetch_add(1u, std::memory_order_relaxed);
             LogMilestoneOnce(1u << 2, "Applied VToon ForwardAlpha ped hair shader override");
             outNeedsRestore = true;
@@ -679,6 +692,20 @@ private:
         return createdBlend;
     }
 
+    ID3D11DepthStencilState* GetOrCreateNoWriteDepthState(const D3D11_DEPTH_STENCIL_DESC& srcDesc) {
+        if (!d3dDevice_) return nullptr;
+        D3D11_DEPTH_STENCIL_DESC keyDesc = srcDesc;
+        keyDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        std::lock_guard<std::mutex> lockGuard(stateMutex_);
+        for (const auto& cachePair : fwdDepthNoWriteCache_) {
+            if (std::memcmp(&cachePair.first, &keyDesc, sizeof(D3D11_DEPTH_STENCIL_DESC)) == 0) return cachePair.second;
+        }
+        ID3D11DepthStencilState* createdDepth = nullptr;
+        if (FAILED(d3dDevice_->CreateDepthStencilState(&keyDesc, &createdDepth)) || !createdDepth) return nullptr;
+        fwdDepthNoWriteCache_.emplace_back(keyDesc, createdDepth);
+        return createdDepth;
+    }
+
     void ReloadConfigUnlocked() {
         LoadVToonIniConfig(GetModuleDirectoryA() + "\\GTAVVToon.ini", runtimeConfig_);
         configEnabled_.store(runtimeConfig_.enabled, std::memory_order_release);
@@ -762,6 +789,7 @@ private:
     std::atomic<int> miscGlobalsShift_{1};
     VToonDiagTelemetry diagState_{};
     std::vector<std::pair<D3D11_BLEND_DESC, ID3D11BlendState*>> rt4BlendCache_;
+    std::vector<std::pair<D3D11_DEPTH_STENCIL_DESC, ID3D11DepthStencilState*>> fwdDepthNoWriteCache_;
     std::unordered_map<ID3D11PixelShader*, ShaderClassification> shaderMap_;
     std::unordered_map<ID3D11Resource*, CachedTexCharEntry> texCharCache_;
     std::vector<PendingProbeItem> pendingProbes_;

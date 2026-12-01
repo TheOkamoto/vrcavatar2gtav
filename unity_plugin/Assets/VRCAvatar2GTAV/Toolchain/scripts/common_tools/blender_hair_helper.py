@@ -1619,4 +1619,10 @@ def apply_atlas_uv_and_alpha_routing(
             alpha_shader_slot_idx if (poly_seq_idx in translucent_poly_set and alpha_shader_slot_idx >= 0)
             else slot_remap.get(poly_orig_slots[poly_seq_idx], 0)
         )
+    if translucent_poly_set and alpha_shader_slot_idx >= 0:
+        import universal_atlas_builder
+
+        poly_roles = universal_atlas_builder.sort_translucent_faces_by_render_queue(
+            joined_mesh_obj, translucent_poly_set, poly_orig_slots, poly_roles, slot_regions
+        )
     return poly_roles

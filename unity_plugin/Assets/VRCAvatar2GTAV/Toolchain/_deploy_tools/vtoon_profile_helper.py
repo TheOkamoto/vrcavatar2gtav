@@ -189,7 +189,10 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
         has_oil = has_gloss_cloth or (use_matcap_add and matcap_alpha >= 0.12)
         spec_int = min(0.85, max(0.42, 0.40 + 0.42 * eff_smooth)) if has_gloss_cloth else (0.80 if slot_type == SLOT_TRANSPARENT else 0.0)
         use_matcap_val = 1.0 if (use_matcap_add or slot_type == SLOT_TRANSPARENT) else 0.0
-        matcap_weight = min(0.75, max(0.20, matcap_blend_amt * matcap_alpha)) if use_matcap_val > 0.5 else 0.0
+        if slot_type == SLOT_CLOTH and use_matcap_val > 0.5:
+            matcap_weight = 1.0
+        else:
+            matcap_weight = min(0.75, max(0.20, matcap_blend_amt * matcap_alpha)) if use_matcap_val > 0.5 else 0.0
     else:
         has_oil = bool(use_reflection or use_specular or metallic_val >= 0.35 or use_matcap_add or slot_type in (SLOT_HAIR, SLOT_HAIR_ALPHA, SLOT_NAILS, SLOT_EYES, SLOT_METAL))
         spec_int = 0.75 if slot_type == SLOT_METAL else (0.65 if slot_type in (SLOT_HAIR, SLOT_HAIR_ALPHA, SLOT_NAILS, SLOT_EYES) else 0.0)
@@ -395,6 +398,8 @@ def blender_uv_rect_to_lut_rect(
     rim_mask: float = 0.5,
     emission_mask: float = 0.0,
     rim_mask_tex: Path | str | None = None,
+    rim_mask_second: float = 0.0,
+    rim_mask_second_tex: Path | str | None = None,
 ) -> dict:
     """Convert Blender/manifest bottom-up UV rect into DX top-down LUT region spec."""
     u_min = max(0.0, min(1.0, float(u_offset)))
@@ -411,7 +416,23 @@ def blender_uv_rect_to_lut_rect(
         "rim_mask": float(rim_mask),
         "emission_mask": float(emission_mask),
         "rim_mask_tex": str(rim_mask_tex) if rim_mask_tex else "",
+        "rim_mask_second": float(rim_mask_second),
+        "rim_mask_second_tex": str(rim_mask_second_tex) if rim_mask_second_tex else "",
     }
+
+
+def _sample_region_mask_map(mask_path_raw: str, region_width: int, region_height: int, scale_weight: float) -> numpy_mod.ndarray:
+    """Return a [0..1] float32 weighting map for one MatCap/rim mask layer."""
+    if mask_path_raw and Path(mask_path_raw).is_file():
+        try:
+            mask_img = Image.open(mask_path_raw).convert("L").resize(
+                (region_width, region_height),
+                Image.Resampling.LANCZOS,
+            )
+            return (numpy_mod.array(mask_img, dtype=numpy_mod.float32) / 255.0) * float(scale_weight)
+        except Exception:
+            pass
+    return numpy_mod.full((region_height, region_width), float(scale_weight), dtype=numpy_mod.float32)
 
 
 def create_character_lut_image(
@@ -440,7 +461,8 @@ def create_character_lut_image(
         v_max = max(0.0, min(1.0, float(region["v1"])))
         slot_id = max(0, min(15, int(region.get("slot_id", 0))))
         shadow_byte = int(round(_clamp_unit(region.get("shadow_mask", 1.0)) * 255.0))
-        rim_byte = int(round(_clamp_unit(region.get("rim_mask", 0.5)) * 255.0))
+        rim_primary = _clamp_unit(region.get("rim_mask", 0.5))
+        rim_second = _clamp_unit(region.get("rim_mask_second", 0.0))
         emission_byte = int(round(_clamp_unit(region.get("emission_mask", 0.0)) * 255.0))
 
         px_x0 = max(0, min(lut_size - 1, int(round(u_min * lut_size))))
@@ -450,21 +472,16 @@ def create_character_lut_image(
 
         arr[px_y0:px_y1, px_x0:px_x1, 0] = int(round((slot_id / 15.0) * 255.0))
         arr[px_y0:px_y1, px_x0:px_x1, 1] = shadow_byte
+        region_width = max(1, px_x1 - px_x0)
+        region_height = max(1, px_y1 - px_y0)
         mask_tex_raw = str(region.get("rim_mask_tex") or "").strip()
-        if mask_tex_raw and Path(mask_tex_raw).is_file():
-            try:
-                mask_img = Image.open(mask_tex_raw).convert("L").resize(
-                    (max(1, px_x1 - px_x0), max(1, px_y1 - px_y0)),
-                    Image.Resampling.LANCZOS,
-                )
-                mask_luma = numpy_mod.array(mask_img, dtype=numpy_mod.float32) / 255.0
-                arr[px_y0:px_y1, px_x0:px_x1, 2] = numpy_mod.clip(
-                    numpy_mod.round(mask_luma * float(rim_byte)), 0.0, 255.0
-                ).astype(numpy_mod.uint8)
-            except Exception:
-                arr[px_y0:px_y1, px_x0:px_x1, 2] = rim_byte
-        else:
-            arr[px_y0:px_y1, px_x0:px_x1, 2] = rim_byte
+        combined_rim = _sample_region_mask_map(mask_tex_raw, region_width, region_height, rim_primary)
+        if rim_second > 0.001:
+            second_tex_raw = str(region.get("rim_mask_second_tex") or "").strip()
+            combined_rim = combined_rim + _sample_region_mask_map(second_tex_raw, region_width, region_height, rim_second)
+        arr[px_y0:px_y1, px_x0:px_x1, 2] = numpy_mod.clip(
+            numpy_mod.round(numpy_mod.clip(combined_rim, 0.0, 1.0) * 255.0), 0.0, 255.0
+        ).astype(numpy_mod.uint8)
         arr[px_y0:px_y1, px_x0:px_x1, 3] = emission_byte
 
     if extra_eye_rects:
@@ -661,11 +678,14 @@ def _flatten_matcap_on_black(img_rgba: Image.Image, size_px: int = 256) -> Image
     corner_mean = corner_rgb.mean()
     if corner_mean > 16.0:
         corner_base = numpy_mod.median(corner_rgb, axis=0)
-        rgba_arr[:, :, :3] = numpy_mod.clip(rgba_arr[:, :, :3] - corner_base[None, None, :], 0.0, 255.0)
         coords_axis = numpy_mod.linspace(-1.0, 1.0, size_px, dtype=numpy_mod.float32)
         grid_y_coord, grid_x_coord = numpy_mod.meshgrid(coords_axis, coords_axis, indexing="ij")
         radial_dist = numpy_mod.sqrt(grid_x_coord * grid_x_coord + grid_y_coord * grid_y_coord)
-        fade_param = numpy_mod.clip((0.99 - radial_dist) / 0.11, 0.0, 1.0)
+        interior_pixels = rgba_arr[radial_dist <= 0.85, :3]
+        interior_floor = numpy_mod.percentile(interior_pixels, 5.0, axis=0) if interior_pixels.size else corner_base
+        base_subtract = numpy_mod.minimum(corner_base, interior_floor)
+        rgba_arr[:, :, :3] = numpy_mod.clip(rgba_arr[:, :, :3] - base_subtract[None, None, :], 0.0, 255.0)
+        fade_param = numpy_mod.clip((0.99 - radial_dist) / 0.07, 0.0, 1.0)
         edge_mask = fade_param * fade_param * (3.0 - 2.0 * fade_param)
         rgba_arr[:, :, :3] *= edge_mask[:, :, None]
 

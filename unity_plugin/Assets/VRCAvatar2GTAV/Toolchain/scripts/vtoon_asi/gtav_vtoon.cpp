@@ -37,6 +37,8 @@ struct CapturedPedDrawState {
     ID3D11ShaderResourceView* psSrv18 = nullptr;
     ID3D11SamplerState* psSamp13 = nullptr;
     ID3D11RasterizerState* rastState = nullptr;
+    ID3D11DepthStencilState* depthState = nullptr;
+    UINT stencilRef = 0u;
     ID3D11BlendState* blendState = nullptr;
     float blendFactor[4] = {};
     UINT sampleMask = 0xFFFFFFFFu;
@@ -138,6 +140,7 @@ void CaptureBeforePedOverride(ID3D11DeviceContext* d3dCtx, CapturedPedDrawState&
     capState.psSrv18 = srvs[1];
     d3dCtx->PSGetSamplers(13, 1, &capState.psSamp13);
     d3dCtx->RSGetState(&capState.rastState);
+    d3dCtx->OMGetDepthStencilState(&capState.depthState, &capState.stencilRef);
     d3dCtx->OMGetBlendState(&capState.blendState, capState.blendFactor, &capState.sampleMask);
 }
 
@@ -146,6 +149,8 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
         if (shaderKind != gtav_vtoon::GtaShaderKind::PedForwardAlpha) {
             d3dCtx->OMSetRenderTargets(capState.numRtvs, capState.rtvs, capState.dsv);
             d3dCtx->OMSetBlendState(capState.blendState, capState.blendFactor, capState.sampleMask);
+        } else {
+            d3dCtx->OMSetDepthStencilState(capState.depthState, capState.stencilRef);
         }
         d3dCtx->PSSetShader(capState.psShader, capState.psInst, capState.psInstCount);
         d3dCtx->PSSetConstantBuffers(7, 1, &capState.psCb7);
@@ -167,6 +172,7 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
     if (capState.psSrv18) capState.psSrv18->Release();
     if (capState.psSamp13) capState.psSamp13->Release();
     if (capState.rastState) capState.rastState->Release();
+    if (capState.depthState) capState.depthState->Release();
     if (capState.blendState) capState.blendState->Release();
 }
 

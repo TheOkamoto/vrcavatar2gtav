@@ -719,9 +719,15 @@ def _verify_model_prefab_menu_toggle_and_skin_selection() -> bool:
             )
 
     shinano_checks_passed = True
-    shinano_scene = Path("E:/waifuv4/Assets/Shinano.unity") if sys.platform.startswith("win") else Path("/mnt/e/waifuv4/Assets/Shinano.unity")
+    shinano_candidates = (
+        (Path("I:/waifuv4/Assets/Shinano.unity"), Path("E:/waifuv4/Assets/Shinano.unity"))
+        if sys.platform.startswith("win")
+        else (Path("/mnt/i/waifuv4/Assets/Shinano.unity"), Path("/mnt/e/waifuv4/Assets/Shinano.unity"))
+    )
+    shinano_scene = next((cand for cand in shinano_candidates if cand.is_file()), shinano_candidates[0])
     if shinano_scene.is_file():
         hollow_plan = modular_avatar_helper.build_modular_avatar_bake_plan(shinano_scene, avatar_name="Shinano Hollow Boxer", resolve_materials=True)
+        marine_plan = modular_avatar_helper.build_modular_avatar_bake_plan(shinano_scene, avatar_name="Shinano Marine Serene", resolve_materials=False)
         bunny_plan = modular_avatar_helper.build_modular_avatar_bake_plan(shinano_scene, avatar_name="Shinano 断罪 Bunny", resolve_materials=False)
         bunny_fbx = universal_gtav_rigging_layer.select_primary_avatar_fbx(
             [Path(item) for item in list(bunny_plan.get("base_fbx_paths", ())) + list(bunny_plan.get("extra_fbx_paths", ()))],
@@ -731,6 +737,7 @@ def _verify_model_prefab_menu_toggle_and_skin_selection() -> bool:
             {"Hollow1_Hoodie", "Hollow2_Bra", "Hollow2_Slippers", "Hollow3_HeadSet"}.issubset(set(hollow_plan.get("active_meshes", ())))
             and {"Hollow2_Panties", "Hollow3_Headset_strap"}.issubset(set(hollow_plan.get("disabled_meshes", ())))
             and "Hollow2_Panties" not in hollow_plan.get("active_meshes", ())
+            and {"Serene_suit", "Serene_tights"}.issubset(set(marine_plan.get("active_meshes", ())))
             and "BodyModel" not in hollow_plan.get("active_meshes", ())
             and "HandleMesh" not in hollow_plan.get("active_meshes", ())
             and not any("APS_" in path_str for path_str in hollow_plan.get("extra_fbx_paths", ()))
@@ -1249,6 +1256,196 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
             "Empty _MainTex fallback to _BaseMap & decoy Hair FBX exclusion",
             booth_fbx_mat_ok,
             f"tex={parsed_mat.get('main_tex')}, fbx={picked_fbx}",
+        )
+
+    vtoon_asi_dir = Path(PROJECT_ROOT_DIR) / "scripts" / "vtoon_asi"
+    detour_hpp_txt = (vtoon_asi_dir / "vtoon_detour.hpp").read_text(encoding="utf-8")
+    vtoon_cpp_txt = (vtoon_asi_dir / "gtav_vtoon.cpp").read_text(encoding="utf-8")
+    probe_hpp_txt = (vtoon_asi_dir / "vtoon_probe.hpp").read_text(encoding="utf-8")
+    hook_hpp_txt = (vtoon_asi_dir / "vtoon_d3d11_hook.hpp").read_text(encoding="utf-8")
+    shaders_hpp_txt = (vtoon_asi_dir / "vtoon_shaders_hlsl.hpp").read_text(encoding="utf-8")
+    atlas_src_txt = (Path(PROJECT_ROOT_DIR) / "scripts" / "common_tools" / "universal_atlas_builder.py").read_text(encoding="utf-8")
+
+    anti_flicker_ok = (
+        all(
+            tok in detour_hpp_txt
+            for tok in (
+                "MeasureSafeNonRipPrologue",
+                "InstallSafePrologueDetour",
+                "RemoveSafePrologueDetour",
+                "D3D11DetourRecord",
+            )
+        )
+        and all(
+            tok in vtoon_cpp_txt
+            for tok in (
+                "HookFlush",
+                "DetourPostFlushDrawIndexed",
+                "DetourPostFlushDraw",
+                "DetourPostFlushDrawIndexedInstanced",
+                "DetourPostFlushDrawInstanced",
+                "DetourPostFlushDrawIndexedInstancedIndirect",
+                "DetourPostFlushDrawInstancedIndirect",
+                "TryInstallPostFlushDetoursFromVTable",
+                "ScopedDrawDispatchGuard",
+                "gInVToonDrawDispatch",
+            )
+        )
+        and all(
+            tok in probe_hpp_txt
+            for tok in ("RecordPostFlushCatch", "pfCatch=", "VToonDiagTelemetry")
+        )
+    )
+    suite_passed &= print_status_result(
+        "Anti-flicker post-flush non-RIP detour & telemetry regression",
+        anti_flicker_ok,
+        f"detour={len(detour_hpp_txt)} cpp={len(vtoon_cpp_txt)} probe={len(probe_hpp_txt)}",
+    )
+
+    import unity_hair_bake_layer
+    from PIL import Image as pil_image_lib
+
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_trans_reg_") as trans_tmp_raw:
+        trans_tmp = Path(trans_tmp_raw)
+        grey_main = trans_tmp / "grey_main.png"
+        mask_2nd = trans_tmp / "mask_2nd.png"
+        alpha_mask_img = trans_tmp / "alpha_mask.png"
+        pil_image_lib.new("RGBA", (8, 8), (125, 125, 125, 128)).save(grey_main)
+        pil_image_lib.new("RGBA", (8, 8), (255, 255, 255, 255)).save(mask_2nd)
+        pil_image_lib.new("RGBA", (8, 8), (180, 180, 180, 255)).save(alpha_mask_img)
+        (trans_tmp / "alpha_mask.png.meta").write_text("fileFormatVersion: 2\nguid: 99999999999999999999999999999999\nsRGBTexture: 0\n", encoding="utf-8")
+        mat_null_2nd = {
+            "alpha_mode": "transparent",
+            "shader_guid": "6a77405f7dfdc1447af58854c7f43f39",
+            "tex_envs": {
+                "_MainTex": {"path": str(grey_main), "scale": (1.0, 1.0), "offset": (0.0, 0.0)},
+                "_Main2ndBlendMask": {"path": str(mask_2nd), "scale": (1.0, 1.0), "offset": (0.0, 0.0)},
+            },
+            "floats": {"_UseMain2ndTex": 1.0, "_Main2ndTexBlendMode": 0.0},
+            "colors": {"_Color": [1.0, 1.0, 1.0, 1.0], "_Color2nd": [0.089, 0.089, 0.089, 1.0]},
+        }
+        baked_null_2nd, _, _ = unity_hair_bake_layer.composite_unity_material_textures(
+            mat_null_2nd, tile_size=(8, 8), preserve_alpha=True
+        )
+        mode1_tile = universal_atlas_builder._load_tinted_tile(
+            grey_main, 8, (1.0, 1.0, 1.0, 1.0), alpha_mask_tex=str(alpha_mask_img), preserve_alpha=True, alpha_mask_mode=1
+        )
+        mode2_tile = universal_atlas_builder._load_tinted_tile(
+            grey_main, 8, (1.0, 1.0, 1.0, 1.0), alpha_mask_tex=str(alpha_mask_img), preserve_alpha=True, alpha_mask_mode=2
+        )
+        mode3_tile = universal_atlas_builder._load_tinted_tile(
+            grey_main, 8, (1.0, 1.0, 1.0, 1.0), alpha_mask_tex=str(alpha_mask_img), preserve_alpha=True, alpha_mask_mode=3
+        )
+        mode4_tile = universal_atlas_builder._load_tinted_tile(
+            grey_main, 8, (1.0, 1.0, 1.0, 1.0), alpha_mask_tex=str(alpha_mask_img), preserve_alpha=True, alpha_mask_mode=4
+        )
+        key_rq3000 = universal_atlas_builder.compute_translucent_render_queue_sort_key(True, 3000, 17, 100)
+        key_rq4000 = universal_atlas_builder.compute_translucent_render_queue_sort_key(True, 4000, 0, 50)
+        key_opaque = universal_atlas_builder.compute_translucent_render_queue_sort_key(False, 4000, 1, 200)
+        vinyl_weight = universal_atlas_builder.compute_cloth_matcap_lut_weight(
+            {
+                "floats": {"_UseMatCap": 1.0, "_MatCapBlendMode": 1.0, "_MatCapBlend": 1.0, "_UseMatCap2nd": 1.0, "_MatCap2ndBlendMode": 1.0, "_MatCap2ndBlend": 1.0},
+                "colors": {"_MatCapColor": [1.0, 1.0, 1.0, 1.0], "_MatCap2ndColor": [1.0, 1.0, 1.0, 0.433]},
+            }
+        )
+        tights_weight = universal_atlas_builder.compute_cloth_matcap_lut_weight(
+            {
+                "floats": {"_UseMatCap": 1.0, "_MatCapBlendMode": 1.0, "_MatCapBlend": 1.0},
+                "colors": {"_MatCapColor": [1.0, 1.0, 1.0, 0.018]},
+            }
+        )
+        sleeve_matte_weight = universal_atlas_builder.compute_cloth_matcap_lut_weight(
+            {
+                "floats": {"_UseMatCap": 1.0, "_MatCapBlendMode": 1.0, "_MatCapBlend": 1.0, "_UseMatCap2nd": 1.0, "_MatCap2ndBlendMode": 0.0, "_MatCap2ndBlend": 1.0},
+                "colors": {"_MatCapColor": [1.0, 1.0, 1.0, 0.051], "_MatCap2ndColor": [1.0, 1.0, 1.0, 1.0]},
+            }
+        )
+        sparse_metal_mask = trans_tmp / "sparse_metal.png"
+        pil_image_lib.new("L", (10, 10), 0).save(sparse_metal_mask)
+        metal_img = pil_image_lib.open(sparse_metal_mask)
+        metal_img.putpixel((0, 0), 255)
+        metal_img.putpixel((1, 0), 255)
+        metal_img.save(sparse_metal_mask)
+        mean_red = universal_atlas_builder._sample_mask_mean_red(sparse_metal_mask)
+
+        import vtoon_profile_helper
+        import numpy as numpy_mod
+
+        sphere_size = 64
+        coord_vec = numpy_mod.linspace(-1.0, 1.0, sphere_size, dtype=numpy_mod.float32)
+        grid_row, grid_col = numpy_mod.meshgrid(coord_vec, coord_vec, indexing="ij")
+        sphere_rad = numpy_mod.sqrt(grid_row * grid_row + grid_col * grid_col)
+        sphere_arr = numpy_mod.full((sphere_size, sphere_size, 4), 255, dtype=numpy_mod.uint8)
+        sphere_arr[:, :, :3] = 55
+        inside_sphere = sphere_rad <= 0.90
+        highlight_lobe = numpy_mod.exp(-(grid_row * grid_row + grid_col * grid_col) * 18.0)
+        sphere_luma = numpy_mod.clip(6.0 + highlight_lobe * 129.0, 0.0, 255.0)
+        sphere_arr[inside_sphere, 0] = sphere_luma[inside_sphere].astype(numpy_mod.uint8)
+        sphere_arr[inside_sphere, 1] = sphere_luma[inside_sphere].astype(numpy_mod.uint8)
+        sphere_arr[inside_sphere, 2] = sphere_luma[inside_sphere].astype(numpy_mod.uint8)
+        flattened_sphere = vtoon_profile_helper._flatten_matcap_on_black(pil_image_lib.fromarray(sphere_arr, "RGBA"), size_px=64)
+        flat_arr = numpy_mod.array(flattened_sphere)
+        center_peak = int(flat_arr[sphere_size // 2, sphere_size // 2, 0])
+        corner_max = int(max(flat_arr[0, 0, 0], flat_arr[0, -1, 0], flat_arr[-1, 0, 0], flat_arr[-1, -1, 0]))
+
+        mask_left = trans_tmp / "mask_left.png"
+        mask_right = trans_tmp / "mask_right.png"
+        left_arr = numpy_mod.zeros((16, 16), dtype=numpy_mod.uint8)
+        left_arr[:, :8] = 255
+        right_arr = numpy_mod.zeros((16, 16), dtype=numpy_mod.uint8)
+        right_arr[:, 8:] = 255
+        pil_image_lib.fromarray(left_arr, "L").save(mask_left)
+        pil_image_lib.fromarray(right_arr, "L").save(mask_right)
+        dual_lut = vtoon_profile_helper.create_character_lut_image(
+            [
+                vtoon_profile_helper.blender_uv_rect_to_lut_rect(
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                    slot_id=vtoon_profile_helper.SLOT_CLOTH,
+                    shadow_mask=0.95,
+                    rim_mask=1.0,
+                    rim_mask_tex=mask_left,
+                    rim_mask_second=0.28,
+                    rim_mask_second_tex=mask_right,
+                )
+            ],
+            lut_size=32,
+        )
+        lut_arr = numpy_mod.array(dual_lut)
+        lut_left_val = int(lut_arr[16, 4, 2])
+        lut_right_val = int(lut_arr[16, 24, 2])
+
+        trans_reg_ok = (
+            baked_null_2nd.getpixel((4, 4))[0] < 40
+            and abs(mode1_tile.getpixel((4, 4))[3] - 180) <= 2
+            and abs(mode2_tile.getpixel((4, 4))[3] - 90) <= 2
+            and mode3_tile.getpixel((4, 4))[3] == 255
+            and mode4_tile.getpixel((4, 4))[3] == 0
+            and key_opaque < key_rq3000 < key_rq4000
+            and vinyl_weight >= 0.95
+            and tights_weight <= 0.05
+            and sleeve_matte_weight <= 0.06
+            and mean_red <= 0.05
+            and center_peak >= 120
+            and corner_max <= 2
+            and lut_left_val >= 250
+            and 65 <= lut_right_val <= 78
+            and "D3D11_DEPTH_WRITE_MASK_ZERO" in hook_hpp_txt
+            and "OMSetDepthStencilState" in vtoon_cpp_txt
+            and "compAlpha" in shaders_hpp_txt
+            and "0.3183" in shaders_hpp_txt
+            and "float sunGate = extWeight * saturate(natRaw * 3.0);" in shaders_hpp_txt
+            and "max(surfNormal.z, 0.25)" in shaders_hpp_txt
+            and "lerp(1.0, 1.22, hdrShoulder)" in shaders_hpp_txt
+            and "liftedZ" not in shaders_hpp_txt
+            and "glass_tokens" in atlas_src_txt
+        )
+        suite_passed &= print_status_result(
+            "Transparency depth-write, RenderQueue sort, AlphaMaskMode & _Main2ndTex regression",
+            trans_reg_ok,
+            f"baked_r={baked_null_2nd.getpixel((4, 4))[0]} a_modes=({mode1_tile.getpixel((4, 4))[3]},{mode2_tile.getpixel((4, 4))[3]},{mode3_tile.getpixel((4, 4))[3]},{mode4_tile.getpixel((4, 4))[3]}) weights=({vinyl_weight:.2f},{tights_weight:.3f},{sleeve_matte_weight:.3f},{mean_red:.2f}) sphere=({center_peak},{corner_max}) lut=({lut_left_val},{lut_right_val})",
         )
     return suite_passed
 

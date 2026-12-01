@@ -23,7 +23,10 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as numpy_lib
-from PIL import Image
+try:
+    from PIL import Image
+except ImportError:
+    Image = None  # type: ignore[assignment]
 
 _MODULE_DIR = Path(__file__).resolve().parent
 if str(_MODULE_DIR) not in sys.path:
@@ -424,6 +427,8 @@ def parse_unity_material_file(
         alpha_mode = "cutout"
     else:
         alpha_mode = "opaque"
+    if render_queue < 0:
+        render_queue = 3000 if alpha_mode == "transparent" else (2450 if alpha_mode == "cutout" else 2000)
 
     return {
         "name": mat_name,
@@ -635,6 +640,7 @@ def _load_tinted_tile(
     alpha_mask_scale: float = 1.0,
     alpha_mask_val: float = 0.0,
     preserve_alpha: bool = False,
+    alpha_mask_mode: int = 1,
 ) -> Image.Image:
     """Load a texture tile resized to `tile_size`, applying `_Color` and optional `_AlphaMask`."""
     tile_img = (
@@ -648,21 +654,34 @@ def _load_tinted_tile(
     if preserve_alpha:
         color_alpha = max(0.0, min(1.0, float(color_rgba[3]) if len(color_rgba) >= 4 else 1.0))
         arr_float[:, :, 3] *= color_alpha
-        if alpha_mask_tex and Path(alpha_mask_tex).is_file():
-            alpha_mask_img = (
-                Image.open(alpha_mask_tex)
-                .convert("RGBA")
-                .resize((tile_size, tile_size), Image.Resampling.LANCZOS)
-            )
-            alpha_mask_red = numpy_lib.array(alpha_mask_img, dtype=numpy_lib.float32)[:, :, 0] / 255.0
-            if hair_bake_layer.resolve_texture_srgb_flag(alpha_mask_tex):
-                alpha_mask_red = numpy_lib.where(
-                    alpha_mask_red <= 0.04045,
-                    alpha_mask_red / 12.92,
-                    numpy_lib.power((alpha_mask_red + 0.055) / 1.055, 2.4),
+        mask_mode_int = int(alpha_mask_mode)
+        if mask_mode_int in (1, 2, 3, 4):
+            alpha_mask_red = None
+            if alpha_mask_tex and Path(alpha_mask_tex).is_file():
+                alpha_mask_img = (
+                    Image.open(alpha_mask_tex)
+                    .convert("RGBA")
+                    .resize((tile_size, tile_size), Image.Resampling.LANCZOS)
                 )
-            eff_mask = numpy_lib.clip(alpha_mask_red * float(alpha_mask_scale) + float(alpha_mask_val), 0.0, 1.0)
-            arr_float[:, :, 3] *= eff_mask
+                alpha_mask_red = numpy_lib.array(alpha_mask_img, dtype=numpy_lib.float32)[:, :, 0] / 255.0
+                if hair_bake_layer.resolve_texture_srgb_flag(alpha_mask_tex):
+                    alpha_mask_red = numpy_lib.where(
+                        alpha_mask_red <= 0.04045,
+                        alpha_mask_red / 12.92,
+                        numpy_lib.power((alpha_mask_red + 0.055) / 1.055, 2.4),
+                    )
+            elif abs(float(alpha_mask_scale) - 1.0) > 1e-4 or abs(float(alpha_mask_val)) > 1e-4:
+                alpha_mask_red = numpy_lib.ones((tile_size, tile_size), dtype=numpy_lib.float32)
+            if alpha_mask_red is not None:
+                eff_mask = numpy_lib.clip(alpha_mask_red * float(alpha_mask_scale) + float(alpha_mask_val), 0.0, 1.0)
+                if mask_mode_int == 1:
+                    arr_float[:, :, 3] = eff_mask * 255.0
+                elif mask_mode_int == 2:
+                    arr_float[:, :, 3] *= eff_mask
+                elif mask_mode_int == 3:
+                    arr_float[:, :, 3] = numpy_lib.clip(arr_float[:, :, 3] + eff_mask * 255.0, 0.0, 255.0)
+                elif mask_mode_int == 4:
+                    arr_float[:, :, 3] = numpy_lib.clip(arr_float[:, :, 3] - eff_mask * 255.0, 0.0, 255.0)
     else:
         arr_float[:, :, 3] = 255.0
 
@@ -682,6 +701,111 @@ def _load_tinted_tile(
 
     clamped = numpy_lib.clip(arr_float, 0.0, 255.0).astype(numpy_lib.uint8)
     return Image.fromarray(clamped, "RGBA")
+
+
+def _sample_mask_mean_red(mask_path: Optional[Path]) -> float:
+    """Return average normalized red channel [0.0..1.0] for a mask image, or 1.0 when absent."""
+    if not mask_path or Image is None or not Path(mask_path).is_file():
+        return 1.0
+    try:
+        with Image.open(mask_path) as mask_img:
+            red_arr = numpy_lib.array(mask_img.convert("L"), dtype=numpy_lib.float32) / 255.0
+        return float(numpy_lib.clip(red_arr.mean(), 0.0, 1.0))
+    except Exception:
+        return 1.0
+
+
+def _read_float_prop(props_map: Dict[str, Any], prop_key: str, default_val: float) -> float:
+    """Read a numeric shader float property without treating explicit 0.0 as falsy."""
+    raw_val = props_map.get(prop_key)
+    return float(default_val) if raw_val is None else float(raw_val)
+
+
+def compute_cloth_matcap_lut_weights(parsed_mat: Dict[str, Any]) -> Tuple[float, float]:
+    """Compute primary and 2nd-layer additive MatCap LUT weights in [0.0..1.0] for cloth materials."""
+    floats = parsed_mat.get("floats", {}) or {}
+    colors = parsed_mat.get("colors", {}) or {}
+    primary_weight = 0.0
+    second_weight = 0.0
+    primary_on = _read_float_prop(floats, "_UseMatCap", 0.0) >= 0.5
+    primary_mode = int(round(_read_float_prop(floats, "_MatCapBlendMode", 1.0)))
+    if primary_on and primary_mode in (1, 2):
+        primary_blend = _read_float_prop(floats, "_MatCapBlend", 1.0)
+        primary_col = colors.get("_MatCapColor") or (1.0, 1.0, 1.0, 0.35)
+        primary_alpha = float(primary_col[3]) if len(primary_col) >= 4 else 1.0
+        primary_weight = max(0.0, min(1.0, primary_blend * primary_alpha))
+    second_on = _read_float_prop(floats, "_UseMatCap2nd", 0.0) >= 0.5
+    second_mode = int(round(_read_float_prop(floats, "_MatCap2ndBlendMode", 1.0)))
+    if second_on and second_mode in (1, 2):
+        second_blend = _read_float_prop(floats, "_MatCap2ndBlend", 1.0)
+        second_col = colors.get("_MatCap2ndColor") or (1.0, 1.0, 1.0, 0.35)
+        second_alpha = float(second_col[3]) if len(second_col) >= 4 else 1.0
+        second_weight = max(0.0, min(1.0, 0.65 * second_blend * second_alpha))
+    if (primary_weight + second_weight) < 0.005 and _read_float_prop(floats, "_UseRim", 0.0) >= 0.5:
+        primary_weight = 0.10
+    return (primary_weight, second_weight)
+
+
+def compute_cloth_matcap_lut_weight(parsed_mat: Dict[str, Any]) -> float:
+    """Compute combined per-material cloth MatCap LUT weight in [0.0..1.0] from Unity lilToon properties."""
+    primary_weight, second_weight = compute_cloth_matcap_lut_weights(parsed_mat)
+    return max(0.0, min(1.0, primary_weight + second_weight))
+
+
+def compute_translucent_render_queue_sort_key(
+    is_translucent: bool,
+    render_queue: int,
+    orig_slot: int,
+    poly_idx: int,
+) -> Tuple[int, int, int, int]:
+    """Return deterministic face sort key ordering opaque faces before ascending RenderQueue translucent faces."""
+    return (1 if is_translucent else 0, int(render_queue) if is_translucent else 0, int(orig_slot), int(poly_idx))
+
+
+def sort_translucent_faces_by_render_queue(
+    joined_mesh_obj: Any,
+    translucent_poly_set: set[int],
+    poly_orig_slots: Sequence[int],
+    poly_roles: List[str],
+    slot_regions: Dict[int, Dict[str, Any]],
+) -> List[str]:
+    """Reorder translucent ped_alpha polygons in ascending Unity RenderQueue order while keeping poly_roles synced."""
+    if not translucent_poly_set:
+        return poly_roles
+    trans_queue_keys = {
+        (int((slot_regions.get(poly_orig_slots[idx]) or {}).get("render_queue", 3000)), int(poly_orig_slots[idx]))
+        for idx in translucent_poly_set
+    }
+    if len(trans_queue_keys) < 2:
+        return poly_roles
+    import bmesh
+
+    mesh_data = joined_mesh_obj.data
+    bmesh_obj = bmesh.new()
+    bmesh_obj.from_mesh(mesh_data)
+    bmesh_obj.faces.ensure_lookup_table()
+    orig_idx_layer = bmesh_obj.faces.layers.int.new("vtoon_orig_idx")
+    sort_keys: List[Tuple[int, int, int, int]] = []
+    for face_idx, face_item in enumerate(bmesh_obj.faces):
+        face_item[orig_idx_layer] = face_idx
+        is_trans = face_idx in translucent_poly_set
+        orig_slot = poly_orig_slots[face_idx]
+        reg_queue = int((slot_regions.get(orig_slot) or {}).get("render_queue", 3000))
+        sort_keys.append(compute_translucent_render_queue_sort_key(is_trans, reg_queue, orig_slot, face_idx))
+    ordered_indices = sorted(range(len(sort_keys)), key=lambda sort_idx: sort_keys[sort_idx])
+    rank_for_orig = [0] * len(sort_keys)
+    for rank_pos, orig_pos in enumerate(ordered_indices):
+        rank_for_orig[orig_pos] = rank_pos
+    bmesh_obj.faces.sort(key=lambda face_item: rank_for_orig[face_item[orig_idx_layer]])
+    bmesh_obj.faces.ensure_lookup_table()
+    reordered_roles = [poly_roles[face_item[orig_idx_layer]] for face_item in bmesh_obj.faces]
+    bmesh_obj.faces.layers.int.remove(orig_idx_layer)
+    bmesh_obj.to_mesh(mesh_data)
+    bmesh_obj.free()
+    mesh_data.update()
+    sorted_queues = sorted({item[0] for item in trans_queue_keys})
+    print(f"[VToon] Sorted {len(translucent_poly_set)} translucent ped_alpha polygons by ascending Unity RenderQueue ({sorted_queues}).", flush=True)
+    return reordered_roles
 
 
 def build_universal_avatar_atlas(
@@ -762,12 +886,18 @@ def build_universal_avatar_atlas(
         tint_rgb = tuple(round(float(val), 3) for val in mat_info["color_rgba"][:3])
         hsvg_sig = tuple(round(float(val), 3) for val in (mat_info.get("hsvg_rgba") or (0.0, 1.0, 1.0, 1.0))[:4])
         use_2nd = int(round(float(mat_info.get("use_main2nd", 0.0))))
+        alpha_sig = (
+            int(mat_info.get("alpha_mask_mode", 0)),
+            str(mat_info.get("alpha_mask_tex") or "").lower(),
+            round(float(mat_info.get("alpha_mask_val", 0.0)), 3),
+            int(mat_info.get("render_queue", 2000)),
+        )
         raw_mat_path = str(mat_info.get("mat_path", "") or "").lower()
         if main_tex and Path(main_tex).is_file():
-            dedup_key = (str(Path(main_tex).resolve()).lower(), tint_rgb, hsvg_sig, use_2nd)
+            dedup_key = (str(Path(main_tex).resolve()).lower(), tint_rgb, hsvg_sig, use_2nd, alpha_sig)
             resolved_main_tex = main_tex
         else:
-            dedup_key = ("__solid_color__", tint_rgb, raw_mat_path)
+            dedup_key = ("__solid_color__", tint_rgb, alpha_sig, raw_mat_path)
             resolved_main_tex = "__SOLID_COLOR__"
         if dedup_key not in tile_key_to_idx:
             tile_idx = len(tile_entries)
@@ -784,9 +914,11 @@ def build_universal_avatar_atlas(
                     "emission_tex": mat_info.get("emission_tex"),
                     "emission_rgba": mat_info.get("emission_rgba", [0.0, 0.0, 0.0, 1.0]),
                     "alpha_mask_tex": mat_info.get("alpha_mask_tex"),
+                    "alpha_mask_mode": int(mat_info.get("alpha_mask_mode", 0)),
                     "alpha_mask_scale": mat_info.get("alpha_mask_scale", 1.0),
                     "alpha_mask_val": mat_info.get("alpha_mask_val", 0.0),
                     "alpha_mode": mat_info.get("alpha_mode", "opaque"),
+                    "render_queue": int(mat_info.get("render_queue", 2000)),
                     "is_double_sided": mat_info.get("is_double_sided", False),
                     "cull_mode": mat_info.get("cull_mode", 2.0),
                     "cutoff": mat_info.get("cutoff", 0.5),
@@ -886,6 +1018,7 @@ def build_universal_avatar_atlas(
                 alpha_mask_scale=float(entry_data.get("alpha_mask_scale", 1.0)),
                 alpha_mask_val=float(entry_data.get("alpha_mask_val", 0.0)),
                 preserve_alpha=(not is_opaque_tile),
+                alpha_mask_mode=int(entry_data.get("alpha_mask_mode", 0)),
             )
         if tile_img.size != (cell_width, cell_height):
             tile_img = tile_img.resize((cell_width, cell_height), Image.Resampling.LANCZOS)
@@ -941,6 +1074,7 @@ def build_universal_avatar_atlas(
             "v_scale": v_scale,
             "diffuse_src": "" if entry_data["main_tex"] == "__SOLID_COLOR__" else entry_data["main_tex"],
             "alpha_mode": effective_alpha_mode,
+            "render_queue": int(entry_data.get("render_queue", 3000 if effective_alpha_mode == "transparent" else 2000)),
             "is_double_sided": bool(entry_data.get("is_double_sided", False)),
             "cull_mode": float(entry_data.get("cull_mode", 2.0)),
             "cutoff": float(entry_data.get("cutoff", 0.5)),
@@ -988,12 +1122,27 @@ def build_universal_avatar_atlas(
                 assets_root=assets_anchor,
             )
             parsed_mat_metallic = float(parsed_mat.get("floats", {}).get("_Metallic", 0.0) or 0.0)
+            metal_mask_guid = parsed_mat.get("tex_guids", {}).get("_MetallicGlossMap")
+            resolved_metal_mask = None
+            if metal_mask_guid and reg_mat_path:
+                resolved_metal_mask = hair_bake_layer.resolve_unity_guid(
+                    metal_mask_guid, Path(reg_mat_path), unity_assets_root=assets_anchor
+                )
+            eff_metallic = parsed_mat_metallic * _sample_mask_mean_red(resolved_metal_mask)
             blend_mask_guid = parsed_mat.get("tex_guids", {}).get("_MatCapBlendMask")
             resolved_blend_mask = None
             if blend_mask_guid and reg_mat_path:
                 resolved_blend_mask = hair_bake_layer.resolve_unity_guid(
                     blend_mask_guid, Path(reg_mat_path), unity_assets_root=assets_anchor
                 )
+            second_mask_guid = parsed_mat.get("tex_guids", {}).get("_MatCap2ndBlendMask")
+            resolved_second_mask = None
+            if second_mask_guid and reg_mat_path:
+                resolved_second_mask = hair_bake_layer.resolve_unity_guid(
+                    second_mask_guid, Path(reg_mat_path), unity_assets_root=assets_anchor
+                )
+            rim_mask_second = 0.0
+            active_second_mask = None
             hair_path_tokens = ("hair", "bang", "kami", "ahoge", "twin", "pony", "bob", "wig")
             is_skin_or_eye = any(tok in low_mat for tok in ("face", "head", "mouth", "body", "skin", "eye", "iris", "pupil", "lash", "brow"))
             is_hair_token = "hair" in low_mat or (
@@ -1021,15 +1170,30 @@ def build_universal_avatar_atlas(
             elif "nail" in low_mat:
                 slot_id = vtoon_profile_helper.SLOT_NAILS
                 rim_mask, preset_shadow_mask = 0.85, 0.90
-            elif any(tok in low_mat for tok in metal_tokens) or parsed_mat_metallic >= 0.45:
+            elif any(tok in low_mat for tok in metal_tokens) or eff_metallic >= 0.35:
                 slot_id = vtoon_profile_helper.SLOT_METAL
                 rim_mask, preset_shadow_mask = 0.85, 0.92
             elif str(reg_data.get("alpha_mode")) == "transparent":
-                slot_id = vtoon_profile_helper.SLOT_TRANSPARENT
-                rim_mask, preset_shadow_mask = 0.65, 0.15
+                glass_tokens = (
+                    "glass", "lens", "crystal", "gem", "jewel", "water",
+                    "ice", "window", "visor", "goggle", "monocle", "mirror",
+                    "bubble", "clear",
+                )
+                has_diffuse_tex = bool(str(reg_data.get("diffuse_src", "") or "").strip())
+                is_refract = parsed_mat.get("shader_guid", "") in hair_bake_layer.LILTOON_REFRACTION_SHADER_GUIDS
+                if is_refract or (not has_diffuse_tex) or any(tok in low_mat for tok in glass_tokens):
+                    slot_id = vtoon_profile_helper.SLOT_TRANSPARENT
+                    rim_mask, preset_shadow_mask = 0.65, 0.15
+                else:
+                    slot_id = vtoon_profile_helper.SLOT_CLOTH
+                    rim_mask, rim_mask_second = compute_cloth_matcap_lut_weights(parsed_mat)
+                    active_second_mask = resolved_second_mask
+                    preset_shadow_mask = 0.95
             else:
                 slot_id = vtoon_profile_helper.SLOT_CLOTH
-                rim_mask, preset_shadow_mask = 0.45, 0.95
+                rim_mask, rim_mask_second = compute_cloth_matcap_lut_weights(parsed_mat)
+                active_second_mask = resolved_second_mask
+                preset_shadow_mask = 0.95
             lut_regions.append(
                 vtoon_profile_helper.blender_uv_rect_to_lut_rect(
                     reg_data["u_offset"],
@@ -1040,6 +1204,8 @@ def build_universal_avatar_atlas(
                     shadow_mask=preset_shadow_mask,
                     rim_mask=rim_mask,
                     rim_mask_tex=resolved_blend_mask,
+                    rim_mask_second=rim_mask_second,
+                    rim_mask_second_tex=active_second_mask,
                 )
             )
             if slot_id not in slot_materials:
@@ -1050,6 +1216,14 @@ def build_universal_avatar_atlas(
                     slot_type=slot_id,
                     albedo_color_already_baked=True,
                 )
+            elif slot_id == vtoon_profile_helper.SLOT_CLOTH and max(rim_mask, rim_mask_second) >= 0.35:
+                if reg_mat_path:
+                    matcap_candidates.append(reg_mat_path)
+                if slot_materials[slot_id].get("use_matcap", 0.0) < 0.5:
+                    slot_materials[slot_id]["use_matcap"] = 1.0
+                    matcap_rgba = list(slot_materials[slot_id].get("matcap_color", (1.0, 1.0, 1.0, 1.0)))
+                    matcap_rgba[3] = 1.0
+                    slot_materials[slot_id]["matcap_color"] = tuple(matcap_rgba)
         pkg_dir = output_dir.parent / "5_rpf_package" if (output_dir.parent / "5_rpf_package").is_dir() else output_dir
         gtav_dir = (
             project_paths.get_gtav_root_dir()
