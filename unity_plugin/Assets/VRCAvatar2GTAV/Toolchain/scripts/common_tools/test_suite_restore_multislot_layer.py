@@ -288,6 +288,7 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
             ped_damage_helper.report_ped_poly_budget({"before_polys": 9000, "after_polys": 9000, "max_total_polys": 310000})["warnings"]
         )
         import vtoon_profile_helper
+        import vtoon_rimshade
         from PIL import Image
 
         # lilToon shadow map: AO map after _ShadowAOShift in the material's atlas cell, white elsewhere, none without masks
@@ -303,6 +304,9 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
             and shadow_pixels[12, 12] == (255, 255, 255, 255)
             and third_fields["shadow_3rd_color"] == (1.0, 1.0, 1.0, 0.5)
             and third_fields["shadow_main_strength"] == 0.3
+            and vtoon_rimshade.rim_shade_fields_from_mat({"floats": {"_UseRimShade": 1.0, "_RimShadeFresnelPower": 0.2}})["rim_shade_fresnel"] == 0.2
+            and vtoon_rimshade.rim_shade_fields_from_mat({})["rim_shade_color"][3] == 0.0
+            and vtoon_profile_helper.build_vtoon_slot_from_mat({"floats": {"_UseRimShade": 1.0}})["rim_shade_color"][3] == 1.0
         )
         return pruning_ok, atlas_ok
 

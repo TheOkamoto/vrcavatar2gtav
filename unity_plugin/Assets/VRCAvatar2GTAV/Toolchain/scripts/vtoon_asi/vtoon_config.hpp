@@ -46,6 +46,8 @@ struct alignas(16) VToonGpuMaterial {
     float outlineColor[4];     // rgb = lilToon _OutlineColor (linear), w = _OutlineWidth (0 = the material has no outline)
     float shadow3rdColor[4];   // rgb = _Shadow3rdColor (linear), w = its alpha (0 = no 3rd shadow)
     float shadowExtra[4];      // x=_Shadow3rdBorder, y=_Shadow3rdBlur, z=_ShadowMainStrength, w=_ShadowPostAO
+    float rimShadeColor[4];    // rgb = _RimShadeColor (linear), w = its alpha (0 = no Rim Shade)
+    float rimShadeParams[4];   // x=_RimShadeBorder, y=_RimShadeBlur, z=_RimShadeFresnelPower, w=reserved
 };
 
 /** Global VToon lighting & exposure constants passed in constant buffer `b7` / `b9`. */
@@ -202,6 +204,9 @@ inline VToonGpuMaterial MakeDefaultMaterialSlot() {
     mat.flagsMisc[3] = 0.0f; // anisotropy
     mat.shadowExtra[0] = 0.25f; // shadow3rdBorder
     mat.shadowExtra[1] = 0.10f; // shadow3rdBlur
+    mat.rimShadeParams[0] = 0.5f; // rimShadeBorder
+    mat.rimShadeParams[1] = 1.0f; // rimShadeBlur
+    mat.rimShadeParams[2] = 1.0f; // rimShadeFresnelPower
     return mat;
 }
 
@@ -341,6 +346,10 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "shadow_3rd_blur") curMatPtr->shadowExtra[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_main_strength") curMatPtr->shadowExtra[2] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_post_ao") curMatPtr->shadowExtra[3] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "rim_shade_color") ParseVec4Field(valStr, curMatPtr->rimShadeColor, 4);
+            else if (keyStr == "rim_shade_border") curMatPtr->rimShadeParams[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "rim_shade_blur") curMatPtr->rimShadeParams[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "rim_shade_fresnel") curMatPtr->rimShadeParams[2] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "anisotropy") {
                 float parsedAniso = std::strtof(valStr.c_str(), nullptr);
                 curMatPtr->flagsMisc[3] = (parsedAniso < 0.0f) ? 0.0f : ((parsedAniso > 1.0f) ? 1.0f : parsedAniso);

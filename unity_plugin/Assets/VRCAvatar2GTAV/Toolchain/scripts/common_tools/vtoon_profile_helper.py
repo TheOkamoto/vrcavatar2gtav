@@ -14,6 +14,7 @@ import numpy as numpy_mod
 from PIL import Image
 
 import modular_avatar_yaml_layer as ma_yaml_layer
+import vtoon_rimshade
 
 
 MAX_VTOON_SLOTS = 16
@@ -377,6 +378,7 @@ def build_vtoon_slot_from_mat(
         "double_sided": double_sided,
         **outline_fields_from_mat(parsed_mat),
         **shadow_fields_from_mat(parsed_mat),
+        **vtoon_rimshade.rim_shade_fields_from_mat(parsed_mat),
     }
     if override_params:
         slot_dict.update(override_params)

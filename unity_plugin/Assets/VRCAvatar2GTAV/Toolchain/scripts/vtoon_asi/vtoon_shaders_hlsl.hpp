@@ -162,7 +162,9 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
 }
 )HLSL";
 
-inline const char* kVToonCoreEvalHlsl = R"HLSL(
+inline const char* kVToonCoreEvalHlsl =
+#include "vtoon_rimshade_hlsl.hpp" // string piece: ApplyLilRimShade
+R"HLSL(
 struct VToonMaterialData {
     float4 colorTint;
     float4 shadowColor;
@@ -177,6 +179,8 @@ struct VToonMaterialData {
     float4 outlineColor; // rgb = lilToon _OutlineColor (linear), w = _OutlineWidth, 0 = no outline
     float4 shadow3rdColor; // rgb = _Shadow3rdColor (linear), w = its alpha, 0 = no 3rd shadow
     float4 shadowExtra;    // x = _Shadow3rdBorder, y = _Shadow3rdBlur, z = _ShadowMainStrength, w = _ShadowPostAO
+    float4 rimShadeColor;  // rgb = _RimShadeColor (linear), w = its alpha, 0 = no Rim Shade
+    float4 rimShadeParams; // x = _RimShadeBorder, y = _RimShadeBlur, z = _RimShadeFresnelPower
 };
 
 float ComputeTooningStep(float lightVal, float borderVal, float blurVal) {
@@ -283,8 +287,11 @@ float3 EvaluateLilToonSurface(
         outColor = min(outColor, skinCap * 0.85) + skinExcess / (1.0 + skinExcess / max(skinCap * 0.90, 0.25));
     }
 
-    // View-space Rim Light (subtle contour glow on oily skin, shadow-masked on hair)
+    // lilToon Rim Shade (vtoon_rimshade_hlsl.hpp), before any additive light
+    outColor = ApplyLilRimShade(outColor, worldNorm, viewVec, matSlot.rimShadeColor, matSlot.rimShadeParams);
     float dotNV = saturate(dot(worldNorm, viewVec));
+
+    // View-space Rim Light (subtle contour glow on oily skin, shadow-masked on hair)
     if (matSlot.tuningC.y > 0.5) {
         float rimRaw = pow(max(saturate(1.0 - dotNV), 1e-5), max(matSlot.tuningB.w, 0.25));
         float rimStep = ComputeTooningStep(rimRaw, matSlot.rimColor.w, matSlot.tuningB.z);

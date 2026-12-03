@@ -942,6 +942,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "blendshape_helper.py", deploy_dir / "blendshape_helper.py"),
         (common_dir / "texture_calibration_helper.py", deploy_dir / "texture_calibration_helper.py"),
         (common_dir / "vtoon_profile_helper.py", deploy_dir / "vtoon_profile_helper.py"),
+        (common_dir / "vtoon_rimshade.py", deploy_dir / "vtoon_rimshade.py"),
         (common_dir / "apply_characters.py", deploy_dir / "apply_characters.py"),
         (common_dir / "repack_and_deploy_everything.py", deploy_dir / "repack_and_deploy_everything.py"),
         (common_dir / "run_mod_manager.py", deploy_dir / "run_mod_manager.py"),
