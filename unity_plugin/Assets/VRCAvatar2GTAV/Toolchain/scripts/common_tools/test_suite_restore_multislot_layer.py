@@ -287,6 +287,23 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
         atlas_ok = atlas_ok and len(poly_notes) == 2 and "more than twice" in poly_notes[0] and "still has 320,000" in poly_notes[1] and not (
             ped_damage_helper.report_ped_poly_budget({"before_polys": 9000, "after_polys": 9000, "max_total_polys": 310000})["warnings"]
         )
+        import vtoon_profile_helper
+        from PIL import Image
+
+        # lilToon shadow map: AO map after _ShadowAOShift in the material's atlas cell, white elsewhere, none without masks
+        occlusion_png = hull_dir / "ao.png"
+        Image.new("RGB", (8, 8), (128, 128, 128)).save(occlusion_png)
+        (hull_dir / "ao.png.meta").write_text("  sRGBTexture: 0\n", encoding="utf-8")
+        shadow_regions = [{"u0": 0.0, "v0": 0.0, "u1": 0.5, "v1": 0.5, "occlusion_tex": str(occlusion_png), "occlusion_shift": (2.0, 0.0, 1.0, 0.0), "occlusion_shift2": (0.0, 0.25)}]
+        shadow_pixels = vtoon_profile_helper.create_character_shadow_image(shadow_regions, 16).load()
+        third_fields = vtoon_profile_helper.shadow_fields_from_mat({"floats": {"_ShadowMainStrength": 0.3}, "colors": {"_Shadow3rdColor": (1.0, 1.0, 1.0, 0.5)}})
+        atlas_ok = atlas_ok and (
+            vtoon_profile_helper.create_character_shadow_image([{"u0": 0.0, "v0": 0.0, "u1": 1.0, "v1": 1.0}], 16) is None
+            and shadow_pixels[2, 2] == (255, 128, 64, 255)
+            and shadow_pixels[12, 12] == (255, 255, 255, 255)
+            and third_fields["shadow_3rd_color"] == (1.0, 1.0, 1.0, 0.5)
+            and third_fields["shadow_main_strength"] == 0.3
+        )
         return pruning_ok, atlas_ok
 
 

@@ -33,10 +33,7 @@ struct CapturedPedDrawState {
     UINT psInstCount = 8;
     ID3D11Buffer* psCb7 = nullptr;
     ID3D11Buffer* psCb9 = nullptr;
-    ID3D11ShaderResourceView* psSrv17 = nullptr;
-    ID3D11ShaderResourceView* psSrv18 = nullptr;
-    ID3D11ShaderResourceView* psSrv19 = nullptr;
-    ID3D11ShaderResourceView* psSrv20 = nullptr;
+    ID3D11ShaderResourceView* psSrvs[5] = {}; // t17 LUT, t18 MatCap, t19/t20 light transfer, t21 shadow map
     ID3D11SamplerState* psSamp13 = nullptr;
     ID3D11RasterizerState* rastState = nullptr;
     ID3D11DepthStencilState* depthState = nullptr;
@@ -139,12 +136,7 @@ void CaptureBeforePedOverride(ID3D11DeviceContext* d3dCtx, CapturedPedDrawState&
     d3dCtx->PSGetShader(&capState.psShader, capState.psInst, &capState.psInstCount);
     d3dCtx->PSGetConstantBuffers(7, 1, &capState.psCb7);
     d3dCtx->PSGetConstantBuffers(9, 1, &capState.psCb9);
-    ID3D11ShaderResourceView* srvs[4] = {};
-    d3dCtx->PSGetShaderResources(17, 4, srvs);
-    capState.psSrv17 = srvs[0];
-    capState.psSrv18 = srvs[1];
-    capState.psSrv19 = srvs[2];
-    capState.psSrv20 = srvs[3];
+    d3dCtx->PSGetShaderResources(17, 5, capState.psSrvs);
     d3dCtx->PSGetSamplers(13, 1, &capState.psSamp13);
     d3dCtx->RSGetState(&capState.rastState);
     d3dCtx->OMGetDepthStencilState(&capState.depthState, &capState.stencilRef);
@@ -162,8 +154,7 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
         d3dCtx->PSSetShader(capState.psShader, capState.psInst, capState.psInstCount);
         d3dCtx->PSSetConstantBuffers(7, 1, &capState.psCb7);
         d3dCtx->PSSetConstantBuffers(9, 1, &capState.psCb9);
-        ID3D11ShaderResourceView* srvs[4] = {capState.psSrv17, capState.psSrv18, capState.psSrv19, capState.psSrv20};
-        d3dCtx->PSSetShaderResources(17, 4, srvs);
+        d3dCtx->PSSetShaderResources(17, 5, capState.psSrvs);
         d3dCtx->PSSetSamplers(13, 1, &capState.psSamp13);
         d3dCtx->RSSetState(capState.rastState);
     }
@@ -175,10 +166,7 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
     if (capState.psShader) capState.psShader->Release();
     if (capState.psCb7) capState.psCb7->Release();
     if (capState.psCb9) capState.psCb9->Release();
-    if (capState.psSrv17) capState.psSrv17->Release();
-    if (capState.psSrv18) capState.psSrv18->Release();
-    if (capState.psSrv19) capState.psSrv19->Release();
-    if (capState.psSrv20) capState.psSrv20->Release();
+    for (ID3D11ShaderResourceView* srvItem : capState.psSrvs) if (srvItem) srvItem->Release();
     if (capState.psSamp13) capState.psSamp13->Release();
     if (capState.rastState) capState.rastState->Release();
     if (capState.depthState) capState.depthState->Release();
@@ -400,72 +388,64 @@ void STDMETHODCALLTYPE HookFlush(ID3D11DeviceContext* d3dCtx) {
 }
 
 std::mutex gPostFlushMutex;
-gtav_vtoon::D3D11DetourRecord gPostFlushDetours[6]{};
-gtav_vtoon::FnDrawIndexed gOrigPostFlushDrawIndexed = nullptr;
-gtav_vtoon::FnDraw gOrigPostFlushDraw = nullptr;
-gtav_vtoon::FnDrawIndexedInstanced gOrigPostFlushDrawIndexedInstanced = nullptr;
-gtav_vtoon::FnDrawInstanced gOrigPostFlushDrawInstanced = nullptr;
-gtav_vtoon::FnDrawIndexedInstancedIndirect gOrigPostFlushDrawIndexedInstancedIndirect = nullptr;
-gtav_vtoon::FnDrawInstancedIndirect gOrigPostFlushDrawInstancedIndirect = nullptr;
+// d3d11.dll swaps each immediate-context draw slot between a few implementations; every one seen gets its own inline
+// detour (up to kPostFlushVariants per slot) so those slots never have to be rewritten in the vtable again
+constexpr size_t kPostFlushVariants = 3;
+gtav_vtoon::D3D11DetourRecord gPostFlushDetours[6][kPostFlushVariants]{};
+gtav_vtoon::FnDrawIndexed gOrigPostFlushDrawIndexed[kPostFlushVariants] = {};
+gtav_vtoon::FnDraw gOrigPostFlushDraw[kPostFlushVariants] = {};
+gtav_vtoon::FnDrawIndexedInstanced gOrigPostFlushDrawIndexedInstanced[kPostFlushVariants] = {};
+gtav_vtoon::FnDrawInstanced gOrigPostFlushDrawInstanced[kPostFlushVariants] = {};
+gtav_vtoon::FnDrawIndexedInstancedIndirect gOrigPostFlushDrawIndexedInstancedIndirect[kPostFlushVariants] = {};
+gtav_vtoon::FnDrawInstancedIndirect gOrigPostFlushDrawInstancedIndirect[kPostFlushVariants] = {};
 
-void STDMETHODCALLTYPE DetourPostFlushDrawIndexed(ID3D11DeviceContext* d3dCtx, UINT indexCount, UINT startIndexLocation, INT baseVertexLocation) {
-    if (!gOrigPostFlushDrawIndexed) return;
+template <typename FnOrig, typename FnCall> void RunPostFlushDraw(ID3D11DeviceContext* d3dCtx, FnOrig origFn, FnCall&& callOrig) {
+    if (!origFn) return;
     if (!gHooksInstalled.load(std::memory_order_acquire) || gtav_vtoon::gInVToonDrawDispatch || gtav_vtoon::gVToonBypassDrawHook) {
-        gOrigPostFlushDrawIndexed(d3dCtx, indexCount, startIndexLocation, baseVertexLocation);
+        callOrig();
         return;
     }
     gtav_vtoon::VToonHookEngine::Instance().RecordPostFlushCatch();
-    DispatchTrackedDraw(d3dCtx, [&]() { gOrigPostFlushDrawIndexed(d3dCtx, indexCount, startIndexLocation, baseVertexLocation); });
+    DispatchTrackedDraw(d3dCtx, callOrig);
 }
 
-void STDMETHODCALLTYPE DetourPostFlushDraw(ID3D11DeviceContext* d3dCtx, UINT vertexCount, UINT startVertexLocation) {
-    if (!gOrigPostFlushDraw) return;
-    if (!gHooksInstalled.load(std::memory_order_acquire) || gtav_vtoon::gInVToonDrawDispatch || gtav_vtoon::gVToonBypassDrawHook) {
-        gOrigPostFlushDraw(d3dCtx, vertexCount, startVertexLocation);
-        return;
-    }
-    gtav_vtoon::VToonHookEngine::Instance().RecordPostFlushCatch();
-    DispatchTrackedDraw(d3dCtx, [&]() { gOrigPostFlushDraw(d3dCtx, vertexCount, startVertexLocation); });
+template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawIndexed(ID3D11DeviceContext* d3dCtx, UINT indexCount, UINT startIndexLocation, INT baseVertexLocation) {
+    auto origFn = gOrigPostFlushDrawIndexed[VariantIdx];
+    RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, indexCount, startIndexLocation, baseVertexLocation); });
 }
 
-void STDMETHODCALLTYPE DetourPostFlushDrawIndexedInstanced(ID3D11DeviceContext* d3dCtx, UINT indexCountPerInstance, UINT instanceCount, UINT startIndexLocation, INT baseVertexLocation, UINT startInstanceLocation) {
-    if (!gOrigPostFlushDrawIndexedInstanced) return;
-    if (!gHooksInstalled.load(std::memory_order_acquire) || gtav_vtoon::gInVToonDrawDispatch || gtav_vtoon::gVToonBypassDrawHook) {
-        gOrigPostFlushDrawIndexedInstanced(d3dCtx, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
-        return;
-    }
-    gtav_vtoon::VToonHookEngine::Instance().RecordPostFlushCatch();
-    DispatchTrackedDraw(d3dCtx, [&]() { gOrigPostFlushDrawIndexedInstanced(d3dCtx, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation); });
+template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDraw(ID3D11DeviceContext* d3dCtx, UINT vertexCount, UINT startVertexLocation) {
+    auto origFn = gOrigPostFlushDraw[VariantIdx];
+    RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, vertexCount, startVertexLocation); });
 }
 
-void STDMETHODCALLTYPE DetourPostFlushDrawInstanced(ID3D11DeviceContext* d3dCtx, UINT vertexCountPerInstance, UINT instanceCount, UINT startVertexLocation, UINT startInstanceLocation) {
-    if (!gOrigPostFlushDrawInstanced) return;
-    if (!gHooksInstalled.load(std::memory_order_acquire) || gtav_vtoon::gInVToonDrawDispatch || gtav_vtoon::gVToonBypassDrawHook) {
-        gOrigPostFlushDrawInstanced(d3dCtx, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
-        return;
-    }
-    gtav_vtoon::VToonHookEngine::Instance().RecordPostFlushCatch();
-    DispatchTrackedDraw(d3dCtx, [&]() { gOrigPostFlushDrawInstanced(d3dCtx, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation); });
+template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawIndexedInstanced(ID3D11DeviceContext* d3dCtx, UINT indexCountPerInstance, UINT instanceCount, UINT startIndexLocation, INT baseVertexLocation, UINT startInstanceLocation) {
+    auto origFn = gOrigPostFlushDrawIndexedInstanced[VariantIdx];
+    RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation); });
 }
 
-void STDMETHODCALLTYPE DetourPostFlushDrawIndexedInstancedIndirect(ID3D11DeviceContext* d3dCtx, ID3D11Buffer* argsBuffer, UINT alignedByteOffset) {
-    if (!gOrigPostFlushDrawIndexedInstancedIndirect) return;
-    if (!gHooksInstalled.load(std::memory_order_acquire) || gtav_vtoon::gInVToonDrawDispatch || gtav_vtoon::gVToonBypassDrawHook) {
-        gOrigPostFlushDrawIndexedInstancedIndirect(d3dCtx, argsBuffer, alignedByteOffset);
-        return;
-    }
-    gtav_vtoon::VToonHookEngine::Instance().RecordPostFlushCatch();
-    DispatchTrackedDraw(d3dCtx, [&]() { gOrigPostFlushDrawIndexedInstancedIndirect(d3dCtx, argsBuffer, alignedByteOffset); });
+template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawInstanced(ID3D11DeviceContext* d3dCtx, UINT vertexCountPerInstance, UINT instanceCount, UINT startVertexLocation, UINT startInstanceLocation) {
+    auto origFn = gOrigPostFlushDrawInstanced[VariantIdx];
+    RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation); });
 }
 
-void STDMETHODCALLTYPE DetourPostFlushDrawInstancedIndirect(ID3D11DeviceContext* d3dCtx, ID3D11Buffer* argsBuffer, UINT alignedByteOffset) {
-    if (!gOrigPostFlushDrawInstancedIndirect) return;
-    if (!gHooksInstalled.load(std::memory_order_acquire) || gtav_vtoon::gInVToonDrawDispatch || gtav_vtoon::gVToonBypassDrawHook) {
-        gOrigPostFlushDrawInstancedIndirect(d3dCtx, argsBuffer, alignedByteOffset);
-        return;
+template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawIndexedInstancedIndirect(ID3D11DeviceContext* d3dCtx, ID3D11Buffer* argsBuffer, UINT alignedByteOffset) {
+    auto origFn = gOrigPostFlushDrawIndexedInstancedIndirect[VariantIdx];
+    RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, argsBuffer, alignedByteOffset); });
+}
+
+template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawInstancedIndirect(ID3D11DeviceContext* d3dCtx, ID3D11Buffer* argsBuffer, UINT alignedByteOffset) {
+    auto origFn = gOrigPostFlushDrawInstancedIndirect[VariantIdx];
+    RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, argsBuffer, alignedByteOffset); });
+}
+
+constexpr size_t kPostFlushDrawSlots[6] = {12, 13, 20, 21, 39, 40};
+
+bool IsPostFlushCovered(size_t detIdx, const void* codePtr) {
+    for (const gtav_vtoon::D3D11DetourRecord& recItem : gPostFlushDetours[detIdx]) {
+        if (recItem.installed && recItem.targetPtr == codePtr) return true;
     }
-    gtav_vtoon::VToonHookEngine::Instance().RecordPostFlushCatch();
-    DispatchTrackedDraw(d3dCtx, [&]() { gOrigPostFlushDrawInstancedIndirect(d3dCtx, argsBuffer, alignedByteOffset); });
+    return false;
 }
 
 void TryInstallPostFlushDetoursFromVTable(ID3D11DeviceContext* d3dCtx) {
@@ -473,29 +453,34 @@ void TryInstallPostFlushDetoursFromVTable(ID3D11DeviceContext* d3dCtx) {
     void** ctxVtbl = *reinterpret_cast<void***>(d3dCtx);
     if (!ctxVtbl) return;
     bool needAny = false;
-    static constexpr size_t kDrawSlots[6] = {12, 13, 20, 21, 39, 40};
-    for (size_t idx = 0; idx < 6; ++idx) {
-        if (!gPostFlushDetours[idx].installed && gVTableRegistry.IsRawD3D11CodePtr(ctxVtbl[kDrawSlots[idx]])) {
-            needAny = true;
-            break;
-        }
+    for (size_t idx = 0; idx < 6 && !needAny; ++idx) {
+        void* codePtr = ctxVtbl[kPostFlushDrawSlots[idx]];
+        needAny = gVTableRegistry.IsRawD3D11CodePtr(codePtr) && !IsPostFlushCovered(idx, codePtr) && !gPostFlushDetours[idx][kPostFlushVariants - 1].installed;
     }
     if (!needAny) return;
     std::lock_guard<std::mutex> lockGuard(gPostFlushMutex);
-    auto tryHookSlot = [&](size_t detIdx, size_t vtblSlot, auto detourFn, auto& origFn) -> bool {
-        if (gPostFlushDetours[detIdx].installed) return false;
-        void* codePtr = ctxVtbl[vtblSlot];
-        if (!gVTableRegistry.IsRawD3D11CodePtr(codePtr)) return false;
-        if (gtav_vtoon::MeasureSafeNonRipPrologue(codePtr, 14) < 14) return false;
-        return gtav_vtoon::InstallSafePrologueDetour(codePtr, detourFn, gPostFlushDetours[detIdx], origFn);
+    auto tryHookSlot = [&](size_t detIdx, const auto& detourFns, auto& origFns) -> bool {
+        void* codePtr = ctxVtbl[kPostFlushDrawSlots[detIdx]];
+        if (!gVTableRegistry.IsRawD3D11CodePtr(codePtr) || IsPostFlushCovered(detIdx, codePtr)) return false;
+        for (size_t varIdx = 0; varIdx < kPostFlushVariants; ++varIdx) {
+            if (gPostFlushDetours[detIdx][varIdx].installed) continue;
+            return gtav_vtoon::InstallSafePrologueDetour(codePtr, detourFns[varIdx], gPostFlushDetours[detIdx][varIdx], origFns[varIdx]);
+        }
+        return false;
     };
+    static constexpr gtav_vtoon::FnDrawIndexed kDetDrawIndexed[kPostFlushVariants] = {DetourPostFlushDrawIndexed<0>, DetourPostFlushDrawIndexed<1>, DetourPostFlushDrawIndexed<2>};
+    static constexpr gtav_vtoon::FnDraw kDetDraw[kPostFlushVariants] = {DetourPostFlushDraw<0>, DetourPostFlushDraw<1>, DetourPostFlushDraw<2>};
+    static constexpr gtav_vtoon::FnDrawIndexedInstanced kDetDrawIdxInst[kPostFlushVariants] = {DetourPostFlushDrawIndexedInstanced<0>, DetourPostFlushDrawIndexedInstanced<1>, DetourPostFlushDrawIndexedInstanced<2>};
+    static constexpr gtav_vtoon::FnDrawInstanced kDetDrawInst[kPostFlushVariants] = {DetourPostFlushDrawInstanced<0>, DetourPostFlushDrawInstanced<1>, DetourPostFlushDrawInstanced<2>};
+    static constexpr gtav_vtoon::FnDrawIndexedInstancedIndirect kDetDrawIdxInd[kPostFlushVariants] = {DetourPostFlushDrawIndexedInstancedIndirect<0>, DetourPostFlushDrawIndexedInstancedIndirect<1>, DetourPostFlushDrawIndexedInstancedIndirect<2>};
+    static constexpr gtav_vtoon::FnDrawInstancedIndirect kDetDrawInd[kPostFlushVariants] = {DetourPostFlushDrawInstancedIndirect<0>, DetourPostFlushDrawInstancedIndirect<1>, DetourPostFlushDrawInstancedIndirect<2>};
     bool installedAny = false;
-    installedAny |= tryHookSlot(0, 12, DetourPostFlushDrawIndexed, gOrigPostFlushDrawIndexed);
-    installedAny |= tryHookSlot(1, 13, DetourPostFlushDraw, gOrigPostFlushDraw);
-    installedAny |= tryHookSlot(2, 20, DetourPostFlushDrawIndexedInstanced, gOrigPostFlushDrawIndexedInstanced);
-    installedAny |= tryHookSlot(3, 21, DetourPostFlushDrawInstanced, gOrigPostFlushDrawInstanced);
-    installedAny |= tryHookSlot(4, 39, DetourPostFlushDrawIndexedInstancedIndirect, gOrigPostFlushDrawIndexedInstancedIndirect);
-    installedAny |= tryHookSlot(5, 40, DetourPostFlushDrawInstancedIndirect, gOrigPostFlushDrawInstancedIndirect);
+    installedAny |= tryHookSlot(0, kDetDrawIndexed, gOrigPostFlushDrawIndexed);
+    installedAny |= tryHookSlot(1, kDetDraw, gOrigPostFlushDraw);
+    installedAny |= tryHookSlot(2, kDetDrawIdxInst, gOrigPostFlushDrawIndexedInstanced);
+    installedAny |= tryHookSlot(3, kDetDrawInst, gOrigPostFlushDrawInstanced);
+    installedAny |= tryHookSlot(4, kDetDrawIdxInd, gOrigPostFlushDrawIndexedInstancedIndirect);
+    installedAny |= tryHookSlot(5, kDetDrawInd, gOrigPostFlushDrawInstancedIndirect);
     if (installedAny) {
         gtav_vtoon::VToonHookEngine::Instance().LogMilestoneOnce(
             1u << 19, "Installed dynamic Post-Flush inline draw detours on d3d11.dll");
@@ -651,6 +636,17 @@ void InstallDeviceVTableHooks(ID3D11Device* d3dDevice) {
     }
 }
 
+// Draw slots (registry mask bits 1..6) whose d3d11.dll function already carries our inline detour: the draw is
+// caught there, so the slot is not rewritten again. d3d11/the driver keep restoring these slots and re-patching
+// them every call raced the NVIDIA driver threads (crashes in nvwgf2umx.dll with HookDrawInstanced on the stack).
+uint32_t InlineCoveredDrawSlots(void** ctxVtbl) {
+    uint32_t coveredMask = 0u;
+    for (size_t idx = 0; ctxVtbl && idx < 6; ++idx) {
+        if (IsPostFlushCovered(idx, ctxVtbl[kPostFlushDrawSlots[idx]])) coveredMask |= (1u << (idx + 1));
+    }
+    return coveredMask;
+}
+
 uint32_t InstallContextVTableHooks(ID3D11DeviceContext* d3dCtx) {
     if (!d3dCtx) return 0u;
     TryInstallPostFlushDetoursFromVTable(d3dCtx);
@@ -658,13 +654,13 @@ uint32_t InstallContextVTableHooks(ID3D11DeviceContext* d3dCtx) {
     if (!gVTableRegistry.ShouldSyncContextVTable(ctxVtbl, HookPSSetShader, HookDrawIndexed, HookDraw, HookDrawIndexedInstanced, HookDrawInstanced, HookDrawIndexedInstancedIndirect, HookDrawInstancedIndirect, HookClearState, HookExecuteCommandList, HookFlush)) {
         return 0u;
     }
-    return gVTableRegistry.InstallOrUpdateContext(ctxVtbl, HookPSSetShader, HookDrawIndexed, HookDraw, HookDrawIndexedInstanced, HookDrawInstanced, HookDrawIndexedInstancedIndirect, HookDrawInstancedIndirect, HookClearState, false, HookExecuteCommandList, HookFlush);
+    return gVTableRegistry.InstallOrUpdateContext(ctxVtbl, HookPSSetShader, HookDrawIndexed, HookDraw, HookDrawIndexedInstanced, HookDrawInstanced, HookDrawIndexedInstancedIndirect, HookDrawInstancedIndirect, HookClearState, false, HookExecuteCommandList, HookFlush, InlineCoveredDrawSlots(ctxVtbl));
 }
 
 void SyncContextHooksAfterCall(ID3D11DeviceContext* d3dCtx) {
     if (!d3dCtx || !gHooksInstalled.load(std::memory_order_acquire)) return;
     void** ctxVtbl = *reinterpret_cast<void***>(d3dCtx);
-    if (gVTableRegistry.NeedsFastContextResync(ctxVtbl, HookPSSetShader, HookDrawIndexed, HookDraw, HookDrawIndexedInstanced, HookDrawInstanced, HookDrawIndexedInstancedIndirect, HookDrawInstancedIndirect, HookClearState, HookExecuteCommandList, HookFlush) != 0u) {
+    if ((gVTableRegistry.NeedsFastContextResync(ctxVtbl, HookPSSetShader, HookDrawIndexed, HookDraw, HookDrawIndexedInstanced, HookDrawInstanced, HookDrawIndexedInstancedIndirect, HookDrawInstancedIndirect, HookClearState, HookExecuteCommandList, HookFlush) & ~InlineCoveredDrawSlots(ctxVtbl)) != 0u) {
         const uint32_t patchedMask = InstallContextVTableHooks(d3dCtx);
         gtav_vtoon::VToonHookEngine::Instance().RecordVTableRehook(patchedMask);
     }
@@ -819,8 +815,8 @@ BOOL APIENTRY DllMain(HMODULE moduleHandle, DWORD callReason, LPVOID) {
                 }
             }
         }
-        for (size_t idx = 0; idx < 6; ++idx) {
-            gtav_vtoon::RemoveSafePrologueDetour(gPostFlushDetours[idx]);
+        for (auto& slotRecords : gPostFlushDetours) {
+            for (gtav_vtoon::D3D11DetourRecord& recItem : slotRecords) gtav_vtoon::RemoveSafePrologueDetour(recItem);
         }
         gtav_vtoon::RemoveFixed15Detour(gCreateDeviceDetour);
         gtav_vtoon::RemoveFixed15Detour(gCreateDeviceSwapDetour);

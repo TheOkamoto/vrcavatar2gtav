@@ -175,6 +175,8 @@ struct VToonMaterialData {
     float4 tuningC;
     float4 flagsMisc;
     float4 outlineColor; // rgb = lilToon _OutlineColor (linear), w = _OutlineWidth, 0 = no outline
+    float4 shadow3rdColor; // rgb = _Shadow3rdColor (linear), w = its alpha, 0 = no 3rd shadow
+    float4 shadowExtra;    // x = _Shadow3rdBorder, y = _Shadow3rdBlur, z = _ShadowMainStrength, w = _ShadowPostAO
 };
 
 float ComputeTooningStep(float lightVal, float borderVal, float blurVal) {
@@ -198,6 +200,7 @@ float3 EvaluateLilToonSurface(
     float ambientBoost,
     float shadowScale,
     float4 lutMaskSample,
+    float4 shadowMapSample,
     VToonMaterialData matSlot,
     Texture2D matcapTex,
     SamplerState linearSamp,
@@ -236,17 +239,24 @@ float3 EvaluateLilToonSurface(
     float csmWeight = lerp(1.0, csmShadow, saturate(matSlot.tuningA.w * shadowScale * dirStrength));
     float shadeInput = directionalShade * csmWeight * lerp(0.88, 1.0, naturalAo);
 
-    float step1 = ComputeTooningStep(shadeInput, matSlot.shadowColor.w, matSlot.shadow2ndColor.w);
-    float step2 = ComputeTooningStep(shadeInput, matSlot.tuningA.y, matSlot.tuningA.z);
+    // lilToon AO map (_ShadowBorderMask rgb, _ShadowAOShift baked at export) darkens the light of the 1st/2nd/3rd
+    // shadow before the cel steps, or scales the steps themselves with _ShadowPostAO
+    float postAo = step(0.5, matSlot.shadowExtra.w);
+    float3 aoBefore = lerp(shadowMapSample.rgb, float3(1.0, 1.0, 1.0), postAo);
+    float3 aoAfter = lerp(float3(1.0, 1.0, 1.0), shadowMapSample.rgb, postAo);
+    float step1 = ComputeTooningStep(shadeInput * aoBefore.r, matSlot.shadowColor.w, matSlot.shadow2ndColor.w) * aoAfter.r;
+    float step2 = ComputeTooningStep(shadeInput * aoBefore.g, matSlot.tuningA.y, matSlot.tuningA.z) * aoAfter.g;
+    float step3 = ComputeTooningStep(shadeInput * aoBefore.b, matSlot.shadowExtra.x, matSlot.shadowExtra.y) * aoAfter.b;
 
     // Subtle colored SSS terminator border right along the 1st cel transition (disabled when range == 0)
     float borderFactor = 0.0;
     if (matSlot.shadowBorderColor.w > 0.001) {
         float borderSpan = max(matSlot.shadowBorderColor.w, 0.02);
-        borderFactor = saturate(1.0 - abs(shadeInput - matSlot.shadowColor.w) / borderSpan);
+        borderFactor = saturate(1.0 - abs(shadeInput * aoBefore.r - matSlot.shadowColor.w) / borderSpan);
     }
 
-    float shadowMaskWeight = saturate(matSlot.tuningA.x * lutMaskSample.g);
+    // shadowMapSample.a = lilToon _ShadowStrengthMask (r) of the material under this pixel
+    float shadowMaskWeight = saturate(matSlot.tuningA.x * lutMaskSample.g * shadowMapSample.a);
     float3 colSh1 = tintedAlbedo * lerp(float3(1.0, 1.0, 1.0), matSlot.shadowColor.rgb, shadowMaskWeight);
     colSh1 = lerp(colSh1, colSh1 * matSlot.shadowBorderColor.rgb, borderFactor * 0.65);
     float3 colSh2 = tintedAlbedo * lerp(float3(1.0, 1.0, 1.0), matSlot.shadow2ndColor.rgb, shadowMaskWeight * 0.85);
@@ -254,6 +264,10 @@ float3 EvaluateLilToonSurface(
     colSh2 = min(colSh2, colSh1);
 
     float3 shadowedAlbedo = lerp(colSh2, colSh1, step2);
+    // lilToon 3rd shadow (blend = _Shadow3rdColor.a) and _ShadowMainStrength (shadow colour times the main colour)
+    float3 colSh3 = min(tintedAlbedo * lerp(float3(1.0, 1.0, 1.0), matSlot.shadow3rdColor.rgb, shadowMaskWeight), colSh1);
+    shadowedAlbedo = lerp(shadowedAlbedo, colSh3, (1.0 - step3) * saturate(matSlot.shadow3rdColor.w));
+    shadowedAlbedo = lerp(shadowedAlbedo, shadowedAlbedo * tintedAlbedo, saturate(matSlot.shadowExtra.z) * shadowMaskWeight);
     float3 baseCelAlbedo = lerp(shadowedAlbedo, tintedAlbedo, step1);
 
     float3 outColor = baseCelAlbedo * lightColor;
@@ -436,6 +450,7 @@ Texture2D gCsmShadowTex           : register(t15);
 SamplerComparisonState gCsmShadowSamp : register(s15);
 Texture2D vtoonLutTex             : register(t17);
 Texture2D vtoonMatcapTex          : register(t18);
+Texture2D vtoonShadowTex          : register(t21); // lilToon AO map rgb + shadow strength mask a, atlas UV
 SamplerState vtoonLinearSamp      : register(s13);
 
 )HLSL"
@@ -518,6 +533,7 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     if (charParams.z > 0.5) {
         lutMask = vtoonLutTex.SampleLevel(vtoonLinearSamp, inputData.texCoord0, 0);
     }
+    float4 shadowMap = (charParams.z > 1.5) ? vtoonShadowTex.SampleLevel(vtoonLinearSamp, inputData.texCoord0, 0) : float4(1.0, 1.0, 1.0, 1.0);
     int slotIdx = clamp((int)round(lutMask.r * 15.0), 0, 15);
     VToonMaterialData matSlot = activeMaterials[slotIdx];
     bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
@@ -586,6 +602,7 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
         globalParams1.y,
         globalParams1.z,
         lutMask,
+        shadowMap,
         matSlot,
         vtoonMatcapTex,
         vtoonLinearSamp,

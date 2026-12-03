@@ -102,7 +102,8 @@ struct D3D11DetourRecord {
     bool installed = false;
 };
 
-inline size_t MeasureSafeNonRipPrologue(const void* codePtr, size_t minBytes) {
+// callOffsets/callCount (optional): up to two `call rel32` are accepted and reported so the trampoline can relocate them
+inline size_t MeasureSafeNonRipPrologue(const void* codePtr, size_t minBytes, size_t* callOffsets = nullptr, size_t* callCount = nullptr) {
     if (!codePtr || minBytes == 0 || minBytes > 24) return 0;
     const unsigned char* code = static_cast<const unsigned char*>(codePtr);
     size_t pos = 0;
@@ -135,6 +136,15 @@ inline size_t MeasureSafeNonRipPrologue(const void* codePtr, size_t minBytes) {
             pos += 2;
         } else if (rem >= 1 && (code[pos] == 0x53 || code[pos] == 0x55 || code[pos] == 0x56 || code[pos] == 0x57)) {
             pos += 1;
+        } else if (rem >= 7 && code[pos] == 0x48 && code[pos + 1] == 0x81 && ((code[pos + 2] & 0xF8) == 0xC0 || (code[pos + 2] & 0xF8) == 0xE8)) {
+            pos += 7; // add/sub r64, imm32
+        } else if (rem >= 3 && (code[pos] & 0xF0) == 0x40 && (code[pos + 1] == 0x8B || code[pos + 1] == 0x89) && code[pos + 2] >= 0xC0) {
+            pos += 3; // mov reg, reg
+        } else if (rem >= 7 && (code[pos] & 0xF0) == 0x40 && code[pos + 1] == 0x8D && (code[pos + 2] & 0xC0) == 0x80 && (code[pos + 2] & 0x07) != 0x04) {
+            pos += 7; // lea reg, [reg + disp32] (never RIP-relative with mod 10)
+        } else if (rem >= 5 && code[pos] == 0xE8 && callOffsets && callCount && *callCount < 2) {
+            callOffsets[(*callCount)++] = pos; // call rel32, rewritten as an absolute call in the trampoline
+            pos += 5;
         } else {
             return 0;
         }
@@ -207,24 +217,37 @@ inline bool InstallSafePrologueDetour(
         return recordOut.installed;
     }
     unsigned char* targetBytes = static_cast<unsigned char*>(targetAddr);
-    const size_t patchLen = MeasureSafeNonRipPrologue(targetBytes, 14);
+    size_t callOffsets[2] = {};
+    size_t callCount = 0;
+    const size_t patchLen = MeasureSafeNonRipPrologue(targetBytes, 14, callOffsets, &callCount);
     if (patchLen < 14 || patchLen > 24) {
         return false;
     }
-    void* trampMem = VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    void* trampMem = VirtualAlloc(nullptr, 96, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     if (!trampMem) {
         return false;
     }
     unsigned char* trampBytes = static_cast<unsigned char*>(trampMem);
-    std::memcpy(trampBytes, targetBytes, patchLen);
+    size_t srcPos = 0, dstPos = 0;
+    for (size_t callIdx = 0; callIdx <= callCount; ++callIdx) {
+        const size_t segEnd = (callIdx < callCount) ? callOffsets[callIdx] : patchLen;
+        std::memcpy(trampBytes + dstPos, targetBytes + srcPos, segEnd - srcPos);
+        dstPos += segEnd - srcPos;
+        srcPos = segEnd;
+        if (callIdx == callCount) break;
+        int32_t relDisp = 0;
+        std::memcpy(&relDisp, targetBytes + srcPos + 1, sizeof(relDisp));
+        const uintptr_t callTarget = reinterpret_cast<uintptr_t>(targetBytes + srcPos + 5) + static_cast<intptr_t>(relDisp);
+        const unsigned char callAbs[8] = {0xFF, 0x15, 0x02, 0x00, 0x00, 0x00, 0xEB, 0x08}; // call [rip+2]; jmp over the address
+        std::memcpy(trampBytes + dstPos, callAbs, sizeof(callAbs));
+        std::memcpy(trampBytes + dstPos + 8, &callTarget, sizeof(callTarget));
+        dstPos += 16;
+        srcPos += 5;
+    }
     const uintptr_t resumeAddr = reinterpret_cast<uintptr_t>(targetBytes + patchLen);
-    trampBytes[patchLen + 0] = 0xFF;
-    trampBytes[patchLen + 1] = 0x25;
-    trampBytes[patchLen + 2] = 0x00;
-    trampBytes[patchLen + 3] = 0x00;
-    trampBytes[patchLen + 4] = 0x00;
-    trampBytes[patchLen + 5] = 0x00;
-    std::memcpy(trampBytes + patchLen + 6, &resumeAddr, sizeof(resumeAddr));
+    const unsigned char jmpAbs[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
+    std::memcpy(trampBytes + dstPos, jmpAbs, sizeof(jmpAbs));
+    std::memcpy(trampBytes + dstPos + 6, &resumeAddr, sizeof(resumeAddr));
 
     std::memcpy(recordOut.origBytes, targetBytes, patchLen);
     recordOut.patchLen = patchLen;
@@ -344,7 +367,8 @@ public:
         FnClearState hookClear,
         bool forceForeignRehook = false,
         FnExecuteCommandList hookExecCmd = nullptr,
-        FnFlush hookFlush = nullptr
+        FnFlush hookFlush = nullptr,
+        uint32_t skipMask = 0u // slots (same bits as the returned mask) left alone, e.g. already behind an inline detour
     ) {
         if (!ctxVtbl) return 0u;
         std::unique_lock<std::shared_mutex> writeLock(registryMutex_);
@@ -361,16 +385,16 @@ public:
             targetEntry = &contextTables_.back();
         }
         uint32_t patchedMask = 0u;
-        if (PatchSlotIfNeeded(ctxVtbl, 9, hookPs, targetEntry->origPSSetShader, fallbackContext_.origPSSetShader, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 0);
-        if (PatchSlotIfNeeded(ctxVtbl, 12, hookDrawIdx, targetEntry->origDrawIndexed, fallbackContext_.origDrawIndexed, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 1);
-        if (PatchSlotIfNeeded(ctxVtbl, 13, hookDraw, targetEntry->origDraw, fallbackContext_.origDraw, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 2);
-        if (PatchSlotIfNeeded(ctxVtbl, 20, hookDrawIdxInst, targetEntry->origDrawIndexedInstanced, fallbackContext_.origDrawIndexedInstanced, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 3);
-        if (PatchSlotIfNeeded(ctxVtbl, 21, hookDrawInst, targetEntry->origDrawInstanced, fallbackContext_.origDrawInstanced, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 4);
-        if (PatchSlotIfNeeded(ctxVtbl, 39, hookDrawIdxInd, targetEntry->origDrawIndexedInstancedIndirect, fallbackContext_.origDrawIndexedInstancedIndirect, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 5);
-        if (PatchSlotIfNeeded(ctxVtbl, 40, hookDrawInd, targetEntry->origDrawInstancedIndirect, fallbackContext_.origDrawInstancedIndirect, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 6);
-        if (hookExecCmd && PatchSlotIfNeeded(ctxVtbl, 55, hookExecCmd, targetEntry->origExecuteCommandList, fallbackContext_.origExecuteCommandList, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 7);
-        if (PatchSlotIfNeeded(ctxVtbl, 110, hookClear, targetEntry->origClearState, fallbackContext_.origClearState, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 8);
-        if (hookFlush && PatchSlotIfNeeded(ctxVtbl, 111, hookFlush, targetEntry->origFlush, fallbackContext_.origFlush, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 9);
+        if (!(skipMask & (1u << 0)) && PatchSlotIfNeeded(ctxVtbl, 9, hookPs, targetEntry->origPSSetShader, fallbackContext_.origPSSetShader, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 0);
+        if (!(skipMask & (1u << 1)) && PatchSlotIfNeeded(ctxVtbl, 12, hookDrawIdx, targetEntry->origDrawIndexed, fallbackContext_.origDrawIndexed, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 1);
+        if (!(skipMask & (1u << 2)) && PatchSlotIfNeeded(ctxVtbl, 13, hookDraw, targetEntry->origDraw, fallbackContext_.origDraw, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 2);
+        if (!(skipMask & (1u << 3)) && PatchSlotIfNeeded(ctxVtbl, 20, hookDrawIdxInst, targetEntry->origDrawIndexedInstanced, fallbackContext_.origDrawIndexedInstanced, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 3);
+        if (!(skipMask & (1u << 4)) && PatchSlotIfNeeded(ctxVtbl, 21, hookDrawInst, targetEntry->origDrawInstanced, fallbackContext_.origDrawInstanced, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 4);
+        if (!(skipMask & (1u << 5)) && PatchSlotIfNeeded(ctxVtbl, 39, hookDrawIdxInd, targetEntry->origDrawIndexedInstancedIndirect, fallbackContext_.origDrawIndexedInstancedIndirect, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 5);
+        if (!(skipMask & (1u << 6)) && PatchSlotIfNeeded(ctxVtbl, 40, hookDrawInd, targetEntry->origDrawInstancedIndirect, fallbackContext_.origDrawInstancedIndirect, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 6);
+        if (!(skipMask & (1u << 7)) && hookExecCmd && PatchSlotIfNeeded(ctxVtbl, 55, hookExecCmd, targetEntry->origExecuteCommandList, fallbackContext_.origExecuteCommandList, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 7);
+        if (!(skipMask & (1u << 8)) && PatchSlotIfNeeded(ctxVtbl, 110, hookClear, targetEntry->origClearState, fallbackContext_.origClearState, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 8);
+        if (!(skipMask & (1u << 9)) && hookFlush && PatchSlotIfNeeded(ctxVtbl, 111, hookFlush, targetEntry->origFlush, fallbackContext_.origFlush, d3d11Range_, forceForeignRehook)) patchedMask |= (1u << 9);
         return patchedMask;
     }
 

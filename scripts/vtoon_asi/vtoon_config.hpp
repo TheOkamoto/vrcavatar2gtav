@@ -31,7 +31,7 @@ constexpr int kMaxVToonMaterialSlots = 16;
 constexpr float kMinLumDefault = 0.25f;
 constexpr float kMaxLumDefault = 0.86f;
 
-/** Unpacked GPU-ready per-material lilToon shading parameters (16 floats x 6 rows = 96 bytes? -> 6 float4s). */
+/** Unpacked GPU-ready per-material lilToon shading parameters (13 float4s, mirrored by `VToonMaterialData` in HLSL). */
 struct alignas(16) VToonGpuMaterial {
     float colorTint[4];        // rgb = _Color linear/tint, w = cutoff
     float shadowColor[4];      // rgb = _ShadowColor, w = _ShadowBorder
@@ -44,6 +44,8 @@ struct alignas(16) VToonGpuMaterial {
     float tuningC[4];          // x=_RimMainStrength, y=_RimEnable, z=_MatCapEnable, w=_SpecularIntensity
     float flagsMisc[4];        // x=slotType(0=cloth,1=skin,2=face,3=eyes,4=hair,5=hairAlpha,6=nails,7=metal), y=doubleSided, z=lutIndex, w=reserved
     float outlineColor[4];     // rgb = lilToon _OutlineColor (linear), w = _OutlineWidth (0 = the material has no outline)
+    float shadow3rdColor[4];   // rgb = _Shadow3rdColor (linear), w = its alpha (0 = no 3rd shadow)
+    float shadowExtra[4];      // x=_Shadow3rdBorder, y=_Shadow3rdBlur, z=_ShadowMainStrength, w=_ShadowPostAO
 };
 
 /** Global VToon lighting & exposure constants passed in constant buffer `b7` / `b9`. */
@@ -69,9 +71,11 @@ struct VToonCharacterProfile {
     std::string name;
     std::string lutPngPath;
     std::string matcapPngPath;
+    std::string shadowPngPath; // atlas-space lilToon AO map (rgb, _ShadowBorderMask) + strength mask (a)
     std::vector<VToonGpuMaterial> slots;
     ID3D11ShaderResourceView* lutSrv = nullptr;
     ID3D11ShaderResourceView* matcapSrv = nullptr;
+    ID3D11ShaderResourceView* shadowSrv = nullptr;
     bool matcapIsAtlas = false;
     bool texturesAttempted = false;
 };
@@ -196,6 +200,8 @@ inline VToonGpuMaterial MakeDefaultMaterialSlot() {
     mat.tuningC[2] = 0.0f;  // matcapEnable
     mat.tuningC[3] = 0.0f;  // specularIntensity
     mat.flagsMisc[3] = 0.0f; // anisotropy
+    mat.shadowExtra[0] = 0.25f; // shadow3rdBorder
+    mat.shadowExtra[1] = 0.10f; // shadow3rdBlur
     return mat;
 }
 
@@ -301,6 +307,7 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             if (keyStr == "name") curCharPtr->name = valStr;
             else if (keyStr == "lut_png") curCharPtr->lutPngPath = valStr;
             else if (keyStr == "matcap_png") curCharPtr->matcapPngPath = valStr;
+            else if (keyStr == "shadow_png") curCharPtr->shadowPngPath = valStr;
         } else if (curMatPtr != nullptr) {
             if (keyStr == "color") ParseVec4Field(valStr, curMatPtr->colorTint, 3);
             else if (keyStr == "cutoff") curMatPtr->colorTint[3] = std::strtof(valStr.c_str(), nullptr);
@@ -329,6 +336,11 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "double_sided") curMatPtr->flagsMisc[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "outline_color") ParseVec4Field(valStr, curMatPtr->outlineColor, 3);
             else if (keyStr == "outline_width") curMatPtr->outlineColor[3] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "shadow_3rd_color") ParseVec4Field(valStr, curMatPtr->shadow3rdColor, 4);
+            else if (keyStr == "shadow_3rd_border") curMatPtr->shadowExtra[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "shadow_3rd_blur") curMatPtr->shadowExtra[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "shadow_main_strength") curMatPtr->shadowExtra[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "shadow_post_ao") curMatPtr->shadowExtra[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "anisotropy") {
                 float parsedAniso = std::strtof(valStr.c_str(), nullptr);
                 curMatPtr->flagsMisc[3] = (parsedAniso < 0.0f) ? 0.0f : ((parsedAniso > 1.0f) ? 1.0f : parsedAniso);

@@ -1239,6 +1239,12 @@ def build_universal_avatar_atlas(
                     rim_mask_second_tex=active_second_mask,
                 )
             )
+            if reg_mat_path and not reg_name.startswith(outline_hull_layer.OUTLINE_HULL_PREFIX):
+                # lilToon AO map + shadow strength mask of this material, painted into the atlas-space shadow map
+                lut_regions[-1].update(vtoon_profile_helper.shadow_map_fields_from_mat(
+                    parsed_mat,
+                    lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor),
+                ))
             if slot_id in slot_materials and slot_materials[slot_id].get("outline_width", 0.0) <= 0.0:
                 # A slot draws the outline when any of its materials uses a lilToon outline shader
                 slot_materials[slot_id].update(vtoon_profile_helper.outline_fields_from_mat(parsed_mat))

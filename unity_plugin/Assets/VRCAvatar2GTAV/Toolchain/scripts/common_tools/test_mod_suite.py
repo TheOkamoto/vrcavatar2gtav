@@ -1476,6 +1476,7 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
             and "onOutline = onOutline || (tapDepth < farLimit);" in shaders_hpp_txt and "float4 outlineColor;" in shaders_hpp_txt
             and "globPtr->outlineParams[0] = runtimeConfig_.outline" in hook_hpp_txt
             and "VToonCameraLens::OutlineLensFactor()" in hook_hpp_txt and "outlineCover = saturate(widthPx);" in shaders_hpp_txt
+            and "PSSetShaderResources(21, 1, &charProf->shadowSrv);" in hook_hpp_txt and "Texture2D vtoonShadowTex" in shaders_hpp_txt
             and "GTAVVToon_autotest.ini" in (vtoon_asi_dir / "vtoon_autotest.hpp").read_text(encoding="utf-8")
             and "VToonDebugHud::Instance().Register(gOwnModule, shvMod, &ReadDebugHudInfo)" in vtoon_cpp_txt
             and "cbuffer VToonZWritePassCB : register(b12)" in shaders_hpp_txt

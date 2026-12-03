@@ -45,7 +45,7 @@ cbuffer VToonGlobalCB : register(b7) {
     float4 charParams;
     float4 extraParams;
     VToonMaterialData activeMaterials[16];
-    float4 outlineParams; // x = outline on, y = fixed/cap line px at 1080p, z = depth step ratio, w = lens px factor
+    float4 outlineParams; // after the 16 materials (13 float4s each); x = outline on, y = fixed/cap line px at 1080p, z = depth step ratio, w = lens px factor
 };
 
 Texture2D gDeferredShadowTex  : register(t4);
@@ -75,6 +75,7 @@ Texture2D vtoonMaskTex        : register(t16);
 
 Texture2D vtoonLutTex         : register(t17);
 Texture2D vtoonMatcapTex      : register(t18);
+Texture2D vtoonShadowTex      : register(t21); // lilToon AO map rgb + shadow strength mask a, atlas UV
 SamplerState vtoonLinearSamp  : register(s13);
 
 struct DirOverlayInput {
@@ -138,6 +139,7 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
     if (charParams.z > 0.5) {
         lutMask = vtoonLutTex.SampleLevel(vtoonLinearSamp, maskSample.zw, 0);
     }
+    float4 shadowMap = (charParams.z > 1.5) ? vtoonShadowTex.SampleLevel(vtoonLinearSamp, maskSample.zw, 0) : float4(1.0, 1.0, 1.0, 1.0);
     int slotIdx = clamp((int)round(lutMask.r * 15.0), 0, 15);
     VToonMaterialData matSlot = activeMaterials[slotIdx];
     bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
@@ -216,6 +218,7 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
         matSlot.colorTint.rgb = float3(1.0, 1.0, 1.0);
         matSlot.tuningC *= 1.0 - outlineCover;
         lutMask.a *= 1.0 - outlineCover;
+        shadowMap = lerp(shadowMap, float4(1.0, 1.0, 1.0, 1.0), outlineCover);
         specMaskVal *= 1.0 - outlineCover;
     }
     float3 shadedHdr = EvaluateLilToonSurface(
@@ -234,6 +237,7 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
         globalParams1.y,
         globalParams1.z,
         lutMask,
+        shadowMap,
         matSlot,
         vtoonMatcapTex,
         vtoonLinearSamp,

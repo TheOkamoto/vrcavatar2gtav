@@ -72,8 +72,7 @@ public:
         ReloadConfigUnlocked();
         diagState_.forceLiveDump.store(true, std::memory_order_release);
         for (VToonCharacterProfile& profItem : runtimeConfig_.characters) {
-            if (profItem.lutSrv) { profItem.lutSrv->Release(); profItem.lutSrv = nullptr; }
-            if (profItem.matcapSrv) { profItem.matcapSrv->Release(); profItem.matcapSrv = nullptr; }
+            for (ID3D11ShaderResourceView** srvSlot : {&profItem.lutSrv, &profItem.matcapSrv, &profItem.shadowSrv}) if (*srvSlot) { (*srvSlot)->Release(); *srvSlot = nullptr; }
             profItem.texturesAttempted = false;
         }
         LogVToonMessage("Hot-reloaded GTAVVToon.ini (live CB snapshot queued)");
@@ -390,6 +389,7 @@ public:
                     UINT matcapWidth = 0;
                     itemProf.lutSrv = LoadPngFileToSrv(d3dDevice_, itemProf.lutPngPath, true);
                     itemProf.matcapSrv = LoadPngFileToSrv(d3dDevice_, itemProf.matcapPngPath, false, &matcapWidth);
+                    itemProf.shadowSrv = LoadPngFileToSrv(d3dDevice_, itemProf.shadowPngPath, true); // optional AO/strength map
                     itemProf.matcapIsAtlas = (matcapWidth >= 384u);
                 }
                 return &itemProf;
@@ -470,7 +470,7 @@ public:
             }
             d3dCtx->PSSetShader(fwdPs, nullptr, 0);
             d3dCtx->PSSetConstantBuffers(7, 1, &activeGlobalCb);
-            d3dCtx->PSSetShaderResources(17, 2, srvs);
+            d3dCtx->PSSetShaderResources(17, 2, srvs); d3dCtx->PSSetShaderResources(21, 1, &charProf->shadowSrv);
             if (xferSrvs[0] && xferSrvs[1]) {
                 d3dCtx->PSSetShaderResources(19, 2, xferSrvs); // the context holds its own references
             }
@@ -628,8 +628,8 @@ public:
         d3dCtx->PSGetShader(&origPs, origInst, &origInstCount);
         ID3D11Buffer* origCb7 = nullptr;
         d3dCtx->PSGetConstantBuffers(7, 1, &origCb7);
-        ID3D11ShaderResourceView* origExtraSrvs[3] = {};
-        d3dCtx->PSGetShaderResources(16, 3, origExtraSrvs);
+        ID3D11ShaderResourceView* origExtraSrvs[6] = {}; // t16 mask, t17 LUT, t18 MatCap, t21 shadow map
+        d3dCtx->PSGetShaderResources(16, 6, origExtraSrvs);
         ID3D11SamplerState* origSamp13 = nullptr;
         d3dCtx->PSGetSamplers(13, 1, &origSamp13);
         ID3D11BlendState* origBlend = nullptr;
@@ -638,7 +638,7 @@ public:
         auto releaseCaptured = [&]() {
             if (origBlend) origBlend->Release();
             if (origSamp13) origSamp13->Release();
-            for (int srvIdx = 0; srvIdx < 3; ++srvIdx) if (origExtraSrvs[srvIdx]) origExtraSrvs[srvIdx]->Release();
+            for (ID3D11ShaderResourceView* srvItem : origExtraSrvs) if (srvItem) srvItem->Release();
             if (origCb7) origCb7->Release();
             if (origPs) origPs->Release();
             for (UINT idxInst = 0; idxInst < origInstCount; ++idxInst) if (origInst[idxInst]) origInst[idxInst]->Release();
@@ -690,7 +690,7 @@ public:
             UploadGlobalConstants(d3dCtx, charId, charProf, dirClass.hasLightingLocals, activeGlobalCb, liveDepthOk, liveShadowOk, liveSpecOk, liveStencilOk);
             d3dCtx->PSSetConstantBuffers(7, 1, &activeGlobalCb);
             ID3D11ShaderResourceView* srvs[3] = {maskSrv_, charProf->lutSrv, charProf->matcapSrv};
-            d3dCtx->PSSetShaderResources(16, 3, srvs);
+            d3dCtx->PSSetShaderResources(16, 3, srvs); d3dCtx->PSSetShaderResources(21, 1, &charProf->shadowSrv);
             invokeOriginalDraw();
         }
         if (diagState_.wantDumpOvl.exchange(false, std::memory_order_acq_rel)) {
@@ -705,7 +705,7 @@ public:
 
         d3dCtx->OMSetBlendState(origBlend, origBlendFactor, origSampleMask);
         d3dCtx->PSSetSamplers(13, 1, &origSamp13);
-        d3dCtx->PSSetShaderResources(16, 3, origExtraSrvs);
+        d3dCtx->PSSetShaderResources(16, 6, origExtraSrvs);
         d3dCtx->PSSetConstantBuffers(7, 1, &origCb7);
         d3dCtx->PSSetShader(origPs, origInst, origInstCount);
         releaseCaptured();
@@ -802,7 +802,7 @@ private:
         globPtr->globalParams1[0] = runtimeConfig_.sunSoftCap; globPtr->globalParams1[1] = runtimeConfig_.ambientBoost;
         globPtr->globalParams1[2] = runtimeConfig_.shadowScale; globPtr->globalParams1[3] = runtimeConfig_.alphaBoost;
         globPtr->charParams[0] = static_cast<float>(charId); globPtr->charParams[1] = hasDirectionalLight ? 1.0f : 0.0f;
-        globPtr->charParams[2] = (charProf && charProf->lutSrv) ? 1.0f : 0.0f;
+        globPtr->charParams[2] = (charProf && charProf->lutSrv) ? (charProf->shadowSrv ? 2.0f : 1.0f) : 0.0f; // 2 = t21 shadow map bound
         globPtr->charParams[3] = (charProf && charProf->matcapSrv) ? (charProf->matcapIsAtlas ? 2.0f : 1.0f) : 0.0f;
         globPtr->extraParams[0] = hasDepthTex ? 1.0f : 0.0f; globPtr->extraParams[1] = hasShadowTex ? 1.0f : 0.0f;
         const int miscBit = (miscGlobalsShift_.load(std::memory_order_acquire) != 0) ? 4 : 0;

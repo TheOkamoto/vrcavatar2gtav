@@ -376,6 +376,7 @@ def build_vtoon_slot_from_mat(
         "slot_type": float(slot_type),
         "double_sided": double_sided,
         **outline_fields_from_mat(parsed_mat),
+        **shadow_fields_from_mat(parsed_mat),
     }
     if override_params:
         slot_dict.update(override_params)
@@ -519,6 +520,101 @@ def create_character_lut_image(
 
     return Image.fromarray(arr, mode="RGBA")
 
+def shadow_fields_from_mat(parsed_mat: dict | None) -> dict:
+    """lilToon 3rd shadow (alpha 0 = none), _ShadowMainStrength and _ShadowPostAO of a material for its VToon slot."""
+    floats = (parsed_mat or {}).get("floats", {})
+    use_shadow = floats.get("_UseShadow", 1.0) >= 0.5
+    raw_third = (parsed_mat or {}).get("colors", {}).get("_Shadow3rdColor") or (0.0, 0.0, 0.0, 0.0)
+    return {
+        "shadow_3rd_color": tuple(_srgb_to_linear_channel(channel_val) for channel_val in raw_third[:3]) + ((float(raw_third[3]) if use_shadow else 0.0),),
+        "shadow_3rd_border": floats.get("_Shadow3rdBorder", 0.25),
+        "shadow_3rd_blur": floats.get("_Shadow3rdBlur", 0.1),
+        "shadow_main_strength": floats.get("_ShadowMainStrength", 0.0) if use_shadow else 0.0,
+        "shadow_post_ao": 1.0 if floats.get("_ShadowPostAO", 0.0) >= 0.5 else 0.0,
+    }
+
+
+def shadow_map_fields_from_mat(parsed_mat: dict | None, resolve_tex) -> dict:
+    """Shadow-map inputs of one material: AO map (_ShadowBorderMask) with _ShadowAOShift/_ShadowAOShift2 and the
+    _ShadowStrengthMask (normal mask type only). `resolve_tex(guid)` returns the texture path or None."""
+    floats = (parsed_mat or {}).get("floats", {})
+    if floats.get("_UseShadow", 1.0) < 0.5:
+        return {}
+    tex_guids = (parsed_mat or {}).get("tex_guids", {})
+    colors = (parsed_mat or {}).get("colors", {})
+    occlusion_guid = tex_guids.get("_ShadowBorderMask")
+    strength_guid = tex_guids.get("_ShadowStrengthMask") if floats.get("_ShadowMaskType", 0.0) < 0.5 else None
+    occlusion_tex = resolve_tex(occlusion_guid) if occlusion_guid else None
+    strength_tex = resolve_tex(strength_guid) if strength_guid else None
+    if not occlusion_tex and not strength_tex:
+        return {}
+    return {
+        "occlusion_tex": str(occlusion_tex or ""),
+        "occlusion_shift": tuple((colors.get("_ShadowAOShift") or (1.0, 0.0, 1.0, 0.0))[:4]),
+        "occlusion_shift2": tuple((colors.get("_ShadowAOShift2") or (1.0, 0.0, 1.0, 0.0))[:2]),
+        "strength_tex": str(strength_tex or ""),
+    }
+
+
+def _load_mask_channels(tex_path: str, region_width: int, region_height: int) -> numpy_mod.ndarray | None:
+    """Unity texture resized to a region as float RGB in [0..1], linearized when its importer marks it sRGB."""
+    try:
+        mask_img = Image.open(tex_path).convert("RGB").resize((region_width, region_height), Image.Resampling.LANCZOS)
+    except Exception:
+        return None
+    rgb_val = numpy_mod.asarray(mask_img, dtype=numpy_mod.float32) / 255.0
+    meta_path = Path(str(tex_path) + ".meta")
+    meta_txt = meta_path.read_text(encoding="utf-8", errors="ignore") if meta_path.is_file() else ""
+    if not re.search(r"sRGBTexture:\s*0", meta_txt):
+        rgb_val = numpy_mod.where(rgb_val <= 0.04045, rgb_val / 12.92, numpy_mod.power((rgb_val + 0.055) / 1.055, 2.4))
+    return rgb_val
+
+
+def _dilate_into_black(rgb_val: numpy_mod.ndarray, steps: int = 4) -> numpy_mod.ndarray:
+    """Grow UV islands a few pixels into the pure-black background of an AO map so filtering at seams stays lit."""
+    for _ in range(steps):
+        empty = rgb_val.max(axis=-1) < 0.004
+        if not empty.any():
+            break
+        grown = rgb_val.copy()
+        for axis_idx, shift_val in ((0, 1), (0, -1), (1, 1), (1, -1)):
+            grown = numpy_mod.maximum(grown, numpy_mod.roll(rgb_val, shift_val, axis=axis_idx))
+        rgb_val = numpy_mod.where(empty[..., None], grown, rgb_val)
+    return rgb_val
+
+
+def create_character_shadow_image(lut_regions: list[dict], map_size: int = 2048) -> Image.Image | None:
+    """Paint the atlas-space lilToon shadow map read by GTAVVToon.asi (t21): RGB = AO map after _ShadowAOShift
+    (1st/2nd/3rd shadow light), A = _ShadowStrengthMask. White where a material has neither; None if no material does."""
+    arr = numpy_mod.ones((map_size, map_size, 4), dtype=numpy_mod.float32)
+    painted = False
+    for region in lut_regions:
+        occlusion_path = str(region.get("occlusion_tex") or "")
+        strength_path = str(region.get("strength_tex") or "")
+        if not occlusion_path and not strength_path:
+            continue
+        px_x0 = max(0, min(map_size - 1, int(round(_clamp_unit(region["u0"]) * map_size))))
+        px_x1 = max(px_x0 + 1, min(map_size, int(round(_clamp_unit(region["u1"]) * map_size))))
+        px_y0 = max(0, min(map_size - 1, int(round(_clamp_unit(region["v0"]) * map_size))))
+        px_y1 = max(px_y0 + 1, min(map_size, int(round(_clamp_unit(region["v1"]) * map_size))))
+        size_args = (px_x1 - px_x0, px_y1 - px_y0)
+        occlusion_rgb = _load_mask_channels(occlusion_path, *size_args) if occlusion_path else None
+        if occlusion_rgb is not None:
+            occlusion_rgb = _dilate_into_black(occlusion_rgb)
+            shift_first = region.get("occlusion_shift", (1.0, 0.0, 1.0, 0.0))
+            shift_second = region.get("occlusion_shift2", (1.0, 0.0))
+            scales = numpy_mod.array([shift_first[0], shift_first[2], shift_second[0]], dtype=numpy_mod.float32)
+            offsets = numpy_mod.array([shift_first[1], shift_first[3], shift_second[1]], dtype=numpy_mod.float32)
+            arr[px_y0:px_y1, px_x0:px_x1, :3] = numpy_mod.clip(occlusion_rgb * scales + offsets, 0.0, 1.0)
+            painted = True
+        strength_rgb = _load_mask_channels(strength_path, *size_args) if strength_path else None
+        if strength_rgb is not None:
+            arr[px_y0:px_y1, px_x0:px_x1, 3] = strength_rgb[..., 0]
+            painted = True
+    if not painted:
+        return None
+    return Image.fromarray(numpy_mod.round(arr * 255.0).astype(numpy_mod.uint8), mode="RGBA")
+
 
 DEFAULT_GLOBAL_CONFIG = {
     "enabled": "1",
@@ -623,6 +719,7 @@ def upsert_vtoon_ini_character(
     lut_rel_path: str,
     matcap_rel_path: str,
     slots_dict: dict[int, dict],
+    shadow_rel_path: str = "",
 ) -> None:
     """Merge [Char_<id>] and [Mat_<id>_<slot>] blocks into every target GTAVVToon.ini."""
     serialized_slots = {}
@@ -645,6 +742,7 @@ def upsert_vtoon_ini_character(
                 "name": char_name,
                 "lut_png": lut_rel_path,
                 "matcap_png": matcap_rel_path,
+                **({"shadow_png": shadow_rel_path} if shadow_rel_path else {}),
             },
             "slots": serialized_slots,
         }
@@ -835,6 +933,14 @@ def generate_character_vtoon_assets(
     matcap_img = create_packed_matcap_atlas(mat_paths_by_role, mat_paths_for_matcap or [], assets_root)
     matcap_img.save(matcap_path)
 
+    shadow_path = prof_dir / f"vtoon_shadow_{slug}.png"
+    shadow_img = create_character_shadow_image(lut_regions)
+    if shadow_img is not None:
+        shadow_img.save(shadow_path)
+    elif shadow_path.is_file():
+        shadow_path.unlink()
+    shadow_rel = f"vtoon_profiles\\vtoon_shadow_{slug}.png" if shadow_img is not None else ""
+
     ini_targets = [package_dir / "GTAVVToon.ini"]
     for extra_dir in sync_dirs or []:
         if extra_dir and Path(extra_dir).is_dir():
@@ -842,6 +948,8 @@ def generate_character_vtoon_assets(
             extra_prof.mkdir(parents=True, exist_ok=True)
             shutil.copy2(lut_path, extra_prof / lut_path.name)
             shutil.copy2(matcap_path, extra_prof / matcap_path.name)
+            if shadow_img is not None:
+                shutil.copy2(shadow_path, extra_prof / shadow_path.name)
             ini_targets.append(Path(extra_dir) / "GTAVVToon.ini")
 
     upsert_vtoon_ini_character(
@@ -851,5 +959,6 @@ def generate_character_vtoon_assets(
         lut_rel_path=lut_rel,
         matcap_rel_path=matcap_rel,
         slots_dict=slot_materials,
+        shadow_rel_path=shadow_rel,
     )
     return lut_path, matcap_path
