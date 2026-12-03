@@ -67,6 +67,7 @@ def compile_vtoon_asi(
     game_dir: Path | None = None,
     ini_source: Path | None = None,
     profiles_dir: Path | None = None,
+    overwrite_profiles: bool = False,
 ) -> Path:
     """Compile GTAVVToon.asi via MSVC cl.exe and deploy artifacts cleanly."""
     vcvars_bat = _find_vcvars64()
@@ -117,14 +118,23 @@ def compile_vtoon_asi(
             print(f"Deployed VToon ASI -> {dest_asi}")
         if ini_source is not None and ini_source.is_file():
             dest_ini = target_root / ini_source.name
-            if dest_ini.resolve() != ini_source.resolve():
+            if dest_ini.resolve() != ini_source.resolve() and (overwrite_profiles or not dest_ini.is_file()):
                 shutil.copy2(ini_source, dest_ini)
                 print(f"Deployed VToon INI -> {dest_ini}")
         if profiles_dir is not None and profiles_dir.is_dir():
             dest_prof = target_root / profiles_dir.name
             if dest_prof.resolve() != profiles_dir.resolve():
-                shutil.copytree(profiles_dir, dest_prof, dirs_exist_ok=True)
-                print(f"Deployed VToon profiles -> {dest_prof}")
+                dest_prof.mkdir(parents=True, exist_ok=True)
+                copied_profiles = 0
+                for prof_item in profiles_dir.iterdir():
+                    if not prof_item.is_file():
+                        continue
+                    target_prof = dest_prof / prof_item.name
+                    if overwrite_profiles or not target_prof.is_file():
+                        shutil.copy2(prof_item, target_prof)
+                        copied_profiles += 1
+                if copied_profiles:
+                    print(f"Deployed VToon profiles ({copied_profiles} files) -> {dest_prof}")
 
     if game_dir is not None and game_dir.is_dir():
         _sync_bundle_into(game_dir)
@@ -143,6 +153,11 @@ def main() -> int:
     parser.add_argument("--no-deploy", action="store_true", help="Compile without copying into game or sibling packages")
     parser.add_argument("--ini", default=str(default_pkg / "GTAVVToon.ini"))
     parser.add_argument("--profiles-dir", default=str(default_pkg / "vtoon_profiles"))
+    parser.add_argument(
+        "--overwrite-profiles",
+        action="store_true",
+        help="Allow overwriting existing GTAVVToon.ini and vtoon_profiles files at deployment targets",
+    )
     cli_args = parser.parse_args()
 
     resolved_game = (
@@ -156,6 +171,7 @@ def main() -> int:
         game_dir=resolved_game,
         ini_source=None if cli_args.no_deploy else Path(cli_args.ini),
         profiles_dir=None if cli_args.no_deploy else Path(cli_args.profiles_dir),
+        overwrite_profiles=cli_args.overwrite_profiles,
     )
     print(f"Built OK: {out_path} ({out_path.stat().st_size:,} bytes)")
     return 0

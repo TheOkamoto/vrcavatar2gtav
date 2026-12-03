@@ -403,7 +403,7 @@ public:
         bool okThirteen = ReadCbFloats(d3dCtx, 13u, cbThirteen, 24u);
         int numFwdLights = 0;
         if (okThree) std::memcpy(&numFwdLights, &cbThree[8], sizeof(int));
-        int zwVal = -1, dfVal = -1, beVal = -1, sbVal = -1, dbVal = -1, cullVal = -1;
+        int zwVal = -1, dfVal = -1, beVal = -1, sbVal = -1, dbVal = -1, a2cVal = -1, cullVal = -1;
         ID3D11DepthStencilState* curDs = nullptr;
         UINT dsRef = 0u;
         d3dCtx->OMGetDepthStencilState(&curDs, &dsRef);
@@ -424,6 +424,7 @@ public:
             beVal = static_cast<int>(bDesc.RenderTarget[0].BlendEnable);
             sbVal = static_cast<int>(bDesc.RenderTarget[0].SrcBlend);
             dbVal = static_cast<int>(bDesc.RenderTarget[0].DestBlend);
+            a2cVal = static_cast<int>(bDesc.AlphaToCoverageEnable);
             curBs->Release();
         }
         ID3D11RasterizerState* curRs = nullptr;
@@ -439,7 +440,7 @@ public:
             " nL=" + std::to_string(numFwdLights) +
             " zw=" + std::to_string(zwVal) + " df=" + std::to_string(dfVal) +
             " be=" + std::to_string(beVal) + " sb=" + std::to_string(sbVal) +
-            " db=" + std::to_string(dbVal) + " cull=" + std::to_string(cullVal) +
+            " db=" + std::to_string(dbVal) + " a2c=" + std::to_string(a2cVal) + " cull=" + std::to_string(cullVal) +
             " cb2[12..14]=" + (okTwo ? (FmtVec4(&cbTwo[48]) + " " + FmtVec4(&cbTwo[52]) + " " + FmtVec4(&cbTwo[56])) : "none") +
             " cb3[0..1]=" + (okThree ? (FmtVec4(&cbThree[0]) + " " + FmtVec4(&cbThree[4])) : "none") +
             " cb3[3/19]=" + (okThree ? (FmtVec4(&cbThree[12]) + " " + FmtVec4(&cbThree[76])) : "none") +

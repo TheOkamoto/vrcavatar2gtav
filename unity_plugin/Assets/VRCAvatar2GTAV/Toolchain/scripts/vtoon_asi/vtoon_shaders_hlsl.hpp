@@ -143,10 +143,12 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
     PedGbufOutput outputData;
     outputData.targetAlbedo = float4(saturate(texSample.rgb * matColorScale[0].x), saturate(effectiveAlpha));
     outputData.targetNormal = float4(encodedNormal, extraNormalBits);
-    outputData.targetSpec   = float4(sqrt(gbufSpecInt), sqrt(gbufSpecExp), gbufSpecFres, 1.0);
+    // Zero targetSpec.xyz so native GTA V point.fxc/spot.fxc/deferred_ambient.fxc never add duplicate
+    // Blinn-Phong specular or sky Fresnel reflections only on ped.sps; pack gbufSpecInt into float32 targetMask.x.
+    outputData.targetSpec   = float4(0.0, 0.0, 0.0, 1.0);
     // Keep emissive zeroed (.z=0) and .w=0.51 so blurry SSS is skipped without chrome env reflection
     outputData.targetAoEm   = float4(sqrt(naturalAo * 0.5), sqrt(artAo * 0.5), 0.0, 0.51);
-    outputData.targetMask   = float4(drawCharInfo.x, inputData.svPosition.z, inputData.texCoord0.x, inputData.texCoord0.y);
+    outputData.targetMask   = float4(drawCharInfo.x + gbufSpecInt * 0.25, inputData.svPosition.z, inputData.texCoord0.x, inputData.texCoord0.y);
 
 #ifdef VTOON_A2C_MASK
     float coverageFrac = saturate((texSample.a - drawCharInfo.y) * 2.5 + 0.5);
@@ -334,7 +336,7 @@ float3 EvaluateLilToonSurface(
             specVal = max(specVal, max(anisoSun, anisoFill));
         }
         float fresnelSheen = 0.28 + 0.72 * pow(max(saturate(1.0 - dotNV), 1e-5), 3.0);
-        float specMaskScale = (specMask > 0.01) ? lerp(0.45, 1.0, specMask) : 1.0;
+        float specMaskScale = (!isHairSlot && specMask > 0.01) ? lerp(0.45, 1.0, specMask) : 1.0;
         float3 specColor = isSkinOrFace ? lerp(float3(1.0, 0.96, 0.94), tintedAlbedo, 0.15) : lerp(float3(1.0, 1.0, 1.0), tintedAlbedo, 0.25);
         float3 specLight = lightColor * (isSkinSlot ? 1.15 : 1.0);
         float3 specBoost = specColor * specLight * (specVal * fresnelSheen * matSlot.tuningC.w * specMaskScale * (isSkinSlot ? 0.88 : (isHairSlot ? 0.72 : (isFaceSlot ? 0.50 : 0.45))));
@@ -451,7 +453,8 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
 #endif
 
     // Reject untouched pixels always, and depth-test only when t12 is bound for this directional pass
-    if (maskSample.x < 0.5 || abs(maskSample.x - charParams.x) > 0.25) {
+    float maskCharId = floor(maskSample.x + 0.01);
+    if (maskCharId < 0.5 || abs(maskCharId - charParams.x) > 0.25) {
         discard;
     }
     if (hasValidDepth) {
@@ -498,19 +501,24 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
     }
     int slotIdx = clamp((int)round(lutMask.r * 15.0), 0, 15);
     VToonMaterialData matSlot = activeMaterials[slotIdx];
+    bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
+    float evalNormZ = isHairSlot ? lerp(worldNormal.z, max(worldNormal.z, 0.20), 0.80) : worldNormal.z;
+    float3 evalNormal = isHairSlot ? normalize(float3(worldNormal.xy, evalNormZ)) : worldNormal;
 
     // Exact GTA V natural + interior/exterior ambient calculation from directional.asm
-    float ambFactor = max(0.0, worldNormal.z + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
+    float ambFactor = max(0.0, evalNormZ + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
     float3 intAmb = gLightArtificialInt0.xyz * ambFactor + gLightArtificialInt1.xyz;
     float3 extAmb = gLightArtificialExt0.xyz * ambFactor + gLightArtificialExt1.xyz;
     float3 natBase = gLightNaturalAmbient0.xyz * ambFactor + gLightNaturalAmbient1.xyz;
-    bool isInterior = hasStencilTex ? ((stencilVal & 8u) != 0u) : (globalScalars2.z > 0.5);
-    float3 dirAxis = float3(gLightArtificialInt1.w, gLightArtificialExt0.w, gLightArtificialExt1.w);
-    float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, worldNormal)) + natBase;
-    float ssaoVal = hasShadowTex ? saturate(gDeferredShadowTex.SampleLevel(gShadowSamp, screenUv, 0).x) : 1.0;
-    float ssaoMod = lerp(0.78, 1.0, ssaoVal);
     float natTmp = saturate(encAoEm.x * encAoEm.x * 2.0);
     float artTmp = saturate(encAoEm.y * encAoEm.y * 2.0);
+    bool isInterior = hasStencilTex
+        ? (((stencilVal & 8u) != 0u) || (globalScalars2.z > 0.5 && natTmp < 0.25))
+        : (globalScalars2.z > 0.5);
+    float3 dirAxis = float3(gLightArtificialInt1.w, gLightArtificialExt0.w, gLightArtificialExt1.w);
+    float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, evalNormal)) + natBase;
+    float ssaoVal = hasShadowTex ? saturate(gDeferredShadowTex.SampleLevel(gShadowSamp, screenUv, 0).x) : 1.0;
+    float ssaoMod = isHairSlot ? lerp(0.95, 1.0, ssaoVal) : lerp(0.78, 1.0, ssaoVal);
     float naturalAo = natTmp * natTmp;
     float artAo = artTmp * artTmp;
     float3 artAmb = (isInterior ? intAmb : extAmb) * (artAo * ssaoMod);
@@ -531,11 +539,11 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
     float3 camRight = normalize(cross(rayDir, float3(0.0, 0.0, 1.0) + float3(1e-5, 0.0, 0.0)));
     float3 camUp = normalize(cross(camRight, rayDir));
 
-    float specMaskVal = hasSpecTex ? saturate(encSpec.x * encSpec.x) : 0.0;
+    float specMaskVal = saturate((maskSample.x - maskCharId) * 4.0);
     float3 linearAlbedo = max(encAlbedo.rgb, 0.0) * max(encAlbedo.rgb, 0.0);
     float3 shadedHdr = EvaluateLilToonSurface(
         linearAlbedo,
-        worldNormal,
+        evalNormal,
         viewVec,
         sunDir,
         sunCol,
@@ -614,6 +622,13 @@ cbuffer ped_common_shared_locals : register(b13) {
     float4 matColorScale[2];
 };
 
+cbuffer ped_common_locals2 : register(b10) {
+    float pedBumpiness;
+    float pedSpecFresnel;
+    float pedSpecFalloff;
+    float pedSpecIntMult;
+};
+
 cbuffer VToonGlobalCB : register(b7) {
     float4 globalParams0;
     float4 globalParams1;
@@ -624,6 +639,8 @@ cbuffer VToonGlobalCB : register(b7) {
 
 Texture2D diffuseTex              : register(t0);
 SamplerState diffuseSamp          : register(s0);
+Texture2D pedSpecTex              : register(t5);
+SamplerState pedSpecSamp          : register(s5);
 Texture2D gCsmShadowTex           : register(t15);
 SamplerComparisonState gCsmShadowSamp : register(s15);
 Texture2D vtoonLutTex             : register(t17);
@@ -648,20 +665,37 @@ float SampleForwardCsmShadow(float3 worldPos) {
     int cascIdx = 3;
     float3 chosenCoord = casc3;
     float biasVal = gCsmDepthBias.w;
-    if (max(abs(casc2.x), abs(casc2.y)) < boundHalf) { cascIdx = 2; chosenCoord = casc2; biasVal = gCsmDepthBias.z; }
-    if (max(abs(casc1.x), abs(casc1.y)) < boundHalf) { cascIdx = 1; chosenCoord = casc1; biasVal = gCsmDepthBias.y; }
-    if (max(abs(casc0.x), abs(casc0.y)) < boundHalf) { cascIdx = 0; chosenCoord = casc0; biasVal = gCsmDepthBias.x; }
+    float slopeBiasVal = gCsmDepthSlopeBias.w;
+    if (max(abs(casc2.x), abs(casc2.y)) < boundHalf) { cascIdx = 2; chosenCoord = casc2; biasVal = gCsmDepthBias.z; slopeBiasVal = gCsmDepthSlopeBias.z; }
+    if (max(abs(casc1.x), abs(casc1.y)) < boundHalf) { cascIdx = 1; chosenCoord = casc1; biasVal = gCsmDepthBias.y; slopeBiasVal = gCsmDepthSlopeBias.y; }
+    if (max(abs(casc0.x), abs(casc0.y)) < boundHalf) { cascIdx = 0; chosenCoord = casc0; biasVal = gCsmDepthBias.x; slopeBiasVal = gCsmDepthSlopeBias.x; }
     float2 sampleUv = float2(chosenCoord.x + 0.5, chosenCoord.y * 0.25 + ((float)cascIdx + 0.5) * 0.25);
-    float cmpDepth = chosenCoord.z - biasVal;
+    float dUdx = ddx(chosenCoord.x); float dVdx = ddx(chosenCoord.y * 0.25); float dZdx = ddx(chosenCoord.z);
+    float dUdy = ddy(chosenCoord.x); float dVdy = ddy(chosenCoord.y * 0.25); float dZdy = ddy(chosenCoord.z);
+    float det = dUdx * dVdy - dVdx * dUdy;
+    float slopeTerm = 0.0;
+    if (abs(det) > 1e-8 && (abs(biasVal) > 1e-7 || abs(slopeBiasVal) > 1e-7)) {
+        float invDet = 1.0 / det;
+        float dZdU = clamp(abs((dZdx * dVdy - dVdx * dZdy) * invDet), 0.0, 0.5);
+        float dZdV = clamp(abs((dUdx * dZdy - dZdx * dUdy) * invDet), 0.0, 0.5);
+        slopeTerm = slopeBiasVal * (dZdU + dZdV);
+    } else if (abs(slopeBiasVal) > 1e-7) {
+        slopeTerm = abs(slopeBiasVal) * 0.25;
+    }
+    float cmpDepth = chosenCoord.z - biasVal - slopeTerm;
     float2 tapStep = gCsmRes.zw;
     float pcfSum = 0.0;
     pcfSum += gCsmShadowTex.SampleCmpLevelZero(gCsmShadowSamp, sampleUv + float2(-0.35, 0.33) * tapStep, cmpDepth);
     pcfSum += gCsmShadowTex.SampleCmpLevelZero(gCsmShadowSamp, sampleUv + float2( 0.52,-0.25) * tapStep, cmpDepth);
     pcfSum += gCsmShadowTex.SampleCmpLevelZero(gCsmShadowSamp, sampleUv + float2(-0.48,-0.24) * tapStep, cmpDepth);
     pcfSum += gCsmShadowTex.SampleCmpLevelZero(gCsmShadowSamp, sampleUv + float2( 0.34, 0.24) * tapStep, cmpDepth);
-    float pcfVal = pcfSum * 0.25;
+    pcfSum += gCsmShadowTex.SampleCmpLevelZero(gCsmShadowSamp, sampleUv + float2(-0.82,-0.08) * tapStep, cmpDepth);
+    pcfSum += gCsmShadowTex.SampleCmpLevelZero(gCsmShadowSamp, sampleUv + float2( 0.80, 0.08) * tapStep, cmpDepth);
+    pcfSum += gCsmShadowTex.SampleCmpLevelZero(gCsmShadowSamp, sampleUv + float2( 0.06,-0.78) * tapStep, cmpDepth);
+    pcfSum += gCsmShadowTex.SampleCmpLevelZero(gCsmShadowSamp, sampleUv + float2(-0.08, 0.80) * tapStep, cmpDepth);
+    float pcfVal = pcfSum * 0.125;
     float rawShadow = pcfVal * pcfVal;
-    float camDepth = dot(posRelCam, viewInverseMtx[2].xyz);
+    float camDepth = dot(-posRelCam, viewInverseMtx[2].xyz);
     float rangeFade = 1.0 - saturate(camDepth * gCsmVars[0].w + gCsmVars[1].w);
     float edgeMask = saturate(max(abs(casc3.x), abs(casc3.y)) * 15.0 - 6.3);
     float shadowed = min(rawShadow + rangeFade * edgeMask, 1.0);
@@ -696,43 +730,47 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     VToonMaterialData matSlot = activeMaterials[slotIdx];
     bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
 
-    float ambNormZ = isHairSlot ? lerp(surfNormal.z, max(surfNormal.z, 0.25), 0.80) : surfNormal.z;
-    float3 evalNormal = isHairSlot ? normalize(float3(surfNormal.xy, ambNormZ)) : surfNormal;
-    float ambFactor = max(0.0, ambNormZ + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
+    float evalNormZ = isHairSlot ? lerp(surfNormal.z, max(surfNormal.z, 0.20), 0.80) : surfNormal.z;
+    float3 evalNormal = isHairSlot ? normalize(float3(surfNormal.xy, evalNormZ)) : surfNormal;
+    float ambFactor = max(0.0, evalNormZ + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
     float3 natBase = gLightNaturalAmbient0.xyz * ambFactor + gLightNaturalAmbient1.xyz;
     float3 intAmb = gLightArtificialInt0.xyz * ambFactor + gLightArtificialInt1.xyz;
     float3 extAmb = gLightArtificialExt0.xyz * ambFactor + gLightArtificialExt1.xyz;
     float natScale = saturate(globalScalars.z);
-    float intWeight = saturate(globalScalars2.z);
-    float extWeight = 1.0 - intWeight;
-    float ambientZ = saturate(ambNormZ * 0.5 + 0.5);
+    float ambientZ = saturate(surfNormal.z * 0.5 + 0.5);
     float vertAo = max(inputData.vertColor0.r, 0.25);
     float hemiNat = (abs(gDynamicBakesAndWetness.x) + abs(gDynamicBakesAndWetness.y) > 0.001)
         ? saturate(ambientZ * gDynamicBakesAndWetness.y + gDynamicBakesAndWetness.x)
         : saturate(ambientZ * 0.65 + 0.35);
     float natRaw = saturate(vertAo * natScale * hemiNat + gLightArtificialInt0.w);
     float naturalAo = natRaw * natRaw;
+    // Match MainDeferredOverlay doorway rule (interior requires both portal flag and low natural light)
+    float intWeight = (globalScalars2.z > 0.5) ? smoothstep(0.32, 0.16, natRaw) : 0.0;
+    float extWeight = 1.0 - intWeight;
     float artGate = saturate(globalScalars2.z + gDirectionalAmbientColour.w);
     float artRaw = saturate(vertAo * globalScalars.y * (ambientZ + 0.3) * max(artGate, 0.25));
     float artAo = artRaw * artRaw;
     float3 dirAxis = float3(gLightArtificialInt1.w, gLightArtificialExt0.w, gLightArtificialExt1.w);
     float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, evalNormal)) + natBase;
-    float3 artAmb = lerp(extAmb, intAmb, intWeight) * artAo;
-    float3 combinedAmbient = artAmb + skyAmb * naturalAo;
+    float fwdSsaoMod = isHairSlot ? 0.975 : 0.89;
+    float3 artAmb = lerp(extAmb, intAmb, intWeight) * (artAo * fwdSsaoMod);
+    float3 combinedAmbient = artAmb + skyAmb * (naturalAo * fwdSsaoMod);
 
     float3 sunDir = normalize(float3(0.35, -0.45, 0.82));
     if (dot(gDirectionalLight.xyz, gDirectionalLight.xyz) > 1e-5) {
         sunDir = normalize(-gDirectionalLight.xyz);
     }
     float sunGate = extWeight * saturate(natRaw * 3.0);
-    float3 sunCol = max(gDirectionalColour.xyz, float3(0.0, 0.0, 0.0)) * (2.05 * sunGate);
+    float3 sunCol = max(gDirectionalColour.xyz, float3(0.0, 0.0, 0.0)) * (2.077 * sunGate);
     float csmShadow = (extraParams.y > 0.5 && extWeight > 0.05)
         ? SampleForwardCsmShadow(inputData.worldPos.xyz)
         : extWeight;
     float3 rayDir = -viewVec;
     float3 camRight = normalize(cross(rayDir, float3(0.0, 0.0, 1.0) + float3(1e-5, 0.0, 0.0)));
     float3 camUp = normalize(cross(camRight, rayDir));
-    float specHairMask = 0.0;
+    float specHairMask = (pedSpecIntMult > 0.001)
+        ? saturate(pedSpecTex.Sample(pedSpecSamp, inputData.texCoord0).r * clamp(pedSpecIntMult, 0.0, 1.0))
+        : 0.0;
 
     float3 baseRgb = saturate(texSample.rgb * matColorScale[0].x);
     float3 linearAlbedo = baseRgb * baseRgb;
@@ -762,6 +800,7 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     );
 
     float3 localLightAccum = float3(0.0, 0.0, 0.0);
+    float3 localLightPot = float3(0.0, 0.0, 0.0);
     int numLocalLights = min(max(gForwardLightCount.x, 0), 8);
     for (int lightIdx = 0; lightIdx < numLocalLights; ++lightIdx) {
         float4 posInvR = gLightPosInvDistSqr[lightIdx];
@@ -779,19 +818,40 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
         float atten = normDist / max(falloff, 1e-4);
         float spotCos = dot(-lightDir, dirFall.xyz);
         float spotFactor = saturate(spotCos * gLightConeScaleArr[lightIdx].x + gLightConeOffsetArr[lightIdx].x);
-        float ndlWrap = saturate(dot(evalNormal, lightDir) * 0.5 + 0.5);
-        localLightAccum += max(colCap.xyz, float3(0.0, 0.0, 0.0)) * (atten * spotFactor * ndlWrap * 0.31831);
+        float3 lightContrib = max(colCap.xyz, float3(0.0, 0.0, 0.0)) * (atten * spotFactor);
+        localLightPot += lightContrib;
+        localLightAccum += lightContrib * saturate(dot(surfNormal, lightDir));
     }
-    shadedHdr = clamp(shadedHdr + clamp(linearAlbedo * matSlot.colorTint.rgb * localLightAccum, 0.0, 24.0), 0.0, 64.0);
+    shadedHdr = clamp(shadedHdr + clamp(linearAlbedo * localLightAccum, 0.0, 24.0), 0.0, 64.0);
 
     bool isGlassSlot = (matSlot.flagsMisc.x > 7.5);
-    float sceneRefLum = max(dot(combinedAmbient + sunCol * 0.25, float3(0.2126, 0.7152, 0.0722)), 0.05);
+    float3 refIrradiance = combinedAmbient + sunCol * 0.25 + localLightPot * 0.65;
+    float sceneRefLum = max(dot(refIrradiance, float3(0.2126, 0.7152, 0.0722)), 0.05);
     float hdrShoulder = saturate(log2(max(sceneRefLum, 1.0)) * 0.28);
     float midAlphaWeight = smoothstep(0.92, 0.42, finalAlpha);
-    float transExp = isHairSlot
-        ? lerp(1.0, 1.22, hdrShoulder)
-        : (isGlassSlot ? lerp(1.0, 1.45, hdrShoulder) : lerp(1.05, lerp(1.12, 1.95, midAlphaWeight), hdrShoulder));
+    float transExp = isGlassSlot ? lerp(1.0, 1.35, hdrShoulder) : lerp(1.10, lerp(1.22, 1.52, midAlphaWeight), max(hdrShoulder, 0.35));
     float compAlpha = 1.0 - pow(max(1.0 - finalAlpha, 0.0), transExp);
+    if (isHairSlot) {
+        float fgLum = max(dot(shadedHdr, float3(0.2126, 0.7152, 0.0722)), 0.004);
+        float fgMin = max(min(shadedHdr.r, min(shadedHdr.g, shadedHdr.b)), 0.003);
+        float fgPerceptRef = lerp(fgLum, fgMin, 0.80);
+        float bgEst = max(sceneRefLum * 2.35, fgLum * 1.40 + 0.12);
+        float normGain = clamp(2.8 / max(bgEst, 0.25), 0.18, 2.0);
+        float fgTonemapY = max(fgPerceptRef * normGain, 0.0);
+        float bgTonemapY = max(bgEst * normGain, 0.0);
+        float fgDisp = pow(saturate((fgTonemapY * (2.51 * fgTonemapY + 0.03)) / (fgTonemapY * (2.43 * fgTonemapY + 0.59) + 0.14)), 0.4545);
+        float bgDisp = pow(saturate((bgTonemapY * (2.51 * bgTonemapY + 0.03)) / (bgTonemapY * (2.43 * bgTonemapY + 0.59) + 0.14)), 0.4545);
+        float blendPercept = lerp(bgDisp, fgDisp, finalAlpha);
+        float eqTarget = clamp(pow(clamp(blendPercept, 0.001, 0.996), 2.2), 0.001, 0.996);
+        float quadA = max(2.51 - 2.43 * eqTarget, 0.01);
+        float quadB = 0.03 - 0.59 * eqTarget;
+        float quadC = -0.14 * eqTarget;
+        float eqHdr = ((-quadB + sqrt(max(quadB * quadB - 4.0 * quadA * quadC, 0.0))) / (2.0 * quadA)) / normGain;
+        float perceptComp = saturate((bgEst - eqHdr) / max(bgEst - fgPerceptRef, 0.01));
+        float hairExp = lerp(1.12, lerp(1.28, 1.52, midAlphaWeight), max(hdrShoulder, 0.35));
+        float hairBaseComp = 1.0 - pow(max(1.0 - finalAlpha, 0.0), hairExp);
+        compAlpha = max(hairBaseComp, perceptComp);
+    }
 
     return float4(shadedHdr * max(globalScalars3.z, 0.001), compAlpha);
 }

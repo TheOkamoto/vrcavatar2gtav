@@ -451,6 +451,21 @@ public:
                 }
                 origDepthState->Release();
             }
+            ID3D11BlendState* origFwdBlend = nullptr;
+            float fwdBlendFactor[4] = {};
+            UINT fwdSampleMask = 0xFFFFFFFFu;
+            d3dCtx->OMGetBlendState(&origFwdBlend, fwdBlendFactor, &fwdSampleMask);
+            if (origFwdBlend) {
+                D3D11_BLEND_DESC fwdBlendDesc{};
+                origFwdBlend->GetDesc(&fwdBlendDesc);
+                if (fwdBlendDesc.AlphaToCoverageEnable != FALSE) {
+                    if (ID3D11BlendState* noA2cBlend = GetOrCreateNoA2cBlendState(fwdBlendDesc)) {
+                        d3dCtx->OMSetBlendState(noA2cBlend, fwdBlendFactor, fwdSampleMask);
+                        LogMilestoneOnce(1u << 20, "Cleared AlphaToCoverage on ForwardAlpha blend state");
+                    }
+                }
+                origFwdBlend->Release();
+            }
             diagState_.fwdAlphaCalls.fetch_add(1u, std::memory_order_relaxed);
             LogMilestoneOnce(1u << 2, "Applied VToon ForwardAlpha ped hair shader override");
             outNeedsRestore = true;
@@ -678,10 +693,8 @@ public:
     void LogMilestoneOnce(uint32_t flagBit, const std::string& msgText) { diagState_.LogMilestoneOnce(flagBit, msgText); }
 
 private:
-    ID3D11BlendState* GetOrCreateUnmaskedRt4Blend(const D3D11_BLEND_DESC& srcDesc) {
+    ID3D11BlendState* GetOrCreateCachedBlendState(const D3D11_BLEND_DESC& keyDesc) {
         if (!d3dDevice_) return nullptr;
-        D3D11_BLEND_DESC keyDesc = srcDesc;
-        keyDesc.RenderTarget[4].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         std::lock_guard<std::mutex> lockGuard(stateMutex_);
         for (const auto& cachePair : rt4BlendCache_) {
             if (std::memcmp(&cachePair.first, &keyDesc, sizeof(D3D11_BLEND_DESC)) == 0) return cachePair.second;
@@ -690,6 +703,18 @@ private:
         if (FAILED(d3dDevice_->CreateBlendState(&keyDesc, &createdBlend)) || !createdBlend) return nullptr;
         rt4BlendCache_.emplace_back(keyDesc, createdBlend);
         return createdBlend;
+    }
+
+    ID3D11BlendState* GetOrCreateUnmaskedRt4Blend(const D3D11_BLEND_DESC& srcDesc) {
+        D3D11_BLEND_DESC keyDesc = srcDesc;
+        keyDesc.RenderTarget[4].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        return GetOrCreateCachedBlendState(keyDesc);
+    }
+
+    ID3D11BlendState* GetOrCreateNoA2cBlendState(const D3D11_BLEND_DESC& srcDesc) {
+        D3D11_BLEND_DESC keyDesc = srcDesc;
+        keyDesc.AlphaToCoverageEnable = FALSE;
+        return GetOrCreateCachedBlendState(keyDesc);
     }
 
     ID3D11DepthStencilState* GetOrCreateNoWriteDepthState(const D3D11_DEPTH_STENCIL_DESC& srcDesc) {

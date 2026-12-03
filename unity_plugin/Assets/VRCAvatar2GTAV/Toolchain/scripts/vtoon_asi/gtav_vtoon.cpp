@@ -148,10 +148,10 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
     if (didOverride) {
         if (shaderKind != gtav_vtoon::GtaShaderKind::PedForwardAlpha) {
             d3dCtx->OMSetRenderTargets(capState.numRtvs, capState.rtvs, capState.dsv);
-            d3dCtx->OMSetBlendState(capState.blendState, capState.blendFactor, capState.sampleMask);
         } else {
             d3dCtx->OMSetDepthStencilState(capState.depthState, capState.stencilRef);
         }
+        d3dCtx->OMSetBlendState(capState.blendState, capState.blendFactor, capState.sampleMask);
         d3dCtx->PSSetShader(capState.psShader, capState.psInst, capState.psInstCount);
         d3dCtx->PSSetConstantBuffers(7, 1, &capState.psCb7);
         d3dCtx->PSSetConstantBuffers(9, 1, &capState.psCb9);

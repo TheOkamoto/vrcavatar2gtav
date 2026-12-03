@@ -1452,7 +1452,7 @@ def apply_face_and_neck_split_normals(
                 if blended != smooth_norm:
                     neck_loops += 1
                 custom_normals[loop_idx] = blended
-            elif is_hair_alpha:
+            elif role in ("hair", "hair_alpha"):
                 if smooth_norm[2] < -0.35:
                     lift_weight = min(1.0, (-0.35 - smooth_norm[2]) / 0.65)
                     mix_x = smooth_norm[0]
