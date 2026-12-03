@@ -67,6 +67,7 @@ The **`VRCAvatar2GTAV Exporter`** window integrates the entire Booth / VRChat av
 - **`Natural Eye Blinking (GTA V Eyelids)` & `Blink Strength (0 = Auto)`:** Maps upper/lower eyelid blink blendshapes automatically (including split left/right blink keys) to `GTAVPhysBones.asi`.
 - **`Mouth Opening (0 = Shut)`:** Controls `FACIAL_jaw` lip-sync amplitude from `0.00` to `1.00`. Defaults to **`0.70`** (with a one-click **`0.70`** reset button) for natural anime dialogue proportions.
 - **`Enable GTA V Blood / Wound Decals`:** Adds `ped.sps` damage UV zone mapping (`UVMap 1`), or uncheck for `ped_default.sps`.
+- **`lilToon inverted hull outline (extra geometry, experimental)`:** Off by default. Copies the faces of lilToon outline materials as a real inverted hull (`--outline-hull 1` / slot `outline_hull`). When checked, a warning lists the risks: often `100,000`+ extra triangles, so the exporter trims more detail from other meshes to stay under GTA V's polygon limit and heavy avatars can fail to build; materials without `_OutlineWidthMask` can get a dark shell over the face or eyes. `GTAVVToon.asi` already draws the lilToon outline on screen at no polygon cost, so use it only on light avatars.
 - **`Advanced Options & Command Line` / `Execution Backend`:** Override facial expressions with an `AnimationClip` (`--face-anim`), select `auto | unity | cfg` blendshape/PhysBone sources, enable optional Marshmallow PhysBones, force re-extraction, switch **`Auto` / `Windows Native` / `WSL`**, and preview the generated CLI command.
 
 ---

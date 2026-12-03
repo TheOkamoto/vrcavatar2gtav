@@ -67,6 +67,7 @@
 - **`Natural Eye Blinking (GTA V Eyelids)` & `Blink Strength (0 = Auto)`:** 左右分割型 (`blink_left` + `blink_right`) を含むまばたき用ブレンドシェイプを検出し `GTAVPhysBones.asi` へ関連付けます。
 - **`Mouth Opening (0 = Shut)`:** `FACIAL_jaw` リップシンク強度（`0.00`〜`1.00`）。アニメ調の顔に合う **既定値 `0.70`** と即座に戻せる **`0.70`** ボタンを備えています。
 - **`Enable GTA V Blood / Wound Decals`:** `ped.sps` 向け `UVMap 1` 出血デカールを付与します（無効化時は `ped_default.sps`）。
+- **`lilToon 反転ハルアウトライン (追加ジオメトリ・実験的)`:** 既定は無効です。lilToon アウトラインのマテリアルの面を実際の反転ハルとして複製します（`--outline-hull 1` / スロットの `outline_hull`）。有効にするとリスクの警告が表示されます: 多くの場合 `100,000` 以上の三角形が増えるため、GTA V のポリゴン上限に収めるようエクスポーターが他のメッシュのディテールをさらに削り、重いアバターではビルドが失敗することがあります。`_OutlineWidthMask` のないマテリアルでは顔や目に暗い殻がかかる場合があります。`GTAVVToon.asi` はポリゴンを使わずに画面上で lilToon アウトラインを描画済みなので、軽いアバターでのみ使用してください。
 - **`Advanced Options & Command Line` / `Execution Backend`:** 顔表情 `.anim` (`AnimationClip`) 指定、`auto | unity | cfg` ソース切替、Marshmallow PhysBones 有効化、再抽出強制、**`Auto` / `Windows Native` / `WSL`** 切替、CLI コマンドプレビューを利用できます。
 
 ---

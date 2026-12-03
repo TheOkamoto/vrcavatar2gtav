@@ -434,6 +434,8 @@ namespace Vrc2Gtav.Editor
             profile.PhysbonesSourceIdx = EditorGUILayout.Popup(T("opt.pb_source"), profile.PhysbonesSourceIdx, Vrc2GtavCommandBuilder.SourceModes);
             profile.PhysbonesCfg = Vrc2GtavLogConsoleWidget.DrawPathBrowseRow("PhysBones .cfg", profile.PhysbonesCfg, string.Empty, true, false, "cfg", T("tools.browse"), paths.RepoRoot);
             profile.PhysbonesMarshmallow = EditorGUILayout.ToggleLeft(T("opt.marshmallow"), profile.PhysbonesMarshmallow);
+            profile.OutlineHull = EditorGUILayout.ToggleLeft(new GUIContent(T("opt.outline_hull"), T("opt.outline_hull_warn")), profile.OutlineHull);
+            if (profile.OutlineHull) EditorGUILayout.HelpBox(T("opt.outline_hull_warn"), MessageType.Warning);
             profile.ForceReextract = EditorGUILayout.ToggleLeft(T("opt.force_reextract"), profile.ForceReextract);
             if (!globalOpts.PerProtagonistSlots)
             {

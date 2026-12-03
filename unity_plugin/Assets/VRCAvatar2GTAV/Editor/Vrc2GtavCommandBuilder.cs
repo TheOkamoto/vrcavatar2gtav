@@ -94,6 +94,7 @@ namespace Vrc2Gtav.Editor
             args.Add(prof.ImportBodyBlendshapes ? "--import-body-blendshapes" : "--no-import-body-blendshapes");
             args.Add(prof.EyeBlink ? "--eye-blink" : "--no-eye-blink");
             args.Add(prof.BloodDecals ? "--blood-decals" : "--no-blood-decals");
+            if (prof.OutlineHull) { args.Add("--outline-hull"); args.Add("1"); }
             args.Add("--blendshapes-source");
             args.Add(SourceModes[Mathf.Clamp(prof.BlendshapesSourceIdx, 0, SourceModes.Length - 1)]);
             args.Add("--physbones-source");
@@ -193,6 +194,7 @@ namespace Vrc2Gtav.Editor
                 "\"eye_blink\": " + (prof.EyeBlink ? "true" : "false"),
                 "\"mouth_open_strength\": " + Mathf.Clamp01(prof.MouthOpenStrength).ToString("0.00", CultureInfo.InvariantCulture),
                 "\"blood_decals\": " + (prof.BloodDecals ? "true" : "false"),
+                "\"outline_hull\": " + (prof.OutlineHull ? "1.0" : "0.0"),
                 "\"blendshapes_source\": \"" + bsMode + "\"",
                 "\"physbones_source\": \"" + pbMode + "\"",
                 "\"blendshapes_cfg\": \"" + EscapeJson(NormalizeBackendPath(prof.BlendshapesCfg, useWsl)) + "\"",

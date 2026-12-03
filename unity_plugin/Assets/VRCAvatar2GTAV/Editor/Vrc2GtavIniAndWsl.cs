@@ -338,6 +338,7 @@ namespace Vrc2Gtav.Editor
         public float EyeBlinkStrength;
         public float MouthOpenStrength = 0.70f;
         public bool BloodDecals = true;
+        public bool OutlineHull;
 
         public string AvatarNameOverride = string.Empty;
         public int BlendshapesSourceIdx;
@@ -362,6 +363,7 @@ namespace Vrc2Gtav.Editor
             EyeBlinkStrength = src.EyeBlinkStrength;
             MouthOpenStrength = src.MouthOpenStrength;
             BloodDecals = src.BloodDecals;
+            OutlineHull = src.OutlineHull;
             AvatarNameOverride = src.AvatarNameOverride ?? string.Empty;
             BlendshapesSourceIdx = src.BlendshapesSourceIdx;
             PhysbonesSourceIdx = src.PhysbonesSourceIdx;

@@ -1440,6 +1440,7 @@ def _cli_main() -> int:
     parser.add_argument("--skip-atlas", action="store_true")
     parser.add_argument("--force-reextract", action="store_true")
     parser.add_argument("--blood-decals", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--outline-hull", type=float, default=None, help="Optional lilToon inverted hull: 0 = off (default), 1 = lilToon width; adds polygons")
     parser.add_argument("--eye-blink", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--eye-blink-strength", type=float, default=None)
     parser.add_argument("--mouth-open-strength", type=float, default=None)
@@ -1522,6 +1523,7 @@ def _cli_main() -> int:
             "source": parsed.source,
             "force_reextract": True if parsed.force_reextract else None,
             "blood_decals": parsed.blood_decals,
+            "outline_hull": parsed.outline_hull,
             "eye_blink": parsed.eye_blink,
             "eye_blink_strength": parsed.eye_blink_strength,
             "mouth_open_strength": parsed.mouth_open_strength,
@@ -1585,6 +1587,7 @@ def _cli_main() -> int:
             skip_atlas=bool(parsed.skip_atlas),
             atlas_only=bool(parsed.atlas_only),
             blood_decals=resolved_blood_decals,
+            outline_hull=float(parsed.outline_hull or 0.0),
             eye_blink=parsed.eye_blink,
             eye_blink_strength=parsed.eye_blink_strength,
             mouth_open_strength=parsed.mouth_open_strength,
