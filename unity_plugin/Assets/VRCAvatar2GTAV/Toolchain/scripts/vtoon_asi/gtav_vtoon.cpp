@@ -57,6 +57,9 @@ std::atomic<bool> gLoggedFirstFrameBoundary{false};
 std::atomic<bool> gPrimaryDeviceBound{false};
 std::atomic<bool> gHookPresentSawFrame{false};
 std::atomic<bool> gScriptHookCallbackRegistered{false};
+HMODULE gOwnModule = nullptr;
+
+gtav_vtoon::VToonDebugHudInfo ReadDebugHudInfo() { return gtav_vtoon::VToonHookEngine::Instance().GetDebugHudInfo(); }
 std::atomic<uint32_t> gFrameCount{0u};
 std::atomic<uint64_t> gPssCalls{0u};
 std::atomic<uint64_t> gDrawCalls{0u};
@@ -270,7 +273,11 @@ void DispatchTrackedDraw(ID3D11DeviceContext* d3dCtx, FnInvokeOrig&& invokeOrig)
     {
         gtav_vtoon::ScopedDrawHookBypass bypassGuard;
         engine.PreparePedDrawOverride(d3dCtx, kind, resolvedCharId, capState.rtvs, capState.numRtvs, capState.dsv, ctxState->cbGlobal, ctxState->cbDraw, shaderClass.fwdSvPosAtV7, needsRestore);
-        invokeOrig();
+        if (needsRestore && kind == gtav_vtoon::GtaShaderKind::PedForwardAlpha) {
+            engine.DrawForwardAlphaPasses(d3dCtx, capState.depthState, invokeOrig);
+        } else {
+            invokeOrig();
+        }
         RestoreAfterPedOverride(d3dCtx, kind, capState, needsRestore);
     }
     SyncContextHooksAfterCall(d3dCtx);
@@ -758,6 +765,9 @@ DWORD WINAPI BootstrapVToonHooksThread(LPVOID) {
             reinterpret_cast<gtav_vtoon::FnPresentCallbackRegister>(regProc)(OnScriptHookVPresent);
             gScriptHookCallbackRegistered.store(true, std::memory_order_release);
         }
+        const bool hudReady = gtav_vtoon::VToonDebugHud::Instance().Register(gOwnModule, shvMod, &ReadDebugHudInfo);
+        gtav_vtoon::LogVToonMessage(hudReady ? "Registered debug HUD script (INI debug_hud=1 shows it)"
+                                             : "Debug HUD unavailable (ScriptHookV script exports not found)");
     }
 
     HMODULE d3d11Mod = GetModuleHandleA("d3d11.dll");
@@ -786,6 +796,7 @@ DWORD WINAPI BootstrapVToonHooksThread(LPVOID) {
 BOOL APIENTRY DllMain(HMODULE moduleHandle, DWORD callReason, LPVOID) {
     if (callReason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(moduleHandle);
+        gOwnModule = moduleHandle;
         gtav_vtoon::ResetVToonLogFile();
         gtav_vtoon::VToonHookEngine::Instance().InitializeConfig();
         gBootstrapThread = CreateThread(nullptr, 0, BootstrapVToonHooksThread, nullptr, 0, nullptr);
@@ -797,6 +808,7 @@ BOOL APIENTRY DllMain(HMODULE moduleHandle, DWORD callReason, LPVOID) {
             CloseHandle(gBootstrapThread);
             gBootstrapThread = nullptr;
         }
+        gtav_vtoon::VToonDebugHud::Instance().Unregister();
         if (gScriptHookCallbackRegistered.exchange(false)) {
             HMODULE shvMod = GetModuleHandleA("ScriptHookV.dll");
             if (shvMod) {

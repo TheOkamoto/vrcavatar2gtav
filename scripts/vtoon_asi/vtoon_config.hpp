@@ -86,6 +86,9 @@ struct VToonRuntimeConfig {
     float shadowScale = 0.85f;
     float alphaBoost = 1.0f;
     bool alphaLightTransfer = true; // ped_alpha inherits the deferred lighting of the adjacent opaque surface
+    bool hairZWrite = true;         // ped_alpha hair slots write depth like lilToon hair in Unity
+    bool hairUnityAlpha = true;     // ped_alpha hair blends with its plain alpha like Unity (no opacity compensation)
+    bool debugHud = false;          // on-screen panel with the test switches (vtoon_debug_hud.hpp)
     std::vector<VToonCharacterProfile> characters;
 };
 
@@ -279,6 +282,9 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "shadow_scale") parsedCfg.shadowScale = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "alpha_boost") parsedCfg.alphaBoost = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "alpha_light_transfer") parsedCfg.alphaLightTransfer = (std::atoi(valStr.c_str()) != 0);
+            else if (keyStr == "hair_zwrite") parsedCfg.hairZWrite = (std::atoi(valStr.c_str()) != 0);
+            else if (keyStr == "hair_unity_alpha") parsedCfg.hairUnityAlpha = (std::atoi(valStr.c_str()) != 0);
+            else if (keyStr == "debug_hud") parsedCfg.debugHud = (std::atoi(valStr.c_str()) != 0);
         } else if (curCharPtr != nullptr) {
             if (keyStr == "name") curCharPtr->name = valStr;
             else if (keyStr == "lut_png") curCharPtr->lutPngPath = valStr;

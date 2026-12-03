@@ -637,6 +637,12 @@ cbuffer VToonGlobalCB : register(b7) {
     VToonMaterialData activeMaterials[16];
 };
 
+// vtoon_zwrite_pass.hpp: x = 0 every fragment, 1 = hair slots only (depth writes on), 2 = every slot except hair;
+// y = 1 hair uses its plain alpha like Unity, 0 = older hair opacity compensation
+cbuffer VToonZWritePassCB : register(b12) {
+    float4 zwritePass;
+};
+
 Texture2D diffuseTex              : register(t0);
 SamplerState diffuseSamp          : register(s0);
 Texture2D pedSpecTex              : register(t5);
@@ -730,6 +736,10 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     int slotIdx = clamp((int)round(lutMask.r * 15.0), 0, 15);
     VToonMaterialData matSlot = activeMaterials[slotIdx];
     bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
+    // Hair is drawn in its own pass with depth writes (lilToon hair keeps ZWrite on in Unity), the rest after it
+    if (zwritePass.x > 0.5 && ((zwritePass.x < 1.5) != isHairSlot)) {
+        discard;
+    }
 
     float evalNormZ = isHairSlot ? lerp(surfNormal.z, max(surfNormal.z, 0.20), 0.80) : surfNormal.z;
     float3 evalNormal = isHairSlot ? normalize(float3(surfNormal.xy, evalNormZ)) : surfNormal;
@@ -840,7 +850,9 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     float midAlphaWeight = smoothstep(0.92, 0.42, finalAlpha);
     float transExp = isGlassSlot ? lerp(1.0, 1.35, hdrShoulder) : lerp(1.10, lerp(1.22, 1.52, midAlphaWeight), max(hdrShoulder, 0.35));
     float compAlpha = 1.0 - pow(max(1.0 - finalAlpha, 0.0), transExp);
-    if (isHairSlot) {
+    if (isHairSlot && zwritePass.y > 0.5) {
+        compAlpha = finalAlpha; // lilToon blends hair with its plain (linear) alpha, so eyes show through like in Unity
+    } else if (isHairSlot) {
         float fgLum = max(dot(shadedHdr, float3(0.2126, 0.7152, 0.0722)), 0.004);
         float fgMin = max(min(shadedHdr.r, min(shadedHdr.g, shadedHdr.b)), 0.003);
         float fgPerceptRef = lerp(fgLum, fgMin, 0.80);

@@ -1263,6 +1263,8 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
     vtoon_cpp_txt = (vtoon_asi_dir / "gtav_vtoon.cpp").read_text(encoding="utf-8")
     probe_hpp_txt = (vtoon_asi_dir / "vtoon_probe.hpp").read_text(encoding="utf-8")
     hook_hpp_txt = (vtoon_asi_dir / "vtoon_d3d11_hook.hpp").read_text(encoding="utf-8")
+    zwrite_hpp_txt = (vtoon_asi_dir / "vtoon_zwrite_pass.hpp").read_text(encoding="utf-8")
+    hud_hpp_txt = (vtoon_asi_dir / "vtoon_debug_hud.hpp").read_text(encoding="utf-8")
     hair_helper_txt = (Path(PROJECT_ROOT_DIR) / "scripts" / "common_tools" / "blender_hair_helper.py").read_text(encoding="utf-8")
     shaders_hpp_txt = (vtoon_asi_dir / "vtoon_shaders_hlsl.hpp").read_text(encoding="utf-8")
     build_asi_txt = (vtoon_asi_dir / "build_vtoon_asi.py").read_text(encoding="utf-8")
@@ -1457,6 +1459,19 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
             and "AlphaToCoverageEnable = FALSE" in hook_hpp_txt
             and "a2c=" in probe_hpp_txt
             and "OMSetDepthStencilState" in vtoon_cpp_txt
+            and "engine.DrawForwardAlphaPasses(d3dCtx, capState.depthState, invokeOrig);" in vtoon_cpp_txt
+            and "zwritePass_.Execute(d3dCtx, gameDepthState, runtimeConfig_.hairZWrite, runtimeConfig_.hairUnityAlpha, drawOrig);" in hook_hpp_txt
+            and "if (isHairSlot && zwritePass.y > 0.5) {\n        compAlpha = finalAlpha;" in shaders_hpp_txt
+            and "OMSetDepthStencilState(gameDepthState, stencilRef);" in zwrite_hpp_txt
+            and "kPassCbSlot = 12u" in zwrite_hpp_txt
+            and "?scriptRegister@@YAXPEAUHINSTANCE__@@P6AXXZ@Z" in hud_hpp_txt
+            and "if (hudVisible) DrawPanel(hudInfo);" in hud_hpp_txt
+            and "kToggleKey = VK_F11" in hud_hpp_txt
+            and "kSetTextColour = 0xBE6B23FFA53FB442ull" in hud_hpp_txt
+            and "0xBE6B23FFBBD146F7" not in hud_hpp_txt
+            and "VToonDebugHud::Instance().Register(gOwnModule, shvMod, &ReadDebugHudInfo)" in vtoon_cpp_txt
+            and "cbuffer VToonZWritePassCB : register(b12)" in shaders_hpp_txt
+            and "if (zwritePass.x > 0.5 && ((zwritePass.x < 1.5) != isHairSlot))" in shaders_hpp_txt
             and "OMSetBlendState(capState.blendState" in vtoon_cpp_txt
             and "compAlpha" in shaders_hpp_txt
             and "0.3183" not in shaders_hpp_txt

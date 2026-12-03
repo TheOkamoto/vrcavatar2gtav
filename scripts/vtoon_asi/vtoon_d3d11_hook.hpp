@@ -13,6 +13,8 @@
 #include "vtoon_light_transfer.hpp"
 #include "vtoon_probe.hpp"
 #include "vtoon_shaders_hlsl.hpp"
+#include "vtoon_zwrite_pass.hpp"
+#include "vtoon_debug_hud.hpp"
 
 #include <atomic>
 #include <shared_mutex>
@@ -58,6 +60,11 @@ public:
     static VToonHookEngine& Instance() { static VToonHookEngine instance; return instance; }
 
     void InitializeConfig() { std::lock_guard<std::mutex> lockGuard(stateMutex_); ReloadConfigUnlocked(); }
+
+    VToonDebugHudInfo GetDebugHudInfo() {
+        std::lock_guard<std::mutex> lockGuard(stateMutex_);
+        return {runtimeConfig_.debugHud, runtimeConfig_.debugMode, runtimeConfig_.hairZWrite, runtimeConfig_.hairUnityAlpha, runtimeConfig_.alphaLightTransfer};
+    }
 
     void ReloadConfigIfRequested(bool forceReload = false) {
         std::lock_guard<std::mutex> lockGuard(stateMutex_);
@@ -136,6 +143,7 @@ public:
         D3D11_DEPTH_STENCIL_DESC depthDisDesc{};
         depthDisDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
         d3dDevice_->CreateDepthStencilState(&depthDisDesc, &depthDisabledState_);
+        if (!zwritePass_.Initialize(d3dDevice_)) LogVToonMessage("Hair ZWrite pass buffers failed; ped_alpha stays single pass");
 
         bool proberReady = watermarkProber_.Initialize(d3dDevice_, opaqueBlendState_, cullNoneRastState_, depthDisabledState_);
         liveDiagDumper_.Initialize(d3dDevice_);
@@ -388,6 +396,11 @@ public:
             }
         }
         return nullptr;
+    }
+
+    // Issues a prepared VToon ped_alpha draw: hair slots write depth like lilToon hair in Unity (vtoon_zwrite_pass.hpp)
+    template <typename FnDraw> void DrawForwardAlphaPasses(ID3D11DeviceContext* d3dCtx, ID3D11DepthStencilState* gameDepthState, FnDraw&& drawOrig) {
+        zwritePass_.Execute(d3dCtx, gameDepthState, runtimeConfig_.hairZWrite, runtimeConfig_.hairUnityAlpha, drawOrig);
     }
 
     void PreparePedDrawOverride(
@@ -816,6 +829,7 @@ private:
     ID3D11PixelShader* psOverlayMsaa_ = nullptr;
     ID3D11PixelShader* psForwardAlpha_ = nullptr;
     VToonLightTransfer lightTransfer_{};
+    VToonZWritePass zwritePass_{};
     VToonWatermarkProber watermarkProber_{};
     VToonLiveDiagDumper liveDiagDumper_{};
     ID3D11Buffer* cbGlobal_ = nullptr;
