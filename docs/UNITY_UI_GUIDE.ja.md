@@ -42,6 +42,7 @@
 - **`Unity Object` / `Scene Avatars...`:** 現在開いている `.unity` シーン内のアバターを一覧からすぐ選択できます。
 - **`Browse Archive/Scene...`:** 外部の `.unity` シーン・`.prefab`・`.zip`・`.unitypackage` をファイル選択ダイアログで指定します。
 - **自動保存ガード:** **`Auto-save scene before Start`** を有効にするか、黄色い警告が出た際に **`Save Scene Now`** を押すことで、Blender / Python 側が最新の衣装オンオフ・Modular Avatar 設定・マテリアル・Scale を読み取れるようになります。
+- **三角形数と GTA V 予算:** アバターを選択すると、`Source Path` の下に有効なメッシュの三角形数が表示されます（2 秒ごとに更新されるため、Hierarchy で衣装を非表示にすると数値が下がります）。VRChat の *Very Poor* 基準（`70,000`、上限なし）と GTA V の ped 予算（約 `310,000`）も併記されます。予算を超えると黄色になり、エクスポーターがアクセサリーや衣装を自動削減（ディテールが失われます）し、それでも収まらない場合はエラーで停止します。予算の 2 倍を超えると赤色になります。先に Unity でアバターを軽くするとディテールを保てます。
 
 ### 導入先の主人公スロット (`GTA V Protagonist Destinations`)
 - **`Michael De Santa (`player_zero`)`**、**`Franklin Clinton (`player_one`)`**、**`Trevor Philips (`player_two`)`** から置換対象を選択します。

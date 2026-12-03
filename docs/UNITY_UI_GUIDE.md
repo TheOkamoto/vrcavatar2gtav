@@ -42,6 +42,7 @@ The **`VRCAvatar2GTAV Exporter`** window integrates the entire Booth / VRChat av
 - **`Unity Object` / `Scene Avatars...`:** Pick any avatar in the currently open scene without searching folders manually.
 - **`Browse Archive/Scene...`:** Select an external `.unity` scene, `.prefab`, `.zip`, or `.unitypackage`.
 - **Auto-Save Protection:** Keep **`Auto-save scene before Start`** checked (or click **`Save Scene Now`** when alerted) so Blender and the Python extractor always read your latest enabled outfits, Modular Avatar toggles, materials, and transforms on disk.
+- **Triangle Count & GTA V Budget:** Once an avatar is selected, a box under `Source Path` shows the triangles of its enabled meshes (refreshed every 2 s, so hiding an outfit in the Hierarchy lowers it), with VRChat's *Very Poor* threshold (`70,000`, no hard cap) and GTA V's ped budget (about `310,000`). Above the budget it turns yellow: the exporter will trim accessories and clothes automatically (losing detail) and stops with an error if it still does not fit. Above twice the budget it turns red. Reducing the avatar in Unity first keeps more detail.
 
 ### GTA V Protagonist Destinations
 - **`Michael De Santa (`player_zero`)`**, **`Franklin Clinton (`player_one`)`**, **`Trevor Philips (`player_two`)`**: Choose which protagonist slot(s) to replace.

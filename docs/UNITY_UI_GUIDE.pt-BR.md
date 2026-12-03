@@ -42,6 +42,7 @@ A janela **`VRCAvatar2GTAV Exporter`** integra todo o pipeline de conversão de 
 - **`Unity Object` / `Scene Avatars...`:** Lista e seleciona avatares da cena aberta sem precisar procurar arquivos em pastas.
 - **`Browse Archive/Scene...`:** Seleciona manualmente uma cena `.unity`, `.prefab`, `.zip` ou `.unitypackage`.
 - **Proteção de Auto-Salvamento:** Mantenha **`Auto-save scene before Start`** marcado (ou clique em **`Save Scene Now`** quando o alerta amarelo aparecer) para garantir que o extrator Python e o Blender leiam exatamente as roupas, toggles do Modular Avatar, materiais e escalas atuais.
+- **Contagem de Triângulos e Orçamento do GTA V:** Com um avatar selecionado, uma caixa abaixo de `Source Path` mostra os triângulos das malhas ativas (atualizada a cada 2 s, então esconder uma roupa no Hierarchy diminui o número), junto ao limite *Very Poor* do VRChat (`70.000`, sem máximo) e ao orçamento de ped do GTA V (cerca de `310.000`). Acima do orçamento ela fica amarela: o exportador vai reduzir acessórios e roupas automaticamente (perdendo detalhe) e para com erro se mesmo assim não couber. Acima do dobro ela fica vermelha. Diminuir o avatar no Unity antes preserva mais detalhe.
 
 ### Destinos de Protagonistas do GTA V
 - **`Michael De Santa (`player_zero`)`**, **`Franklin Clinton (`player_one`)`**, **`Trevor Philips (`player_two`)`**: Marque qual(is) protagonista(s) deseja substituir.
