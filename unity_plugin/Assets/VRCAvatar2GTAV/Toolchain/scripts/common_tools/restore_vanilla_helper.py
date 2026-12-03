@@ -514,6 +514,7 @@ def run_multi_slot_builds(
                 or (merged_defaults.get("force_reextract", False) and slot_idx == 0)
             ),
             "blood_decals": bool(slot_item.get("blood_decals", merged_defaults.get("blood_decals", True))),
+            "outline_hull": float(slot_item.get("outline_hull", merged_defaults.get("outline_hull", 0.0)) or 0.0),
             "eye_blink": slot_item.get("eye_blink", merged_defaults.get("eye_blink")),
             "eye_blink_strength": slot_item.get("eye_blink_strength", merged_defaults.get("eye_blink_strength")),
             "mouth_open_strength": slot_item.get("mouth_open_strength", merged_defaults.get("mouth_open_strength")),

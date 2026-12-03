@@ -838,6 +838,9 @@ def run_in_blender_build(manifest_path: Path) -> None:
                     break
         return found or default_region
 
+    import outline_hull_layer  # optional lilToon inverted hull, counted by the poly budget below
+
+    outline_hull_layer.add_outline_hull_faces(bpy, processed_objs, atlas_manifest.get("outline_hull") or {}, lambda mat_ref: str(mat_ref.get("vrc2gtav_mat_name", "") or "").strip() or _strip_object_base_name(mat_ref.name))
     # Mark objects containing double-sided materials BEFORE decimation so RPF7 poly
     # budget accounts for the 2x backface duplication performed below.
     for proc_obj in processed_objs:
@@ -855,7 +858,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
     # 6. Join active meshes and map shader + 2x2/NxN Atlas UVs + ped blood decals
     enable_blood_decals = bool(manifest.get("blood_decals", True))
     ped_damage_helper.enforce_ped_rpf7_poly_budget(
-        bpy, processed_objs, enable_blood_decals=enable_blood_decals
+        bpy, processed_objs, enable_blood_decals=enable_blood_decals, ped_label=ped_name, lang=prog_lang
     )
 
     # Unify UV layer names before join so Blender merges all UVs into "UVMap 0"
@@ -1128,6 +1131,12 @@ def run_in_blender_build(manifest_path: Path) -> None:
                     bmesh_temp.to_mesh(mesh_tgt.data)
                     bmesh_temp.free()
                 mesh_tgt.data.update()
+        if ydd_out.is_file() and ydd_out.stat().st_size > ped_damage_helper.RPF7_MAX_RESOURCE_BYTES:
+            import vrc2gtav_i18n as project_i18n
+
+            raise RuntimeError(project_i18n.translate(
+                "poly.too_heavy_error", ped=ped_name, file=ydd_out.name, mib=ydd_out.stat().st_size / 1048576.0
+            ))
         ped_damage_helper.validate_rpf7_resource_file(ydd_out)
 
     if ped_format == "componentpeds":
@@ -1278,6 +1287,7 @@ def build_and_deploy_npc_from_source(
     skip_atlas: bool = False,
     atlas_only: bool = False,
     blood_decals: bool = True,
+    outline_hull: float = 0.0,
     eye_blink: Optional[bool] = None,
     eye_blink_strength: Optional[float] = None,
     mouth_open_strength: Optional[float] = None,
@@ -1309,6 +1319,7 @@ def build_and_deploy_npc_from_source(
         avatar_name=avatar_name,
         force_reextract=force_reextract,
         blood_decals=blood_decals,
+        outline_hull=outline_hull,
         eye_blink=eye_blink,
         eye_blink_strength=eye_blink_strength,
         mouth_open_strength=mouth_open_strength,

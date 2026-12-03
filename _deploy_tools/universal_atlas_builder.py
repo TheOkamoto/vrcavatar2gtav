@@ -825,6 +825,7 @@ def build_universal_avatar_atlas(
     sync_to_game: bool = True,
     ma_plan: Optional[Dict[str, Any]] = None,
     avatar_name: Optional[str] = None,
+    outline_hull: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Build a combined diffuse atlas (512..4096px), normal map, black spec map,
@@ -957,6 +958,11 @@ def build_universal_avatar_atlas(
 
     if not tile_entries:
         raise FileNotFoundError(f"No diffuse textures found for avatar in {project_dir}")
+    import outline_hull_layer
+
+    # Optional inverted-hull outline: one flat swatch per lilToon _OutlineColor (outline_hull_layer.py)
+    hull_tiles, outline_hull_specs = outline_hull_layer.collect_outline_hull_tiles(materials_map, outline_hull)
+    tile_entries.extend(hull_tiles)
 
     assets_anchor = project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir
 
@@ -1175,7 +1181,10 @@ def build_universal_avatar_atlas(
                 and "halo" not in low_mat
                 and "ribbon" not in low_mat
             )
-            if is_hair_token and str(reg_data.get("alpha_mode")) == "transparent":
+            if reg_name.startswith(outline_hull_layer.OUTLINE_HULL_PREFIX):
+                slot_id = vtoon_profile_helper.SLOT_CLOTH
+                rim_mask, preset_shadow_mask = 0.0, 0.95
+            elif is_hair_token and str(reg_data.get("alpha_mode")) == "transparent":
                 slot_id = vtoon_profile_helper.SLOT_HAIR_ALPHA
                 rim_mask, preset_shadow_mask = 0.85, 0.90
             elif is_hair_token:
@@ -1357,6 +1366,7 @@ def build_universal_avatar_atlas(
         "materials_by_path": uv_regions_by_mat_path,
         "textures_by_stem": uv_regions_by_tex_stem,
         "all_parsed_materials": materials_map,
+        "outline_hull": outline_hull_specs,
     }
     manifest_path = output_dir / "atlas_manifest.json"
     manifest_path.write_text(

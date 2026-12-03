@@ -148,6 +148,31 @@ BUILDERS_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "改造済み GTA V RPF アーカイブを進捗バー付きで再パックし、mods/ にインストールします",
         "pt": "Repacota arquivos RPF modificados do GTA V com barra de progresso e instala em mods/",
     },
+    "poly.over_limit": {
+        "en": "[Poly Budget] WARNING: '{ped}' has {before:,} triangles, above the GTA V ped limit of about {cap:,} (each .ydd must stay under 16 MiB). VRChat has no hard maximum (above 70,000 is already 'Very Poor'), but GTA V does: the exporter will now trim accessories and clothes automatically. For better quality, reduce the polygon count in Unity (hide unused outfits/accessories or use a lighter version).",
+        "ja": "[ポリゴン予算] 警告: '{ped}' は {before:,} 三角形で、GTA V の ped 上限 (約 {cap:,}、.ydd 1 つ 16 MiB 未満) を超えています。VRChat には上限がありません (70,000 超で既に 'Very Poor') が、GTA V にはあります。エクスポーターがアクセサリーや衣装を自動で削減します。品質を保つには Unity 側でポリゴン数を減らしてください (使わない衣装・アクセサリーを非表示にする、軽量版を使う)。",
+        "pt": "[Orçamento de polígonos] AVISO: '{ped}' tem {before:,} triângulos, acima do limite de ped do GTA V de cerca de {cap:,} (cada .ydd precisa ficar abaixo de 16 MiB). O VRChat não tem máximo (acima de 70.000 já é 'Very Poor'), mas o GTA V tem: o exportador vai reduzir acessórios e roupas automaticamente. Para manter a qualidade, diminua os polígonos no Unity (esconda roupas/acessórios que não usa ou use uma versão mais leve).",
+    },
+    "poly.far_over_limit": {
+        "en": "[Poly Budget] WARNING: '{ped}' has {before:,} triangles, more than twice the GTA V ped limit of about {cap:,}. The automatic trim will remove a lot of detail and may not be enough. Reducing the avatar in Unity before exporting is strongly recommended (hide unused outfits/accessories or use a lighter version).",
+        "ja": "[ポリゴン予算] 警告: '{ped}' は {before:,} 三角形で、GTA V の ped 上限 (約 {cap:,}) の 2 倍を超えています。自動削減で多くのディテールが失われ、それでも足りない可能性があります。エクスポート前に Unity でアバターを軽くすることを強く推奨します (使わない衣装・アクセサリーを非表示にする、軽量版を使う)。",
+        "pt": "[Orçamento de polígonos] AVISO: '{ped}' tem {before:,} triângulos, mais que o dobro do limite de ped do GTA V (cerca de {cap:,}). O corte automático vai tirar muito detalhe e pode não bastar. É bem recomendado diminuir o avatar no Unity antes de exportar (esconda roupas/acessórios que não usa ou use uma versão mais leve).",
+    },
+    "poly.reduced_ok": {
+        "en": "[Poly Budget] '{ped}' trimmed automatically: {before:,} -> {after:,} triangles (GTA V limit about {cap:,}).",
+        "ja": "[ポリゴン予算] '{ped}' を自動削減しました: {before:,} -> {after:,} 三角形 (GTA V 上限 約 {cap:,})。",
+        "pt": "[Orçamento de polígonos] '{ped}' reduzido automaticamente: {before:,} -> {after:,} triângulos (limite do GTA V cerca de {cap:,}).",
+    },
+    "poly.still_over": {
+        "en": "[Poly Budget] WARNING: '{ped}' still has {after:,} triangles after the automatic trim (limit about {cap:,}). The export will cut every mesh once more; if the .ydd still does not fit in 16 MiB the build stops with an error.",
+        "ja": "[ポリゴン予算] 警告: 自動削減後も '{ped}' は {after:,} 三角形あります (上限 約 {cap:,})。エクスポート時に全メッシュをさらに削減します。それでも .ydd が 16 MiB に収まらない場合はエラーで停止します。",
+        "pt": "[Orçamento de polígonos] AVISO: '{ped}' ainda tem {after:,} triângulos depois do corte automático (limite cerca de {cap:,}). A exportação vai cortar todas as malhas mais uma vez; se o .ydd ainda não couber em 16 MiB, o build para com erro.",
+    },
+    "poly.too_heavy_error": {
+        "en": "Avatar '{ped}' is too heavy for GTA V even after the automatic trim: {file} is {mib:.2f} MiB (the limit is 16 MiB per .ydd). Reduce the polygon count in Unity (hide or remove unused outfits/accessories, or use a lighter version) and export again.",
+        "ja": "アバター '{ped}' は自動削減後も GTA V には重すぎます: {file} が {mib:.2f} MiB です (.ydd 1 つの上限は 16 MiB)。Unity でポリゴン数を減らして (使わない衣装・アクセサリーを非表示/削除する、軽量版を使う) 再度エクスポートしてください。",
+        "pt": "O avatar '{ped}' é pesado demais para o GTA V mesmo depois do corte automático: {file} tem {mib:.2f} MiB (o limite é 16 MiB por .ydd). Diminua os polígonos no Unity (esconda ou remova roupas/acessórios que não usa, ou use uma versão mais leve) e exporte de novo.",
+    },
     "tests.cli_desc": {
         "en": "Automated validation suite for the vrc2gtav project",
         "ja": "vrc2gtav プロジェクトの自動検証テストスイート",

@@ -189,6 +189,38 @@ namespace Vrc2Gtav.Editor
             return avatars;
         }
 
+        // GTA V ped budget of ped_damage_helper.enforce_ped_rpf7_poly_budget (blood decals on, the default).
+        public const int GtavPedTriangleBudget = 310000;
+        private static int _triCacheId, _triCacheCount;
+        private static double _triCacheAt = -10.0;
+
+        /// <summary>Triangles of the enabled mesh renderers under the avatar (refreshed every 2 s).</summary>
+        public static int CountActiveTriangles(GameObject root)
+        {
+            if (root == null) return 0;
+            if (root.GetInstanceID() == _triCacheId && EditorApplication.timeSinceStartup - _triCacheAt < 2.0) return _triCacheCount;
+            long totalTris = 0;
+            foreach (Renderer rend in root.GetComponentsInChildren<Renderer>(false))
+            {
+                MeshFilter filterComp = rend is MeshRenderer ? rend.GetComponent<MeshFilter>() : null;
+                Mesh meshRef = rend is SkinnedMeshRenderer skinned ? skinned.sharedMesh : (filterComp != null ? filterComp.sharedMesh : null);
+                if (!rend.enabled || meshRef == null) continue;
+                for (int subIdx = 0; subIdx < meshRef.subMeshCount; subIdx++) totalTris += meshRef.GetIndexCount(subIdx) / 3;
+            }
+            (_triCacheId, _triCacheCount, _triCacheAt) = (root.GetInstanceID(), (int)Math.Min(totalTris, int.MaxValue), EditorApplication.timeSinceStartup);
+            return _triCacheCount;
+        }
+
+        /// <summary>Show the triangle count and warn when the avatar is over the GTA V ped budget.</summary>
+        public static void DrawTriangleBudget(GameObject root, UiLanguageMode langMode)
+        {
+            int triCount = CountActiveTriangles(root); if (triCount <= 0) return;
+            bool overBudget = triCount > GtavPedTriangleBudget, farOver = triCount > GtavPedTriangleBudget * 2;
+            string infoText = Vrc2GtavLocalization.Format(langMode, "avatar.tri_count", triCount, GtavPedTriangleBudget);
+            if (overBudget) infoText += "\n" + Vrc2GtavLocalization.Get(langMode, farOver ? "avatar.tri_far_over" : "avatar.tri_over");
+            EditorGUILayout.HelpBox(infoText, farOver ? MessageType.Error : (overBudget ? MessageType.Warning : MessageType.Info));
+        }
+
         public static GameObject WalkToAvatarRoot(GameObject go)
         {
             if (go == null) return null;

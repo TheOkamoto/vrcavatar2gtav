@@ -431,6 +431,7 @@ def prepare_universal_npc_build(
     avatar_name: str = "",
     force_reextract: bool = False,
     blood_decals: bool = True,
+    outline_hull: float = 0.0,
     eye_blink: Optional[bool] = None,
     eye_blink_strength: Optional[float] = None,
     mouth_open_strength: Optional[float] = None,
@@ -625,6 +626,7 @@ def prepare_universal_npc_build(
             texture_overrides=texture_overrides,
             vtoon_char_id=resolved_vtoon_id,
             sync_to_game=bool(deploy),
+            outline_hull=float(outline_hull or 0.0),
         )
 
     anim_search_dir = (

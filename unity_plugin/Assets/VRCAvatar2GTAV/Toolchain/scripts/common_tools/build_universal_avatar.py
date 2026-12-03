@@ -611,6 +611,7 @@ def _run_in_blender_bake(manifest_path: Union[str, Path], ma_plan_path: Optional
         bpy,
         [obj_item for obj_item in bpy.data.objects if obj_item.type == "MESH"],
         enable_blood_decals=bool(manifest.get("blood_decals", True)),
+        ped_label=str(manifest.get("ped_name", "") or ""),
     )
 
     out_dir = Path(manifest.get("out_dir", project_paths.get_project_root() / "work"))

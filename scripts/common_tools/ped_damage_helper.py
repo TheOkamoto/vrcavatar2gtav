@@ -958,6 +958,8 @@ def enforce_ped_rpf7_poly_budget(
     hair_cloth_ratio: float = 0.62,
     fallback_ratio: float = 0.72,
     min_polys_to_decimate: int = 10000,
+    ped_label: str = "",
+    lang: str = "",
     accessory_keywords: Tuple[str, ...] = (
         "chain",
         "bag",
@@ -1022,12 +1024,10 @@ def enforce_ped_rpf7_poly_budget(
 
     before_total = sum(len(obj.data.polygons) * _effective_poly_weight(obj) for obj in valid_meshes)
     if before_total <= effective_max_polys:
-        return {
-            "trimmed": [],
-            "before_polys": before_total,
-            "after_polys": before_total,
-            "max_total_polys": effective_max_polys,
-        }
+        return report_ped_poly_budget(
+            {"trimmed": [], "before_polys": before_total, "after_polys": before_total, "max_total_polys": effective_max_polys},
+            ped_label, lang,
+        )
 
     def _is_protected_face_or_body(obj_item: Any) -> bool:
         import blendshape_helper as bshape_helper
@@ -1125,12 +1125,38 @@ def enforce_ped_rpf7_poly_budget(
         if running_total >= prev_total:
             break
 
-    return {
-        "trimmed": trimmed_records,
-        "before_polys": before_total,
-        "after_polys": running_total,
-        "max_total_polys": effective_max_polys,
-    }
+    return report_ped_poly_budget(
+        {"trimmed": trimmed_records, "before_polys": before_total, "after_polys": running_total, "max_total_polys": effective_max_polys},
+        ped_label, lang,
+    )
+
+
+# Avatars above this multiple of the GTA V ped budget lose a lot of detail to the automatic trim.
+POLY_BUDGET_SEVERE_FACTOR = 2.0
+
+
+def report_ped_poly_budget(budget_info: Dict[str, Any], ped_label: str = "", lang: str = "") -> Dict[str, Any]:
+    """
+    Print the translated poly-budget notes (VRChat has no hard triangle cap, GTA V does: one `.ydd`
+    must stay under 16 MiB) and return `budget_info` with them under `warnings`.
+    """
+    try:
+        import vrc2gtav_i18n as project_i18n
+    except ImportError:
+        from common_tools import vrc2gtav_i18n as project_i18n
+    if lang:
+        project_i18n.set_active_language(lang)
+    before_val, after_val = int(budget_info["before_polys"]), int(budget_info["after_polys"])
+    cap_val = int(budget_info["max_total_polys"])
+    msg_keys: List[str] = []
+    if before_val > cap_val:
+        msg_keys.append("poly.far_over_limit" if before_val > cap_val * POLY_BUDGET_SEVERE_FACTOR else "poly.over_limit")
+        msg_keys.append("poly.still_over" if after_val > cap_val else "poly.reduced_ok")
+    fmt_args = {"ped": ped_label or "ped", "before": before_val, "after": after_val, "cap": cap_val}
+    budget_info["warnings"] = [project_i18n.translate(msg_key, **fmt_args) for msg_key in msg_keys]
+    for msg_line in budget_info["warnings"]:
+        print(msg_line, flush=True)
+    return budget_info
 
 
 def decode_rsc7_page_layout(flags_value: int) -> Dict[str, Any]:

@@ -198,6 +198,7 @@ namespace Vrc2Gtav.Editor
             {
                 EditorGUILayout.LabelField(T("avatar.resolved_name"), av.AvatarName);
                 GUILayout.Label(T("avatar.resolved_source") + ": " + av.SourcePath, _wrapMiniLabelStyle, GUILayout.ExpandWidth(true));
+                Vrc2GtavAvatarResolver.DrawTriangleBudget(av.ObjectRef as GameObject, _langMode);
             }
             else
             {

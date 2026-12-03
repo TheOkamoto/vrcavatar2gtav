@@ -8,7 +8,8 @@
  * exports) nothing is registered and nothing is drawn.
  * INI: [Global] debug_hud=1 shows the panel at start (default 0). F11 shows or hides it in game;
  * F10 reloads the INI, and a changed debug_hud value there takes over again.
- * The same script thread also runs the automated screenshot test (vtoon_autotest.hpp) when its INI exists.
+ * The same script thread also runs the automated screenshot test (vtoon_autotest.hpp) when its INI exists,
+ * and stores the rendered camera FOV / near clip every frame for the distance-scaled outline.
  */
 
 #include <windows.h>
@@ -66,6 +67,9 @@ private:
     static constexpr uint64_t kAddTextString = 0x6C188BE134E074AAull;
     static constexpr uint64_t kEndTextDisplay = 0xCD015E5BB0D96A57ull;
     static constexpr uint64_t kDrawRect = 0x3A618A217E5154F0ull;
+    // Camera natives (LCPDFR native DB): GET_FINAL_RENDERED_CAM_FOV / GET_FINAL_RENDERED_CAM_NEAR_CLIP
+    static constexpr uint64_t kFinalCamFov = 0x80EC114669DAEFF4ull;
+    static constexpr uint64_t kFinalCamNearClip = 0xD0082607100D7193ull;
     static constexpr int kToggleKey = VK_F11;
     static constexpr int kLineCount = 5;
     static constexpr int kLineLen = 96;
@@ -79,6 +83,8 @@ private:
         VToonAutoTest& autoTest = VToonAutoTest::Instance();
         for (;;) {
             const VToonDebugHudInfo hudInfo = infoSource_();
+            VToonCameraLens::FovDeg().store(natives_.CallFloat(kFinalCamFov), std::memory_order_relaxed);
+            VToonCameraLens::NearClip().store(natives_.CallFloat(kFinalCamNearClip), std::memory_order_relaxed);
             if (hudInfo.showHud != iniShow) { // a changed debug_hud in the INI (F10) wins over the hotkey
                 iniShow = hudInfo.showHud;
                 hudVisible = iniShow;

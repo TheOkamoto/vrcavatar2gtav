@@ -260,6 +260,33 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
             and atlas_tile_layout.plan_atlas_layout([False] * 20, 2048)["atlas_size"] == 8192
             and atlas_tile_layout.plan_atlas_layout([False] * 3, 2048)["atlas_size"] == 2048
         )
+        # Optional inverted hull: one swatch per lilToon _OutlineColor, nothing while the option is off
+        import outline_hull_layer
+
+        hull_dir = Path(tempfile.mkdtemp())
+        (hull_dir / "Outlined.mat").write_text(
+            "m_Shader: {fileID: 4800000, guid: efa77a80ca0344749b4f19fdd5891cbe, type: 3}\n"
+            "  m_Floats:\n  - _OutlineWidth: 0.05\n  m_Colors:\n  - _OutlineColor: {r: 0.2, g: 0.4, b: 0.6, a: 1}\n",
+            encoding="utf-8",
+        )
+        (hull_dir / "Plain.mat").write_text("m_Shader: {fileID: 4800000, guid: df12117ecd77c31469c224178886498e, type: 3}\n", encoding="utf-8")
+        hull_map = {name: {"mat_path": str(hull_dir / f"{name}.mat")} for name in ("Outlined", "Plain")}
+        hull_tiles, hull_specs = outline_hull_layer.collect_outline_hull_tiles(hull_map, 2.0)
+        atlas_ok = atlas_ok and (
+            outline_hull_layer.collect_outline_hull_tiles(hull_map, 0.0) == ([], {})
+            and list(hull_specs) == ["Outlined"]
+            and abs(hull_specs["Outlined"]["width_metres"] - 0.001) < 1e-9
+            and hull_tiles[0]["color_rgba"][:3] == [51 / 255.0, 102 / 255.0, 153 / 255.0]
+            and hull_specs["Outlined"]["hull_mat"] == hull_tiles[0]["materials"][0]
+            and hull_specs["Outlined"]["width_mask"] == "" and hull_specs["Outlined"]["vertex_r_width"] is False
+        )
+        import ped_damage_helper
+
+        # Poly budget notes: far over the GTA V ped limit and still over after the trim -> two warnings; under it -> none
+        poly_notes = ped_damage_helper.report_ped_poly_budget({"before_polys": 700000, "after_polys": 320000, "max_total_polys": 310000}, "pedx", "en")["warnings"]
+        atlas_ok = atlas_ok and len(poly_notes) == 2 and "more than twice" in poly_notes[0] and "still has 320,000" in poly_notes[1] and not (
+            ped_damage_helper.report_ped_poly_budget({"before_polys": 9000, "after_polys": 9000, "max_total_polys": 310000})["warnings"]
+        )
         return pruning_ok, atlas_ok
 
 

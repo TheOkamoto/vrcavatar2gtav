@@ -45,7 +45,7 @@ cbuffer VToonGlobalCB : register(b7) {
     float4 charParams;
     float4 extraParams;
     VToonMaterialData activeMaterials[16];
-    float4 outlineParams; // x = outline on, y = line width in px at 1080p, z = depth step ratio, w = unused
+    float4 outlineParams; // x = outline on, y = fixed/cap line px at 1080p, z = depth step ratio, w = lens px factor
 };
 
 Texture2D gDeferredShadowTex  : register(t4);
@@ -147,11 +147,19 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
     // Screen-space lilToon outline (_OutlineColor/_OutlineWidth of the slot): a pixel is on the line when a tap
     // outlineParams.y px away sees a farther surface (background or a farther part of the character). Depth is
     // reversed (0 = sky), so the ratio test needs no projection; occluders in front of the character draw no line.
+    // With the camera lens known (outlineParams.w) the width is lilToon's: _OutlineWidth cm at this pixel's
+    // distance (depth = near / viewDepth), so it thins far away and fades out below one pixel like a thin shell.
     bool onOutline = false;
+    float outlineCover = 1.0;
     if (outlineParams.x > 0.5 && matSlot.outlineColor.w > 0.0001 && extraParams.w < 0.5) {
         uint maskW = 1u, maskH = 1u;
         VTOON_DIMS(maskW, maskH);
-        float tapPx = max(1.0, round(outlineParams.y * clamp(matSlot.outlineColor.w / 0.05, 0.5, 1.5) * (float)maskH / 1080.0));
+        float heightScale = (float)maskH / 1080.0;
+        float widthPx = (outlineParams.w > 0.0)
+            ? matSlot.outlineColor.w * 0.01 * outlineParams.w * (float)maskH * maskSample.y
+            : outlineParams.y * clamp(matSlot.outlineColor.w / 0.05, 0.5, 1.5) * heightScale;
+        outlineCover = saturate(widthPx);
+        float tapPx = clamp(round(widthPx), 1.0, max(1.0, round(outlineParams.y * 2.0 * heightScale)));
         float farLimit = maskSample.y / (1.0 + outlineParams.z);
         const float2 tapDirs[8] = {float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
             float2(0.7071, 0.7071), float2(-0.7071, 0.7071), float2(0.7071, -0.7071), float2(-0.7071, -0.7071)};
@@ -162,6 +170,7 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
             if (hasValidDepth) tapDepth = VTOON_TAP(gBufDepthTex, tapAt).x;
             onOutline = onOutline || (tapDepth < farLimit);
         }
+        onOutline = onOutline && outlineCover > 0.02;
     }
 
     // Exact GTA V natural + interior/exterior ambient calculation from directional.asm
@@ -201,12 +210,13 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
     float specMaskVal = saturate((maskSample.x - maskCharId) * 4.0);
     float3 linearAlbedo = max(encAlbedo.rgb, 0.0) * max(encAlbedo.rgb, 0.0);
     if (onOutline) {
-        // lilToon lights the outline colour as a plain surface: no matcap, rim, specular or eye glow
-        linearAlbedo = matSlot.outlineColor.rgb;
+        // lilToon lights the outline colour as a plain surface: no matcap, rim, specular or eye glow; a sub-pixel
+        // line only covers part of the pixel
+        linearAlbedo = lerp(linearAlbedo * matSlot.colorTint.rgb, matSlot.outlineColor.rgb, outlineCover);
         matSlot.colorTint.rgb = float3(1.0, 1.0, 1.0);
-        matSlot.tuningC = float4(0.0, 0.0, 0.0, 0.0);
-        lutMask.a = 0.0;
-        specMaskVal = 0.0;
+        matSlot.tuningC *= 1.0 - outlineCover;
+        lutMask.a *= 1.0 - outlineCover;
+        specMaskVal *= 1.0 - outlineCover;
     }
     float3 shadedHdr = EvaluateLilToonSurface(
         linearAlbedo,

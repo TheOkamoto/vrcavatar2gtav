@@ -53,7 +53,7 @@ struct alignas(16) VToonGpuGlobalCB {
     float charParams[4];       // x=activeCharId, y=activeSlotMask, z=hasLut, w=hasMatcap
     float extraParams[4];      // x=screenWidth, y=screenHeight, z=sampleCount, w=debugMode
     VToonGpuMaterial activeMaterials[kMaxVToonMaterialSlots];
-    float outlineParams[4];    // x=outline on, y=line width in px at 1080p, z=depth step ratio, w=unused (vtoon_overlay_hlsl.hpp)
+    float outlineParams[4];    // x=outline on, y=max/fixed line px at 1080p, z=depth step ratio, w=lens px factor (vtoon_overlay_hlsl.hpp)
 };
 
 /** Global VToon draw-call override constants passed in `b9` for GBuffer / ForwardAlpha. */
@@ -92,8 +92,10 @@ struct VToonRuntimeConfig {
     bool hairUnityAlpha = true;     // ped_alpha hair blends with its plain alpha like Unity (no opacity compensation)
     bool debugHud = false;          // on-screen panel with the test switches (vtoon_debug_hud.hpp)
     bool outline = true;            // screen-space lilToon outline on slots whose material uses an outline shader
-    float outlinePx = 1.5f;         // outline width in pixels at 1080p for _OutlineWidth 0.05 (scaled 0.5x..1.5x by it)
+    float outlinePx = 1.5f;         // fixed width (px at 1080p, _OutlineWidth 0.05) without distance mode; cap = 2x this with it
     float outlineDepth = 0.04f;     // a tap counts as farther surface when its depth is this ratio behind the pixel
+    bool outlineDistance = true;    // 1: lilToon width in metres, thinner with distance (outline_px is then the cap)
+    float outlineScale = 1.0f;      // multiplies the lilToon width in distance mode
     std::vector<VToonCharacterProfile> characters;
 };
 
@@ -293,6 +295,8 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "outline") parsedCfg.outline = (std::atoi(valStr.c_str()) != 0);
             else if (keyStr == "outline_px") parsedCfg.outlinePx = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "outline_depth") parsedCfg.outlineDepth = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "outline_distance") parsedCfg.outlineDistance = (std::atoi(valStr.c_str()) != 0);
+            else if (keyStr == "outline_scale") parsedCfg.outlineScale = std::strtof(valStr.c_str(), nullptr);
         } else if (curCharPtr != nullptr) {
             if (keyStr == "name") curCharPtr->name = valStr;
             else if (keyStr == "lut_png") curCharPtr->lutPngPath = valStr;
