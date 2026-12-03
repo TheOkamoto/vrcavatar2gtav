@@ -1263,7 +1263,9 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
     vtoon_cpp_txt = (vtoon_asi_dir / "gtav_vtoon.cpp").read_text(encoding="utf-8")
     probe_hpp_txt = (vtoon_asi_dir / "vtoon_probe.hpp").read_text(encoding="utf-8")
     hook_hpp_txt = (vtoon_asi_dir / "vtoon_d3d11_hook.hpp").read_text(encoding="utf-8")
+    hair_helper_txt = (Path(PROJECT_ROOT_DIR) / "scripts" / "common_tools" / "blender_hair_helper.py").read_text(encoding="utf-8")
     shaders_hpp_txt = (vtoon_asi_dir / "vtoon_shaders_hlsl.hpp").read_text(encoding="utf-8")
+    build_asi_txt = (vtoon_asi_dir / "build_vtoon_asi.py").read_text(encoding="utf-8")
     atlas_src_txt = (Path(PROJECT_ROOT_DIR) / "scripts" / "common_tools" / "universal_atlas_builder.py").read_text(encoding="utf-8")
 
     anti_flicker_ok = (
@@ -1280,6 +1282,11 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
             tok in vtoon_cpp_txt
             for tok in (
                 "HookFlush",
+                "HookExecuteCommandList",
+                "SyncContextHooksAfterCall",
+                "NeedsFastContextResync",
+                "InstallOrUpdateContext",
+                "AcquireContextState",
                 "DetourPostFlushDrawIndexed",
                 "DetourPostFlushDraw",
                 "DetourPostFlushDrawIndexedInstanced",
@@ -1289,6 +1296,18 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
                 "TryInstallPostFlushDetoursFromVTable",
                 "ScopedDrawDispatchGuard",
                 "gInVToonDrawDispatch",
+            )
+        )
+        and all(
+            tok in hook_hpp_txt
+            for tok in (
+                "GetOrCreateUnmaskedRt4Blend",
+                "ExecuteDirectionalWithOverlay",
+                "drawGap > 128u",
+                "D3D11_DEVICE_CONTEXT_IMMEDIATE &&",
+                "EndFrameResetWithContext",
+                "miscGlobalsShift_{1}",
+                "varDesc.StartOffset >= 192u",
             )
         )
         and all(
@@ -1433,12 +1452,52 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
             and lut_left_val >= 250
             and 65 <= lut_right_val <= 78
             and "D3D11_DEPTH_WRITE_MASK_ZERO" in hook_hpp_txt
+            and "GetOrCreateCachedBlendState" in hook_hpp_txt
+            and "GetOrCreateNoA2cBlendState" in hook_hpp_txt
+            and "AlphaToCoverageEnable = FALSE" in hook_hpp_txt
+            and "a2c=" in probe_hpp_txt
             and "OMSetDepthStencilState" in vtoon_cpp_txt
+            and "OMSetBlendState(capState.blendState" in vtoon_cpp_txt
             and "compAlpha" in shaders_hpp_txt
-            and "0.3183" in shaders_hpp_txt
+            and "0.3183" not in shaders_hpp_txt
+            and "(!isHairSlot && specMask > 0.01)" in shaders_hpp_txt
             and "float sunGate = extWeight * saturate(natRaw * 3.0);" in shaders_hpp_txt
-            and "max(surfNormal.z, 0.25)" in shaders_hpp_txt
-            and "lerp(1.0, 1.22, hdrShoulder)" in shaders_hpp_txt
+            and "evalNormZ = isHairSlot ? lerp(worldNormal.z, max(worldNormal.z, 0.20), 0.80) : worldNormal.z;" in shaders_hpp_txt
+            and "evalNormZ = isHairSlot ? lerp(surfNormal.z, max(surfNormal.z, 0.20), 0.80) : surfNormal.z;" in shaders_hpp_txt
+            and "float ambientZ = saturate(surfNormal.z * 0.5 + 0.5);" in shaders_hpp_txt
+            and "ambientZ = saturate((isHairSlot ? evalNormZ" not in shaders_hpp_txt
+            and "(globalScalars2.z > 0.5 && natTmp < 0.25)" in shaders_hpp_txt
+            and "isHairSlot ? lerp(0.95, 1.0, ssaoVal)" in shaders_hpp_txt
+            and "dot(-posRelCam, viewInverseMtx[2].xyz)" in shaders_hpp_txt
+            and "2.077 * sunGate" in shaders_hpp_txt
+            and "localLightPot" in shaders_hpp_txt
+            and "saturate(dot(surfNormal, lightDir))" in shaders_hpp_txt
+            and "localLightNorm" not in shaders_hpp_txt
+            and "localNz" not in shaders_hpp_txt
+            and "fgPerceptRef" in shaders_hpp_txt
+            and "perceptComp" in shaders_hpp_txt
+            and "normGain" in shaders_hpp_txt
+            and "quadA" in shaders_hpp_txt
+            and "lerp(1.12, lerp(1.28, 1.52, midAlphaWeight), max(hdrShoulder, 0.35))" in shaders_hpp_txt
+            and "hairOpacityBand" not in shaders_hpp_txt
+            and "hairContrastLift" not in shaders_hpp_txt
+            and "hairHighExp" not in shaders_hpp_txt
+            and "overwrite_profiles: bool = False" in build_asi_txt
+            and "(overwrite_profiles or not dest_ini.is_file())" in build_asi_txt
+            and "overwrite_profiles or not target_prof.is_file()" in build_asi_txt
+            and "lerp(1.10, lerp(1.22, 1.52, midAlphaWeight), max(hdrShoulder, 0.35))" in shaders_hpp_txt
+            and "outputData.targetSpec   = float4(0.0, 0.0, 0.0, 1.0);" in shaders_hpp_txt
+            and "drawCharInfo.x + gbufSpecInt * 0.25" in shaders_hpp_txt
+            and "float maskCharId = floor(maskSample.x + 0.01);" in shaders_hpp_txt
+            and "float specMaskVal = saturate((maskSample.x - maskCharId) * 4.0);" in shaders_hpp_txt
+            and "cbuffer ped_common_locals2 : register(b10)" in shaders_hpp_txt
+            and "Texture2D pedSpecTex              : register(t5);" in shaders_hpp_txt
+            and "SamplerState pedSpecSamp          : register(s5);" in shaders_hpp_txt
+            and "float intWeight = (globalScalars2.z > 0.5) ? smoothstep(0.32, 0.16, natRaw) : 0.0;" in shaders_hpp_txt
+            and "float fwdSsaoMod = isHairSlot ? 0.975 : 0.89;" in shaders_hpp_txt
+            and "slopeBiasVal" in shaders_hpp_txt
+            and "else if (abs(slopeBiasVal) > 1e-7)" in shaders_hpp_txt
+            and 'elif role in ("hair", "hair_alpha"):' in hair_helper_txt
             and "liftedZ" not in shaders_hpp_txt
             and "glass_tokens" in atlas_src_txt
         )

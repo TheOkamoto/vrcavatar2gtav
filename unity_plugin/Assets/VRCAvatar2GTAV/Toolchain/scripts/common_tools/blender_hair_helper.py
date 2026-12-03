@@ -1547,55 +1547,6 @@ def resolve_translucent_polygons_by_atlas_alpha(
     return translucent_indices
 
 
-def duplicate_alpha_seam_ring(
-    mesh_obj: Any,
-    translucent_polys: set[int],
-    candidate_slots: Sequence[int],
-) -> List[int]:
-    """Copy the opaque polygons touching the translucent region; return the new polygon indices.
-
-    The game draws ped_default (deferred) and ped_alpha (forward) with different vertex shaders, so a seam
-    edge shared by the two draws is not rasterized watertight and leaves dotted pixel gaps. Giving ped_alpha
-    its own copy of the bordering opaque ring puts that edge inside a single draw; the copy sits exactly on
-    top of the deferred original, so only the former gap pixels change.
-    """
-    import bmesh
-
-    mesh_data = getattr(mesh_obj, "data", None)
-    slot_set = {int(slot_idx) for slot_idx in candidate_slots}
-    if mesh_data is None or not translucent_polys or not slot_set:
-        return []
-
-    def _pos_key(co_vec: Any) -> Tuple[float, float, float]:
-        return (round(float(co_vec.x), 6), round(float(co_vec.y), 6), round(float(co_vec.z), 6))
-
-    bmesh_mod = bmesh.new()
-    bmesh_mod.from_mesh(mesh_data)
-    bmesh_mod.faces.ensure_lookup_table()
-    seam_keys = {
-        _pos_key(vert_item.co)
-        for poly_idx in translucent_polys
-        if 0 <= poly_idx < len(bmesh_mod.faces)
-        for vert_item in bmesh_mod.faces[poly_idx].verts
-    }
-    ring_faces = [
-        face_item
-        for face_item in bmesh_mod.faces
-        if face_item.index not in translucent_polys
-        and int(face_item.material_index) in slot_set
-        and any(_pos_key(vert_item.co) in seam_keys for vert_item in face_item.verts)
-    ]
-    if not ring_faces:
-        bmesh_mod.free()
-        return []
-    base_count = len(bmesh_mod.faces)
-    bmesh.ops.duplicate(bmesh_mod, geom=ring_faces)
-    bmesh_mod.to_mesh(mesh_data)
-    bmesh_mod.free()
-    mesh_data.update()
-    return list(range(base_count, len(mesh_data.polygons)))
-
-
 def apply_atlas_uv_and_alpha_routing(
     joined_mesh_obj: Any,
     slot_regions: Dict[int, Dict[str, Any]],
@@ -1645,7 +1596,11 @@ def apply_atlas_uv_and_alpha_routing(
         translucent_poly_set = resolve_translucent_polygons_by_atlas_alpha(
             joined_mesh_obj, atlas_img, sorted(transparent_orig_slots), alpha_threshold=0.995
         )
-        seam_ring = duplicate_alpha_seam_ring(joined_mesh_obj, translucent_poly_set, sorted(transparent_orig_slots))
+        import blender_alpha_seam_layer
+
+        seam_ring = blender_alpha_seam_layer.duplicate_alpha_seam_ring(
+            joined_mesh_obj, translucent_poly_set, sorted(transparent_orig_slots)
+        )
         translucent_poly_set.update(seam_ring)
         print(f"[VToon] Copied {len(seam_ring)} opaque seam-ring polygons into ped_alpha (watertight seam).", flush=True)
     poly_count = len(joined_mesh_obj.data.polygons)
