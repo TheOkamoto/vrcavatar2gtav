@@ -566,8 +566,8 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
         specMaskVal
     );
 
-    if (extraParams.w > 0.5) {
-        // Optional debug visualization mode via INI debug_mode=1 (show slot ID color)
+    if (extraParams.w > 0.5 && extraParams.w < 1.5) {
+        // Optional debug visualization mode via INI debug_mode=1 (show slot ID color); 2..4 are ped_alpha views
         shadedHdr = float3((float)slotIdx / 15.0, lutMask.g, lutMask.b);
     }
 
@@ -647,13 +647,9 @@ Texture2D vtoonLutTex             : register(t17);
 Texture2D vtoonMatcapTex          : register(t18);
 SamplerState vtoonLinearSamp      : register(s13);
 
-struct PedAlphaInput {
-    float2 texCoord0   : TEXCOORD0;
-    float3 worldNormal : TEXCOORD1;
-    float4 worldPos    : TEXCOORD2;
-    float4 vertColor0  : TEXCOORD3;
-};
-
+)HLSL"
+#include "vtoon_light_transfer_hlsl.hpp" // one more string piece: PedAlphaInput + light transfer
+R"HLSL(
 float SampleForwardCsmShadow(float3 worldPos) {
     float3 posRelCam = worldPos - viewInverseMtx[3].xyz;
     float3 lightCoord = posRelCam.x * gCsmVars[0].xyz + posRelCam.y * gCsmVars[1].xyz + posRelCam.z * gCsmVars[2].xyz;
@@ -703,6 +699,8 @@ float SampleForwardCsmShadow(float3 worldPos) {
     return saturate(shadowed - heightFade * shadowed);
 }
 
+)HLSL"
+R"HLSL(
 float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     int miscIdx = (extraParams.z >= 3.5) ? 12 : 11;
     float4 globalScalars = miscRaw[miscIdx];
@@ -710,6 +708,9 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     float4 globalScalars3 = miscRaw[miscIdx + 2];
 
     float4 texSample = diffuseTex.Sample(diffuseSamp, inputData.texCoord0);
+#ifdef VTOON_LIGHT_TRANSFER
+    float2 xferDerivs = VToonXferDerivs(inputData.texCoord0, inputData.worldPos.xyz); // before any branching
+#endif
     float fadeAlpha = inputData.vertColor0.a * globalScalars.x;
     float finalAlpha = saturate(texSample.a * fadeAlpha * globalParams1.w);
     if (finalAlpha < 0.008) {
@@ -825,8 +826,16 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     shadedHdr = clamp(shadedHdr + clamp(linearAlbedo * localLightAccum, 0.0, 24.0), 0.0, 64.0);
 
     bool isGlassSlot = (matSlot.flagsMisc.x > 7.5);
+    float lightMatchGain = 1.0;
+    float xferConfidence = -1.0; // stays negative when the transfer does not run (debug_mode=3)
+#ifdef VTOON_LIGHT_TRANSFER
+    if (!isGlassSlot) {
+        lightMatchGain = ApplyDeferredLightTransfer(inputData.svPosition, xferDerivs, linearAlbedo, slotIdx,
+            max(globalScalars3.z, 0.001), shadedHdr, xferConfidence);
+    }
+#endif
     float3 refIrradiance = combinedAmbient + sunCol * 0.25 + localLightPot * 0.65;
-    float sceneRefLum = max(dot(refIrradiance, float3(0.2126, 0.7152, 0.0722)), 0.05);
+    float sceneRefLum = max(dot(refIrradiance, float3(0.2126, 0.7152, 0.0722)) * lightMatchGain, 0.05);
     float hdrShoulder = saturate(log2(max(sceneRefLum, 1.0)) * 0.28);
     float midAlphaWeight = smoothstep(0.92, 0.42, finalAlpha);
     float transExp = isGlassSlot ? lerp(1.0, 1.35, hdrShoulder) : lerp(1.10, lerp(1.22, 1.52, midAlphaWeight), max(hdrShoulder, 0.35));
@@ -853,7 +862,8 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
         compAlpha = max(hairBaseComp, perceptComp);
     }
 
-    return float4(shadedHdr * max(globalScalars3.z, 0.001), compAlpha);
+    float4 debugView = VToonForwardDebugView(extraParams.w, shadedHdr, compAlpha, xferConfidence);
+    return float4(debugView.rgb * max(globalScalars3.z, 0.001), debugView.a);
 }
 )HLSL";
 

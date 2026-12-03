@@ -35,6 +35,8 @@ struct CapturedPedDrawState {
     ID3D11Buffer* psCb9 = nullptr;
     ID3D11ShaderResourceView* psSrv17 = nullptr;
     ID3D11ShaderResourceView* psSrv18 = nullptr;
+    ID3D11ShaderResourceView* psSrv19 = nullptr;
+    ID3D11ShaderResourceView* psSrv20 = nullptr;
     ID3D11SamplerState* psSamp13 = nullptr;
     ID3D11RasterizerState* rastState = nullptr;
     ID3D11DepthStencilState* depthState = nullptr;
@@ -134,10 +136,12 @@ void CaptureBeforePedOverride(ID3D11DeviceContext* d3dCtx, CapturedPedDrawState&
     d3dCtx->PSGetShader(&capState.psShader, capState.psInst, &capState.psInstCount);
     d3dCtx->PSGetConstantBuffers(7, 1, &capState.psCb7);
     d3dCtx->PSGetConstantBuffers(9, 1, &capState.psCb9);
-    ID3D11ShaderResourceView* srvs[2] = {};
-    d3dCtx->PSGetShaderResources(17, 2, srvs);
+    ID3D11ShaderResourceView* srvs[4] = {};
+    d3dCtx->PSGetShaderResources(17, 4, srvs);
     capState.psSrv17 = srvs[0];
     capState.psSrv18 = srvs[1];
+    capState.psSrv19 = srvs[2];
+    capState.psSrv20 = srvs[3];
     d3dCtx->PSGetSamplers(13, 1, &capState.psSamp13);
     d3dCtx->RSGetState(&capState.rastState);
     d3dCtx->OMGetDepthStencilState(&capState.depthState, &capState.stencilRef);
@@ -155,8 +159,8 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
         d3dCtx->PSSetShader(capState.psShader, capState.psInst, capState.psInstCount);
         d3dCtx->PSSetConstantBuffers(7, 1, &capState.psCb7);
         d3dCtx->PSSetConstantBuffers(9, 1, &capState.psCb9);
-        ID3D11ShaderResourceView* srvs[2] = {capState.psSrv17, capState.psSrv18};
-        d3dCtx->PSSetShaderResources(17, 2, srvs);
+        ID3D11ShaderResourceView* srvs[4] = {capState.psSrv17, capState.psSrv18, capState.psSrv19, capState.psSrv20};
+        d3dCtx->PSSetShaderResources(17, 4, srvs);
         d3dCtx->PSSetSamplers(13, 1, &capState.psSamp13);
         d3dCtx->RSSetState(capState.rastState);
     }
@@ -170,6 +174,8 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
     if (capState.psCb9) capState.psCb9->Release();
     if (capState.psSrv17) capState.psSrv17->Release();
     if (capState.psSrv18) capState.psSrv18->Release();
+    if (capState.psSrv19) capState.psSrv19->Release();
+    if (capState.psSrv20) capState.psSrv20->Release();
     if (capState.psSamp13) capState.psSamp13->Release();
     if (capState.rastState) capState.rastState->Release();
     if (capState.depthState) capState.depthState->Release();
@@ -263,7 +269,7 @@ void DispatchTrackedDraw(ID3D11DeviceContext* d3dCtx, FnInvokeOrig&& invokeOrig)
     bool needsRestore = false;
     {
         gtav_vtoon::ScopedDrawHookBypass bypassGuard;
-        engine.PreparePedDrawOverride(d3dCtx, kind, resolvedCharId, capState.rtvs, capState.numRtvs, capState.dsv, ctxState->cbGlobal, ctxState->cbDraw, needsRestore);
+        engine.PreparePedDrawOverride(d3dCtx, kind, resolvedCharId, capState.rtvs, capState.numRtvs, capState.dsv, ctxState->cbGlobal, ctxState->cbDraw, shaderClass.fwdSvPosAtV7, needsRestore);
         invokeOrig();
         RestoreAfterPedOverride(d3dCtx, kind, capState, needsRestore);
     }

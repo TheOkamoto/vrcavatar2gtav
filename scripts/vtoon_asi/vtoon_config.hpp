@@ -85,6 +85,7 @@ struct VToonRuntimeConfig {
     float ambientBoost = 1.00f;
     float shadowScale = 0.85f;
     float alphaBoost = 1.0f;
+    bool alphaLightTransfer = true; // ped_alpha inherits the deferred lighting of the adjacent opaque surface
     std::vector<VToonCharacterProfile> characters;
 };
 
@@ -277,6 +278,7 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "ambient_boost") parsedCfg.ambientBoost = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_scale") parsedCfg.shadowScale = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "alpha_boost") parsedCfg.alphaBoost = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "alpha_light_transfer") parsedCfg.alphaLightTransfer = (std::atoi(valStr.c_str()) != 0);
         } else if (curCharPtr != nullptr) {
             if (keyStr == "name") curCharPtr->name = valStr;
             else if (keyStr == "lut_png") curCharPtr->lutPngPath = valStr;

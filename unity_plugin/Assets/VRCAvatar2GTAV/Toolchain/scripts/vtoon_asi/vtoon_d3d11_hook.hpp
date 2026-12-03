@@ -10,6 +10,7 @@
  * immediately after GTA V's directional pass, and override `ped_alpha.sps` forward hair passes.
  */
 
+#include "vtoon_light_transfer.hpp"
 #include "vtoon_probe.hpp"
 #include "vtoon_shaders_hlsl.hpp"
 
@@ -39,6 +40,7 @@ struct ShaderClassification {
     bool hasSpecTex = false;
     bool hasStencilTex = false;
     bool isMsaaGbuf = false;
+    bool fwdSvPosAtV7 = false; // ped_alpha PS input signature allows the light-transfer variant
 };
 
 using FnCreatePixelShader = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
@@ -113,6 +115,9 @@ public:
         allOk &= compilePs(combinedOverlay.c_str(), "MainDeferredOverlay", "ps_4_0", nullptr, &psOverlay_);
         allOk &= compilePs(combinedOverlay.c_str(), "MainDeferredOverlay", "ps_5_0", msaaMacros, &psOverlayMsaa_);
         allOk &= compilePs(combinedForward.c_str(), "MainForwardAlpha", "ps_4_0", nullptr, &psForwardAlpha_);
+        lightTransfer_.CompileVariants([&](const D3D_SHADER_MACRO* macros, ID3D11PixelShader** outShader) {
+            compilePs(combinedForward.c_str(), "MainForwardAlpha", "ps_5_0", macros, outShader);
+        });
 
         auto makeDynCb = [&](UINT byteLen, ID3D11Buffer** outBuf) {
             D3D11_BUFFER_DESC cbDesc{byteLen, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
@@ -223,6 +228,9 @@ public:
                                   : GtaShaderKind::DirectionalLighting;
             classified.hasLightingLocals = hasLightingLocals;
             classified.hasViewInverse = hasRageMatrices;
+        }
+        if (classified.kind == GtaShaderKind::PedForwardAlpha) {
+            classified.fwdSvPosAtV7 = VToonLightTransfer::HasSvPositionAtV7(shaderRefl, shaderDesc.InputParameters);
         }
         shaderRefl->Release();
 
@@ -384,7 +392,8 @@ public:
 
     void PreparePedDrawOverride(
         ID3D11DeviceContext* d3dCtx, GtaShaderKind kind, int charId, ID3D11RenderTargetView* const* origRtvs,
-        UINT numOrigRtvs, ID3D11DepthStencilView* origDsv, ID3D11Buffer* ctxGlobalCb, ID3D11Buffer* ctxDrawCb, bool& outNeedsRestore
+        UINT numOrigRtvs, ID3D11DepthStencilView* origDsv, ID3D11Buffer* ctxGlobalCb, ID3D11Buffer* ctxDrawCb, bool fwdSvPosAtV7,
+        bool& outNeedsRestore
     ) {
         outNeedsRestore = false;
         if (!runtimeConfig_.enabled || !shadersCompiled_.load(std::memory_order_acquire) || charId <= 0 || !d3dCtx) return;
@@ -434,9 +443,25 @@ public:
                 diagState_.wantDumpFwd.exchange(false, std::memory_order_acq_rel)) {
                 liveDiagDumper_.LogForwardAlphaLive(d3dCtx, charId, miscGlobalsShift_.load(std::memory_order_acquire), hasCsm);
             }
-            d3dCtx->PSSetShader(psForwardAlpha_, nullptr, 0);
+            ID3D11PixelShader* fwdPs = psForwardAlpha_;
+            ID3D11ShaderResourceView* xferSrvs[2] = {nullptr, nullptr}; // t19 = lit scene copy, t20 = ped mask
+            if (runtimeConfig_.alphaLightTransfer && numOrigRtvs >= 1u && origRtvs) {
+                // "lit" = this frame's G-Buffer holds this character and the deferred overlay already ran
+                const bool litFrame = gbufActiveThisPass_.load(std::memory_order_acquire) &&
+                    lastOvlDrawSeq_.load(std::memory_order_acquire) != 0u && charId < kMaxVToonCharacters &&
+                    (charsSeenMask_.load(std::memory_order_acquire) & (1u << static_cast<uint32_t>(charId))) != 0u;
+                const VToonMaskInfo maskInfo{maskSrv_, maskWidth_, maskHeight_, maskSampleCount_};
+                if (ID3D11PixelShader* xferPs = lightTransfer_.Prepare(d3dDevice_, d3dCtx, origRtvs[0], maskInfo, fwdSvPosAtV7, litFrame, xferSrvs)) {
+                    fwdPs = xferPs;
+                }
+            }
+            d3dCtx->PSSetShader(fwdPs, nullptr, 0);
             d3dCtx->PSSetConstantBuffers(7, 1, &activeGlobalCb);
             d3dCtx->PSSetShaderResources(17, 2, srvs);
+            if (xferSrvs[0] && xferSrvs[1]) {
+                d3dCtx->PSSetShaderResources(19, 2, xferSrvs); // the context holds its own references
+            }
+            for (ID3D11ShaderResourceView* xferSrv : xferSrvs) if (xferSrv) xferSrv->Release();
             d3dCtx->PSSetSamplers(13, 1, &linearClampSamp_);
             ID3D11DepthStencilState* origDepthState = nullptr;
             UINT origStencilRef = 0u;
@@ -790,6 +815,7 @@ private:
     ID3D11PixelShader* psOverlay_ = nullptr;
     ID3D11PixelShader* psOverlayMsaa_ = nullptr;
     ID3D11PixelShader* psForwardAlpha_ = nullptr;
+    VToonLightTransfer lightTransfer_{};
     VToonWatermarkProber watermarkProber_{};
     VToonLiveDiagDumper liveDiagDumper_{};
     ID3D11Buffer* cbGlobal_ = nullptr;
