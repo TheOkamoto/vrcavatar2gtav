@@ -1268,7 +1268,7 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
     zwrite_hpp_txt = (vtoon_asi_dir / "vtoon_zwrite_pass.hpp").read_text(encoding="utf-8")
     hud_hpp_txt = (vtoon_asi_dir / "vtoon_debug_hud.hpp").read_text(encoding="utf-8")
     hair_helper_txt = (Path(PROJECT_ROOT_DIR) / "scripts" / "common_tools" / "blender_hair_helper.py").read_text(encoding="utf-8")
-    shaders_hpp_txt = (vtoon_asi_dir / "vtoon_shaders_hlsl.hpp").read_text(encoding="utf-8")
+    shaders_hpp_txt = "".join((vtoon_asi_dir / name).read_text(encoding="utf-8") for name in ("vtoon_shaders_hlsl.hpp", "vtoon_overlay_hlsl.hpp"))
     build_asi_txt = (vtoon_asi_dir / "build_vtoon_asi.py").read_text(encoding="utf-8")
     atlas_src_txt = (Path(PROJECT_ROOT_DIR) / "scripts" / "common_tools" / "universal_atlas_builder.py").read_text(encoding="utf-8")
 
@@ -1473,6 +1473,8 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
             and "0xBE6B23FFBBD146F7" not in hud_hpp_txt
             and "if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud())" in hud_hpp_txt
             and "VToonFrameCapture::Instance().OnPresent(swapChain);" in vtoon_cpp_txt
+            and "onOutline = onOutline || (tapDepth < farLimit);" in shaders_hpp_txt and "float4 outlineColor;" in shaders_hpp_txt
+            and "globPtr->outlineParams[0] = runtimeConfig_.outline" in hook_hpp_txt
             and "GTAVVToon_autotest.ini" in (vtoon_asi_dir / "vtoon_autotest.hpp").read_text(encoding="utf-8")
             and "VToonDebugHud::Instance().Register(gOwnModule, shvMod, &ReadDebugHudInfo)" in vtoon_cpp_txt
             and "cbuffer VToonZWritePassCB : register(b12)" in shaders_hpp_txt

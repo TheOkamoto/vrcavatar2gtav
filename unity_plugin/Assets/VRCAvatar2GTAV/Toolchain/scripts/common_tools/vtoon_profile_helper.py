@@ -28,6 +28,16 @@ SLOT_NAILS = 6
 SLOT_METAL = 7
 SLOT_TRANSPARENT = 8
 
+# lilToon shader variants that draw an outline (every "*_o.shader" of jp.lilxyzw.liltoon, incl. ltsmulti_o)
+LILTOON_OUTLINE_SHADER_GUIDS = frozenset({
+    "efa77a80ca0344749b4f19fdd5891cbe", "3b4aa19949601f046a20ca8bdaee929f", "7171688840c632447b22ec14e2bdef7e",
+    "3c79b10c7e0b2784aaa4c2f8dd17d55e", "9cf054060007d784394b8b0bb703e441", "c6d605ee23b18fc46903f38c67db701f",
+    "5ba517885727277409feada18effa4a6", "67ed0252d63362a4ab23707a720508b7", "9b0c2630b12933248922527d4507cfa9",
+    "7e61dbad981ad4f43a03722155db1c6a", "583a88005abb81a4ebbce757b4851a0d", "8cf5267d397b04846856f6d3d9561da0",
+    "701268c07d37f5441b25b2cb99fae4b3", "1c12a37046f07ac4486881deaf0187ea", "62df797f407281640a224388953448cc",
+    "51b2dee0ab07bd84d8147601ff89e511",
+})
+
 
 def _clamp_unit(value: float) -> float:
     return max(0.0, min(1.0, float(value)))
@@ -215,6 +225,17 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
     }
 
 
+def outline_fields_from_mat(parsed_mat: dict | None) -> dict:
+    """VToon screen-space outline of a lilToon material: linear _OutlineColor and _OutlineWidth (0 = no outline)."""
+    floats = (parsed_mat or {}).get("floats", {})
+    has_outline = (parsed_mat or {}).get("shader_guid", "") in LILTOON_OUTLINE_SHADER_GUIDS
+    raw_col = (parsed_mat or {}).get("colors", {}).get("_OutlineColor") or (0.6, 0.56, 0.73, 1.0)
+    return {
+        "outline_color": tuple(_srgb_to_linear_channel(channel_val) for channel_val in raw_col[:3]),
+        "outline_width": max(0.0, float(floats.get("_OutlineWidth", 0.08))) if has_outline else 0.0,
+    }
+
+
 def build_vtoon_slot_from_mat(
     parsed_mat: dict | None,
     slot_type: int = SLOT_CLOTH,
@@ -354,6 +375,7 @@ def build_vtoon_slot_from_mat(
         "anisotropy": float(gloss_info.get("anisotropy", 0.0)),
         "slot_type": float(slot_type),
         "double_sided": double_sided,
+        **outline_fields_from_mat(parsed_mat),
     }
     if override_params:
         slot_dict.update(override_params)

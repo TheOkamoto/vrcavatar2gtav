@@ -1230,6 +1230,9 @@ def build_universal_avatar_atlas(
                     rim_mask_second_tex=active_second_mask,
                 )
             )
+            if slot_id in slot_materials and slot_materials[slot_id].get("outline_width", 0.0) <= 0.0:
+                # A slot draws the outline when any of its materials uses a lilToon outline shader
+                slot_materials[slot_id].update(vtoon_profile_helper.outline_fields_from_mat(parsed_mat))
             if slot_id not in slot_materials:
                 if reg_mat_path:
                     matcap_candidates.append(reg_mat_path)

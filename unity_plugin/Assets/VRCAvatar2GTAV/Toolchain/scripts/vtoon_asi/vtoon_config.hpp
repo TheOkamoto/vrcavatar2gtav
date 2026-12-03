@@ -43,6 +43,7 @@ struct alignas(16) VToonGpuMaterial {
     float tuningB[4];          // x=_LightMinLimit, y=_LightMaxLimit, z=_RimBlur, w=_RimFresnelPower
     float tuningC[4];          // x=_RimMainStrength, y=_RimEnable, z=_MatCapEnable, w=_SpecularIntensity
     float flagsMisc[4];        // x=slotType(0=cloth,1=skin,2=face,3=eyes,4=hair,5=hairAlpha,6=nails,7=metal), y=doubleSided, z=lutIndex, w=reserved
+    float outlineColor[4];     // rgb = lilToon _OutlineColor (linear), w = _OutlineWidth (0 = the material has no outline)
 };
 
 /** Global VToon lighting & exposure constants passed in constant buffer `b7` / `b9`. */
@@ -52,6 +53,7 @@ struct alignas(16) VToonGpuGlobalCB {
     float charParams[4];       // x=activeCharId, y=activeSlotMask, z=hasLut, w=hasMatcap
     float extraParams[4];      // x=screenWidth, y=screenHeight, z=sampleCount, w=debugMode
     VToonGpuMaterial activeMaterials[kMaxVToonMaterialSlots];
+    float outlineParams[4];    // x=outline on, y=line width in px at 1080p, z=depth step ratio, w=unused (vtoon_overlay_hlsl.hpp)
 };
 
 /** Global VToon draw-call override constants passed in `b9` for GBuffer / ForwardAlpha. */
@@ -89,6 +91,9 @@ struct VToonRuntimeConfig {
     bool hairZWrite = true;         // ped_alpha hair slots write depth like lilToon hair in Unity
     bool hairUnityAlpha = true;     // ped_alpha hair blends with its plain alpha like Unity (no opacity compensation)
     bool debugHud = false;          // on-screen panel with the test switches (vtoon_debug_hud.hpp)
+    bool outline = true;            // screen-space lilToon outline on slots whose material uses an outline shader
+    float outlinePx = 1.5f;         // outline width in pixels at 1080p for _OutlineWidth 0.05 (scaled 0.5x..1.5x by it)
+    float outlineDepth = 0.04f;     // a tap counts as farther surface when its depth is this ratio behind the pixel
     std::vector<VToonCharacterProfile> characters;
 };
 
@@ -285,6 +290,9 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "hair_zwrite") parsedCfg.hairZWrite = (std::atoi(valStr.c_str()) != 0);
             else if (keyStr == "hair_unity_alpha") parsedCfg.hairUnityAlpha = (std::atoi(valStr.c_str()) != 0);
             else if (keyStr == "debug_hud") parsedCfg.debugHud = (std::atoi(valStr.c_str()) != 0);
+            else if (keyStr == "outline") parsedCfg.outline = (std::atoi(valStr.c_str()) != 0);
+            else if (keyStr == "outline_px") parsedCfg.outlinePx = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "outline_depth") parsedCfg.outlineDepth = std::strtof(valStr.c_str(), nullptr);
         } else if (curCharPtr != nullptr) {
             if (keyStr == "name") curCharPtr->name = valStr;
             else if (keyStr == "lut_png") curCharPtr->lutPngPath = valStr;
@@ -315,6 +323,8 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "specular_intensity") curMatPtr->tuningC[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "slot_type") curMatPtr->flagsMisc[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "double_sided") curMatPtr->flagsMisc[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "outline_color") ParseVec4Field(valStr, curMatPtr->outlineColor, 3);
+            else if (keyStr == "outline_width") curMatPtr->outlineColor[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "anisotropy") {
                 float parsedAniso = std::strtof(valStr.c_str(), nullptr);
                 curMatPtr->flagsMisc[3] = (parsedAniso < 0.0f) ? 0.0f : ((parsedAniso > 1.0f) ? 1.0f : parsedAniso);

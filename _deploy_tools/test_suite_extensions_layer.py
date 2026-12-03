@@ -1217,6 +1217,9 @@ def test_universal_npc_pipeline() -> bool:
             and parsed_trans.get("is_double_sided") is True
             and parsed_trans.get("alpha_mode") == "transparent"
             and abs(slot_vtoon.get("double_sided", 0.0) - 1.0) < 1e-5
+            and abs(slot_vtoon.get("outline_width", 0.0) - 0.08) < 1e-5
+            and vtoon_profile_helper.outline_fields_from_mat({"shader_guid": "df12117ecd77c31469c224178886498e"})["outline_width"] == 0.0
+            and "outline_width = 0.0800" in ini_txt
             and "[Char_1]" in ini_txt
             and "[Char_2]" in ini_txt
             and created_shaders == ["ped_hair_cutout_alpha.sps", "ped_alpha.sps"]

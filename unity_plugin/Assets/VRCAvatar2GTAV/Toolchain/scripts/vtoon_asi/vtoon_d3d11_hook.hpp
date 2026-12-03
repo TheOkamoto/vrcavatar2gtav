@@ -808,6 +808,7 @@ private:
         const int miscBit = (miscGlobalsShift_.load(std::memory_order_acquire) != 0) ? 4 : 0;
         globPtr->extraParams[2] = static_cast<float>((hasSpecTex ? 1 : 0) + (hasStencilTex ? 2 : 0) + miscBit);
         globPtr->extraParams[3] = static_cast<float>(runtimeConfig_.debugMode);
+        globPtr->outlineParams[0] = runtimeConfig_.outline ? 1.0f : 0.0f; globPtr->outlineParams[1] = runtimeConfig_.outlinePx; globPtr->outlineParams[2] = runtimeConfig_.outlineDepth;
         if (charProf) for (size_t idx = 0; idx < charProf->slots.size() && idx < kMaxVToonMaterialSlots; ++idx) globPtr->activeMaterials[idx] = charProf->slots[idx];
         d3dCtx->Unmap(targetGlobalCb, 0);
     }
