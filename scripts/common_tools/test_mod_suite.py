@@ -642,8 +642,10 @@ def _verify_model_prefab_menu_toggle_and_skin_selection() -> bool:
                 sync_to_game=False,
             )
             atlas_mats = atlas_res.get("materials", {})
+            # Flat 8x8 test textures are packed as swatches into one shared cell
             atlas_grid_passed = (
-                atlas_res.get("grid_dim") == 5
+                atlas_res.get("grid_dim") == 1
+                and all(region.get("is_swatch") for region in atlas_mats.values())
                 and len(atlas_mats) == 20
                 and "Mat_19" in atlas_mats
             )
@@ -1469,6 +1471,9 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
             and "kToggleKey = VK_F11" in hud_hpp_txt
             and "kSetTextColour = 0xBE6B23FFA53FB442ull" in hud_hpp_txt
             and "0xBE6B23FFBBD146F7" not in hud_hpp_txt
+            and "if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud())" in hud_hpp_txt
+            and "VToonFrameCapture::Instance().OnPresent(swapChain);" in vtoon_cpp_txt
+            and "GTAVVToon_autotest.ini" in (vtoon_asi_dir / "vtoon_autotest.hpp").read_text(encoding="utf-8")
             and "VToonDebugHud::Instance().Register(gOwnModule, shvMod, &ReadDebugHudInfo)" in vtoon_cpp_txt
             and "cbuffer VToonZWritePassCB : register(b12)" in shaders_hpp_txt
             and "if (zwritePass.x > 0.5 && ((zwritePass.x < 1.5) != isHairSlot))" in shaders_hpp_txt

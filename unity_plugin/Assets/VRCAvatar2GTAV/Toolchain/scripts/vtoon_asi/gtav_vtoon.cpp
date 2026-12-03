@@ -632,6 +632,7 @@ void OnScriptHookVPresent(void* swapPtr) {
     IDXGISwapChain* swapChain = static_cast<IDXGISwapChain*>(swapPtr);
     if (!gLoggedScriptHookPresent.exchange(true)) gtav_vtoon::LogVToonMessage("Captured live IDXGISwapChain via ScriptHookV present callback");
     if (!gHookPresentSawFrame.exchange(false, std::memory_order_acq_rel)) ProcessFrameBoundary(swapChain);
+    gtav_vtoon::VToonFrameCapture::Instance().OnPresent(swapChain); // automated test screenshots (vtoon_autotest.hpp)
 }
 
 void InstallDeviceVTableHooks(ID3D11Device* d3dDevice) {

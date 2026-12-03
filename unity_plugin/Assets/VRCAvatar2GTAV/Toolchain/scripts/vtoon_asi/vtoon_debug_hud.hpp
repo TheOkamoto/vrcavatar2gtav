@@ -8,23 +8,19 @@
  * exports) nothing is registered and nothing is drawn.
  * INI: [Global] debug_hud=1 shows the panel at start (default 0). F11 shows or hides it in game;
  * F10 reloads the INI, and a changed debug_hud value there takes over again.
+ * The same script thread also runs the automated screenshot test (vtoon_autotest.hpp) when its INI exists.
  */
 
 #include <windows.h>
 
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
+
+#include "vtoon_autotest.hpp"
+#include "vtoon_debug_hud_info.hpp"
+#include "vtoon_native_call.hpp"
 
 namespace gtav_vtoon {
-
-struct VToonDebugHudInfo {
-    bool showHud = false;
-    int debugMode = 0;
-    bool hairZWrite = true;
-    bool hairUnityAlpha = true;
-    bool alphaLightTransfer = true;
-};
 
 class VToonDebugHud {
 public:
@@ -41,12 +37,10 @@ public:
         scriptRegister_ = reinterpret_cast<FnScriptRegister>(GetProcAddress(shvModule, "?scriptRegister@@YAXPEAUHINSTANCE__@@P6AXXZ@Z"));
         scriptUnregister_ = reinterpret_cast<FnScriptUnregister>(GetProcAddress(shvModule, "?scriptUnregister@@YAXPEAUHINSTANCE__@@@Z"));
         scriptWait_ = reinterpret_cast<FnScriptWait>(GetProcAddress(shvModule, "?scriptWait@@YAXK@Z"));
-        nativeInit_ = reinterpret_cast<FnNativeInit>(GetProcAddress(shvModule, "?nativeInit@@YAX_K@Z"));
-        nativePush_ = reinterpret_cast<FnNativePush>(GetProcAddress(shvModule, "?nativePush64@@YAX_K@Z"));
-        nativeCall_ = reinterpret_cast<FnNativeCall>(GetProcAddress(shvModule, "?nativeCall@@YAPEA_KXZ"));
-        if (!scriptRegister_ || !scriptWait_ || !nativeInit_ || !nativePush_ || !nativeCall_) return false;
+        if (!scriptRegister_ || !scriptWait_ || !natives_.Bind(shvModule)) return false;
         infoSource_ = infoSource;
         ownModule_ = ownModule;
+        VToonAutoTest::Instance().Load(ownModule);
         scriptRegister_(ownModule, &ScriptMain);
         registered_ = true;
         return true;
@@ -61,9 +55,6 @@ private:
     using FnScriptRegister = void (*)(HMODULE, void (*)());
     using FnScriptUnregister = void (*)(HMODULE);
     using FnScriptWait = void (*)(DWORD);
-    using FnNativeInit = void (*)(uint64_t);
-    using FnNativePush = void (*)(uint64_t);
-    using FnNativeCall = uint64_t* (*)();
 
     // Text natives. ScriptHookV ends the game on an unknown hash, so every hash here must match its natives.h
     // (checked against the hashes Enhanced Native Trainer calls on the same game build)
@@ -85,6 +76,7 @@ private:
         bool iniShow = false;
         bool hudVisible = false;
         bool prevKeyDown = false;
+        VToonAutoTest& autoTest = VToonAutoTest::Instance();
         for (;;) {
             const VToonDebugHudInfo hudInfo = infoSource_();
             if (hudInfo.showHud != iniShow) { // a changed debug_hud in the INI (F10) wins over the hotkey
@@ -94,6 +86,10 @@ private:
             const bool keyDown = (GetAsyncKeyState(kToggleKey) & 0x8000) != 0;
             if (keyDown && !prevKeyDown) hudVisible = !hudVisible;
             prevKeyDown = keyDown;
+            if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud()) { // automated shots without the panel
+                scriptWait_(0);
+                continue;
+            }
             if (hudVisible) DrawPanel(hudInfo);
             scriptWait_(0);
         }
@@ -125,37 +121,20 @@ private:
         const float panelWidth = 0.325f;
         const float lineStep = 0.027f;
         const float panelHeight = lineStep * kLineCount + 0.014f;
-        CallNative(kDrawRect, panelLeft + panelWidth * 0.5f, panelTop + panelHeight * 0.5f, panelWidth, panelHeight,
-                   0, 0, 0, 160, 0);
+        natives_.Call(kDrawRect, panelLeft + panelWidth * 0.5f, panelTop + panelHeight * 0.5f, panelWidth, panelHeight,
+                      0, 0, 0, 160, 0);
         for (int lineIdx = 0; lineIdx < kLineCount; ++lineIdx) {
             const bool isTitle = (lineIdx == 0);
-            CallNative(kSetTextFont, 0);
-            CallNative(kSetTextScale, 0.0f, 0.32f);
-            if (isTitle) CallNative(kSetTextColour, 140, 210, 255, 255);
-            else if (lineChanged[lineIdx]) CallNative(kSetTextColour, 255, 215, 0, 255);
-            else CallNative(kSetTextColour, 235, 235, 235, 255);
-            CallNative(kSetTextOutline);
-            CallNative(kBeginTextDisplay, "STRING");
-            CallNative(kAddTextString, static_cast<const char*>(lineText[lineIdx]));
-            CallNative(kEndTextDisplay, panelLeft + 0.008f, panelTop + 0.006f + lineStep * lineIdx, 0);
+            natives_.Call(kSetTextFont, 0);
+            natives_.Call(kSetTextScale, 0.0f, 0.32f);
+            if (isTitle) natives_.Call(kSetTextColour, 140, 210, 255, 255);
+            else if (lineChanged[lineIdx]) natives_.Call(kSetTextColour, 255, 215, 0, 255);
+            else natives_.Call(kSetTextColour, 235, 235, 235, 255);
+            natives_.Call(kSetTextOutline);
+            natives_.Call(kBeginTextDisplay, "STRING");
+            natives_.Call(kAddTextString, static_cast<const char*>(lineText[lineIdx]));
+            natives_.Call(kEndTextDisplay, panelLeft + 0.008f, panelTop + 0.006f + lineStep * lineIdx, 0);
         }
-    }
-
-    template <typename... ArgTypes>
-    void CallNative(uint64_t nativeHash, ArgTypes... nativeArgs) {
-        nativeInit_(nativeHash);
-        (PushArg(nativeArgs), ...);
-        nativeCall_();
-    }
-
-    void PushArg(int argVal) { PushRaw(&argVal, sizeof(argVal)); }
-    void PushArg(float argVal) { PushRaw(&argVal, sizeof(argVal)); }
-    void PushArg(const char* argVal) { nativePush_(reinterpret_cast<uint64_t>(argVal)); }
-
-    void PushRaw(const void* srcPtr, size_t byteLen) {
-        uint64_t rawVal = 0;
-        std::memcpy(&rawVal, srcPtr, byteLen);
-        nativePush_(rawVal);
     }
 
     FnInfoSource infoSource_ = nullptr;
@@ -164,9 +143,7 @@ private:
     FnScriptRegister scriptRegister_ = nullptr;
     FnScriptUnregister scriptUnregister_ = nullptr;
     FnScriptWait scriptWait_ = nullptr;
-    FnNativeInit nativeInit_ = nullptr;
-    FnNativePush nativePush_ = nullptr;
-    FnNativeCall nativeCall_ = nullptr;
+    VToonNativeInvoker natives_;
 };
 
 }  // namespace gtav_vtoon

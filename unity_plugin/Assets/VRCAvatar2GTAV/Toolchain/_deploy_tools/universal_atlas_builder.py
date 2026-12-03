@@ -33,12 +33,14 @@ if str(_MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(_MODULE_DIR))
 
 try:
+    import atlas_tile_layout
     import modular_avatar_helper
     import npc_registry_helper
     import ped_damage_helper
     import unity_hair_bake_layer as hair_bake_layer
     import vrc2gtav_paths as project_paths
 except ImportError:
+    from common_tools import atlas_tile_layout
     from common_tools import modular_avatar_helper
     from common_tools import npc_registry_helper
     from common_tools import ped_damage_helper
@@ -956,42 +958,13 @@ def build_universal_avatar_atlas(
     if not tile_entries:
         raise FileNotFoundError(f"No diffuse textures found for avatar in {project_dir}")
 
-    tile_count = len(tile_entries)
-    grid_dim = max(1, int(math.ceil(math.sqrt(tile_count))))
-    tile_size = max(1, atlas_size // grid_dim)
-    atlas_canvas = Image.new("RGBA", (atlas_size, atlas_size), (210, 195, 195, 255))
-    normal_canvas = Image.new("RGBA", (atlas_size, atlas_size), (128, 128, 255, 255))
-    spec_canvas = Image.new("RGBA", (atlas_size, atlas_size), (0, 0, 0, 255))
-    has_bump_map = False
-    gloss_stats: Dict[str, Any] = {
-        "has_spec_map": False,
-        "max_spec": 0.0,
-        "max_smooth": 0.0,
-        "max_bump": 0.0,
-        "glossy_mats": set(),
-    }
+    assets_anchor = project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir
 
-    uv_regions_by_mat: Dict[str, Dict[str, Any]] = {}
-    uv_regions_by_mat_path: Dict[str, Dict[str, Any]] = {}
-    uv_regions_by_tex_stem: Dict[str, Dict[str, Any]] = {}
-
-    for tile_idx, entry_data in enumerate(tile_entries):
-        col_idx = tile_idx % grid_dim
-        row_idx = tile_idx // grid_dim
-        paste_x = int(round(col_idx * atlas_size / float(grid_dim)))
-        cell_end_x = int(round((col_idx + 1) * atlas_size / float(grid_dim)))
-        paste_y = int(round(row_idx * atlas_size / float(grid_dim)))
-        cell_end_y = int(round((row_idx + 1) * atlas_size / float(grid_dim)))
-        cell_width = max(1, cell_end_x - paste_x)
-        cell_height = max(1, cell_end_y - paste_y)
-
+    def render_tile_image(entry_data: Dict[str, Any], cell_width: int, cell_height: int) -> "Image.Image":
         entry_mat_path = entry_data.get("mat_path", "")
         is_opaque_tile = str(entry_data.get("alpha_mode", "opaque")) == "opaque"
         tile_img = None
         if entry_mat_path and Path(entry_mat_path).is_file():
-            import unity_hair_bake_layer as hair_bake_layer
-
-            assets_anchor = project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir
             baked_res = hair_bake_layer.bake_liltoon_mat_to_image(
                 entry_mat_path,
                 tile_size=(cell_width, cell_height),
@@ -1010,7 +983,7 @@ def build_universal_avatar_atlas(
         if tile_img is None:
             tile_img = _load_tinted_tile(
                 Path(entry_data["main_tex"]),
-                tile_size,
+                max(cell_width, cell_height),
                 entry_data["color_rgba"],
                 emission_tex=entry_data.get("emission_tex"),
                 emission_rgba=entry_data.get("emission_rgba", (0.0, 0.0, 0.0, 1.0)),
@@ -1022,6 +995,53 @@ def build_universal_avatar_atlas(
             )
         if tile_img.size != (cell_width, cell_height):
             tile_img = tile_img.resize((cell_width, cell_height), Image.Resampling.LANCZOS)
+        return tile_img
+
+    # Flat-colour materials share one cell as small swatches; the rest get >= 1024 px cells. A bump map does
+    # not keep a flat material out: the atlas normal map is at most 512 px for every tile together anyway
+    probe_px = atlas_tile_layout.SWATCH_PROBE_PX
+    swatch_flags = [
+        atlas_tile_layout.is_flat_colour_tile(render_tile_image(entry_data, probe_px, probe_px))
+        for entry_data in tile_entries
+    ]
+    atlas_plan = atlas_tile_layout.plan_atlas_layout(swatch_flags, atlas_size)
+    if atlas_plan["atlas_size"] != atlas_size:
+        print(
+            f"[Atlas] {ped_name}: atlas raised from {atlas_size} to {atlas_plan['atlas_size']} px so each "
+            f"textured material gets {atlas_plan['cell_px']} px",
+            flush=True,
+        )
+    atlas_size = int(atlas_plan["atlas_size"])
+    grid_dim = int(atlas_plan["grid_dim"])
+    print(
+        f"[Atlas] {ped_name}: {len(tile_entries)} tiles -> {grid_dim}x{grid_dim} grid of {atlas_plan['cell_px']} px, "
+        f"{atlas_plan['swatch_count']} flat colours packed as swatches",
+        flush=True,
+    )
+    atlas_canvas = Image.new("RGBA", (atlas_size, atlas_size), (210, 195, 195, 255))
+    normal_canvas = Image.new("RGBA", (atlas_size, atlas_size), (128, 128, 255, 255))
+    spec_canvas = Image.new("RGBA", (atlas_size, atlas_size), (0, 0, 0, 255))
+    has_bump_map = False
+    gloss_stats: Dict[str, Any] = {
+        "has_spec_map": False,
+        "max_spec": 0.0,
+        "max_smooth": 0.0,
+        "max_bump": 0.0,
+        "glossy_mats": set(),
+    }
+
+    uv_regions_by_mat: Dict[str, Dict[str, Any]] = {}
+    uv_regions_by_mat_path: Dict[str, Dict[str, Any]] = {}
+    uv_regions_by_tex_stem: Dict[str, Dict[str, Any]] = {}
+
+    for tile_idx, entry_data in enumerate(tile_entries):
+        tile_plan = atlas_plan["tiles"][tile_idx]
+        paste_x = int(tile_plan["paint_x0"])
+        paste_y = int(tile_plan["paint_y0"])
+        cell_width = max(1, int(tile_plan["paint_x1"]) - paste_x)
+        cell_height = max(1, int(tile_plan["paint_y1"]) - paste_y)
+        is_opaque_tile = str(entry_data.get("alpha_mode", "opaque")) == "opaque"
+        tile_img = render_tile_image(entry_data, cell_width, cell_height)
         tile_alpha_min = int(numpy_lib.array(tile_img)[..., 3].min())
         effective_alpha_mode = (
             "opaque"
@@ -1060,13 +1080,15 @@ def build_universal_avatar_atlas(
             gloss_stats,
         )
 
-        # PIL top row (row_idx=0) corresponds to top V=[1 - cell_end_y/atlas_size, ...] in Blender/RAGE UV space
-        u_offset = float(paste_x) / float(atlas_size)
-        u_scale = float(cell_width) / float(atlas_size)
-        v_offset = 1.0 - (float(cell_end_y) / float(atlas_size))
-        v_scale = float(cell_height) / float(atlas_size)
+        # PIL top row corresponds to top V=[1 - uv_y1/atlas_size, ...] in Blender/RAGE UV space
+        u_offset = float(tile_plan["uv_x0"]) / float(atlas_size)
+        u_scale = float(tile_plan["uv_x1"] - tile_plan["uv_x0"]) / float(atlas_size)
+        v_offset = 1.0 - (float(tile_plan["uv_y1"]) / float(atlas_size))
+        v_scale = float(tile_plan["uv_y1"] - tile_plan["uv_y0"]) / float(atlas_size)
         region_spec = {
             "tile_index": tile_idx,
+            "cell_index": int(tile_plan["cell_index"]),
+            "is_swatch": bool(tile_plan["is_swatch"]),
             "grid_dim": grid_dim,
             "u_offset": u_offset,
             "v_offset": v_offset,

@@ -246,6 +246,20 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
             and diff_mode == "RGB"
             and rage_png_inputs == [str(atlas_res["atlas_png"])]
         )
+        # Flat colours share one swatch cell, textured tiles reach 1024 px, 8K only when 4K cannot
+        import atlas_tile_layout
+
+        layout_mixed = atlas_tile_layout.plan_atlas_layout([tile_idx in (0, 13, 15, 16) for tile_idx in range(17)], 2048)
+        swatch_tile = layout_mixed["tiles"][0]
+        atlas_ok = atlas_ok and (
+            layout_mixed["atlas_size"] == 4096
+            and layout_mixed["cell_px"] == 1024
+            and layout_mixed["swatch_count"] == 4
+            and swatch_tile["is_swatch"]
+            and swatch_tile["uv_x0"] > swatch_tile["paint_x0"]
+            and atlas_tile_layout.plan_atlas_layout([False] * 20, 2048)["atlas_size"] == 8192
+            and atlas_tile_layout.plan_atlas_layout([False] * 3, 2048)["atlas_size"] == 2048
+        )
         return pruning_ok, atlas_ok
 
 

@@ -1440,7 +1440,7 @@ def test_universal_npc_pipeline() -> bool:
         normal_check_size = Image.open(atlas_ovr_res["normal_png"]).size
         diff_px = Image.open(atlas_ovr_res["atlas_png"]).getpixel((16, 16))
         atlas_res_ok = (
-            atlas_ovr_res["atlas_size"] == 512
+            atlas_ovr_res["atlas_size"] == 1024  # raised from 512 so the textured cell reaches 1024 px
             and normal_check_size == (64, 64)
             and diff_px[1] > 180
         )
