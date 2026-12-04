@@ -1243,6 +1243,8 @@ def build_universal_avatar_atlas(
                 resolve_mat_tex = lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor)
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_matcap2nd.matcap2nd_mask_fields_from_mat(parsed_mat, resolve_mat_tex))
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_reflection.reflection_mask_fields_from_mat(parsed_mat, resolve_mat_tex))
+                # Tiled lilToon Normal Map 2nd, sampled by the G-buffer shader (vtoon_bump2nd.py)
+                lut_regions[-1].update(vtoon_profile_helper.vtoon_bump2nd.bump2nd_fields_from_mat(parsed_mat, resolve_mat_tex))
             if slot_id in slot_materials and slot_materials[slot_id].get("outline_width", 0.0) <= 0.0:
                 # A slot draws the outline when any of its materials uses a lilToon outline shader
                 slot_materials[slot_id].update(vtoon_profile_helper.outline_fields_from_mat(parsed_mat))

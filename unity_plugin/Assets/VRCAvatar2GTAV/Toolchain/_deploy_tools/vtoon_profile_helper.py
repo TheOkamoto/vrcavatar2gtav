@@ -15,6 +15,7 @@ from PIL import Image
 
 import modular_avatar_yaml_layer as ma_yaml_layer
 import vtoon_backlight
+import vtoon_bump2nd
 import vtoon_feature_mask_lut
 import vtoon_matcap2nd
 import vtoon_reflection
@@ -99,7 +100,7 @@ def parse_liltoon_mat_file(
     _visited_paths: set[str] | None = None,
 ) -> dict:
     """Extract lilToon float/color/texture-guid fields, resolving m_Parent inheritance."""
-    result = {"floats": {}, "colors": {}, "tex_guids": {}, "shader_guid": ""}
+    result = {"floats": {}, "colors": {}, "tex_guids": {}, "tex_scales": {}, "shader_guid": ""}
     if not mat_path:
         return result
     path_obj = Path(mat_path)
@@ -152,6 +153,17 @@ def parse_liltoon_mat_file(
     for tex_match in tex_block_pat.finditer(text):
         result["tex_guids"][tex_match.group(1)] = tex_match.group(2).lower()
 
+    # Texture tiling (m_Scale), e.g. the Normal Map 2nd repeat count
+    tex_scale_pat = re.compile(
+        r"^\s*-\s*(_[A-Za-z0-9_]+):\s*\n\s*m_Texture:\s*\{[^}]*\}\s*\n\s*m_Scale:\s*\{x:\s*([-+.\deE]+),\s*y:\s*([-+.\deE]+)\}",
+        re.M,
+    )
+    for scale_match in tex_scale_pat.finditer(text):
+        try:
+            result.setdefault("tex_scales", {})[scale_match.group(1)] = (float(scale_match.group(2)), float(scale_match.group(3)))
+        except ValueError:
+            pass
+
     return result
 
 
@@ -196,7 +208,10 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
 
     if slot_type in (SLOT_SKIN, SLOT_FACE):
         has_oil = bool(use_matcap_add or use_reflection or use_specular)
-        spec_int = min(0.88, max(0.38, 0.42 + 0.40 * eff_smooth - 0.14 * spec_blur)) if (use_reflection or use_specular or (use_matcap_add and matcap_alpha >= 0.25)) else 0.0
+        # A face MatCap is a masked eye / lip shine in lilToon, not a sun specular: only body skin turns an oily MatCap
+        # into specular (a face sheen in the sun glared and sparkled on the nose)
+        matcap_sheen = use_matcap_add and matcap_alpha >= 0.25 and slot_type == SLOT_SKIN
+        spec_int = min(0.88, max(0.38, 0.42 + 0.40 * eff_smooth - 0.14 * spec_blur)) if (use_reflection or use_specular or matcap_sheen) else 0.0
         use_matcap_val = 1.0 if use_matcap_add else 0.0
         matcap_weight = _clamp_unit(matcap_blend_amt * matcap_alpha) if use_matcap_add else 0.0
     elif slot_type in (SLOT_CLOTH, SLOT_TRANSPARENT):
@@ -729,6 +744,7 @@ def upsert_vtoon_ini_character(
     matcap_rel_path: str,
     slots_dict: dict[int, dict],
     shadow_rel_path: str = "",
+    bump2nd_rel_path: str = "",
 ) -> None:
     """Merge [Char_<id>] and [Mat_<id>_<slot>] blocks into every target GTAVVToon.ini."""
     serialized_slots = {}
@@ -752,6 +768,7 @@ def upsert_vtoon_ini_character(
                 "lut_png": lut_rel_path,
                 "matcap_png": matcap_rel_path,
                 **({"shadow_png": shadow_rel_path} if shadow_rel_path else {}),
+                **({"bump2nd_png": bump2nd_rel_path} if bump2nd_rel_path else {}),
             },
             "slots": serialized_slots,
         }
@@ -952,6 +969,8 @@ def generate_character_vtoon_assets(
     elif shadow_path.is_file():
         shadow_path.unlink()
     shadow_rel = f"vtoon_profiles\\vtoon_shadow_{slug}.png" if shadow_img is not None else ""
+    bump2nd_path = vtoon_bump2nd.write_bump2nd_strip(lut_regions, prof_dir, slug)  # tiled lilToon Normal Map 2nd
+    bump2nd_rel = f"vtoon_profiles\\{bump2nd_path.name}" if bump2nd_path else ""
 
     ini_targets = [package_dir / "GTAVVToon.ini"]
     for extra_dir in sync_dirs or []:
@@ -962,6 +981,8 @@ def generate_character_vtoon_assets(
             shutil.copy2(matcap_path, extra_prof / matcap_path.name)
             if shadow_img is not None:
                 shutil.copy2(shadow_path, extra_prof / shadow_path.name)
+            if bump2nd_path:
+                shutil.copy2(bump2nd_path, extra_prof / bump2nd_path.name)
             ini_targets.append(Path(extra_dir) / "GTAVVToon.ini")
 
     upsert_vtoon_ini_character(
@@ -972,5 +993,6 @@ def generate_character_vtoon_assets(
         matcap_rel_path=matcap_rel,
         slots_dict=slot_materials,
         shadow_rel_path=shadow_rel,
+        bump2nd_rel_path=bump2nd_rel,
     )
     return lut_path, matcap_path

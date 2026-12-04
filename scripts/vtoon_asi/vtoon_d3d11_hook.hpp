@@ -10,6 +10,7 @@
  * immediately after GTA V's directional pass, and override `ped_alpha.sps` forward hair passes.
  */
 
+#include "vtoon_bump2nd.hpp"
 #include "vtoon_light_transfer.hpp"
 #include "vtoon_probe.hpp"
 #include "vtoon_shaders_hlsl.hpp"
@@ -72,7 +73,7 @@ public:
         ReloadConfigUnlocked();
         diagState_.forceLiveDump.store(true, std::memory_order_release);
         for (VToonCharacterProfile& profItem : runtimeConfig_.characters) {
-            for (ID3D11ShaderResourceView** srvSlot : {&profItem.lutSrv, &profItem.matcapSrv, &profItem.shadowSrv}) if (*srvSlot) { (*srvSlot)->Release(); *srvSlot = nullptr; }
+            for (ID3D11ShaderResourceView** srvSlot : {&profItem.lutSrv, &profItem.matcapSrv, &profItem.shadowSrv, &profItem.bump2ndSrv}) if (*srvSlot) { (*srvSlot)->Release(); *srvSlot = nullptr; }
             profItem.texturesAttempted = false;
         }
         LogVToonMessage("Hot-reloaded GTAVVToon.ini (live CB snapshot queued)");
@@ -104,8 +105,7 @@ public:
                 return false;
             }
             HRESULT createRes = d3dDevice_->CreatePixelShader(codeBlob->GetBufferPointer(), codeBlob->GetBufferSize(), nullptr, outShader);
-            codeBlob->Release();
-            if (errBlob) errBlob->Release();
+            codeBlob->Release(); if (errBlob) errBlob->Release();
             return SUCCEEDED(createRes) && (*outShader != nullptr);
         };
 
@@ -390,6 +390,7 @@ public:
                     itemProf.lutSrv = LoadPngFileToSrv(d3dDevice_, itemProf.lutPngPath, true);
                     itemProf.matcapSrv = LoadPngFileToSrv(d3dDevice_, itemProf.matcapPngPath, false, &matcapWidth);
                     itemProf.shadowSrv = LoadPngFileToSrv(d3dDevice_, itemProf.shadowPngPath, true); // optional AO/strength map
+                    itemProf.bump2ndSrv = VToonBump2nd::LoadStrip(d3dDevice_, itemProf.bump2ndPngPath); // optional Normal Map 2nd
                     itemProf.matcapLayout = (matcapWidth >= 768u) ? 2u : (matcapWidth >= 384u ? 1u : 0u);
                 }
                 return &itemProf;
@@ -449,8 +450,7 @@ public:
             d3dCtx->PSGetShaderResources(15, 1, &srv15);
             d3dCtx->PSGetConstantBuffers(6, 1, &cb6Ptr);
             const bool hasCsm = (srv15 != nullptr && cb6Ptr != nullptr);
-            if (srv15) srv15->Release();
-            if (cb6Ptr) cb6Ptr->Release();
+            if (srv15) srv15->Release(); if (cb6Ptr) cb6Ptr->Release();
             UploadGlobalConstants(d3dCtx, charId, charProf, true, activeGlobalCb, false, hasCsm, false, false);
             if (d3dCtx->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE &&
                 diagState_.wantDumpFwd.exchange(false, std::memory_order_acq_rel)) {
@@ -557,6 +557,7 @@ public:
         bool isCutout = (kind == GtaShaderKind::PedGbufHairCutout || kind == GtaShaderKind::PedGbufHairA2C);
         UpdateDrawConstantBuffer(d3dCtx, charId, isCutout, charProf, activeDrawCb);
         d3dCtx->PSSetConstantBuffers(9, 1, &activeDrawCb);
+        VToonBump2nd::Bind(d3dCtx, charProf->bump2ndSrv); // t22 / s14, restored by RestoreAfterPedOverride
         ID3D11PixelShader* chosenPs = (kind == GtaShaderKind::PedGbufHairA2C) ? psPedGbufA2C_ :
             ((kind == GtaShaderKind::PedGbufStandard && psPedGbufStd_) ? psPedGbufStd_ : psPedGbuf_);
         d3dCtx->PSSetShader(chosenPs, nullptr, 0);
@@ -636,11 +637,9 @@ public:
         float origBlendFactor[4] = {};
         d3dCtx->OMGetBlendState(&origBlend, origBlendFactor, &origSampleMask);
         auto releaseCaptured = [&]() {
-            if (origBlend) origBlend->Release();
-            if (origSamp13) origSamp13->Release();
+            if (origBlend) origBlend->Release(); if (origSamp13) origSamp13->Release();
             for (ID3D11ShaderResourceView* srvItem : origExtraSrvs) if (srvItem) srvItem->Release();
-            if (origCb7) origCb7->Release();
-            if (origPs) origPs->Release();
+            if (origCb7) origCb7->Release(); if (origPs) origPs->Release();
             for (UINT idxInst = 0; idxInst < origInstCount; ++idxInst) if (origInst[idxInst]) origInst[idxInst]->Release();
         };
         if (origBlend) {

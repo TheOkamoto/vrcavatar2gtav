@@ -79,6 +79,7 @@ Texture2D vtoonShadowTex      : register(t21); // lilToon AO map rgb + shadow st
 SamplerState vtoonLinearSamp  : register(s13);
 )HLSL"
 #include "vtoon_feature_mask_hlsl.hpp" // SampleVToonLut + ApplyVToonFeatureMask: classic LUT + per-pixel feature masks
+#include "vtoon_csm_soft_hlsl.hpp" // SoftVToonCsm: sun shadow averaged over a small same-character disk
 R"HLSL(
 
 struct DirOverlayInput {
@@ -199,7 +200,12 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
     float3 artAmb = (isInterior ? intAmb : extAmb) * (artAo * ssaoMod);
     float3 combinedAmbient = artAmb + skyAmb * (naturalAo * ssaoMod);
 
-    float csmShadow = hasSpecTex ? saturate(encSpec.w) : (isInterior ? 0.0 : 1.0);
+#ifdef VTOON_MSAA
+    uint csmSampleIdx = inputData.sampleIndex;
+#else
+    uint csmSampleIdx = 0u;
+#endif
+    float csmShadow = hasSpecTex ? SoftVToonCsm(pxCoord, encSpec.w, maskCharId, csmSampleIdx) : (isInterior ? 0.0 : 1.0);
     float sunGate = isInterior ? 0.0 : saturate(natTmp * 3.0);
     float3 sunDir = normalize(float3(0.35, -0.45, 0.82));
     float3 sunCol = float3(0.0, 0.0, 0.0);

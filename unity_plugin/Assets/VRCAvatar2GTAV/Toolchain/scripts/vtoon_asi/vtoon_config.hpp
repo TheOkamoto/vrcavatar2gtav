@@ -84,10 +84,12 @@ struct VToonCharacterProfile {
     std::string lutPngPath;
     std::string matcapPngPath;
     std::string shadowPngPath; // atlas-space lilToon AO map (rgb, _ShadowBorderMask) + strength mask (a)
+    std::string bump2ndPngPath; // tiled lilToon Normal Map 2nd: region map + detail normals strip (vtoon_bump2nd.hpp)
     std::vector<VToonGpuMaterial> slots;
     ID3D11ShaderResourceView* lutSrv = nullptr;
     ID3D11ShaderResourceView* matcapSrv = nullptr;
     ID3D11ShaderResourceView* shadowSrv = nullptr;
+    ID3D11ShaderResourceView* bump2ndSrv = nullptr;
     uint32_t matcapLayout = 0;  // 0 = single matcap, 1 = 2x2 role atlas, 2 = role atlas + MatCap 2nd grid (1024x512)
     bool texturesAttempted = false;
 };
@@ -337,6 +339,7 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "lut_png") curCharPtr->lutPngPath = valStr;
             else if (keyStr == "matcap_png") curCharPtr->matcapPngPath = valStr;
             else if (keyStr == "shadow_png") curCharPtr->shadowPngPath = valStr;
+            else if (keyStr == "bump2nd_png") curCharPtr->bump2ndPngPath = valStr;
         } else if (curMatPtr != nullptr) {
             if (keyStr == "color") ParseVec4Field(valStr, curMatPtr->colorTint, 3);
             else if (keyStr == "cutoff") curMatPtr->colorTint[3] = std::strtof(valStr.c_str(), nullptr);
@@ -408,44 +411,29 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
     return !outConfig.characters.empty();
 }
 
-inline ID3D11ShaderResourceView* LoadPngFileToSrv(
-    ID3D11Device* d3dDevice,
-    const std::string& rawRelOrAbsPath,
-    bool forcePointOrUnorm = true,
-    UINT* outWidth = nullptr
-) {
-    if (!d3dDevice || rawRelOrAbsPath.empty()) {
-        return nullptr;
-    }
+/** Decodes a PNG (path relative to the ASI folder or absolute) into tightly packed RGBA8 rows. */
+inline bool DecodePngFileRgba8(const std::string& rawRelOrAbsPath, std::vector<uint8_t>& outPixels, UINT& outWidth, UINT& outHeight) {
+    outWidth = outHeight = 0;
+    if (rawRelOrAbsPath.empty()) return false;
     std::string resolvedPath = rawRelOrAbsPath;
-    if (resolvedPath.size() < 2 || (resolvedPath[1] != ':' && resolvedPath[0] != '\\' && resolvedPath[0] != '/')) {
+    if (resolvedPath.size() < 2 || (resolvedPath[1] != ':' && resolvedPath[0] != '\\' &&resolvedPath[0] != '/')) {
         resolvedPath = GetModuleDirectoryA() + "\\" + resolvedPath;
     }
     int wideLen = MultiByteToWideChar(CP_UTF8, 0, resolvedPath.c_str(), -1, nullptr, 0);
-    if (wideLen <= 0) {
-        return nullptr;
-    }
+    if (wideLen <= 0) return false;
     std::wstring widePath(static_cast<size_t>(wideLen), wchar_t(0));
     MultiByteToWideChar(CP_UTF8, 0, resolvedPath.c_str(), -1, &widePath[0], wideLen);
 
     HRESULT comRes = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IWICImagingFactory* wicFactory = nullptr;
-    HRESULT factoryRes = CoCreateInstance(
-        CLSID_WICImagingFactory,
-        nullptr,
-        CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(&wicFactory)
-    );
-    if (FAILED(factoryRes) || !wicFactory) {
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wicFactory))) || !wicFactory) {
         if (SUCCEEDED(comRes)) CoUninitialize();
-        return nullptr;
+        return false;
     }
-
     IWICBitmapDecoder* wicDecoder = nullptr;
     IWICBitmapFrameDecode* wicFrame = nullptr;
     IWICFormatConverter* wicConverter = nullptr;
-    ID3D11ShaderResourceView* outSrv = nullptr;
-
+    bool decodedOk = false;
     if (SUCCEEDED(wicFactory->CreateDecoderFromFilename(widePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &wicDecoder)) &&
         wicDecoder &&
         SUCCEEDED(wicDecoder->GetFrame(0, &wicFrame)) &&
@@ -453,45 +441,51 @@ inline ID3D11ShaderResourceView* LoadPngFileToSrv(
         SUCCEEDED(wicFactory->CreateFormatConverter(&wicConverter)) &&
         wicConverter &&
         SUCCEEDED(wicConverter->Initialize(wicFrame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-        UINT imgWidth = 0;
-        UINT imgHeight = 0;
-        wicConverter->GetSize(&imgWidth, &imgHeight);
-        if (outWidth) *outWidth = imgWidth;
-        if (imgWidth > 0 && imgHeight > 0) {
-            std::vector<uint8_t> rgbaPixels(static_cast<size_t>(imgWidth) * imgHeight * 4);
-            if (SUCCEEDED(wicConverter->CopyPixels(nullptr, imgWidth * 4, static_cast<UINT>(rgbaPixels.size()), rgbaPixels.data()))) {
-                D3D11_TEXTURE2D_DESC texDesc{};
-                texDesc.Width = imgWidth;
-                texDesc.Height = imgHeight;
-                texDesc.MipLevels = 1;
-                texDesc.ArraySize = 1;
-                texDesc.Format = forcePointOrUnorm ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-                texDesc.SampleDesc.Count = 1;
-                texDesc.Usage = D3D11_USAGE_IMMUTABLE;
-                texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-                D3D11_SUBRESOURCE_DATA initData{};
-                initData.pSysMem = rgbaPixels.data();
-                initData.SysMemPitch = imgWidth * 4;
-
-                ID3D11Texture2D* tex2d = nullptr;
-                if (SUCCEEDED(d3dDevice->CreateTexture2D(&texDesc, &initData, &tex2d)) && tex2d) {
-                    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-                    srvDesc.Format = texDesc.Format;
-                    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                    srvDesc.Texture2D.MipLevels = 1;
-                    d3dDevice->CreateShaderResourceView(tex2d, &srvDesc, &outSrv);
-                    tex2d->Release();
-                }
-            }
+        wicConverter->GetSize(&outWidth, &outHeight);
+        if (outWidth > 0 && outHeight > 0) {
+            outPixels.resize(static_cast<size_t>(outWidth) * outHeight * 4);
+            decodedOk = SUCCEEDED(wicConverter->CopyPixels(nullptr, outWidth * 4, static_cast<UINT>(outPixels.size()), outPixels.data()));
         }
     }
-
     if (wicConverter) wicConverter->Release();
     if (wicFrame) wicFrame->Release();
     if (wicDecoder) wicDecoder->Release();
     wicFactory->Release();
     if (SUCCEEDED(comRes)) CoUninitialize();
+    return decodedOk;
+}
+
+inline ID3D11ShaderResourceView* LoadPngFileToSrv(
+    ID3D11Device* d3dDevice,
+    const std::string& rawRelOrAbsPath,
+    bool forcePointOrUnorm = true,
+    UINT* outWidth = nullptr
+) {
+    std::vector<uint8_t> rgbaPixels;
+    UINT imgWidth = 0;
+    UINT imgHeight = 0;
+    if (!d3dDevice || !DecodePngFileRgba8(rawRelOrAbsPath, rgbaPixels, imgWidth, imgHeight)) return nullptr;
+    if (outWidth) *outWidth = imgWidth;
+    D3D11_TEXTURE2D_DESC texDesc{};
+    texDesc.Width = imgWidth;
+    texDesc.Height = imgHeight;
+    texDesc.MipLevels = 1;
+    texDesc.ArraySize = 1;
+    texDesc.Format = forcePointOrUnorm ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    texDesc.SampleDesc.Count = 1;
+    texDesc.Usage = D3D11_USAGE_IMMUTABLE;
+    texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA initData{rgbaPixels.data(), imgWidth * 4, 0};
+    ID3D11ShaderResourceView* outSrv = nullptr;
+    ID3D11Texture2D* tex2d = nullptr;
+    if (SUCCEEDED(d3dDevice->CreateTexture2D(&texDesc, &initData, &tex2d)) && tex2d) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+        srvDesc.Format = texDesc.Format;
+        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvDesc.Texture2D.MipLevels = 1;
+        d3dDevice->CreateShaderResourceView(tex2d, &srvDesc, &outSrv);
+        tex2d->Release();
+    }
     return outSrv;
 }
 

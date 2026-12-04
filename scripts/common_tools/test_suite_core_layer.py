@@ -942,7 +942,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "blendshape_helper.py", deploy_dir / "blendshape_helper.py"),
         (common_dir / "texture_calibration_helper.py", deploy_dir / "texture_calibration_helper.py"),
         (common_dir / "vtoon_profile_helper.py", deploy_dir / "vtoon_profile_helper.py"),
-        *((common_dir / feat_name, deploy_dir / feat_name) for feat_name in ("vtoon_rimshade.py", "vtoon_backlight.py", "vtoon_reflection.py", "vtoon_matcap2nd.py", "vtoon_feature_mask_lut.py")),
+        *((common_dir / feat_name, deploy_dir / feat_name) for feat_name in ("vtoon_rimshade.py", "vtoon_backlight.py", "vtoon_reflection.py", "vtoon_matcap2nd.py", "vtoon_feature_mask_lut.py", "vtoon_bump2nd.py")),
         (common_dir / "apply_characters.py", deploy_dir / "apply_characters.py"),
         (common_dir / "repack_and_deploy_everything.py", deploy_dir / "repack_and_deploy_everything.py"),
         (common_dir / "run_mod_manager.py", deploy_dir / "run_mod_manager.py"),

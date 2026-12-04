@@ -61,6 +61,9 @@ Texture2D pedBumpTex : register(t3);
 SamplerState pedBumpSamp : register(s3);
 Texture2D pedSpecTex : register(t4);
 SamplerState pedSpecSamp : register(s4);
+)HLSL"
+#include "vtoon_bump2nd_hlsl.hpp" // VToonBump2ndXy: tiled lilToon Normal Map 2nd (t22 / s14)
+R"HLSL(
 #endif
 
 struct PedGbufInput {
@@ -115,10 +118,11 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
     float gbufSpecFres = 0.98;
 #ifdef VTOON_PED_STD
     float3 bumpRaw = pedBumpTex.Sample(pedBumpSamp, inputData.texCoord0).xyz;
-    float2 bumpXy = (bumpRaw.xy * 2.0 - 1.0) * clamp(pedBumpiness, 0.0, 1.5);
+    float2 detailXy = VToonBump2ndXy(inputData.texCoord0);
+    float2 bumpXy = (bumpRaw.xy * 2.0 - 1.0) * clamp(pedBumpiness, 0.0, 1.5) + detailXy;
     float bumpZ = sqrt(max(1.0 - saturate(dot(bumpXy, bumpXy)), 0.01));
     float3 perturbedN = surfNormal * bumpZ + inputData.worldTan * bumpXy.x + inputData.worldBitan * bumpXy.y + inputData.extraTex4 * 1e-6;
-    if (pedBumpiness > 0.01 && dot(perturbedN, perturbedN) > 0.05) {
+    if ((pedBumpiness > 0.01 || dot(detailXy, detailXy) > 1e-6) && dot(perturbedN, perturbedN) > 0.05) {
         surfNormal = normalize(perturbedN);
     }
     float3 specSample = pedSpecTex.Sample(pedSpecSamp, inputData.texCoord0).rgb;

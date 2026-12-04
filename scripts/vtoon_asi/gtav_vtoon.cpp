@@ -33,8 +33,8 @@ struct CapturedPedDrawState {
     UINT psInstCount = 8;
     ID3D11Buffer* psCb7 = nullptr;
     ID3D11Buffer* psCb9 = nullptr;
-    ID3D11ShaderResourceView* psSrvs[5] = {}; // t17 LUT, t18 MatCap, t19/t20 light transfer, t21 shadow map
-    ID3D11SamplerState* psSamp13 = nullptr;
+    ID3D11ShaderResourceView* psSrvs[6] = {}; // t17 LUT, t18 MatCap, t19/t20 light transfer, t21 shadow map, t22 Normal Map 2nd
+    ID3D11SamplerState* psSamps[2] = {};      // s13 linear clamp, s14 Normal Map 2nd wrap
     ID3D11RasterizerState* rastState = nullptr;
     ID3D11DepthStencilState* depthState = nullptr;
     UINT stencilRef = 0u;
@@ -136,8 +136,8 @@ void CaptureBeforePedOverride(ID3D11DeviceContext* d3dCtx, CapturedPedDrawState&
     d3dCtx->PSGetShader(&capState.psShader, capState.psInst, &capState.psInstCount);
     d3dCtx->PSGetConstantBuffers(7, 1, &capState.psCb7);
     d3dCtx->PSGetConstantBuffers(9, 1, &capState.psCb9);
-    d3dCtx->PSGetShaderResources(17, 5, capState.psSrvs);
-    d3dCtx->PSGetSamplers(13, 1, &capState.psSamp13);
+    d3dCtx->PSGetShaderResources(17, 6, capState.psSrvs);
+    d3dCtx->PSGetSamplers(13, 2, capState.psSamps);
     d3dCtx->RSGetState(&capState.rastState);
     d3dCtx->OMGetDepthStencilState(&capState.depthState, &capState.stencilRef);
     d3dCtx->OMGetBlendState(&capState.blendState, capState.blendFactor, &capState.sampleMask);
@@ -154,8 +154,8 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
         d3dCtx->PSSetShader(capState.psShader, capState.psInst, capState.psInstCount);
         d3dCtx->PSSetConstantBuffers(7, 1, &capState.psCb7);
         d3dCtx->PSSetConstantBuffers(9, 1, &capState.psCb9);
-        d3dCtx->PSSetShaderResources(17, 5, capState.psSrvs);
-        d3dCtx->PSSetSamplers(13, 1, &capState.psSamp13);
+        d3dCtx->PSSetShaderResources(17, 6, capState.psSrvs);
+        d3dCtx->PSSetSamplers(13, 2, capState.psSamps);
         d3dCtx->RSSetState(capState.rastState);
     }
     for (UINT idx = 0; idx < 8; ++idx) {
@@ -167,7 +167,7 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
     if (capState.psCb7) capState.psCb7->Release();
     if (capState.psCb9) capState.psCb9->Release();
     for (ID3D11ShaderResourceView* srvItem : capState.psSrvs) if (srvItem) srvItem->Release();
-    if (capState.psSamp13) capState.psSamp13->Release();
+    for (ID3D11SamplerState* sampItem : capState.psSamps) if (sampItem) sampItem->Release();
     if (capState.rastState) capState.rastState->Release();
     if (capState.depthState) capState.depthState->Release();
     if (capState.blendState) capState.blendState->Release();

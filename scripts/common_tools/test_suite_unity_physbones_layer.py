@@ -1610,6 +1610,39 @@ def test_unity_scene_and_fallbacks() -> bool:
         fringe_grown == {1, 2, 3} and flat_grown == {1} and no_seed_grown == set(),
         f"grown={sorted(fringe_grown)} flat={sorted(flat_grown)} no_seed={sorted(no_seed_grown)}",
     )
+    import tempfile
+    import vtoon_bump2nd  # tiled lilToon Normal Map 2nd: region map + detail slices, tiling rescaled to the atlas cell
+    import vtoon_profile_helper
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as bump_dir:
+        Image.new("RGB", (8, 8), (128, 128, 255)).save(detail_png := Path(bump_dir) / "detail.png")
+        (bump_mat := Path(bump_dir) / "bump2nd.mat").write_text("    - _Bump2ndMap:\n        m_Texture: {fileID: 2800000, guid: 0123456789abcdef0123456789abcdef, type: 3}\n        m_Scale: {x: 32, y: 16}\n    - _UseBump2ndMap: 1\n    - _Bump2ndScale: 0.5\n", encoding="utf-8")
+        bump_fields = vtoon_bump2nd.bump2nd_fields_from_mat(vtoon_profile_helper.parse_liltoon_mat_file(bump_mat), lambda tex_guid: detail_png)
+        bump_strip = vtoon_bump2nd.build_bump2nd_strip([{"u0": 0.0, "v0": 0.0, "u1": 0.25, "v1": 0.5, **bump_fields}, {"u0": 0.5, "v0": 0.5, "u1": 1.0, "v1": 1.0}])
+        bump_ok = bump_fields.get("bump2nd_tiling") == (32.0, 16.0) and bump_strip is not None and (
+            bump_strip.size == (512, 1024)
+            and bump_strip.getpixel((10, 10)) == (1, 137, 64, 98)  # slice 1, log2(32/0.25)/13, 0.5/2, log2(16/0.5)/13
+            and bump_strip.getpixel((400, 400)) == (0, 0, 0, 0)
+            and bump_strip.getpixel((5, 700))[:3] == (128, 128, 255)
+            and vtoon_bump2nd.bump2nd_fields_from_mat({"floats": {"_UseBump2ndMap": 0.0}, "tex_guids": {"_Bump2ndMap": "x"}}, lambda tex_guid: detail_png) == {}
+            and vtoon_bump2nd.build_bump2nd_strip([{"u0": 0.0, "v0": 0.0, "u1": 1.0, "v1": 1.0}]) is None
+        )
+    suite_passed &= print_status_result(
+        "Normal Map 2nd: tiling from m_Scale, region map rescales it to the atlas cell, materials without it add no strip",
+        bump_ok,
+        f"fields={bump_fields} size={bump_strip.size if bump_strip else None}",
+    )
+    # A masked face MatCap (eye / lip shine) is not a sun specular; an oily body-skin MatCap still is
+    matcap_mat = {"floats": {"_UseMatCap": 1.0, "_MatCapBlend": 1.0}, "colors": {"_MatCapColor": (1.0, 1.0, 1.0, 1.0)}, "tex_guids": {"_MatCapTex": "matcap"}}
+    face_spec = vtoon_profile_helper.compute_material_gloss_metrics(matcap_mat, vtoon_profile_helper.SLOT_FACE)["specular_intensity"]
+    skin_spec = vtoon_profile_helper.compute_material_gloss_metrics(matcap_mat, vtoon_profile_helper.SLOT_SKIN)["specular_intensity"]
+    reflect_face = dict(matcap_mat, floats={"_UseReflection": 1.0, "_Smoothness": 0.5})
+    suite_passed &= print_status_result(
+        "Face MatCap stays a MatCap: no sun specular on the face (glare / nose sparkles), body skin and face Reflection keep it",
+        face_spec == 0.0 and skin_spec > 0.3 and vtoon_profile_helper.compute_material_gloss_metrics(reflect_face, vtoon_profile_helper.SLOT_FACE)["specular_intensity"] > 0.3,
+        f"face={face_spec} skin={skin_spec}",
+    )
 
     return suite_passed
 
