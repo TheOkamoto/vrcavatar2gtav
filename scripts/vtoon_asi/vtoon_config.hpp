@@ -48,6 +48,9 @@ struct alignas(16) VToonGpuMaterial {
     float shadowExtra[4];      // x=_Shadow3rdBorder, y=_Shadow3rdBlur, z=_ShadowMainStrength, w=_ShadowPostAO
     float rimShadeColor[4];    // rgb = _RimShadeColor (linear), w = its alpha (0 = no Rim Shade)
     float rimShadeParams[4];   // x=_RimShadeBorder, y=_RimShadeBlur, z=_RimShadeFresnelPower, w=reserved
+    float backlightColor[4];   // rgb = _BacklightColor (linear HDR), w = its alpha (0 = no Backlight)
+    float backlightParams[4];  // x=_BacklightBorder, y=_BacklightBlur, z=_BacklightDirectivity, w=_BacklightViewStrength
+    float backlightExtra[4];   // x=_BacklightMainStrength, y=_BacklightReceiveShadow, zw=reserved
 };
 
 /** Global VToon lighting & exposure constants passed in constant buffer `b7` / `b9`. */
@@ -207,6 +210,11 @@ inline VToonGpuMaterial MakeDefaultMaterialSlot() {
     mat.rimShadeParams[0] = 0.5f; // rimShadeBorder
     mat.rimShadeParams[1] = 1.0f; // rimShadeBlur
     mat.rimShadeParams[2] = 1.0f; // rimShadeFresnelPower
+    mat.backlightParams[0] = 0.35f; // backlightBorder
+    mat.backlightParams[1] = 0.05f; // backlightBlur
+    mat.backlightParams[2] = 5.0f;  // backlightDirectivity
+    mat.backlightParams[3] = 1.0f;  // backlightViewStrength
+    mat.backlightExtra[1] = 1.0f;   // backlightReceiveShadow
     return mat;
 }
 
@@ -350,6 +358,13 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "rim_shade_border") curMatPtr->rimShadeParams[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "rim_shade_blur") curMatPtr->rimShadeParams[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "rim_shade_fresnel") curMatPtr->rimShadeParams[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "backlight_color") ParseVec4Field(valStr, curMatPtr->backlightColor, 4);
+            else if (keyStr == "backlight_border") curMatPtr->backlightParams[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "backlight_blur") curMatPtr->backlightParams[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "backlight_directivity") curMatPtr->backlightParams[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "backlight_view_strength") curMatPtr->backlightParams[3] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "backlight_main_strength") curMatPtr->backlightExtra[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "backlight_receive_shadow") curMatPtr->backlightExtra[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "anisotropy") {
                 float parsedAniso = std::strtof(valStr.c_str(), nullptr);
                 curMatPtr->flagsMisc[3] = (parsedAniso < 0.0f) ? 0.0f : ((parsedAniso > 1.0f) ? 1.0f : parsedAniso);

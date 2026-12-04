@@ -164,6 +164,7 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
 
 inline const char* kVToonCoreEvalHlsl =
 #include "vtoon_rimshade_hlsl.hpp" // string piece: ApplyLilRimShade
+#include "vtoon_backlight_hlsl.hpp" // string piece: ApplyLilBacklight
 R"HLSL(
 struct VToonMaterialData {
     float4 colorTint;
@@ -181,6 +182,9 @@ struct VToonMaterialData {
     float4 shadowExtra;    // x = _Shadow3rdBorder, y = _Shadow3rdBlur, z = _ShadowMainStrength, w = _ShadowPostAO
     float4 rimShadeColor;  // rgb = _RimShadeColor (linear), w = its alpha, 0 = no Rim Shade
     float4 rimShadeParams; // x = _RimShadeBorder, y = _RimShadeBlur, z = _RimShadeFresnelPower
+    float4 backlightColor;  // rgb = _BacklightColor (linear HDR), w = its alpha, 0 = no Backlight
+    float4 backlightParams; // x = _BacklightBorder, y = _BacklightBlur, z = _BacklightDirectivity, w = _BacklightViewStrength
+    float4 backlightExtra;  // x = _BacklightMainStrength, y = _BacklightReceiveShadow
 };
 
 float ComputeTooningStep(float lightVal, float borderVal, float blurVal) {
@@ -289,6 +293,9 @@ float3 EvaluateLilToonSurface(
 
     // lilToon Rim Shade (vtoon_rimshade_hlsl.hpp), before any additive light
     outColor = ApplyLilRimShade(outColor, worldNorm, viewVec, matSlot.rimShadeColor, matSlot.rimShadeParams);
+    // lilToon Backlight (vtoon_backlight_hlsl.hpp): contour light where the sun comes from behind
+    outColor = ApplyLilBacklight(outColor, worldNorm, viewVec, sunDir, lightColor, tintedAlbedo, csmShadow,
+                                 matSlot.backlightColor, matSlot.backlightParams, matSlot.backlightExtra);
     float dotNV = saturate(dot(worldNorm, viewVec));
 
     // View-space Rim Light (subtle contour glow on oily skin, shadow-masked on hair)
