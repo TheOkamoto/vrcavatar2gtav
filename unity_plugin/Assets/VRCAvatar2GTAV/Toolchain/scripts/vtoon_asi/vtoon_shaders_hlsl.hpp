@@ -165,6 +165,7 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
 inline const char* kVToonCoreEvalHlsl =
 #include "vtoon_rimshade_hlsl.hpp" // string piece: ApplyLilRimShade
 #include "vtoon_backlight_hlsl.hpp" // string piece: ApplyLilBacklight
+#include "vtoon_reflection_hlsl.hpp" // string piece: ApplyLilReflection
 R"HLSL(
 struct VToonMaterialData {
     float4 colorTint;
@@ -185,6 +186,10 @@ struct VToonMaterialData {
     float4 backlightColor;  // rgb = _BacklightColor (linear HDR), w = its alpha, 0 = no Backlight
     float4 backlightParams; // x = _BacklightBorder, y = _BacklightBlur, z = _BacklightDirectivity, w = _BacklightViewStrength
     float4 backlightExtra;  // x = _BacklightMainStrength, y = _BacklightReceiveShadow
+    float4 reflectionColor;  // rgb = _ReflectionColor (linear HDR), w = its alpha, 0 = no lilToon Reflection
+    float4 reflectionParams; // x = _Smoothness, y = _Metallic, z = _Reflectance, w = _ReflectionBlendMode
+    float4 reflectionToon;   // x = _SpecularToon, y = _SpecularBorder, z = _SpecularBlur
+    float4 reflectionApply;  // x = _ApplySpecular
 };
 
 float ComputeTooningStep(float lightVal, float borderVal, float blurVal) {
@@ -296,6 +301,9 @@ float3 EvaluateLilToonSurface(
     // lilToon Backlight (vtoon_backlight_hlsl.hpp): contour light where the sun comes from behind
     outColor = ApplyLilBacklight(outColor, worldNorm, viewVec, sunDir, lightColor, tintedAlbedo, csmShadow,
                                  matSlot.backlightColor, matSlot.backlightParams, matSlot.backlightExtra);
+    // lilToon Reflection specular (vtoon_reflection_hlsl.hpp); the generic VToon gloss below stands in for the environment part
+    outColor = ApplyLilReflection(outColor, tintedAlbedo, worldNorm, viewVec, sunDir, lightColor, csmShadow,
+                                  matSlot.reflectionColor, matSlot.reflectionParams, matSlot.reflectionToon, matSlot.reflectionApply);
     float dotNV = saturate(dot(worldNorm, viewVec));
 
     // View-space Rim Light (subtle contour glow on oily skin, shadow-masked on hair)

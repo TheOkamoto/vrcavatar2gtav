@@ -51,6 +51,10 @@ struct alignas(16) VToonGpuMaterial {
     float backlightColor[4];   // rgb = _BacklightColor (linear HDR), w = its alpha (0 = no Backlight)
     float backlightParams[4];  // x=_BacklightBorder, y=_BacklightBlur, z=_BacklightDirectivity, w=_BacklightViewStrength
     float backlightExtra[4];   // x=_BacklightMainStrength, y=_BacklightReceiveShadow, zw=reserved
+    float reflectionColor[4];  // rgb = _ReflectionColor (linear HDR), w = its alpha (0 = no lilToon Reflection)
+    float reflectionParams[4]; // x=_Smoothness, y=_Metallic, z=_Reflectance, w=_ReflectionBlendMode
+    float reflectionToon[4];   // x=_SpecularToon, y=_SpecularBorder, z=_SpecularBlur, w=reserved
+    float reflectionApply[4];  // x=_ApplySpecular, yzw=reserved
 };
 
 /** Global VToon lighting & exposure constants passed in constant buffer `b7` / `b9`. */
@@ -215,6 +219,11 @@ inline VToonGpuMaterial MakeDefaultMaterialSlot() {
     mat.backlightParams[2] = 5.0f;  // backlightDirectivity
     mat.backlightParams[3] = 1.0f;  // backlightViewStrength
     mat.backlightExtra[1] = 1.0f;   // backlightReceiveShadow
+    mat.reflectionParams[0] = 1.0f;  // smoothness
+    mat.reflectionParams[2] = 0.04f; // reflectance
+    mat.reflectionParams[3] = 1.0f;  // blend mode Add
+    mat.reflectionToon[1] = 0.5f;    // specularBorder
+    mat.reflectionApply[0] = 1.0f;   // applySpecular
     return mat;
 }
 
@@ -365,6 +374,15 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "backlight_view_strength") curMatPtr->backlightParams[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "backlight_main_strength") curMatPtr->backlightExtra[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "backlight_receive_shadow") curMatPtr->backlightExtra[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "reflection_color") ParseVec4Field(valStr, curMatPtr->reflectionColor, 4);
+            else if (keyStr == "reflection_smoothness") curMatPtr->reflectionParams[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "reflection_metallic") curMatPtr->reflectionParams[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "reflection_reflectance") curMatPtr->reflectionParams[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "reflection_blend_mode") curMatPtr->reflectionParams[3] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "reflection_specular_toon") curMatPtr->reflectionToon[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "reflection_specular_border") curMatPtr->reflectionToon[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "reflection_specular_blur") curMatPtr->reflectionToon[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "reflection_apply_specular") curMatPtr->reflectionApply[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "anisotropy") {
                 float parsedAniso = std::strtof(valStr.c_str(), nullptr);
                 curMatPtr->flagsMisc[3] = (parsedAniso < 0.0f) ? 0.0f : ((parsedAniso > 1.0f) ? 1.0f : parsedAniso);

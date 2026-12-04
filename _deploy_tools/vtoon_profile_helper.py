@@ -15,6 +15,7 @@ from PIL import Image
 
 import modular_avatar_yaml_layer as ma_yaml_layer
 import vtoon_backlight
+import vtoon_reflection
 import vtoon_rimshade
 
 
@@ -381,6 +382,7 @@ def build_vtoon_slot_from_mat(
         **shadow_fields_from_mat(parsed_mat),
         **vtoon_rimshade.rim_shade_fields_from_mat(parsed_mat),
         **vtoon_backlight.backlight_fields_from_mat(parsed_mat),
+        **vtoon_reflection.reflection_fields_from_mat(parsed_mat),
     }
     if override_params:
         slot_dict.update(override_params)
