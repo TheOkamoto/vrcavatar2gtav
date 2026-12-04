@@ -38,6 +38,7 @@ try:
     import npc_registry_helper
     import ped_damage_helper
     import unity_hair_bake_layer as hair_bake_layer
+    import unity_hair_helper
     import vrc2gtav_paths as project_paths
 except ImportError:
     from common_tools import atlas_tile_layout
@@ -45,6 +46,7 @@ except ImportError:
     from common_tools import npc_registry_helper
     from common_tools import ped_damage_helper
     from common_tools import unity_hair_bake_layer as hair_bake_layer
+    from common_tools import unity_hair_helper
     from common_tools import vrc2gtav_paths as project_paths
 
 
@@ -1172,16 +1174,7 @@ def build_universal_avatar_atlas(
                 )
             rim_mask_second = 0.0
             active_second_mask = None
-            hair_path_tokens = ("hair", "bang", "kami", "ahoge", "twin", "pony", "bob", "wig")
-            is_skin_or_eye = any(tok in low_mat for tok in ("face", "head", "mouth", "body", "skin", "eye", "iris", "pupil", "lash", "brow"))
-            is_hair_token = "hair" in low_mat or (
-                not is_skin_or_eye
-                and any(tok in low_path for tok in hair_path_tokens)
-                and "accessories" not in low_path
-                and "pin" not in low_mat
-                and "halo" not in low_mat
-                and "ribbon" not in low_mat
-            )
+            is_hair_token = unity_hair_helper.is_hair_material(low_mat, low_path)
             if reg_name.startswith(outline_hull_layer.OUTLINE_HULL_PREFIX):
                 slot_id = vtoon_profile_helper.SLOT_CLOTH
                 rim_mask, preset_shadow_mask = 0.0, 0.95
@@ -1246,6 +1239,10 @@ def build_universal_avatar_atlas(
                     parsed_mat,
                     lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor),
                 ))
+                # Per-pixel lilToon feature masks for the LUT mask half (vtoon_feature_mask_lut.py)
+                resolve_mat_tex = lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor)
+                lut_regions[-1].update(vtoon_profile_helper.vtoon_matcap2nd.matcap2nd_mask_fields_from_mat(parsed_mat, resolve_mat_tex))
+                lut_regions[-1].update(vtoon_profile_helper.vtoon_reflection.reflection_mask_fields_from_mat(parsed_mat, resolve_mat_tex))
             if slot_id in slot_materials and slot_materials[slot_id].get("outline_width", 0.0) <= 0.0:
                 # A slot draws the outline when any of its materials uses a lilToon outline shader
                 slot_materials[slot_id].update(vtoon_profile_helper.outline_fields_from_mat(parsed_mat))

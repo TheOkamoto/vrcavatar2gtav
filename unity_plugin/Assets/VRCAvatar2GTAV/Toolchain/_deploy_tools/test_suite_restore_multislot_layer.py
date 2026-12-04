@@ -287,13 +287,12 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
         atlas_ok = atlas_ok and len(poly_notes) == 2 and "more than twice" in poly_notes[0] and "still has 320,000" in poly_notes[1] and not (
             ped_damage_helper.report_ped_poly_budget({"before_polys": 9000, "after_polys": 9000, "max_total_polys": 310000})["warnings"]
         )
-        import vtoon_profile_helper
+        import vtoon_profile_helper, unity_hair_helper  # hair slots keep the strict ped_alpha split (soft strand tips)
         import vtoon_backlight, vtoon_matcap2nd, vtoon_reflection, vtoon_rimshade  # one module per lilToon feature
         from PIL import Image
 
         # lilToon shadow map: AO map after _ShadowAOShift in the material's atlas cell, white elsewhere, none without masks
-        occlusion_png = hull_dir / "ao.png"
-        Image.new("RGB", (8, 8), (128, 128, 128)).save(occlusion_png)
+        Image.new("RGB", (8, 8), (128, 128, 128)).save(occlusion_png := hull_dir / "ao.png")
         (hull_dir / "ao.png.meta").write_text("  sRGBTexture: 0\n", encoding="utf-8")
         shadow_regions = [{"u0": 0.0, "v0": 0.0, "u1": 0.5, "v1": 0.5, "occlusion_tex": str(occlusion_png), "occlusion_shift": (2.0, 0.0, 1.0, 0.0), "occlusion_shift2": (0.0, 0.25)}]
         shadow_pixels = vtoon_profile_helper.create_character_shadow_image(shadow_regions, 16).load()
@@ -311,6 +310,7 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
             and vtoon_matcap2nd.matcap2nd_fields_from_mat({"floats": {"_UseMatCap2nd": 1.0}, "colors": {"_MatCap2ndColor": (1.0, 1.0, 1.0, 0.25)}})["matcap2nd_color"] == (1.0, 1.0, 1.0, 0.25)
             and vtoon_matcap2nd.attach_matcap2nd_grid(Image.new("RGB", (512, 512)), {0: occlusion_png}, (m2_slots := {0: {}})).size == (1024, 512) and m2_slots[0]["matcap2nd_tile"] == 0.0
             and vtoon_profile_helper.build_vtoon_slot_from_mat({"floats": {"_UseRimShade": 1.0}})["rim_shade_color"][3] == 1.0
+            and all(unity_hair_helper.needs_strict_alpha_split(*hair_args) == want_hair for hair_args, want_hair in ((("Blue", "i:/li-ne/neko tied bob hair/blue.mat"), True), (("Front_Hair",), True), (("Mat", "", "Bangs_Mesh"), True), (("Shinano_face_eye_blue", "", "Body"), True), (("Cloth_WB", "i:/eresia/m/cloth_wb.mat"), False), (("B_Suit", "", "Serene_suit"), False), (("_Ribbon Pin", "i:/bob hair/r.mat"), False)))
         )
         return pruning_ok, atlas_ok
 

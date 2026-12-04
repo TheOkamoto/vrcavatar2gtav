@@ -68,3 +68,12 @@ def attach_matcap2nd_grid(primary_img: Image.Image, slot_textures: dict, slot_ma
     wide_img.paste(primary_rgb, (0, 0))
     wide_img.paste(grid_img, (primary_rgb.width, 0))
     return wide_img
+
+
+def matcap2nd_mask_fields_from_mat(parsed_mat: dict | None, resolve_tex) -> dict:
+    """LUT feature-mask key (vtoon_feature_mask_lut.py G channel): _MatCap2ndBlendMask path, empty = unmasked."""
+    if (parsed_mat or {}).get("floats", {}).get("_UseMatCap2nd", 0.0) < 0.5:
+        return {}
+    mask_guid = (parsed_mat or {}).get("tex_guids", {}).get("_MatCap2ndBlendMask")
+    mask_path = resolve_tex(mask_guid) if mask_guid else None
+    return {"mask_g": str(mask_path) if mask_path and Path(mask_path).is_file() else ""}

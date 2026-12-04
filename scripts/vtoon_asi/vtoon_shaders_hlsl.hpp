@@ -484,6 +484,7 @@ Texture2D vtoonShadowTex          : register(t21); // lilToon AO map rgb + shado
 SamplerState vtoonLinearSamp      : register(s13);
 
 )HLSL"
+#include "vtoon_feature_mask_hlsl.hpp" // SampleVToonLut + ApplyVToonFeatureMask: classic LUT + per-pixel feature masks
 #include "vtoon_light_transfer_hlsl.hpp" // one more string piece: PedAlphaInput + light transfer
 R"HLSL(
 float SampleForwardCsmShadow(float3 worldPos) {
@@ -560,12 +561,14 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     }
 
     float4 lutMask = float4(0.333, 1.0, 0.6, 0.0);
+    float4 featureMask = float4(1.0, 1.0, 1.0, 1.0);
     if (charParams.z > 0.5) {
-        lutMask = vtoonLutTex.SampleLevel(vtoonLinearSamp, inputData.texCoord0, 0);
+        lutMask = SampleVToonLut(inputData.texCoord0, featureMask);
     }
     float4 shadowMap = (charParams.z > 1.5) ? vtoonShadowTex.SampleLevel(vtoonLinearSamp, inputData.texCoord0, 0) : float4(1.0, 1.0, 1.0, 1.0);
     int slotIdx = clamp((int)round(lutMask.r * 15.0), 0, 15);
     VToonMaterialData matSlot = activeMaterials[slotIdx];
+    ApplyVToonFeatureMask(matSlot, featureMask);
     bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
     // Hair is drawn in its own pass with depth writes (lilToon hair keeps ZWrite on in Unity), the rest after it
     if (zwritePass.x > 0.5 && ((zwritePass.x < 1.5) != isHairSlot)) {

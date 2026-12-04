@@ -15,6 +15,7 @@ from PIL import Image
 
 import modular_avatar_yaml_layer as ma_yaml_layer
 import vtoon_backlight
+import vtoon_feature_mask_lut
 import vtoon_matcap2nd
 import vtoon_reflection
 import vtoon_rimshade
@@ -937,6 +938,7 @@ def generate_character_vtoon_assets(
     matcap_path = prof_dir / f"vtoon_matcap_{slug}.png"
 
     lut_img = create_character_lut_image(lut_regions, lut_size=512, extra_eye_rects=extra_eye_rects)
+    lut_img = vtoon_feature_mask_lut.attach_feature_mask_half(lut_img, lut_regions)
     lut_img.save(lut_path)
 
     matcap_img = create_packed_matcap_atlas(mat_paths_by_role, mat_paths_for_matcap or [], assets_root)

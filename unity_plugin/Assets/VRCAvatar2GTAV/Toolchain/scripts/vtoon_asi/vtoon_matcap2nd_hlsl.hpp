@@ -5,7 +5,7 @@
  * kVToonCoreEvalHlsl after vtoon_reflection_hlsl.hpp (it uses BlendLilColor from there; no include guard on
  * purpose). The textures sit in a 4x4 grid in the right half of the 1024x512 matcap PNG (layout 3); each slot
  * stores its tile, -1 = colour only. Inputs: ini keys matcap2nd_*, written by common_tools/vtoon_matcap2nd.py.
- * Generic: no per-avatar values. Not supported: _MatCap2ndBlendMask, _MatCap2ndBumpMap, backface mask, LOD.
+ * Generic: no per-avatar values. _MatCap2ndBlendMask via vtoon_feature_mask_hlsl.hpp. Not supported: _MatCap2ndBumpMap, backface mask, LOD.
  */
 R"HLSL(
 // m2Color: rgb = _MatCap2ndColor (linear), w = its alpha (0 = off)

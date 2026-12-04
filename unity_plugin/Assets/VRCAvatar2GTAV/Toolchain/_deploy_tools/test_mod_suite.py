@@ -586,6 +586,15 @@ def _verify_model_prefab_menu_toggle_and_skin_selection() -> bool:
         fbx_col_norm=1.0,
     )
     bone_unit_scale_passed = abs(matched_arm_scale_corr - 1.0) < 1e-6 and abs(centimeter_mismatch_corr - 0.01) < 1e-4
+    # Base Armature scaled x1.125 in the scene: scene poses must map back onto the unscaled base FBX rest
+    joint_pts = {"Hips": (0.0, -0.02, 0.675), "Spine": (0.0, -0.02, 0.71), "Neck": (0.0, 0.01, 0.97), "Upper_leg_L": (0.08, 0.0, 0.62), "Upper_arm_L": (0.15, 0.0, 0.93), "Hair_Root": (0.0, 0.0, 2.0)}
+    scaled_mats = {bone_key: [[1.125, 0.0, 0.0, joint_point[0] * 1.125], [0.0, 1.125, 0.0, joint_point[1] * 1.125], [0.0, 0.0, 1.125, joint_point[2] * 1.125], [0.0, 0.0, 0.0, 1.0]] for bone_key, joint_point in joint_pts.items()}
+    scene_fit = modular_avatar_yaml_layer.fit_scene_to_base_similarity(joint_pts, scaled_mats)
+    mapped_rows = modular_avatar_yaml_layer.apply_similarity_to_matrix_rows(scaled_mats["Neck"], *scene_fit) if scene_fit else None
+    bone_unit_scale_passed = bone_unit_scale_passed and bool(
+        scene_fit and abs(scene_fit[0] - 1.0 / 1.125) < 1e-6 and abs(mapped_rows[2][3] - 0.97) < 1e-6 and abs(mapped_rows[0][0] - 1.0) < 1e-6
+        and modular_avatar_yaml_layer.fit_scene_to_base_similarity(joint_pts, {key: [[1, 0, 0, joint_point[0]], [0, 1, 0, joint_point[1]], [0, 0, 1, joint_point[2]], [0, 0, 0, 1]] for key, joint_point in joint_pts.items()}) is None
+    )
 
     import subprocess
     from PIL import Image as pil_image
@@ -1439,6 +1448,14 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
         lut_arr = numpy_mod.array(dual_lut)
         lut_left_val = int(lut_arr[16, 4, 2])
         lut_right_val = int(lut_arr[16, 24, 2])
+        # MatCap 2nd blend mask: LUT doubles in width, right half G = mask red per atlas cell (255 without mask, 0 when off)
+        mc2_regions = [{"u0": 0.0, "u1": 0.5, "v0": 0.0, "v1": 1.0, "mask_g": str(mask_left), "mask_r": str(mask_right)},
+                       {"u0": 0.5, "u1": 1.0, "v0": 0.0, "v1": 0.5, "mask_g": ""}, {"u0": 0.5, "u1": 1.0, "v0": 0.5, "v1": 1.0}]
+        mc2_wide = numpy_mod.array(vtoon_profile_helper.vtoon_feature_mask_lut.attach_feature_mask_half(dual_lut, mc2_regions))
+        mc2_mask_ok = bool(vtoon_profile_helper.vtoon_feature_mask_lut.attach_feature_mask_half(dual_lut, mc2_regions[2:]) is dual_lut
+                           and mc2_wide.shape[:2] == (32, 64) and (mc2_wide[:, :32] == lut_arr).all() and mc2_wide[8, 34, 1] >= 250
+                           and mc2_wide[8, 45, 1] <= 5 and mc2_wide[8, 34, 0] <= 5 and mc2_wide[8, 45, 0] >= 250
+                           and mc2_wide[8, 56, 1] == 255 and mc2_wide[24, 56, 1] == 0 and mc2_wide[24, 56, 0] == 255)
 
         trans_reg_ok = (
             baked_null_2nd.getpixel((4, 4))[0] < 40
@@ -1455,6 +1472,7 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
             and corner_max <= 2
             and lut_left_val >= 250
             and 65 <= lut_right_val <= 78
+            and mc2_mask_ok
             and "D3D11_DEPTH_WRITE_MASK_ZERO" in hook_hpp_txt
             and "GetOrCreateCachedBlendState" in hook_hpp_txt
             and "GetOrCreateNoA2cBlendState" in hook_hpp_txt

@@ -1508,13 +1508,22 @@ def sample_uv_min_alpha(
     return min_alpha
 
 
+# A polygon of a translucent material is drawn opaque when every atlas texel it covers reaches this alpha.
+# Hair keeps soft strand tips in ped_alpha; garments that are only slightly see-through (e.g. alpha 0.9 fabric)
+# get the deferred toon lighting, shadows and outline of the opaque parts, while real see-through areas
+# (a sheer window, fishnet) stay in ped_alpha.
+HAIR_TRANSLUCENT_ALPHA = 0.995
+GARMENT_TRANSLUCENT_ALPHA = 0.75
+
+
 def resolve_translucent_polygons_by_atlas_alpha(
     mesh_obj: Any,
     atlas_image: Any,
     target_slot_indices: Sequence[int],
     alpha_threshold: float = 0.98,
+    slot_thresholds: Optional[Dict[int, float]] = None,
 ) -> set[int]:
-    """Identify polygons in `target_slot_indices` whose baked atlas UVs touch alpha < `alpha_threshold`."""
+    """Polygons in `target_slot_indices` whose baked atlas UVs touch alpha below their slot's threshold."""
     import numpy as numpy_mod
 
     mesh_data = getattr(mesh_obj, "data", None)
@@ -1535,6 +1544,8 @@ def resolve_translucent_polygons_by_atlas_alpha(
     uv_data = uv_layer.data
 
     translucent_indices: set[int] = set()
+    fringe_candidates: set[int] = set()
+    poly_min_alphas: Dict[int, float] = {}
     for poly_seq_idx, poly_item in enumerate(mesh_data.polygons):
         if int(poly_item.material_index) not in slot_set:
             continue
@@ -1542,8 +1553,19 @@ def resolve_translucent_polygons_by_atlas_alpha(
             (float(uv_data[loop_idx].uv.x), float(uv_data[loop_idx].uv.y))
             for loop_idx in poly_item.loop_indices
         ]
-        if sample_uv_min_alpha(poly_uvs, alpha_grid, img_width, img_height) < float(alpha_threshold):
+        poly_threshold = (slot_thresholds or {}).get(int(poly_item.material_index), alpha_threshold)
+        poly_min_alpha = sample_uv_min_alpha(poly_uvs, alpha_grid, img_width, img_height)
+        poly_min_alphas[poly_seq_idx] = poly_min_alpha
+        if poly_min_alpha < float(poly_threshold):
             translucent_indices.add(poly_seq_idx)
+        elif poly_min_alpha < HAIR_TRANSLUCENT_ALPHA:
+            fringe_candidates.add(poly_seq_idx)
+    if fringe_candidates and translucent_indices:
+        import blender_alpha_seam_layer
+
+        translucent_indices |= blender_alpha_seam_layer.grow_translucent_fringe(
+            mesh_obj, poly_min_alphas, translucent_indices, fringe_candidates
+        )
     return translucent_indices
 
 
@@ -1556,8 +1578,13 @@ def apply_atlas_uv_and_alpha_routing(
     alpha_shader_mat: Any,
     atlas_img: Any,
     default_region: Dict[str, Any],
+    hair_slots: Optional[set[int]] = None,
 ) -> List[str]:
     """Pack slot UVs, duplicate non-translucent-hair double-sided sheets, and route translucent UVs to ped_alpha."""
+    alpha_thresholds = {
+        slot_idx: (HAIR_TRANSLUCENT_ALPHA if (hair_slots is None or slot_idx in hair_slots) else GARMENT_TRANSLUCENT_ALPHA)
+        for slot_idx in transparent_orig_slots
+    }
     unique_mats, mat_ptr_to_idx, slot_remap = [], {}, {}
     for old_idx, mat_ref in enumerate(list(joined_mesh_obj.data.materials)):
         mat_key_name = mat_ref.name if mat_ref is not None else ""
@@ -1581,7 +1608,7 @@ def apply_atlas_uv_and_alpha_routing(
         exclude_hair_trans: set[int] = set()
         if transparent_orig_slots and alpha_shader_mat is not None:
             pre_trans = resolve_translucent_polygons_by_atlas_alpha(
-                joined_mesh_obj, atlas_img, sorted(transparent_orig_slots), alpha_threshold=0.995
+                joined_mesh_obj, atlas_img, sorted(transparent_orig_slots), slot_thresholds=alpha_thresholds
             )
             exclude_hair_trans = {
                 idx for idx in pre_trans
@@ -1594,7 +1621,7 @@ def apply_atlas_uv_and_alpha_routing(
     translucent_poly_set: set[int] = set()
     if transparent_orig_slots and alpha_shader_mat is not None:
         translucent_poly_set = resolve_translucent_polygons_by_atlas_alpha(
-            joined_mesh_obj, atlas_img, sorted(transparent_orig_slots), alpha_threshold=0.995
+            joined_mesh_obj, atlas_img, sorted(transparent_orig_slots), slot_thresholds=alpha_thresholds
         )
         import blender_alpha_seam_layer
 

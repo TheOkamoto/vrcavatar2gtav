@@ -120,6 +120,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
     import ped_damage_helper
     import error_handler_helper as err_helper
     import physbone_helper
+    import unity_hair_helper
     import vrc2gtav_paths as project_paths
 
     addon_utils.enable("sollumz")
@@ -979,6 +980,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
     slot_roles: Dict[int, str] = {}
     double_sided_slots: List[int] = []
     transparent_orig_slots: set[int] = set()
+    hair_slots: set[int] = set()
     for slot_idx, mat_item in enumerate(joined_mesh_obj.data.materials):
         u_name_slot = str(mat_item.get("vrc2gtav_mat_name", "") or "").strip() if mat_item else ""
         mat_name_raw = u_name_slot or (_strip_object_base_name(mat_item.name) if mat_item else "")
@@ -994,6 +996,11 @@ def run_in_blender_build(manifest_path: Path) -> None:
         )
         if resolved_reg.get("is_double_sided"):
             double_sided_slots.append(slot_idx)
+        src_obj_name = str(mat_item.get("vrc2gtav_src_obj_name", "") or "") if mat_item else ""
+        if unity_hair_helper.needs_strict_alpha_split(mat_name_raw, str(resolved_reg.get("mat_path", "") or ""), src_obj_name):
+            hair_slots.add(slot_idx)
+        elif alpha_mode == "transparent":
+            print(f"[VToon] Garment alpha split ({blender_hair_helper.GARMENT_TRANSLUCENT_ALPHA}) for '{mat_name_raw}' / '{src_obj_name}'", flush=True)
 
         if alpha_mode == "transparent" and slot_roles[slot_idx] not in ("face", "body_skin"):
             transparent_orig_slots.add(slot_idx)
@@ -1040,6 +1047,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         alpha_shader_mat=alpha_shader_mat,
         atlas_img=atlas_img,
         default_region=default_region,
+        hair_slots=hair_slots,
     )
 
     ped_damage_res = ped_damage_helper.apply_ped_damage_attributes_in_blender(

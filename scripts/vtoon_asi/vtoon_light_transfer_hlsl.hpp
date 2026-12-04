@@ -71,7 +71,8 @@ bool VToonXferProbe(VToonXferFrame frame, float2 pxPos, out float2 tapUv, out fl
     if (depthRel > 0.25) {
         return false;
     }
-    int tapSlot = clamp((int)round(vtoonLutTex.SampleLevel(vtoonLinearSamp, maskTap.zw, 0).r * 15.0), 0, 15);
+    float4 tapFeatureMask;
+    int tapSlot = clamp((int)round(SampleVToonLut(maskTap.zw, tapFeatureMask).r * 15.0), 0, 15);
     if (tapSlot != frame.slotIdx) {
         return false;
     }

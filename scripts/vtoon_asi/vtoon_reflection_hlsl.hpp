@@ -6,7 +6,8 @@
  * from the sun. GTA V gives no reflection probe to this pass and a uniform stand-in only greys the surface,
  * so the environment part (_ApplyReflection) is left to the generic VToon gloss. Inputs: ini keys
  * reflection_*, written by common_tools/vtoon_reflection.py. Generic: no per-avatar values.
- * Not supported: _SmoothnessTex, _MetallicGlossMap, _ReflectionColorTex, GSAA and anisotropy.
+ * _SmoothnessTex, _MetallicGlossMap and _ReflectionColorTex come per pixel through vtoon_feature_mask_hlsl.hpp.
+ * Not supported: GSAA and anisotropy.
  */
 R"HLSL(
 float3 BlendLilColor(float3 dstCol, float3 srcCol, float3 srcAlpha, float blendMode) {

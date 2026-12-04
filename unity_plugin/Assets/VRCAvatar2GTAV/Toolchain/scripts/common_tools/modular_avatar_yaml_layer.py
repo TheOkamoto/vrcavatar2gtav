@@ -1417,6 +1417,52 @@ def compute_bone_unit_scale_correction(
     return 1.0
 
 
+_CORE_FIT_TOKENS = ("hips", "spine", "chest", "neck", "head", "shoulder", "upperarm", "upper_arm", "upperleg", "upper_leg", "thigh")
+
+
+def fit_scene_to_base_similarity(
+    base_points: Dict[str, Tuple[float, float, float]],
+    scene_bone_mats: Dict[str, List[List[float]]],
+) -> Optional[Tuple[float, Tuple[float, float, float]]]:
+    """
+    Uniform scale + translation mapping the base avatar's Unity scene pose onto the imported base
+    armature (e.g. its `Armature` GameObject scaled 1.125 in the scene), fitted on pose-independent
+    core joints; None when it is already identity or the fit is unreliable.
+    """
+    pairs = [
+        (tuple(float(row[3]) for row in rows[:3]), base_points[bone_name])
+        for bone_name, rows in scene_bone_mats.items()
+        if bone_name in base_points and any(tok in bone_name.lower().replace(" ", "") for tok in _CORE_FIT_TOKENS)
+        and not any(tok in bone_name.lower() for tok in ("hair", "twist", "end", "acc"))
+    ]
+    if len(pairs) < 4:
+        return None
+    cnt = float(len(pairs))
+    scene_bar = [sum(pair[0][axis] for pair in pairs) / cnt for axis in range(3)]
+    base_bar = [sum(pair[1][axis] for pair in pairs) / cnt for axis in range(3)]
+    num_val = sum(sum((pair[0][axis] - scene_bar[axis]) * (pair[1][axis] - base_bar[axis]) for axis in range(3)) for pair in pairs)
+    den_val = sum(sum((pair[0][axis] - scene_bar[axis]) ** 2 for axis in range(3)) for pair in pairs)
+    if den_val <= 1e-8 or num_val <= 0.0:
+        return None
+    scale_val = num_val / den_val
+    trans = tuple(base_bar[axis] - scale_val * scene_bar[axis] for axis in range(3))
+    spread = (sum(sum((pair[1][axis] - base_bar[axis]) ** 2 for axis in range(3)) for pair in pairs) / cnt) ** 0.5
+    resid = (sum(sum((scale_val * pair[0][axis] + trans[axis] - pair[1][axis]) ** 2 for axis in range(3)) for pair in pairs) / cnt) ** 0.5
+    if resid > 0.08 * max(spread, 1e-6) or not 0.2 < scale_val < 5.0:
+        return None
+    if abs(scale_val - 1.0) < 2e-3 and max(abs(axis_val) for axis_val in trans) < 2e-3:
+        return None
+    return scale_val, trans
+
+
+def apply_similarity_to_matrix_rows(rows: Sequence[Sequence[float]], scale_val: float, trans: Sequence[float]) -> List[List[float]]:
+    """Left-multiply a 4x4 row-major matrix by `Translate(trans) @ Scale(scale_val)`."""
+    out_rows = [[float(val) * scale_val for val in rows[row_idx]] for row_idx in range(3)]
+    for row_idx in range(3):
+        out_rows[row_idx][3] += float(trans[row_idx]) * float(rows[3][3])
+    return out_rows + [[float(val) for val in rows[3]]]
+
+
 _MAT_MOD_PROP_RE = re.compile(r"^m_Materials\.Array\.data\[(\d+)\]$")
 
 

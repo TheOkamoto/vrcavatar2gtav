@@ -4,6 +4,8 @@ The shading itself lives in scripts/vtoon_asi/vtoon_reflection_hlsl.hpp (specula
 reflection probe in GTA V, so the generic VToon gloss (specular_intensity) stands in for it.
 """
 
+from pathlib import Path
+
 
 def _hdr_channel_to_linear(val: float) -> float:
     # _ReflectionColor is an HDR colour: keep values above 1, same gamma as vtoon_profile_helper
@@ -26,3 +28,14 @@ def reflection_fields_from_mat(parsed_mat: dict | None) -> dict:
         "reflection_specular_blur": floats.get("_SpecularBlur", 0.0),
         "reflection_apply_specular": 1.0 if floats.get("_ApplySpecular", 1.0) >= 0.5 else 0.0,
     }
+
+
+def reflection_mask_fields_from_mat(parsed_mat: dict | None, resolve_tex) -> dict:
+    """LUT feature-mask keys (vtoon_feature_mask_lut.py R / B / A): per-pixel _Metallic, _ReflectionColor, _Smoothness."""
+    tex_guids = (parsed_mat or {}).get("tex_guids", {})
+    mask_fields = {}
+    for chan_key, tex_prop in (("mask_r", "_MetallicGlossMap"), ("mask_b", "_ReflectionColorTex"), ("mask_a", "_SmoothnessTex")):
+        mask_path = resolve_tex(tex_guids[tex_prop]) if tex_guids.get(tex_prop) else None
+        if mask_path and Path(mask_path).is_file():
+            mask_fields[chan_key] = str(mask_path)
+    return mask_fields

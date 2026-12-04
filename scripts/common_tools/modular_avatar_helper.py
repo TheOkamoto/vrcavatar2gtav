@@ -50,7 +50,7 @@ try:
         resolve_overridden_renderer_mats, stamp_unity_mats_on_blender_objects,
         apply_unity_textures_to_blender_meshes, _read_fbx_meta_mesh_fids,
         compute_doc_unity_world_transforms, unity_trs_to_blender_matrix_rows,
-        is_identity_mat4, compute_bone_unit_scale_correction,
+        is_identity_mat4, compute_bone_unit_scale_correction, fit_scene_to_base_similarity, apply_similarity_to_matrix_rows,
     )
 except ImportError:
     from common_tools.modular_avatar_yaml_layer import (
@@ -66,7 +66,7 @@ except ImportError:
         resolve_overridden_renderer_mats, stamp_unity_mats_on_blender_objects,
         apply_unity_textures_to_blender_meshes, _read_fbx_meta_mesh_fids,
         compute_doc_unity_world_transforms, unity_trs_to_blender_matrix_rows,
-        is_identity_mat4, compute_bone_unit_scale_correction,
+        is_identity_mat4, compute_bone_unit_scale_correction, fit_scene_to_base_similarity, apply_similarity_to_matrix_rows,
     )
 
 
@@ -978,7 +978,11 @@ def _apply_unity_transform_deltas_to_outfit(
 
     for bone in outfit_arm_obj.data.bones:
         parent_inv = _find_anchor_pose_inv(bone)
-        raw_rows = bone_mats.get(bone.name) or bone_mats_lower.get(bone.name.lower())
+        # Unity binds SkinnedMeshRenderer bones by index, so an outfit bone absent from the scene
+        # (e.g. retargeted `Chest_MFBase`) follows the base bone it maps to
+        mapped_bone = bone_map.get(bone.name, "")
+        raw_rows = (bone_mats.get(bone.name) or bone_mats_lower.get(bone.name.lower())
+                    or bone_mats.get(mapped_bone) or bone_mats_lower.get(mapped_bone.lower()))
         if raw_rows is not None:
             raw_mat = mathutils.Matrix(raw_rows)
             if abs(unit_corr - 1.0) > 1e-4:
@@ -1428,6 +1432,15 @@ def apply_modular_avatar_plan_in_blender(
         else:
             skip_paths = {str(Path(raw_base_paths[0]).resolve())} if raw_base_paths else set()
         covered_fbx_paths = set(skip_paths)
+        # Base avatar scaled in the scene (e.g. Armature x1.125) but imported at FBX rest: map scene poses onto it
+        base_inst = next((spec for spec in bake_plan.get("fbx_instances", ()) if Path(str(spec.get("fbx_path", "") or "")).is_file()
+                          and str(Path(str(spec["fbx_path"])).resolve()) in skip_paths and spec.get("bone_matrices")), None)
+        scene_fit = None
+        if base_inst is not None and getattr(base_arm_obj, "pose", None) is not None:
+            posed_pts = {pbone.name: tuple(float(val) for val in (base_arm_obj.matrix_world @ pbone.head)) for pbone in base_arm_obj.pose.bones}
+            scene_fit = fit_scene_to_base_similarity(posed_pts, base_inst["bone_matrices"])
+            if scene_fit:
+                active_logger.info(f"[MA] Base avatar scene scale {scene_fit[0]:.4f} -> mapping outfit/hair scene poses onto the base FBX rest.", always=True)
 
         for inst_idx, inst_spec in enumerate(bake_plan.get("fbx_instances", ())):
             fbx_file = Path(str(inst_spec.get("fbx_path", "") or ""))
@@ -1459,6 +1472,10 @@ def apply_modular_avatar_plan_in_blender(
                 newly_imported, inst_spec.get("mesh_materials") or bake_plan.get("mesh_materials")
             )
             inst_payload = dict(inst_spec)
+            if scene_fit:
+                inst_payload["bone_matrices"] = {bone_key: apply_similarity_to_matrix_rows(rows, *scene_fit) for bone_key, rows in (inst_spec.get("bone_matrices") or {}).items()}
+                if inst_spec.get("host_matrix_rows") is not None:
+                    inst_payload["host_matrix_rows"] = apply_similarity_to_matrix_rows(inst_spec["host_matrix_rows"], *scene_fit)
             inst_payload.setdefault("instance_tag", f"inst{inst_idx + 1}")
             imported_entries.append((str(fbx_file), newly_imported, inst_payload))
             if str(fbx_file) not in summary["imported_fbxs"]:

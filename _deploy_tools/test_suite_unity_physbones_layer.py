@@ -1594,5 +1594,22 @@ def test_unity_scene_and_fallbacks() -> bool:
                 f"resolved={exe_name}",
             )
 
+    import types
+    import blender_alpha_seam_layer
+
+    strip_verts = [types.SimpleNamespace(co=types.SimpleNamespace(x=float(col_idx), y=float(row_idx), z=0.0)) for col_idx in range(6) for row_idx in range(2)]
+    strip_polys = [types.SimpleNamespace(vertices=(2 * quad_idx, 2 * quad_idx + 1, 2 * quad_idx + 3, 2 * quad_idx + 2)) for quad_idx in range(5)]
+    strip_mesh = types.SimpleNamespace(data=types.SimpleNamespace(vertices=strip_verts, polygons=strip_polys))
+    fade_alpha = {0: 0.5, 1: 0.8, 2: 0.9, 3: 0.97, 4: 0.97}
+    flat_alpha = {0: 0.5, 1: 0.91, 2: 0.91, 3: 0.91, 4: 0.91}
+    fringe_grown = blender_alpha_seam_layer.grow_translucent_fringe(strip_mesh, fade_alpha, {0}, {1, 2, 3, 4})
+    flat_grown = blender_alpha_seam_layer.grow_translucent_fringe(strip_mesh, flat_alpha, {0}, {1, 2, 3, 4})
+    no_seed_grown = blender_alpha_seam_layer.grow_translucent_fringe(strip_mesh, fade_alpha, set(), {1, 2, 3, 4})
+    suite_passed &= print_status_result(
+        "Sheer-window fade: fringe follows the rising alpha, flat 0.9 fabric stops after one ring, no seed stays opaque",
+        fringe_grown == {1, 2, 3} and flat_grown == {1} and no_seed_grown == set(),
+        f"grown={sorted(fringe_grown)} flat={sorted(flat_grown)} no_seed={sorted(no_seed_grown)}",
+    )
+
     return suite_passed
 
