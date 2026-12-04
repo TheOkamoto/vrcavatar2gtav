@@ -1,0 +1,94 @@
+# `GTAVVToon.asi` — lilToon in GTA V Legacy
+
+**English** · [Português (BR)](VTOON.pt-BR.md) · [日本語](VTOON.ja.md)
+
+`GTAVVToon.asi` is a Direct3D 11 plugin that redraws converted avatars with lilToon-style toon shading instead of GTA V's ped PBR lighting. The converter reads every lilToon `.mat` of the avatar and writes the values into `GTAVVToon.ini` plus a few PNG maps in `vtoon_profiles/`. Nothing is set per avatar by hand: any lilToon avatar gets its own profile.
+
+Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_GUIDE.md)
+
+---
+
+## 1. How it works
+
+1. **Export** — [`vtoon_profile_helper.py`](../scripts/common_tools/vtoon_profile_helper.py) parses each lilToon material (including `m_Parent` inheritance) and its atlas tile. Each feature has its own module (`vtoon_<feature>.py` in `scripts/common_tools/`, shader piece `vtoon_<feature>_hlsl.hpp` in `scripts/vtoon_asi/`).
+2. **Recognition** — the ped's diffuse `.ytd` carries a small 8×4 watermark in mip 0 with the character id (`1..15`; protagonists `player_zero=1`, `player_one=2`, `player_two=3`). The ASI reads it and picks the matching `[Char_N]` profile.
+3. **G-buffer pass** — the ped's deferred draw is replaced by a VToon shader that writes the material slot, the normal (with lilToon Normal Map 2nd) and turns off GTA's blurry skin pass.
+4. **Overlay pass** — after GTA's lighting, a full-screen pass relights the character pixels with lilToon's shading (shadows, rim, MatCap, reflection, outline…). Translucent `ped_alpha` draws (hair tips, glasses) get a matching forward shader.
+5. **Hot reload** — `F10` in game reloads `GTAVVToon.ini` and the PNGs; `F11` shows or hides the debug panel.
+
+## 2. Supported lilToon features
+
+| lilToon feature | In GTA V | INI keys / files |
+| :--- | :--- | :--- |
+| Main color / texture, Emission | Baked into the diffuse atlas (static, no animation) | — |
+| Alpha cutout / transparent | Cutout threshold, forward `ped_alpha` shader, hair depth writes like Unity, light taken over from the opaque neighbour, per-triangle split of garments with partly transparent textures | `cutoff`, `double_sided`, `[Global]` `hair_zwrite`, `hair_unity_alpha`, `alpha_light_transfer`, `alpha_boost` |
+| Shadow (1st / 2nd / 3rd) | Half-Lambert cel borders with blur, border colour and range | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
+| Shadow AO map / strength mask | `_ShadowBorderMask` (with AO shift) and `_ShadowStrengthMask` packed per character | `shadow_png` |
+| Sun shadow (receive) | GTA's cascaded sun shadow, softened over a small screen disk of the same character so it does not cut blocky patches on faces | `shadow_receive`, `[Global]` `shadow_scale` |
+| Lighting limits | `_LightMinLimit` / `_LightMaxLimit` | `light_min_limit`, `light_max_limit` |
+| Rim Light | Fresnel rim with border, blur and main-colour mix | `use_rim`, `rim_color`, `rim_border`, `rim_blur`, `rim_fresnel`, `rim_main_strength` |
+| Rim Shade | Darkened rim | `rim_shade_color`, `rim_shade_border`, `rim_shade_blur`, `rim_shade_fresnel` |
+| Backlight | Light through thin edges facing away from the sun | `backlight_color`, `backlight_border`, `backlight_blur`, `backlight_directivity`, `backlight_view_strength`, `backlight_main_strength`, `backlight_receive_shadow` |
+| MatCap | MatCap texture with mask | `use_matcap`, `matcap_color`, `matcap_png` |
+| MatCap 2nd | Second MatCap with blend mode, lighting, shadow mask and per-pixel mask | `matcap2nd_*` (`color`, `blend`, `blend_mode`, `enable_lighting`, `shadow_mask`, `main_strength`, `tile`) |
+| Reflection / Specular | Smoothness, metallic, reflectance, toon specular, blend mode, anisotropy (hair) | `reflection_*`, `specular_intensity`, `anisotropy` |
+| Feature masks | `_MetallicGlossMap`, `_MatCap2ndBlendMask`, `_ReflectionColorTex`, `_SmoothnessTex` per pixel (right half of the LUT PNG) | `lut_png` |
+| Normal Map | Main `_BumpMap` goes into the `.ydd` material | — |
+| Normal Map 2nd | Tiled detail normal with `_Bump2ndMap` tiling, `_Bump2ndScale` and `_Bump2ndScaleMask` | `bump2nd_png` |
+| Outline | Screen-space outline in lilToon width (metres), thinner with distance; optional real inverted hull from the exporter | `outline_color`, `outline_width`, `[Global]` `outline*` |
+
+A face MatCap (eye or lip shine) stays a MatCap; only body skin turns an oily MatCap into sun specular.
+
+**Not supported yet:** Main 2nd/3rd layers, Glitter, animated Emission (blink, 2nd emission), Dissolve, Parallax, Distance Fade, AudioLink, Fur, Gem, Refraction and shadow colour textures (`_ShadowColorTex`, …).
+
+## 3. Material slots
+
+Each material gets a slot type, which picks small shading rules (skin warmth, eye and hair handling):
+
+| `slot_type` | Use | `slot_type` | Use |
+| :--- | :--- | :--- | :--- |
+| `0` | Cloth | `5` | Translucent hair (`ped_alpha`) |
+| `1` | Skin | `6` | Nails |
+| `2` | Face | `7` | Metal |
+| `3` | Eyes | `8` | Transparent (glass, lenses) |
+| `4` | Hair | | |
+
+## 4. `GTAVVToon.ini`
+
+The file sits next to the ASI in the GTA V folder. The exporter rewrites the `[Char_*]` / `[Mat_*]` sections of the characters it builds and keeps the others and your `[Global]` values.
+
+### `[Global]`
+
+| Key | Default | Meaning |
+| :--- | :--- | :--- |
+| `enabled` | `1` | `0` turns VToon off |
+| `daylight_scale` | `0.94` | Overall strength of sun and sky light |
+| `min_world_lum` / `max_world_lum` | `0.25` / `0.86` | Clamp of the scene light the toon shading uses (keeps night readable and noon from washing out) |
+| `sun_soft_cap` | `0.96` | Soft ceiling of direct sun |
+| `ambient_boost` | `1.00` | Ambient multiplier |
+| `shadow_scale` | `0.85` | Strength of received shadows |
+| `alpha_boost` | `1.00` | Opacity multiplier for translucent draws |
+| `alpha_light_transfer` | `1` | Translucent parts take the light of the opaque part next to them |
+| `hair_zwrite` | `1` | Translucent hair writes depth like lilToon in Unity |
+| `hair_unity_alpha` | `1` | Hair blends with its plain alpha like Unity |
+| `outline` | `1` | Screen-space lilToon outline |
+| `outline_distance` | `1` | `1`: lilToon width in metres (thinner with distance); `0`: fixed `outline_px` |
+| `outline_px` | `1.5` | Fixed width at 1080p, or the cap (×2) in distance mode |
+| `outline_scale` | `1.0` | Multiplies the lilToon width in distance mode |
+| `outline_depth` | `0.04` | Depth step that counts as an edge |
+| `debug_hud` | `0` | Shows the test-switch panel at start (`F11` toggles) |
+| `debug_mode` | `0` | Developer debug views |
+
+### `[Char_N]`
+
+`name` (ped model), `lut_png` (material regions + feature masks), `matcap_png`, `shadow_png`, `bump2nd_png` — paths relative to the game folder (`vtoon_profiles\…`). Missing maps are simply skipped.
+
+### `[Mat_N_S]`
+
+One section per material slot `S` of character `N`, holding the keys of the table in section 2 plus `color`, `slot_type`, `cutoff` and `double_sided`. Values are generated from the `.mat`; edit them only to experiment (`F10` reloads), since the next export overwrites them.
+
+## 5. Testing and debugging
+
+- **Autotest** — `scripts/vtoon_asi/vtoon_autotest_run.ps1` starts story mode with `GTAVVToon_autotest.ini` (shot list in [`vtoon_autotest_default.ini`](../scripts/vtoon_asi/vtoon_autotest_default.ini)), frames each protagonist (face and body at night, in the sun and at dusk) and copies the PNGs to `VRCAvatar2GTAV_Work/autotest_results/<timestamp>`.
+- **Debug panel** — `debug_hud=1` or `F11` shows which VToon switches are active.
+- **Build** — [`build_vtoon_asi.py`](../scripts/vtoon_asi/build_vtoon_asi.py) compiles the ASI; the deploy step checks the SHA-256 of the copy in the game folder.

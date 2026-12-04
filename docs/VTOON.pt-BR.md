@@ -1,0 +1,94 @@
+# `GTAVVToon.asi` — lilToon no GTA V Legacy
+
+[English](VTOON.md) · **Português (BR)** · [日本語](VTOON.ja.md)
+
+`GTAVVToon.asi` é um plugin Direct3D 11 que redesenha os avatares convertidos com sombreamento toon no estilo lilToon, no lugar da iluminação PBR de peds do GTA V. O conversor lê todos os `.mat` lilToon do avatar e grava os valores em `GTAVVToon.ini` e em alguns mapas PNG em `vtoon_profiles/`. Nada é configurado à mão por avatar: qualquer avatar lilToon ganha o próprio perfil.
+
+Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEPLOYMENT_GUIDE.pt-BR.md)
+
+---
+
+## 1. Como funciona
+
+1. **Exportação** — [`vtoon_profile_helper.py`](../scripts/common_tools/vtoon_profile_helper.py) lê cada material lilToon (incluindo herança `m_Parent`) e o seu bloco no atlas. Cada feature tem o próprio módulo (`vtoon_<feature>.py` em `scripts/common_tools/`, trecho de shader `vtoon_<feature>_hlsl.hpp` em `scripts/vtoon_asi/`).
+2. **Reconhecimento** — o `.ytd` difuso do ped leva uma pequena marca 8×4 no mip 0 com o id do personagem (`1..15`; protagonistas `player_zero=1`, `player_one=2`, `player_two=3`). O ASI lê essa marca e escolhe o perfil `[Char_N]` correspondente.
+3. **Passe de G-buffer** — o desenho deferred do ped é trocado por um shader VToon que grava o slot do material e a normal (com o Normal Map 2nd do lilToon) e desliga o passe de pele borrado do GTA.
+4. **Passe de overlay** — depois da iluminação do GTA, um passe de tela cheia reilumina os pixels do personagem com o sombreamento do lilToon (sombras, rim, MatCap, reflexo, contorno…). Os desenhos translúcidos `ped_alpha` (pontas de cabelo, óculos) ganham um shader forward equivalente.
+5. **Recarga a quente** — `F10` no jogo recarrega o `GTAVVToon.ini` e os PNGs; `F11` mostra ou esconde o painel de depuração.
+
+## 2. Features do lilToon suportadas
+
+| Feature do lilToon | No GTA V | Chaves do INI / arquivos |
+| :--- | :--- | :--- |
+| Cor e textura principal, Emission | Embutidas no atlas difuso (estático, sem animação) | — |
+| Recorte de alfa / transparente | Limiar de recorte, shader forward `ped_alpha`, cabelo grava profundidade como no Unity, luz herdada da parte opaca vizinha, divisão por triângulo de roupas com textura parcialmente transparente | `cutoff`, `double_sided`, `[Global]` `hair_zwrite`, `hair_unity_alpha`, `alpha_light_transfer`, `alpha_boost` |
+| Sombra (1ª / 2ª / 3ª) | Bordas cel Half-Lambert com desfoque, cor e alcance da borda | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
+| Mapa AO de sombra / máscara de força | `_ShadowBorderMask` (com AO shift) e `_ShadowStrengthMask` empacotados por personagem | `shadow_png` |
+| Sombra do sol (recebida) | Sombra em cascata do sol do GTA, suavizada num pequeno disco de tela do mesmo personagem para não cortar manchas quadradas no rosto | `shadow_receive`, `[Global]` `shadow_scale` |
+| Limites de iluminação | `_LightMinLimit` / `_LightMaxLimit` | `light_min_limit`, `light_max_limit` |
+| Rim Light | Rim fresnel com borda, desfoque e mistura com a cor principal | `use_rim`, `rim_color`, `rim_border`, `rim_blur`, `rim_fresnel`, `rim_main_strength` |
+| Rim Shade | Borda escurecida | `rim_shade_color`, `rim_shade_border`, `rim_shade_blur`, `rim_shade_fresnel` |
+| Backlight | Luz atravessando bordas finas de costas para o sol | `backlight_color`, `backlight_border`, `backlight_blur`, `backlight_directivity`, `backlight_view_strength`, `backlight_main_strength`, `backlight_receive_shadow` |
+| MatCap | Textura MatCap com máscara | `use_matcap`, `matcap_color`, `matcap_png` |
+| MatCap 2nd | Segundo MatCap com modo de mistura, iluminação, máscara de sombra e máscara por pixel | `matcap2nd_*` (`color`, `blend`, `blend_mode`, `enable_lighting`, `shadow_mask`, `main_strength`, `tile`) |
+| Reflection / Specular | Smoothness, metallic, reflectance, especular toon, modo de mistura, anisotropia (cabelo) | `reflection_*`, `specular_intensity`, `anisotropy` |
+| Máscaras de feature | `_MetallicGlossMap`, `_MatCap2ndBlendMask`, `_ReflectionColorTex`, `_SmoothnessTex` por pixel (metade direita do PNG de LUT) | `lut_png` |
+| Normal Map | O `_BumpMap` principal vai no material do `.ydd` | — |
+| Normal Map 2nd | Normal de detalhe repetida, com o tiling do `_Bump2ndMap`, `_Bump2ndScale` e `_Bump2ndScaleMask` | `bump2nd_png` |
+| Outline | Contorno em espaço de tela na largura do lilToon (metros), mais fino com a distância; casco invertido real opcional no exportador | `outline_color`, `outline_width`, `[Global]` `outline*` |
+
+Um MatCap de rosto (brilho de olho ou de lábio) continua sendo MatCap; só a pele do corpo transforma um MatCap oleoso em especular do sol.
+
+**Ainda não suportado:** camadas Main 2nd/3rd, Glitter, Emission animado (piscar, 2nd emission), Dissolve, Parallax, Distance Fade, AudioLink, Fur, Gem, Refraction e texturas de cor de sombra (`_ShadowColorTex`, …).
+
+## 3. Slots de material
+
+Cada material recebe um tipo de slot, que escolhe pequenas regras de sombreamento (calor da pele, tratamento de olho e cabelo):
+
+| `slot_type` | Uso | `slot_type` | Uso |
+| :--- | :--- | :--- | :--- |
+| `0` | Roupa | `5` | Cabelo translúcido (`ped_alpha`) |
+| `1` | Pele | `6` | Unhas |
+| `2` | Rosto | `7` | Metal |
+| `3` | Olhos | `8` | Transparente (vidro, lentes) |
+| `4` | Cabelo | | |
+
+## 4. `GTAVVToon.ini`
+
+O arquivo fica ao lado do ASI na pasta do GTA V. O exportador reescreve as seções `[Char_*]` / `[Mat_*]` dos personagens que ele gera e mantém as outras e os seus valores de `[Global]`.
+
+### `[Global]`
+
+| Chave | Padrão | Significado |
+| :--- | :--- | :--- |
+| `enabled` | `1` | `0` desliga o VToon |
+| `daylight_scale` | `0.94` | Força geral da luz do sol e do céu |
+| `min_world_lum` / `max_world_lum` | `0.25` / `0.86` | Faixa da luz da cena usada pelo toon (mantém a noite legível e o meio-dia sem estourar) |
+| `sun_soft_cap` | `0.96` | Teto suave do sol direto |
+| `ambient_boost` | `1.00` | Multiplicador da luz ambiente |
+| `shadow_scale` | `0.85` | Força das sombras recebidas |
+| `alpha_boost` | `1.00` | Multiplicador de opacidade dos desenhos translúcidos |
+| `alpha_light_transfer` | `1` | Partes translúcidas recebem a luz da parte opaca ao lado |
+| `hair_zwrite` | `1` | Cabelo translúcido grava profundidade como o lilToon no Unity |
+| `hair_unity_alpha` | `1` | Cabelo mistura com o alfa simples, como no Unity |
+| `outline` | `1` | Contorno lilToon em espaço de tela |
+| `outline_distance` | `1` | `1`: largura do lilToon em metros (mais fina com a distância); `0`: `outline_px` fixo |
+| `outline_px` | `1.5` | Largura fixa em 1080p, ou o teto (×2) no modo distância |
+| `outline_scale` | `1.0` | Multiplica a largura do lilToon no modo distância |
+| `outline_depth` | `0.04` | Degrau de profundidade que conta como borda |
+| `debug_hud` | `0` | Mostra o painel de chaves de teste ao iniciar (`F11` alterna) |
+| `debug_mode` | `0` | Visões de depuração para desenvolvimento |
+
+### `[Char_N]`
+
+`name` (modelo do ped), `lut_png` (regiões dos materiais + máscaras de feature), `matcap_png`, `shadow_png`, `bump2nd_png` — caminhos relativos à pasta do jogo (`vtoon_profiles\…`). Mapas ausentes são simplesmente ignorados.
+
+### `[Mat_N_S]`
+
+Uma seção por slot de material `S` do personagem `N`, com as chaves da tabela da seção 2 mais `color`, `slot_type`, `cutoff` e `double_sided`. Os valores vêm do `.mat`; edite só para experimentar (`F10` recarrega), porque a próxima exportação sobrescreve.
+
+## 5. Testes e depuração
+
+- **Autoteste** — `scripts/vtoon_asi/vtoon_autotest_run.ps1` inicia o modo história com `GTAVVToon_autotest.ini` (lista de fotos em [`vtoon_autotest_default.ini`](../scripts/vtoon_asi/vtoon_autotest_default.ini)), enquadra cada protagonista (rosto e corpo à noite, no sol e no fim de tarde) e copia os PNGs para `VRCAvatar2GTAV_Work/autotest_results/<timestamp>`.
+- **Painel de depuração** — `debug_hud=1` ou `F11` mostra quais chaves do VToon estão ativas.
+- **Build** — [`build_vtoon_asi.py`](../scripts/vtoon_asi/build_vtoon_asi.py) compila o ASI; a implantação confere o SHA-256 da cópia na pasta do jogo.

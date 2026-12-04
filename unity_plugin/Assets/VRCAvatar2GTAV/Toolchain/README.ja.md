@@ -70,7 +70,7 @@
 ### 主な機能
 
 - **Unity Editor エクスポータープラグイン (`VRCAvatar2GTAV.unitypackage`)**: Unity メニュー `Tools > VRCAvatar2GTAV > Export Avatar to GTA V` から起動 ([`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`](unity_plugin/Assets/VRCAvatar2GTAV/Editor/))。**共有モード**および 4 番目の**主人公別個別設定モード (`PerProtagonistSlots`)**（`configs/active_multi_slots.json` + `--slots-json`、他の導入済み 2 人を残したまま 1 人だけ入れ替え可能）、ドラッグ＆ドロップ・シーン/アーカイブ選択、マテリアル単位の `_MainTex` 上書き、アトラス (`512`–`4096`)・法線 (`Auto`/`Off`/`256`–`1024`)・セカンダリ衣装解像度 (`Auto <3.7 GiB` / `512` / `1024` / `2048`) の RPF7 予測表示、**全スロット比例進行状況バー (`[PROGRESS pct=...]` による 0–82% ビルド + 82–100% 再梱包)**、**口の開き強度 (`0.70` 既定 + クイックリセットボタン)** とまばたき強度スライダー、顔 `.anim` 上書き (`--face-anim`)、GTA V ランタイム状態バッジ (`dinput8.dll`・`PhysBones.asi`・`VToon.asi`・`ScriptHookV.dll`・`OpenIV.asi` / RageOpenV)、**Auto / Windows Native / WSL** 実行モード切替、リサイズ可能な実行ログ、**バニラ復元ボタン**を提供します。
-- **リアルタイム D3D11 lilToon シェーダー ASI (`GTAVVToon.asi`)**: [`scripts/vtoon_asi/`](scripts/vtoon_asi/gtav_vtoon.cpp) と [`scripts/common_tools/vtoon_profile_helper.py`](scripts/common_tools/vtoon_profile_helper.py) が lilToon `.mat`（`m_Parent` 継承含む）から UV 領域 LUT・MatCap 画像・`8×4` BC 境界整合ウォーターマーク（`char_id` `1..15`、主人公 ID `1..3`）を `GTAVVToon.ini` + `vtoon_profiles/` へ生成。`D3D11CreateDevice*`・`ID3D11Device`・即時/遅延 `ID3D11DeviceContext`・`ID3D11DeviceContext1`・オーバーレイ安全な `ScriptHookV` Present コールバックをフックし、Half-Lambert 2 段階トゥーン陰影、暖色 SSS 境界、リムライト、半透明前髪・眼鏡レンズ用フォワードパス (`kVToonForwardAlphaHlsl`)、GTA V のぼやけ肌パス回避、**`F10` ホットリロード**、SHA-256 ASI 同期チェックを実行します。
+- **リアルタイム D3D11 lilToon シェーダー ASI (`GTAVVToon.asi`)**: [`scripts/vtoon_asi/`](scripts/vtoon_asi/gtav_vtoon.cpp) と [`scripts/common_tools/vtoon_profile_helper.py`](scripts/common_tools/vtoon_profile_helper.py) が lilToon `.mat`（`m_Parent` 継承含む）から UV 領域 LUT・MatCap 画像・`8×4` BC 境界整合ウォーターマーク（`char_id` `1..15`、主人公 ID `1..3`）を `GTAVVToon.ini` + `vtoon_profiles/` へ生成。`D3D11CreateDevice*`・`ID3D11Device`・即時/遅延 `ID3D11DeviceContext`・`ID3D11DeviceContext1`・オーバーレイ安全な `ScriptHookV` Present コールバックをフックし、Half-Lambert 2 段階トゥーン陰影、暖色 SSS 境界、リムライト、半透明前髪・眼鏡レンズ用フォワードパス (`kVToonForwardAlphaHlsl`)、GTA V のぼやけ肌パス回避、**`F10` ホットリロード**、SHA-256 ASI 同期チェックを実行します。lilToon の 1影/2影/3影（AO・強度マスク付き）、リムライト、リムシェード、逆光ライト、MatCap / MatCap 2nd、反射、ピクセル単位の機能マスク、タイリングされたノーマルマップ 2nd、なめらかにした GTA の太陽影にも対応しています。全機能と `GTAVVToon.ini` のキーは **[VToon ガイド (`docs/VTOON.ja.md`)](docs/VTOON.ja.md)** を参照してください。
 - **lilToon アウトラインと GTA V ポリゴン予算**: 遅延オーバーレイが lilToon アウトライン（`*_o` アウトラインシェーダーを使うマテリアルの `_OutlineColor` / `_OutlineWidth`）をスクリーンスペースで描画します。`outline_distance=1`（既定）では lilToon 本来のメートル幅を毎フレーム描画カメラの FOV / ニアクリップで画素に換算するため、距離に応じて細くなり、1 画素未満ではフェードアウトします（`GTAVVToon.ini` の `[Global]` にある `outline`・`outline_scale`・`outline_px`・`outline_depth`）。オプションの実ジオメトリ反転ハル（Unity エクスポーターの Advanced settings にあるチェックボックス（リスク警告付き）、CLI の `--outline-hull 1`、または `configs/active_multi_slots.json` のスロット別 `outline_hull`。既定 `0` = 無効、`1` = lilToon 幅）は `_OutlineWidthMask` を反映して目にかからず、ポリゴン予算に含まれます。アバターが GTA V の ped 予算 約 `310,000` 三角形（出血デカール無効時 `420,000`、`.ydd` 1 つ `16 MiB` 未満）を超えると、エクスポーターが警告（Unity ウィンドウの三角形数ボックス + ビルドログ、`en`/`ja`/`pt`）して自動削減し、それでも収まらない場合は明確なエラーで停止します。VRChat 自体に三角形の上限はありません（`70,000` 超は *Very Poor*）。
 - **単一ミップ `2048px` `.ytd` 固定・無圧縮補助マップ・セカンダリ容量制御**: [`scripts/common_tools/universal_atlas_builder.py`](scripts/common_tools/universal_atlas_builder.py) が `--mips 1` で単一テクスチャ外部 `.ytd` を生成し、複数アバター登場カットシーン時のストリーミング解像度低下を防止します。法線/スペキュラは内蔵マテリアル向けの有効な `A8R8G8B8` DX9 DDS として安全に生成され、`--secondary-atlas-size`（`auto <3.7 GiB`、`512`、`1024`、`2048`）により `uppr_000` をフル 2K に保ったまま RPF7 `4.00 GiB` 上限内に収めます。
 - **選択的バニラ復元 (`--restore-peds` / `--restore-all`)**: [`scripts/common_tools/restore_vanilla_helper.py`](scripts/common_tools/restore_vanilla_helper.py) が他キャラクター・NPC の Mod を壊さず対象 Ped のバニラファイルのみを Rockstar 元 RPF から復元し、`GTAVPhysBones.ini`・`GTAVVToon.ini`・`configs/npc_registry.json` の該当項目のみを削除します。
@@ -206,6 +206,7 @@ vrcavatar2gtav/
 │   ├── DEPLOYMENT_GUIDE.pt-BR.md    # 技術・導入ガイド全文 (PT-BR)
 │   ├── DEPLOYMENT_GUIDE.ja.md       # 内部設計・Unity UI・VToon・Sollumz・RPF7 技術ガイド (JA)
 │   ├── UNITY_UI_GUIDE.md / .pt-BR.md / .ja.md # スクリーンショット付き Unity UI 操作ガイド
+│   ├── VTOON.md / .pt-BR.md / .ja.md          # GTAVVToon.asi の lilToon 機能と GTAVVToon.ini リファレンス
 │   └── images/                      # Unity Editor UI スクリーンショット
 ├── scripts/
 │   ├── common_tools/                # 汎用ビルダー、First-Run、.unity/ヘア/ブレンドシェイプ/PhysBones/VToon/Restore/NPC 解析、i18n、test_mod_suite.py
@@ -224,7 +225,7 @@ vrcavatar2gtav/
 └── LICENSE                          # MIT ライセンス
 ```
 
-Unity UI の詳細な操作手順、スケルトンボーンの軸合わせ、リップシンク合成（既定 `0.70`）、`GTAVVToon.asi` HLSL トゥーン描画、単一ミップ `.ytd`、選択的バニラ復元、RPF7 `4.00 GiB` 容量ガードの詳細は **[Unity UI ガイド (`docs/UNITY_UI_GUIDE.ja.md`)](docs/UNITY_UI_GUIDE.ja.md)** および **[導入・技術ガイド (`docs/DEPLOYMENT_GUIDE.ja.md`)](docs/DEPLOYMENT_GUIDE.ja.md)** をご覧ください。
+Unity UI の詳細な操作手順、スケルトンボーンの軸合わせ、リップシンク合成（既定 `0.70`）、`GTAVVToon.asi` HLSL トゥーン描画、単一ミップ `.ytd`、選択的バニラ復元、RPF7 `4.00 GiB` 容量ガードの詳細は **[Unity UI ガイド (`docs/UNITY_UI_GUIDE.ja.md`)](docs/UNITY_UI_GUIDE.ja.md)** 、**[導入・技術ガイド (`docs/DEPLOYMENT_GUIDE.ja.md`)](docs/DEPLOYMENT_GUIDE.ja.md)**、**[VToon ガイド (`docs/VTOON.ja.md`)](docs/VTOON.ja.md)** をご覧ください。
 
 ---
 
