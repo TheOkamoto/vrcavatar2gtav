@@ -1136,6 +1136,7 @@ def build_universal_avatar_atlas(
         lut_regions = []
         slot_materials = {}
         matcap_candidates = []
+        matcap2nd_textures = {}
         assets_anchor = project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir
         metal_tokens = (
             "metal", "silver", "gold", "halo", "pin", "acc", "chain",
@@ -1251,6 +1252,8 @@ def build_universal_avatar_atlas(
             if slot_id not in slot_materials:
                 if reg_mat_path:
                     matcap_candidates.append(reg_mat_path)
+                    matcap2nd_textures[slot_id] = vtoon_profile_helper.vtoon_matcap2nd.matcap2nd_texture_from_mat(
+                        parsed_mat, lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor))
                 slot_materials[slot_id] = vtoon_profile_helper.build_vtoon_slot_from_mat(
                     parsed_mat,
                     slot_type=slot_id,
@@ -1282,6 +1285,7 @@ def build_universal_avatar_atlas(
             assets_root=project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir,
             sync_dirs=sync_targets,
             mat_paths_by_role=_collect_mat_paths_by_role(tile_entries),
+            matcap2nd_textures=matcap2nd_textures,
         )
 
     resampling_enum = getattr(Image, "Resampling", Image)

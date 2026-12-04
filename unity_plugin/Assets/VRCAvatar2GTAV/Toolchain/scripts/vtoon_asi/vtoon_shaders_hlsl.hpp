@@ -166,6 +166,7 @@ inline const char* kVToonCoreEvalHlsl =
 #include "vtoon_rimshade_hlsl.hpp" // string piece: ApplyLilRimShade
 #include "vtoon_backlight_hlsl.hpp" // string piece: ApplyLilBacklight
 #include "vtoon_reflection_hlsl.hpp" // string piece: ApplyLilReflection
+#include "vtoon_matcap2nd_hlsl.hpp" // string piece: ApplyLilMatCap2nd
 R"HLSL(
 struct VToonMaterialData {
     float4 colorTint;
@@ -190,6 +191,9 @@ struct VToonMaterialData {
     float4 reflectionParams; // x = _Smoothness, y = _Metallic, z = _Reflectance, w = _ReflectionBlendMode
     float4 reflectionToon;   // x = _SpecularToon, y = _SpecularBorder, z = _SpecularBlur
     float4 reflectionApply;  // x = _ApplySpecular
+    float4 matcap2ndColor;   // rgb = _MatCap2ndColor (linear), w = its alpha, 0 = no MatCap 2nd
+    float4 matcap2ndParams;  // x = _MatCap2ndBlend, y = _MatCap2ndBlendMode, z = _MatCap2ndEnableLighting, w = _MatCap2ndShadowMask
+    float4 matcap2ndExtra;   // x = _MatCap2ndMainStrength, y = grid tile (-1 = no texture)
 };
 
 float ComputeTooningStep(float lightVal, float borderVal, float blurVal) {
@@ -326,6 +330,7 @@ float3 EvaluateLilToonSurface(
             else if (isHairSlot) quadOff = float2(0.0, 0.0);
             else if (matSlot.flagsMisc.x < 0.5 || matSlot.flagsMisc.x > 7.5) quadOff = float2(0.0, 0.5);
             mcSampleUv = clamp(matcapUv, 0.015, 0.985) * 0.5 + quadOff;
+            if (hasMatcapTex > 2.5) mcSampleUv.x *= 0.5; // role atlas is the left half when the MatCap 2nd grid is present
         }
         float3 mcSample = float3(1.0, 1.0, 1.0);
         if (hasMatcapTex > 0.5) {
@@ -342,6 +347,9 @@ float3 EvaluateLilToonSurface(
                      : (isSkinSlot ? 0.95 : (isFaceSlot ? 0.45 : (isHairSlot ? 0.55 : 0.90)));
         outColor += mcSample * matSlot.matcapColor.rgb * lightColor * (mcMask * mcGain);
     }
+    // lilToon MatCap 2nd (vtoon_matcap2nd_hlsl.hpp)
+    outColor = ApplyLilMatCap2nd(outColor, tintedAlbedo, worldNorm, camRightVec, camUpVec, lightColor, step1, matcapTex, linearSamp,
+                                 hasMatcapTex, matSlot.matcap2ndColor, matSlot.matcap2ndParams, matSlot.matcap2ndExtra);
 
     // Directional & studio top-fill specular sheen driven strictly by Unity _UseReflection / _Specular / _Smoothness / _UseAnisotropy
     if (matSlot.tuningC.w > 0.02) {

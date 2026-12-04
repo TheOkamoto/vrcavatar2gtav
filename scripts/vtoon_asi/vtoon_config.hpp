@@ -55,6 +55,9 @@ struct alignas(16) VToonGpuMaterial {
     float reflectionParams[4]; // x=_Smoothness, y=_Metallic, z=_Reflectance, w=_ReflectionBlendMode
     float reflectionToon[4];   // x=_SpecularToon, y=_SpecularBorder, z=_SpecularBlur, w=reserved
     float reflectionApply[4];  // x=_ApplySpecular, yzw=reserved
+    float matcap2ndColor[4];   // rgb = _MatCap2ndColor (linear), w = its alpha (0 = no MatCap 2nd)
+    float matcap2ndParams[4];  // x=_MatCap2ndBlend, y=_MatCap2ndBlendMode, z=_MatCap2ndEnableLighting, w=_MatCap2ndShadowMask
+    float matcap2ndExtra[4];   // x=_MatCap2ndMainStrength, y=grid tile (-1 = no texture), zw=reserved
 };
 
 /** Global VToon lighting & exposure constants passed in constant buffer `b7` / `b9`. */
@@ -85,7 +88,7 @@ struct VToonCharacterProfile {
     ID3D11ShaderResourceView* lutSrv = nullptr;
     ID3D11ShaderResourceView* matcapSrv = nullptr;
     ID3D11ShaderResourceView* shadowSrv = nullptr;
-    bool matcapIsAtlas = false;
+    uint32_t matcapLayout = 0;  // 0 = single matcap, 1 = 2x2 role atlas, 2 = role atlas + MatCap 2nd grid (1024x512)
     bool texturesAttempted = false;
 };
 
@@ -224,6 +227,10 @@ inline VToonGpuMaterial MakeDefaultMaterialSlot() {
     mat.reflectionParams[3] = 1.0f;  // blend mode Add
     mat.reflectionToon[1] = 0.5f;    // specularBorder
     mat.reflectionApply[0] = 1.0f;   // applySpecular
+    mat.matcap2ndParams[0] = 1.0f;   // matcap2ndBlend
+    mat.matcap2ndParams[1] = 1.0f;   // blend mode Add
+    mat.matcap2ndParams[2] = 1.0f;   // enableLighting
+    mat.matcap2ndExtra[1] = -1.0f;   // no grid tile
     return mat;
 }
 
@@ -383,6 +390,13 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "reflection_specular_border") curMatPtr->reflectionToon[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "reflection_specular_blur") curMatPtr->reflectionToon[2] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "reflection_apply_specular") curMatPtr->reflectionApply[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "matcap2nd_color") ParseVec4Field(valStr, curMatPtr->matcap2ndColor, 4);
+            else if (keyStr == "matcap2nd_blend") curMatPtr->matcap2ndParams[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "matcap2nd_blend_mode") curMatPtr->matcap2ndParams[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "matcap2nd_enable_lighting") curMatPtr->matcap2ndParams[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "matcap2nd_shadow_mask") curMatPtr->matcap2ndParams[3] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "matcap2nd_main_strength") curMatPtr->matcap2ndExtra[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "matcap2nd_tile") curMatPtr->matcap2ndExtra[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "anisotropy") {
                 float parsedAniso = std::strtof(valStr.c_str(), nullptr);
                 curMatPtr->flagsMisc[3] = (parsedAniso < 0.0f) ? 0.0f : ((parsedAniso > 1.0f) ? 1.0f : parsedAniso);

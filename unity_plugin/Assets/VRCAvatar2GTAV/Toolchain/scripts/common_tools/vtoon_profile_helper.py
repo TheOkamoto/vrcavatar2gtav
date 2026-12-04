@@ -15,6 +15,7 @@ from PIL import Image
 
 import modular_avatar_yaml_layer as ma_yaml_layer
 import vtoon_backlight
+import vtoon_matcap2nd
 import vtoon_reflection
 import vtoon_rimshade
 
@@ -383,6 +384,7 @@ def build_vtoon_slot_from_mat(
         **vtoon_rimshade.rim_shade_fields_from_mat(parsed_mat),
         **vtoon_backlight.backlight_fields_from_mat(parsed_mat),
         **vtoon_reflection.reflection_fields_from_mat(parsed_mat),
+        **vtoon_matcap2nd.matcap2nd_fields_from_mat(parsed_mat),
     }
     if override_params:
         slot_dict.update(override_params)
@@ -922,6 +924,7 @@ def generate_character_vtoon_assets(
     sync_dirs: list[Path] | None = None,
     extra_eye_rects: list[tuple[float, float, float, float]] | None = None,
     mat_paths_by_role: dict[str, list[Path | str | None]] | None = None,
+    matcap2nd_textures: dict[int, Path | None] | None = None,
 ) -> tuple[Path, Path]:
     """Build vtoon_lut_<slug>.png, vtoon_matcap_<slug>.png, and update GTAVVToon.ini."""
     package_dir = Path(package_dir)
@@ -937,6 +940,7 @@ def generate_character_vtoon_assets(
     lut_img.save(lut_path)
 
     matcap_img = create_packed_matcap_atlas(mat_paths_by_role, mat_paths_for_matcap or [], assets_root)
+    matcap_img = vtoon_matcap2nd.attach_matcap2nd_grid(matcap_img, matcap2nd_textures or {}, slot_materials)
     matcap_img.save(matcap_path)
 
     shadow_path = prof_dir / f"vtoon_shadow_{slug}.png"

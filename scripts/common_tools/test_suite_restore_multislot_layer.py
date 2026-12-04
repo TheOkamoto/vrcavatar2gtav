@@ -288,7 +288,7 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
             ped_damage_helper.report_ped_poly_budget({"before_polys": 9000, "after_polys": 9000, "max_total_polys": 310000})["warnings"]
         )
         import vtoon_profile_helper
-        import vtoon_backlight, vtoon_reflection, vtoon_rimshade  # one module per lilToon feature
+        import vtoon_backlight, vtoon_matcap2nd, vtoon_reflection, vtoon_rimshade  # one module per lilToon feature
         from PIL import Image
 
         # lilToon shadow map: AO map after _ShadowAOShift in the material's atlas cell, white elsewhere, none without masks
@@ -305,11 +305,11 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
             and third_fields["shadow_3rd_color"] == (1.0, 1.0, 1.0, 0.5)
             and third_fields["shadow_main_strength"] == 0.3
             and vtoon_rimshade.rim_shade_fields_from_mat({"floats": {"_UseRimShade": 1.0, "_RimShadeFresnelPower": 0.2}})["rim_shade_fresnel"] == 0.2
-            and vtoon_rimshade.rim_shade_fields_from_mat({})["rim_shade_color"][3] == 0.0
             and vtoon_backlight.backlight_fields_from_mat({"floats": {"_UseBacklight": 1.0}, "colors": {"_BacklightColor": (2.0, 1.0, 0.0, 1.0)}})["backlight_color"] == (2.0 ** 2.2, 1.0, 0.0, 1.0)
-            and vtoon_backlight.backlight_fields_from_mat({})["backlight_color"][3] == 0.0
             and vtoon_reflection.reflection_fields_from_mat({"floats": {"_UseReflection": 1.0, "_Smoothness": 0.5}, "colors": {"_ReflectionColor": (2.0, 2.0, 2.0, 0.2)}})["reflection_color"] == (2.0 ** 2.2, 2.0 ** 2.2, 2.0 ** 2.2, 0.2)
-            and vtoon_reflection.reflection_fields_from_mat({})["reflection_color"][3] == 0.0
+            and all(feature_func({})[feat_key][3] == 0.0 for feature_func, feat_key in ((vtoon_rimshade.rim_shade_fields_from_mat, "rim_shade_color"), (vtoon_backlight.backlight_fields_from_mat, "backlight_color"), (vtoon_reflection.reflection_fields_from_mat, "reflection_color"), (vtoon_matcap2nd.matcap2nd_fields_from_mat, "matcap2nd_color")))
+            and vtoon_matcap2nd.matcap2nd_fields_from_mat({"floats": {"_UseMatCap2nd": 1.0}, "colors": {"_MatCap2ndColor": (1.0, 1.0, 1.0, 0.25)}})["matcap2nd_color"] == (1.0, 1.0, 1.0, 0.25)
+            and vtoon_matcap2nd.attach_matcap2nd_grid(Image.new("RGB", (512, 512)), {0: occlusion_png}, (m2_slots := {0: {}})).size == (1024, 512) and m2_slots[0]["matcap2nd_tile"] == 0.0
             and vtoon_profile_helper.build_vtoon_slot_from_mat({"floats": {"_UseRimShade": 1.0}})["rim_shade_color"][3] == 1.0
         )
         return pruning_ok, atlas_ok

@@ -390,7 +390,7 @@ public:
                     itemProf.lutSrv = LoadPngFileToSrv(d3dDevice_, itemProf.lutPngPath, true);
                     itemProf.matcapSrv = LoadPngFileToSrv(d3dDevice_, itemProf.matcapPngPath, false, &matcapWidth);
                     itemProf.shadowSrv = LoadPngFileToSrv(d3dDevice_, itemProf.shadowPngPath, true); // optional AO/strength map
-                    itemProf.matcapIsAtlas = (matcapWidth >= 384u);
+                    itemProf.matcapLayout = (matcapWidth >= 768u) ? 2u : (matcapWidth >= 384u ? 1u : 0u);
                 }
                 return &itemProf;
             }
@@ -803,7 +803,7 @@ private:
         globPtr->globalParams1[2] = runtimeConfig_.shadowScale; globPtr->globalParams1[3] = runtimeConfig_.alphaBoost;
         globPtr->charParams[0] = static_cast<float>(charId); globPtr->charParams[1] = hasDirectionalLight ? 1.0f : 0.0f;
         globPtr->charParams[2] = (charProf && charProf->lutSrv) ? (charProf->shadowSrv ? 2.0f : 1.0f) : 0.0f; // 2 = t21 shadow map bound
-        globPtr->charParams[3] = (charProf && charProf->matcapSrv) ? (charProf->matcapIsAtlas ? 2.0f : 1.0f) : 0.0f;
+        globPtr->charParams[3] = (charProf && charProf->matcapSrv) ? (1.0f + static_cast<float>(charProf->matcapLayout)) : 0.0f;
         globPtr->extraParams[0] = hasDepthTex ? 1.0f : 0.0f; globPtr->extraParams[1] = hasShadowTex ? 1.0f : 0.0f;
         const int miscBit = (miscGlobalsShift_.load(std::memory_order_acquire) != 0) ? 4 : 0;
         globPtr->extraParams[2] = static_cast<float>((hasSpecTex ? 1 : 0) + (hasStencilTex ? 2 : 0) + miscBit);
