@@ -119,8 +119,9 @@ def _format_weight_value(weight_val: float) -> str:
 
 def _read_binary_fbx_objects_and_connections(
     resolved_path: Path,
+    with_object_children: bool = False,
 ) -> Optional[Tuple[List[Tuple[str, List[Any], List[Any]]], List[Tuple[str, List[Any], List[Any]]]]]:
-    """Read raw top-level `(object_nodes, connection_nodes)` cleanly from a binary FBX."""
+    """Read raw top-level `(object_nodes, connection_nodes)` from a binary FBX (object child nodes like Properties70 on request)."""
     try:
         fbx_bytes = resolved_path.read_bytes()
     except OSError:
@@ -213,7 +214,7 @@ def _read_binary_fbx_objects_and_connections(
             )
             child_start = top_cursor + name_len + prop_byte_len
             if section_name == "Objects" and child_start + header_size <= end_offset:
-                object_nodes = parse_node_block(child_start, end_offset, recurse_children=False)
+                object_nodes = parse_node_block(child_start, end_offset, recurse_children=with_object_children)
             elif section_name == "Connections" and child_start + header_size <= end_offset:
                 connection_nodes = parse_node_block(
                     child_start, end_offset, recurse_children=False
@@ -306,9 +307,14 @@ def collect_model_prefab_instance_payload(
     pair_ref_path: Dict[str, str] = {}
     ref_fid_to_mesh: Dict[str, str] = {}
     inactive_fids: Set[str] = set()
+    removed_fids: Set[str] = set()
     transform_scales: Dict[str, float] = {}
     override_mat_guids: List[str] = []
     seen_ovr: Set[str] = set()
+    rend_mat_slots: Dict[str, Dict[int, str]] = {}
+    fbx_meta_path = Path(str(fbx_path) + ".meta")
+    fbx_guid_match = re.search(r"^guid:\s*([0-9a-fA-F]{32})", fbx_meta_path.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE) if fbx_meta_path.is_file() else None
+    fbx_guid = fbx_guid_match.group(1).lower() if fbx_guid_match else ""
     for mod_item in pool_mods or ():
         tgt_fid = str(mod_item.get("target_fid", "") or "")
         prop_name = str(mod_item.get("property", "") or "")
@@ -325,6 +331,10 @@ def collect_model_prefab_instance_payload(
         elif prop_name.endswith(".targetObject") and ref_fid:
             pair_ref_obj[pair_prefix] = ref_fid
         elif prop_name.startswith("m_Materials.Array.data[") and ref_guid:
+            slot_match = re.match(r"m_Materials\.Array\.data\[(\d+)\]$", prop_name)
+            mod_guid = str(mod_item.get("target_guid", "") or "").lower()
+            if slot_match and tgt_fid and (not fbx_guid or not mod_guid or mod_guid == fbx_guid):
+                rend_mat_slots.setdefault(tgt_fid, {})[int(slot_match.group(1))] = ref_guid
             if ref_guid not in seen_ovr:
                 seen_ovr.add(ref_guid)
                 override_mat_guids.append(ref_guid)
@@ -333,6 +343,8 @@ def collect_model_prefab_instance_payload(
         ):
             if tgt_fid:
                 inactive_fids.add(tgt_fid)
+        elif prop_name == "m_RemovedGameObject" and tgt_fid:
+            removed_fids.add(tgt_fid)  # deleted from the instance: hides that mesh, never the whole FBX (bones are removed too)
         elif prop_name == "m_LocalScale.x" and tgt_fid:
             try:
                 transform_scales[tgt_fid] = abs(float(val_str))
@@ -373,7 +385,7 @@ def collect_model_prefab_instance_payload(
             "mesh_materials": {},
             "mat_guids": [],
         }
-    for fid_val in inactive_fids:
+    for fid_val in inactive_fids | removed_fids:
         mesh_label = ref_fid_to_mesh.get(fid_val, "")
         if mesh_label and mesh_label not in disabled_meshes:
             disabled_meshes.append(mesh_label)
@@ -391,6 +403,27 @@ def collect_model_prefab_instance_payload(
             ovr_path = resolved_guids.get(ovr_guid)
             if ovr_path is not None and str(ovr_path.parent).replace("\\", "/").lower() == def_parent:
                 effective_slot_guid[slot_name] = ovr_guid
+    # FBX with embedded materials (no externalObjects, e.g. outfits refitted by MochiFitter or retargeting tools): the
+    # scene's m_Materials overrides are the only source, matched to the FBX slots by name, exact first, then without a
+    # duplicate suffix ("Fur_2", "Fur.001", "Fur (1)" -> Fur.mat)
+    ovr_by_stem: Dict[str, str] = {}
+    for ovr_guid in override_mat_guids:
+        ovr_path = resolved_guids.get(ovr_guid)
+        if ovr_path is not None:
+            ovr_by_stem.setdefault(ovr_path.stem.strip().lower(), ovr_guid)
+    for slot_list in mesh_to_slots.values():
+        for slot_name in slot_list:
+            exact_key = str(slot_name).strip().lower()
+            stem_key = re.sub(r"(?:[._ ]\d+|\s*\(\d+\))$", "", exact_key).strip()
+            match_key = exact_key if exact_key in ovr_by_stem else stem_key
+            if slot_name not in effective_slot_guid and match_key in ovr_by_stem:
+                effective_slot_guid[slot_name] = ovr_by_stem[match_key]
+    # Colour-variant packs (Mat/Beige/Boots.mat -> Mat/Black/Boots.mat): an override named like the slot's default material wins
+    for slot_name, default_guid in ext_mats.items():
+        def_path = resolved_guids.get(default_guid)
+        variant_key = def_path.stem.strip().lower() if def_path is not None else ""
+        if effective_slot_guid.get(slot_name) == default_guid and variant_key in ovr_by_stem:
+            effective_slot_guid[slot_name] = ovr_by_stem[variant_key]
 
     slot_mat_dicts: Dict[str, List[Dict[str, Any]]] = {}
     active_mat_guids: Set[str] = set()
@@ -400,6 +433,45 @@ def collect_model_prefab_instance_payload(
             slot_mat_dicts[slot_name] = parsed_list
             active_mat_guids.add(chosen_guid)
 
+    # A renderer's full m_Materials override list is exactly what Unity draws, in submesh (first polygon) order, which is not
+    # the FBX link order. Embedded-material FBX (MochiFitter, retargeting, native "For <avatar>" outfits) only have these, so
+    # each renderer is matched to the FBX mesh with as many slots and compatible names ("UV Boots" / "Low Poly C" / "jewels"
+    # -> Boots.mat / Low Poly Chain.mat / Jewel.mat), exact names first
+    def _slot_key(raw_name: str) -> str:
+        return re.sub(r"(?:[._ ]\d+|\s*\(\d+\))$", "", str(raw_name).strip().lower()).strip()
+
+    def _keys_compatible(left_key: str, right_key: str) -> bool:
+        return left_key == right_key or (min(len(left_key), len(right_key)) >= 3 and (left_key in right_key or right_key in left_key))
+
+    unity_mesh_guids: Dict[str, List[str]] = {}
+    for rend_slots in rend_mat_slots.values():
+        if not rend_slots or sorted(rend_slots) != list(range(len(rend_slots))):
+            continue
+        rend_guids = [guid_val for _idx, guid_val in sorted(rend_slots.items())]
+        rend_keys = [resolved_guids[guid_val].stem.strip().lower() if guid_val in resolved_guids else "" for guid_val in rend_guids]
+        best_mesh, best_score = "", 0
+        for mesh_name, slot_names in mesh_to_slots.items():
+            if mesh_name in unity_mesh_guids or len(slot_names) != len(rend_keys):
+                continue
+            free_keys = [_slot_key(slot_item) for slot_item in slot_names]
+            loose_keys: List[str] = []
+            mesh_score = 0
+            for rend_key in rend_keys:
+                if rend_key in free_keys:
+                    free_keys.remove(rend_key)
+                    mesh_score += 1
+                else:
+                    loose_keys.append(rend_key)
+            for rend_key in loose_keys:
+                hit_idx = next((idx for idx, key in enumerate(free_keys) if _keys_compatible(key, rend_key)), -1)
+                if hit_idx >= 0:
+                    free_keys.pop(hit_idx)
+                    mesh_score += 1
+            if mesh_score > best_score:
+                best_mesh, best_score = mesh_name, mesh_score
+        if best_mesh and best_score >= max(1, len(rend_keys) - 1):
+            unity_mesh_guids[best_mesh] = rend_guids
+
     active_meshes: List[str] = []
     mesh_materials: Dict[str, List[Dict[str, Any]]] = {}
     for mesh_name, slot_names in mesh_to_slots.items():
@@ -407,9 +479,15 @@ def collect_model_prefab_instance_payload(
             continue
         active_meshes.append(mesh_name)
         per_mesh_mats: List[Dict[str, Any]] = []
-        for slot_item in slot_names:
-            if slot_item in slot_mat_dicts:
-                per_mesh_mats.extend(slot_mat_dicts[slot_item])
+        scene_lists = [resolve_mats_callback([guid_val], doc_path, resolved_guids) for guid_val in unity_mesh_guids.get(mesh_name, ())]
+        if scene_lists and all(scene_lists):
+            for guid_val, parsed_list in zip(unity_mesh_guids[mesh_name], scene_lists):
+                per_mesh_mats.extend(parsed_list)
+                active_mat_guids.add(guid_val)
+        else:
+            for slot_item in slot_names:
+                if slot_item in slot_mat_dicts:
+                    per_mesh_mats.extend(slot_mat_dicts[slot_item])
         if per_mesh_mats:
             mesh_materials[mesh_name] = per_mesh_mats
 
@@ -429,8 +507,10 @@ def register_model_prefab_instance_in_plan(
     is_outfit_model: bool,
     register_fbx_callback: Any,
     plan_state: Dict[str, Any],
+    attach_parent_bone: str = "",
+    bone_delta_rows: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Record an `.fbx`/`.dae`/`.obj` Model `PrefabInstance` into modular avatar plan collections."""
+    """Record an `.fbx`/`.dae`/`.obj` Model `PrefabInstance` into modular avatar plan collections (own root bones hang from `attach_parent_bone`)."""
     model_meshes = list(model_payload.get("mesh_names", ()))
     if not model_meshes:
         return
@@ -452,10 +532,11 @@ def register_model_prefab_instance_in_plan(
             "fbx_path": str(model_path),
             "mesh_names": model_meshes,
             "mesh_materials": model_mats,
-            "attach_parent_bone": "",
+            "attach_parent_bone": attach_parent_bone,
             "is_skinned": True,
             "host_matrix_rows": host_matrix_rows,
             "bone_matrices": {},
+            "bone_delta_rows": dict(bone_delta_rows or {}),
         }
     )
     for attach_item in plan_state["attach_items"]:
@@ -584,6 +665,41 @@ def build_fbx_blendshape_lookup(
             if base_model_name and base_model_name not in combined_lookup:
                 combined_lookup[base_model_name] = shape_list
     return combined_lookup
+
+
+def build_fbx_blendshape_candidates(
+    fbx_paths: Sequence[Union[str, Path]]
+) -> Dict[str, List[List[str]]]:
+    """Every ordered shape key list per mesh name, in FBX order (several FBX files may share a mesh name like Body)."""
+    candidate_lookup: Dict[str, List[List[str]]] = {}
+    seen_paths: Set[str] = set()
+    for raw_fbx_path in fbx_paths:
+        if not raw_fbx_path or str(Path(raw_fbx_path)) in seen_paths or not Path(raw_fbx_path).is_file():
+            continue
+        seen_paths.add(str(Path(raw_fbx_path)))
+        for model_name, shape_list in extract_fbx_blendshape_names(Path(raw_fbx_path)).items():
+            for lookup_name in {model_name, _strip_object_suffix(model_name)} - {""}:
+                candidate_lookup.setdefault(lookup_name, []).append(list(shape_list))
+    return candidate_lookup
+
+
+def pick_fbx_shape_list(
+    candidate_lists: Sequence[List[str]], slot_count: Optional[int], used_slots: Sequence[int]
+) -> List[str]:
+    """Shape list whose length matches the renderer's blendshape slot count (Unity keeps one weight per FBX shape).
+
+    Falls back to the first list long enough for every used slot, then to the first list. Picking by mesh name
+    alone let an unrelated FBX with its own `Body` mesh rename the face shapes (eye_round read as eyelid_tare1_L).
+    """
+    if slot_count:
+        for shape_list in candidate_lists:
+            if len(shape_list) == slot_count:
+                return shape_list
+    needed_len = max(used_slots, default=-1) + 1
+    for shape_list in candidate_lists:
+        if len(shape_list) >= needed_len:
+            return shape_list
+    return candidate_lists[0] if candidate_lists else []
 
 
 def collect_fbx_blendshapes(
@@ -979,11 +1095,13 @@ def _parse_unity_yaml_components(yaml_path: Path) -> Dict[str, Any]:
                             break
                     elif stripped_item and not stripped_item.startswith("#"):
                         break
+            mesh_ref_match = re.search(r"^\s*m_Mesh:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})", block_body, re.MULTILINE)
             if game_object_match:
                 skinned_meshes[file_id] = {
                     "gameobject": game_object_match.group(1),
                     "enabled": int(enabled_match.group(1)) == 1 if enabled_match else True,
                     "weights": weights_list,
+                    "mesh_guid": mesh_ref_match.group(1).lower() if mesh_ref_match else "",
                 }
         elif class_id == 114:
             if MA_SHAPE_CHANGER_GUID in block_body or (
@@ -1384,6 +1502,8 @@ def extract_unity_scene_blendshapes(
         return guid_cache
 
     indexed_by_mesh: Dict[str, Dict[int, float]] = {}
+    slot_count_by_mesh: Dict[str, int] = {}
+    mesh_guid_by_mesh: Dict[str, str] = {}
 
     if root_kind == "tr":
         for smr_info in parsed_doc["skinned_meshes"].values():
@@ -1395,6 +1515,10 @@ def extract_unity_scene_blendshapes(
             if not mesh_name:
                 continue
             slot_map: Dict[int, float] = {}
+            if smr_info["weights"]:
+                slot_count_by_mesh[mesh_name] = len(smr_info["weights"])
+            if smr_info.get("mesh_guid"):
+                mesh_guid_by_mesh[mesh_name] = smr_info["mesh_guid"]
             for slot_idx, weight_val in enumerate(smr_info["weights"]):
                 if include_zero or abs(weight_val) > 1e-6:
                     slot_map[slot_idx] = weight_val
@@ -1457,14 +1581,24 @@ def extract_unity_scene_blendshapes(
             else:
                 mesh_slot_dict.pop(slot_idx, None)
 
-    fbx_lookup = build_fbx_blendshape_lookup(fbx_paths)
+    fbx_candidates = build_fbx_blendshape_candidates(fbx_paths)
+    # The FBX a scene renderer really uses (its m_Mesh guid), when that FBX is in the list
+    fbx_by_guid = {
+        (_read_guid_from_meta(Path(str(fbx_item) + ".meta")) or "").lower(): Path(fbx_item)
+        for fbx_item in fbx_paths
+        if fbx_item and Path(str(fbx_item) + ".meta").is_file()
+    }
     named_by_mesh: Dict[str, Dict[str, float]] = {}
 
     for mesh_name, slot_dict in indexed_by_mesh.items():
         if not slot_dict:
             continue
-        fbx_shape_list = fbx_lookup.get(mesh_name) or fbx_lookup.get(
-            _strip_object_suffix(mesh_name)
+        own_fbx = fbx_by_guid.get(mesh_guid_by_mesh.get(mesh_name, ""))
+        own_shapes = extract_fbx_blendshape_names(own_fbx) if own_fbx else {}
+        fbx_shape_list = own_shapes.get(mesh_name) or own_shapes.get(_strip_object_suffix(mesh_name)) or pick_fbx_shape_list(
+            fbx_candidates.get(mesh_name) or fbx_candidates.get(_strip_object_suffix(mesh_name)) or [],
+            slot_count_by_mesh.get(mesh_name),
+            list(slot_dict),
         )
         resolved_shapes: Dict[str, float] = {}
         for slot_idx, weight_val in sorted(slot_dict.items()):

@@ -18,7 +18,7 @@ import struct
 import sys
 import zlib
 from pathlib import Path
-from typing import Callable, Dict, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple, Union
 
 
 _MODULE_DIR = Path(__file__).resolve().parent
@@ -51,11 +51,11 @@ GTAV_FINGER_BONE_NAMES = tuple(
 # Candidate VRChat bone names (Shinano, ER, and Milltina) for each GTA V target bone
 VRC_ARM_HAND_BONE_CANDIDATES: Dict[str, Tuple[str, ...]] = {
     "SKEL_L_Clavicle": ("Shoulder.L", "Shoulder_L", "LeftShoulder"),
-    "SKEL_L_UpperArm": ("Upper_arm.L", "Upper_arm_L", "UpperArm.L", "LeftUpperArm"),
+    "SKEL_L_UpperArm": ("Upper_arm.L", "Upper_arm_L", "UpperArm.L", "LeftUpperArm", "Left arm"),
     "SKEL_L_Forearm": ("Lower_arm.L", "Lower_arm_L", "LowerArm.L", "LeftLowerArm"),
     "SKEL_L_Hand": ("Hand.L", "Hand_L", "LeftHand"),
     "SKEL_R_Clavicle": ("Shoulder.R", "Shoulder_R", "RightShoulder"),
-    "SKEL_R_UpperArm": ("Upper_arm.R", "Upper_arm_R", "UpperArm.R", "RightUpperArm"),
+    "SKEL_R_UpperArm": ("Upper_arm.R", "Upper_arm_R", "UpperArm.R", "RightUpperArm", "Right arm"),
     "SKEL_R_Forearm": ("Lower_arm.R", "Lower_arm_R", "LowerArm.R", "RightLowerArm"),
     "SKEL_R_Hand": ("Hand.R", "Hand_R", "RightHand"),
 }
@@ -113,6 +113,9 @@ def resolve_finger_or_arm_bone(source_bone_name: str) -> Optional[str]:
         return None
 
     lower_name = source_bone_name.lower()
+    # Toe "fingers" (Toe_Thumb_Proximal_L, Toe_Index_Distal_R in MMD-style rigs) belong to the foot, never the hand
+    if "toe" in lower_name or "foot" in lower_name:
+        return None
 
     # 1. Forearm, upper arm, and sleeve twist/support bones
     if (
@@ -190,12 +193,21 @@ def extract_avatar_arm_hand_targets(
     offset_vector = mathutils.Vector(world_offset)
     bone_world_targets: Dict[str, mathutils.Vector] = {}
 
+    # Exact names first, then the normalized humanoid key shared with the MA plan (MMD-style "Left elbow" / "Left wrist")
+    import modular_avatar_yaml_layer
+
+    norm_key = modular_avatar_yaml_layer.normalize_bone_match_key
+    pose_by_key: Dict[str, Any] = {}
+    for pose_bone in fbx_armature_obj.pose.bones:
+        pose_by_key.setdefault(norm_key(pose_bone.name), pose_bone)
     for gtav_bone_name, candidate_names in VRC_ARM_HAND_BONE_CANDIDATES.items():
         matched_pose_bone = None
         for candidate_name in candidate_names:
             matched_pose_bone = fbx_armature_obj.pose.bones.get(candidate_name)
             if matched_pose_bone is not None:
                 break
+        if matched_pose_bone is None:
+            matched_pose_bone = next((pose_by_key[norm_key(name)] for name in candidate_names if norm_key(name) in pose_by_key), None)
         if matched_pose_bone is None:
             continue
 

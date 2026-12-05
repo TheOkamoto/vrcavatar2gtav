@@ -35,6 +35,8 @@ except ImportError:
     unity_hair_helper = None
 
 import blendshape_unity_yaml_layer
+import unity_fbx_fileid_layer
+import unity_fbx_node_trs_layer
 
 try:
     from modular_avatar_yaml_layer import (
@@ -51,6 +53,7 @@ try:
         apply_unity_textures_to_blender_meshes, _read_fbx_meta_mesh_fids,
         compute_doc_unity_world_transforms, unity_trs_to_blender_matrix_rows,
         is_identity_mat4, compute_bone_unit_scale_correction, fit_scene_to_base_similarity, apply_similarity_to_matrix_rows,
+        compose_unity_trs,
     )
 except ImportError:
     from common_tools.modular_avatar_yaml_layer import (
@@ -67,6 +70,7 @@ except ImportError:
         apply_unity_textures_to_blender_meshes, _read_fbx_meta_mesh_fids,
         compute_doc_unity_world_transforms, unity_trs_to_blender_matrix_rows,
         is_identity_mat4, compute_bone_unit_scale_correction, fit_scene_to_base_similarity, apply_similarity_to_matrix_rows,
+        compose_unity_trs,
     )
 
 
@@ -349,6 +353,20 @@ def build_modular_avatar_bake_plan(
             walk_transform = str(doc_transform_map[walk_transform].get("father_tr", "0") or "0")
         return fallback_bone
 
+    def _resolve_stripped_fbx_parent(doc_data: Dict[str, Any], doc_path: Path, parent_transform: str) -> Tuple[Any, str]:
+        """(world, humanoid bone) of a stripped FBX bone an accessory prefab hangs from (fileIDs hashed from the FBX node paths)."""
+        src_fid, src_guid = (doc_data.get("stripped_sources") or {}).get(parent_transform, ("", ""))
+        src_model = _collect_guid_paths_for_ma({src_guid}, doc_path, resolved_assets).get(src_guid) if src_guid else None
+        node_path = unity_fbx_fileid_layer.fbx_transform_paths_by_file_id(src_model).get(src_fid, "") if src_model and src_model.suffix.lower() == ".fbx" else ""
+        anchor_bone = humanoid_anchor_keys.get(normalize_bone_match_key(node_path.rsplit("/", 1)[-1]), "") if node_path else ""
+        # the outfit bone sits on the avatar's merged bone: same path under this avatar first, else its humanoid bone (shallowest)
+        avatar_entries = [trans_entry for trans_id, trans_entry in scene_transform_map.items() if not subtree_trs or trans_id in subtree_trs] if node_path else []
+        for trans_entry in sorted(avatar_entries, key=lambda entry: (not str(entry.get("path", "")).endswith("/" + node_path), len(str(entry.get("path", ""))))):
+            if str(trans_entry.get("path", "")).endswith("/" + node_path) or (anchor_bone and humanoid_anchor_keys.get(normalize_bone_match_key(str(trans_entry.get("name", "") or ""))) == anchor_bone):
+                active_logger.info(f"[MA] Accessory parent '{node_path}' (FBX fileID {src_fid}) -> {trans_entry.get('path', '')}", always=True)
+                return trans_entry["world"], anchor_bone
+        return None, ""
+
     def _find_arm_root_and_host(
         doc_data: Dict[str, Any],
         doc_transform_map: Dict[str, Dict[str, Any]],
@@ -443,6 +461,14 @@ def build_modular_avatar_bake_plan(
         owner_tag: str = "",
         inherited_attach_bone: str = "",
     ) -> Dict[str, Dict[str, Any]]:
+        # Instance m_IsActive / EditorOnly / removed-object overrides also hide everything below them (ancestor walk)
+        inst_active_map = (renderer_overrides or {}).get("active") or {}
+        if inst_active_map:
+            doc_data = dict(doc_data)
+            doc_data["gameobjects"] = {
+                obj_key: (dict(obj_info, active=inst_active_map[obj_key]) if obj_key in inst_active_map else obj_info)
+                for obj_key, obj_info in doc_data["gameobjects"].items()
+            }
         doc_gos = doc_data["gameobjects"]
         doc_renderers = doc_data["renderers"]
         doc_filters = doc_data["mesh_filters"]
@@ -822,9 +848,12 @@ def build_modular_avatar_bake_plan(
                 "explicit_disabled": explicit_disabled, "fbx_instances": fbx_instances,
                 "attach_items": armature_merges + bone_proxies,
             }
+            # the instance's own root placement and the bones it re-poses (local overrides on objects inside the model)
+            root_local, bone_delta_rows = unity_fbx_node_trs_layer.instance_root_and_bone_deltas(cur_prefab, cur_overrides)
             blendshape_unity_yaml_layer.register_model_prefab_instance_in_plan(
-                cur_prefab, visit_tag, model_payload, unity_trs_to_blender_matrix_rows(cur_base_world, is_bone=False),
-                bool(has_parent_attach or label_match), _register_fbx_path, plan_state,
+                cur_prefab, visit_tag, model_payload, unity_trs_to_blender_matrix_rows(compose_unity_trs(cur_base_world, root_local), is_bone=False),
+                bool(has_parent_attach or label_match), _register_fbx_path, plan_state, attach_parent_bone=cur_attach_bone,
+                bone_delta_rows=bone_delta_rows,
             )
             continue
         if resolved_pref.suffix.lower() != ".prefab":
@@ -859,11 +888,17 @@ def build_modular_avatar_bake_plan(
             if nested_path and nested_path.is_file():
                 nested_parent_transform = str(nested_prefab_instance.get("parent_tr", "0") or "0")
                 nested_world = prefab_transform_map[nested_parent_transform]["world"] if nested_parent_transform in prefab_transform_map else cur_base_world
+                stripped_world, stripped_bone = (None, "") if nested_parent_transform in prefab_transform_map else _resolve_stripped_fbx_parent(pref_doc, cur_prefab, nested_parent_transform)
+                nested_world = stripped_world if stripped_world is not None else nested_world
                 nested_src_guid = str(nested_prefab_instance.get("source_guid", "") or "")
-                nested_pool_mods = list(nested_prefab_instance.get("mods", ())) + list(cur_pool_mods) + sibling_ref_mods
+                # outer overrides aimed at this instance's objects ((instance XOR source) fileIDs) win over the instance's own
+                outer_into_nested = unity_fbx_fileid_layer.translate_mods_into_nested_instance(
+                    cur_pool_mods, unity_fbx_fileid_layer.asset_guid_from_meta(cur_prefab), nested_fid, nested_src_guid.lower(),
+                    unity_fbx_fileid_layer.known_object_file_ids(nested_path))
+                nested_pool_mods = list(nested_prefab_instance.get("mods", ())) + outer_into_nested + list(cur_pool_mods) + sibling_ref_mods
                 nested_overrides = extract_transform_mod_overrides(nested_pool_mods, expected_guid=nested_src_guid)
                 nested_rend_overrides = extract_renderer_mod_overrides(nested_pool_mods, expected_guid=nested_src_guid)
-                nested_attach = _resolve_attach_bone_from_transform(
+                nested_attach = stripped_bone or _resolve_attach_bone_from_transform(
                     prefab_transform_map, nested_parent_transform, fallback_bone=cur_attach_bone
                 )
                 prefab_queue.append((
@@ -950,6 +985,7 @@ def _apply_unity_transform_deltas_to_outfit(
     base_names_set = existing_base_bones or {bone.name for bone in base_arm_obj.data.bones}
     bone_mats = instance_spec.get("bone_matrices") or {}
     host_rows = instance_spec.get("host_matrix_rows")
+    bone_delta_rows = instance_spec.get("bone_delta_rows") or {}
     attach_bone = str(instance_spec.get("attach_parent_bone", "") or "")
     ident_mat = mathutils.Matrix.Identity(4)
 
@@ -995,6 +1031,9 @@ def _apply_unity_transform_deltas_to_outfit(
                 delta_by_bone[bone.name] = tgt_mat @ fbx_mat.inverted()
             except ValueError:
                 delta_by_bone[bone.name] = ident_mat
+        elif bone.name in bone_delta_rows and host_rows is not None:
+            # a bone the prefab re-posed inside the model: host placement times its own correction
+            delta_by_bone[bone.name] = parent_inv @ mathutils.Matrix(host_rows) @ mathutils.Matrix(bone_delta_rows[bone.name])
         elif bone.parent and bone.parent.name in delta_by_bone:
             delta_by_bone[bone.name] = delta_by_bone[bone.parent.name]
         elif host_rows is not None:

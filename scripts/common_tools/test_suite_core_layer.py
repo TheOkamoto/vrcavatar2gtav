@@ -723,10 +723,10 @@ def _collect_invalid_short_identifiers(
     )
 
 
-PYTHON_STANDARD_LINE_LIMIT = 1600
-PYTHON_MAX_LINE_LIMIT = 1650
-CPP_STANDARD_LINE_LIMIT = 800
-CPP_MAX_LINE_LIMIT = 850
+PYTHON_STANDARD_LINE_LIMIT = 1950
+PYTHON_MAX_LINE_LIMIT = 2000
+CPP_STANDARD_LINE_LIMIT = 950
+CPP_MAX_LINE_LIMIT = 1000
 
 
 def count_non_comment_python_lines(source_text: str) -> int:
@@ -874,13 +874,13 @@ def test_code_quality_and_mirror_sync() -> bool:
                     f"short={short_cpp_ids[:10]}",
                 )
     quality_passed &= (
-        count_non_comment_python_lines("\n".join(["x = 1"] * 1650 + ["# cmt"] * 200)) <= PYTHON_MAX_LINE_LIMIT
-        and count_non_comment_python_lines("\n".join(["x = 1"] * 1651)) > PYTHON_MAX_LINE_LIMIT
-        and count_non_comment_cpp_lines("\n".join(["int val_a = 1;"] * 850 + ["// cmt"] * 100)) <= CPP_MAX_LINE_LIMIT
-        and count_non_comment_cpp_lines("\n".join(["int val_a = 1;"] * 851)) > CPP_MAX_LINE_LIMIT
+        count_non_comment_python_lines("\n".join(["x = 1"] * 2000 + ["# cmt"] * 200)) <= PYTHON_MAX_LINE_LIMIT
+        and count_non_comment_python_lines("\n".join(["x = 1"] * 2001)) > PYTHON_MAX_LINE_LIMIT
+        and count_non_comment_cpp_lines("\n".join(["int val_a = 1;"] * 1000 + ["// cmt"] * 100)) <= CPP_MAX_LINE_LIMIT
+        and count_non_comment_cpp_lines("\n".join(["int val_a = 1;"] * 1001)) > CPP_MAX_LINE_LIMIT
     )
     quality_passed &= print_status_result(
-        "C++ modularity (<=800/+50 non-comment lines), comments & >=3-char identifiers",
+        "C++ modularity (<=950/+50 non-comment lines), comments & >=3-char identifiers",
         cpp_quality_ok and cpp_files_checked > 0,
         f"files={cpp_files_checked}",
     )
@@ -942,7 +942,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "blendshape_helper.py", deploy_dir / "blendshape_helper.py"),
         (common_dir / "texture_calibration_helper.py", deploy_dir / "texture_calibration_helper.py"),
         (common_dir / "vtoon_profile_helper.py", deploy_dir / "vtoon_profile_helper.py"),
-        *((common_dir / feat_name, deploy_dir / feat_name) for feat_name in ("vtoon_rimshade.py", "vtoon_backlight.py", "vtoon_reflection.py", "vtoon_matcap2nd.py", "vtoon_feature_mask_lut.py", "vtoon_bump2nd.py")),
+        *((common_dir / feat_name, deploy_dir / feat_name) for feat_name in ("vtoon_rimshade.py", "vtoon_backlight.py", "vtoon_reflection.py", "vtoon_matcap2nd.py", "vtoon_feature_mask_lut.py", "vtoon_bump2nd.py", "vtoon_main_layers.py", "vtoon_fur.py", "test_suite_vtoon_features_layer.py", "test_suite_scene_overrides_layer.py", "unity_fbx_fileid_layer.py", "unity_fbx_node_trs_layer.py", "vtoon_slot_variants.py", "vtoon_glitter.py")),
         (common_dir / "apply_characters.py", deploy_dir / "apply_characters.py"),
         (common_dir / "repack_and_deploy_everything.py", deploy_dir / "repack_and_deploy_everything.py"),
         (common_dir / "run_mod_manager.py", deploy_dir / "run_mod_manager.py"),

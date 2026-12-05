@@ -1643,6 +1643,8 @@ def test_unity_scene_and_fallbacks() -> bool:
         face_spec == 0.0 and skin_spec > 0.3 and vtoon_profile_helper.compute_material_gloss_metrics(reflect_face, vtoon_profile_helper.SLOT_FACE)["specular_intensity"] > 0.3,
         f"face={face_spec} skin={skin_spec}",
     )
+    import test_suite_scene_overrides_layer, test_suite_vtoon_features_layer
 
+    suite_passed &= test_suite_vtoon_features_layer.run_vtoon_feature_checks(print_status_result) & test_suite_scene_overrides_layer.run_scene_override_checks(print_status_result)
     return suite_passed
 

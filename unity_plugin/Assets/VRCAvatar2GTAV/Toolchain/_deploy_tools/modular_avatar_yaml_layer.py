@@ -190,6 +190,8 @@ def normalize_bone_match_key(bone_name: str) -> str:
         "wrist": "hand",
         "toes": "toe",
     }
+    if side_tag:
+        alias_map.update({"arm": "upperarm", "leg": "upperleg"})  # MMD-style "Left arm" / "Leg_L", as MA's HeuristicBoneMapper
     compact = alias_map.get(compact, compact)
     return f"{compact}_{side_tag}" if side_tag else compact
 
@@ -367,6 +369,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
     blocks = raw_text.split("\n--- !u!")
     gameobjects: Dict[str, Dict[str, Any]] = {}
     transforms: Dict[str, Dict[str, Any]] = {}
+    stripped_sources: Dict[str, Tuple[str, str]] = {}  # stripped Transform fid -> (source fid, source guid)
     game_object_to_transform: Dict[str, str] = {}
     renderers: Dict[str, Dict[str, Any]] = {}
     mesh_filters: Dict[str, str] = {}
@@ -408,6 +411,8 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
             }
         elif class_id == "4":
             if is_stripped:
+                src_match = re.search(r"m_CorrespondingSourceObject:\s*\{fileID:\s*(-?\d+),\s*guid:\s*([0-9a-fA-F]{32})", block)
+                stripped_sources.update({file_id: (src_match.group(1), src_match.group(2).lower())} if src_match else {})
                 continue
             game_object_match = re.search(r"m_GameObject:\s*\{fileID:\s*(-?\d+)", block)
             father_match = re.search(r"m_Father:\s*\{fileID:\s*(-?\d+)", block)
@@ -504,6 +509,10 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
                         "ref_guid": ref_guid,
                     }
                 )
+            # Objects deleted from the instance (m_RemovedGameObjects, Unity 2022+) are absent from the avatar: same as inactive
+            removed_chunk = re.split(r"\n[ \t]*m_[A-Za-z]+:", block.split("m_RemovedGameObjects:", 1)[1], 1)[0] if "m_RemovedGameObjects:" in block else ""
+            for rem_match in re.finditer(r"\{fileID:\s*(-?\d+),\s*guid:\s*([0-9a-fA-F]{32})", removed_chunk):
+                mods.append({"target_fid": rem_match.group(1), "target_guid": rem_match.group(2).lower(), "property": "m_RemovedGameObject", "value": "0", "ref_fid": "0", "ref_guid": ""})
             prefab_instance_active = True
             if root_name_tid and root_name_tid in active_by_tid:
                 prefab_instance_active = active_by_tid[root_name_tid]
@@ -708,6 +717,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
         "renderers": renderers,
         "mesh_filters": mesh_filters,
         "prefab_instances": prefab_instances,
+        "stripped_sources": stripped_sources,
         "merge_armatures": merge_armatures,
         "bone_proxies": bone_proxies,
         "scale_adjusters": scale_adjusters,
@@ -1494,7 +1504,7 @@ def extract_renderer_mod_overrides(
         elif prop_path == "m_Enabled":
             raw_val = str(mod_item.get("value", "1") or "1").strip()
             enabled_map[tgt_fid] = raw_val != "0"
-        elif prop_path == "m_IsActive":
+        elif prop_path in ("m_IsActive", "m_RemovedGameObject"):
             raw_val = str(mod_item.get("value", "1") or "1").strip()
             active_map[tgt_fid] = raw_val != "0"
         elif prop_path == "m_TagString" and str(mod_item.get("value", "") or "").strip() == "EditorOnly":
