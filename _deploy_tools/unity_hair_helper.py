@@ -1158,20 +1158,25 @@ def resolve_custom_hair_spec(
     return spec
 
 
-HAIR_PATH_TOKENS = ("hair", "bang", "kami", "ahoge", "twin", "pony", "bob", "wig")
+# Japanese hair words used by Booth packs: "ヘア" (hair), "髪" (kami), "ウィッグ" (wig)
+JA_HAIR_TOKENS = ("ヘア", "髪", "ウィッグ")
+HAIR_PATH_TOKENS = ("hair", "bang", "kami", "ahoge", "twin", "pony", "bob", "wig") + JA_HAIR_TOKENS
 SKIN_OR_EYE_TOKENS = ("face", "head", "mouth", "body", "skin", "eye", "iris", "pupil", "lash", "brow")
+# Hair accessories ("アクセ" accessory, "ピン" pin) are not hair even inside a hair folder
+HAIR_ACCESSORY_TOKENS = ("accessories", "アクセ", "ピン")
 
 
 def is_hair_material(mat_name: str, mat_path: str = "") -> bool:
-    """Hair material by name, or by its folder when the name is generic (e.g. 'Blue' under '.../Neko Tied Bob hair/')."""
+    """Hair material by name, or by its folder when the name is generic (e.g. 'Blue' under '.../Neko Tied Bob hair/'
+    or '.../ボサボサロングヘア/')."""
     low_mat = str(mat_name or "").lower()
     low_path = str(mat_path or "").replace("\\", "/").lower()
-    if "hair" in low_mat:
-        return True
+    if "hair" in low_mat or any(tok in low_mat for tok in JA_HAIR_TOKENS):
+        return not any(tok in low_mat for tok in HAIR_ACCESSORY_TOKENS[1:])
     return (
         not any(tok in low_mat for tok in SKIN_OR_EYE_TOKENS)
         and any(tok in low_path for tok in HAIR_PATH_TOKENS)
-        and "accessories" not in low_path
+        and not any(tok in low_path for tok in HAIR_ACCESSORY_TOKENS)
         and not any(tok in low_mat for tok in ("pin", "halo", "ribbon"))
     )
 

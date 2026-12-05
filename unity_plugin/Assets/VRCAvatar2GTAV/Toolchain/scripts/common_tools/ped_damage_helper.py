@@ -960,6 +960,7 @@ def enforce_ped_rpf7_poly_budget(
     min_polys_to_decimate: int = 10000,
     ped_label: str = "",
     lang: str = "",
+    skin_tight_names: Optional[Iterable[str]] = None,
     accessory_keywords: Tuple[str, ...] = (
         "chain",
         "bag",
@@ -1029,10 +1030,27 @@ def enforce_ped_rpf7_poly_budget(
             ped_label, lang,
         )
 
-    def _is_protected_face_or_body(obj_item: Any) -> bool:
+    def _is_skin_mesh(obj_item: Any) -> bool:
         import blendshape_helper as bshape_helper
 
         return bshape_helper.is_body_or_face_skin_mesh(obj_item)
+
+    if skin_tight_names is None:
+        try:
+            import fitted_garment_helper
+        except ImportError:
+            from common_tools import fitted_garment_helper
+        skin_tight_names = fitted_garment_helper.find_skin_tight_garments(bpy_module, valid_meshes, _is_skin_mesh)
+    skin_tight_names = set(skin_tight_names)
+    if skin_tight_names:
+        print(
+            "[RPF7 Budget] Keeping skin-tight garment(s) at full detail (decimation lets the skin poke through): "
+            + ", ".join(sorted(skin_tight_names)),
+            flush=True,
+        )
+
+    def _is_protected_face_or_body(obj_item: Any) -> bool:
+        return _is_skin_mesh(obj_item) or obj_item.name in skin_tight_names
 
     def _decimate_single_object(obj_item: Any, ratio_val: float) -> Tuple[int, int]:
         orig_tris = len(obj_item.data.polygons)

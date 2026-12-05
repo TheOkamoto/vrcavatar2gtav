@@ -1387,6 +1387,23 @@ def compute_smooth_neck_skin_normal(
     return (blend_x / blend_len, blend_y / blend_len, blend_z / blend_len)
 
 
+FACE_SOURCE_ATTR = "vrc2gtav_face_src"
+
+
+def mark_face_source_polygons(mesh_data: Any) -> None:
+    """Tag every polygon of a face/head source mesh (an integer face attribute survives the join)."""
+    face_attr = mesh_data.attributes.get(FACE_SOURCE_ATTR) or mesh_data.attributes.new(FACE_SOURCE_ATTR, "INT", "FACE")
+    face_attr.data.foreach_set("value", [1] * len(mesh_data.polygons))
+
+
+def _head_bone_names(armature_obj: Any) -> Set[str]:
+    """`SKEL_Head` and every bone below it (facial and eye bones)."""
+    head_bone = armature_obj.data.bones.get("SKEL_Head")
+    if head_bone is None:
+        return set()
+    return {head_bone.name} | {child.name for child in head_bone.children_recursive}
+
+
 def apply_face_and_neck_split_normals(
     mesh_obj: Any,
     armature_obj: Any,
@@ -1396,6 +1413,10 @@ def apply_face_and_neck_split_normals(
     Apply spherical anime face normals and smooth blended neck normals dynamically anchored to
     `SKEL_Head` / `SKEL_Neck_1`, while resetting non-face loops from smooth vertex normals so
     corrupted FBX custom split normals on body meshes never cause creases under RAGE shaders.
+    Skin polygons of a face/head source mesh whose material is not named as a face (one shared
+    face+head texture, e.g. "Body") keep the mesh's own normals on the head (custom ones only when the
+    Unity importer keeps them, see `err_helper.apply_unity_fbx_normal_import`), as lilToon shades them;
+    they fade into the neck treatment by the head bone weight, so the neck blend leaves no seam on the face.
     """
     head_bone = armature_obj.data.bones["SKEL_Head"]
     head_world = (armature_obj.matrix_world @ head_bone.head_local).copy()
@@ -1416,6 +1437,26 @@ def apply_face_and_neck_split_normals(
     face_loops = 0
     neck_loops = 0
     reset_loops = 0
+    artist_loops = 0
+
+    face_src_attr = mesh_data.attributes.get(FACE_SOURCE_ATTR)
+    face_src_flags: List[int] = []
+    if face_src_attr is not None and face_src_attr.domain == "FACE":
+        face_src_flags = [0] * len(mesh_data.polygons)
+        face_src_attr.data.foreach_get("value", face_src_flags)
+    head_names = _head_bone_names(armature_obj)
+    head_groups = {vgrp.index for vgrp in mesh_obj.vertex_groups if vgrp.name in head_names}
+    head_weight_cache: Dict[int, float] = {}
+
+    def artist_keep_weight(vert_item: Any) -> float:
+        """0 on the neck, 1 on the head (smoothstep of the summed head bone weights)."""
+        cached = head_weight_cache.get(vert_item.index)
+        if cached is None:
+            head_weight = sum(grp.weight for grp in vert_item.groups if grp.group in head_groups)
+            param = min(1.0, max(0.0, (head_weight - 0.25) / 0.5))
+            cached = param * param * (3.0 - 2.0 * param)
+            head_weight_cache[vert_item.index] = cached
+        return cached
 
     face_side_lim = max(0.095, 0.86 * neck_span)
     face_depth_lim = head_pos[1] + max(0.025, 0.23 * neck_span)
@@ -1437,7 +1478,14 @@ def apply_face_and_neck_split_normals(
 
         is_body_skin = role == "body_skin"
         is_hair_alpha = role == "hair_alpha"
+        keeps_artist = is_body_skin and poly_seq_idx < len(face_src_flags) and face_src_flags[poly_seq_idx] != 0
         for loop_idx in poly_item.loop_indices:
+            if keeps_artist:
+                keep_weight = artist_keep_weight(mesh_verts[mesh_loops[loop_idx].vertex_index])
+                if keep_weight >= 0.999:
+                    artist_loops += 1
+                    continue
+                artist_norm = custom_normals[loop_idx]
             vert_item = mesh_verts[mesh_loops[loop_idx].vertex_index]
             smooth_norm = (float(vert_item.normal.x), float(vert_item.normal.y), float(vert_item.normal.z))
             reset_loops += 1
@@ -1451,6 +1499,11 @@ def apply_face_and_neck_split_normals(
                 )
                 if blended != smooth_norm:
                     neck_loops += 1
+                if keeps_artist and keep_weight > 0.001:
+                    artist_loops += 1
+                    mixed = [blended[axis] + (artist_norm[axis] - blended[axis]) * keep_weight for axis in range(3)]
+                    mix_len = math.sqrt(sum(val * val for val in mixed)) or 1.0
+                    blended = (mixed[0] / mix_len, mixed[1] / mix_len, mixed[2] / mix_len)
                 custom_normals[loop_idx] = blended
             elif role in ("hair", "hair_alpha"):
                 if smooth_norm[2] < -0.35:
@@ -1466,11 +1519,14 @@ def apply_face_and_neck_split_normals(
                 custom_normals[loop_idx] = smooth_norm
 
     mesh_data.normals_split_custom_set(custom_normals)
+    if mesh_data.attributes.get(FACE_SOURCE_ATTR) is not None:
+        mesh_data.attributes.remove(mesh_data.attributes[FACE_SOURCE_ATTR])
     mesh_data.update()
     return {
         "face_loops": face_loops,
         "neck_loops": neck_loops,
         "reset_loops": reset_loops,
+        "artist_loops": artist_loops,
     }
 
 

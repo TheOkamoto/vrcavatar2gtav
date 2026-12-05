@@ -539,12 +539,9 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
         new_obj = bpy.data.objects.new(f"proc_{src_obj.name}", new_mesh)
         bpy.context.collection.objects.link(new_obj)
-        if (
-            not blender_hair_helper.is_face_mesh_or_material_candidate(
-                src_obj, strip_suffix_func=_strip_object_base_name
-            )
-            and new_mesh.has_custom_normals
-        ):
+        if blender_hair_helper.is_face_mesh_or_material_candidate(src_obj, strip_suffix_func=_strip_object_base_name):
+            blender_hair_helper.mark_face_source_polygons(new_mesh)
+        elif new_mesh.has_custom_normals:
             bpy.context.view_layer.objects.active = new_obj
             bpy.ops.mesh.customdata_custom_splitnormals_clear()
 
@@ -858,8 +855,18 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
     # 6. Join active meshes and map shader + 2x2/NxN Atlas UVs + ped blood decals
     enable_blood_decals = bool(manifest.get("blood_decals", True))
+
+    def _unity_layer_queue(mesh_obj: Any) -> int:
+        obj_mats = [mat_item for mat_item in mesh_obj.data.materials if mat_item is not None]
+        return max((int(_resolve_mat_region(mat_item).get("render_queue", 2000) or 2000) for mat_item in obj_mats), default=2000)
+
+    import fitted_garment_helper  # Unity's draw order for coinciding fitted cloth layers, as depth
+
+    mesh_objs = [proc_obj for proc_obj in processed_objs if getattr(proc_obj, "type", None) == "MESH" and getattr(proc_obj, "data", None) is not None]
+    skin_tight_names = fitted_garment_helper.find_skin_tight_garments(bpy, mesh_objs, blendshape_helper.is_body_or_face_skin_mesh)
     ped_damage_helper.enforce_ped_rpf7_poly_budget(
-        bpy, processed_objs, enable_blood_decals=enable_blood_decals, ped_label=ped_name, lang=prog_lang
+        bpy, processed_objs, enable_blood_decals=enable_blood_decals, ped_label=ped_name, lang=prog_lang,
+        skin_tight_names=skin_tight_names,
     )
 
     # Unify UV layer names before join so Blender merges all UVs into "UVMap 0"
@@ -885,6 +892,11 @@ def run_in_blender_build(manifest_path: Path) -> None:
             f"[Rigging] Conformed {conformed_cloth_verts} upper-chest torso clothing vertices.",
             flush=True,
         )
+    # After the chest conform: it lifts every torso garment to the same clearance over the skin
+    mesh_objs = [proc_obj for proc_obj in processed_objs if getattr(proc_obj, "type", None) == "MESH" and getattr(proc_obj, "data", None) is not None]
+    fitted_garment_helper.separate_fitted_layers(
+        bpy, mesh_objs, blendshape_helper.is_body_or_face_skin_mesh, _unity_layer_queue, tight_names=skin_tight_names,
+    )
 
     bpy.ops.object.select_all(action="DESELECT")
     for proc_obj in processed_objs:
@@ -1066,7 +1078,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
     )
     print(
         f"[Normals] Smoothed anime face ({normal_stats['face_loops']}) and neck skin "
-        f"({normal_stats['neck_loops']}) loops across {normal_stats['reset_loops']} non-face loops.",
+        f"({normal_stats['neck_loops']}) loops across {normal_stats['reset_loops']} non-face loops; "
+        f"kept the mesh's own head normals on {normal_stats['artist_loops']} face-mesh skin loops.",
         flush=True,
     )
 

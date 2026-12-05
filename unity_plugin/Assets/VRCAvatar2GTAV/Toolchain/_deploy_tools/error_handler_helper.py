@@ -478,8 +478,60 @@ def run_subprocess_safe(
         ) from sub_err
 
 
+def unity_discards_fbx_normals(fbx_path: Any) -> Tuple[bool, bool]:
+    """
+    Read Unity's ModelImporter normal settings from `<model>.fbx.meta`.
+    Returns (discard_all, discard_on_blendshape_meshes): Unity recomputes normals for every mesh when
+    `normalImportMode` is Calculate (1) or None (2), and for meshes with blend shapes when the legacy
+    `legacyComputeAllNormalsFromSmoothingGroupsWhenMeshHasBlendShapes` flag is on.
+    """
+    meta_path = Path(str(fbx_path) + ".meta")
+    if not meta_path.is_file():
+        return False, False
+    meta_text = meta_path.read_text(encoding="utf-8", errors="ignore")
+    import_match = re.search(r"^\s*normalImportMode:\s*(\d+)", meta_text, re.MULTILINE)
+    legacy_match = re.search(r"^\s*legacyComputeAllNormalsFromSmoothingGroupsWhenMeshHasBlendShapes:\s*(\d+)", meta_text, re.MULTILINE)
+    discard_all = bool(import_match) and int(import_match.group(1)) in (1, 2)
+    discard_shape_meshes = bool(legacy_match) and int(legacy_match.group(1)) == 1
+    return discard_all, discard_shape_meshes
+
+
+def apply_unity_fbx_normal_import(bpy_module: Any, fbx_path: Any, new_objects: Sequence[Any]) -> List[str]:
+    """Drop the FBX custom split normals Unity would not import, so Blender shades like the Unity mesh."""
+    discard_all, discard_shape_meshes = unity_discards_fbx_normals(fbx_path)
+    reset_names: List[str] = []
+    if not (discard_all or discard_shape_meshes):
+        return reset_names
+    for obj_item in new_objects:
+        mesh_data = getattr(obj_item, "data", None)
+        if getattr(obj_item, "type", "") != "MESH" or mesh_data is None or not mesh_data.has_custom_normals:
+            continue
+        has_shapes = bool(mesh_data.shape_keys and len(mesh_data.shape_keys.key_blocks) > 1)
+        if discard_all or has_shapes:
+            mesh_data.normals_split_custom_set([(0.0, 0.0, 0.0)] * len(mesh_data.loops))
+            mesh_data.update()
+            reset_names.append(obj_item.name)
+    if reset_names:
+        print(f"[Normals] Unity recomputes normals for {len(reset_names)} mesh(es) of {Path(str(fbx_path)).name}: {', '.join(reset_names[:8])}", flush=True)
+    return reset_names
+
+
 def import_fbx_safely(bpy_module: Any, **fbx_kwargs: Any) -> Any:
-    """Import an FBX in Blender while skipping bogus directory texture paths like `Card/FBX/.`."""
+    """
+    Import an FBX in Blender while skipping bogus directory texture paths like `Card/FBX/.`, then apply
+    the Unity importer's normal settings (see `apply_unity_fbx_normal_import`).
+    """
+    scene_objects = getattr(getattr(bpy_module, "data", None), "objects", None)
+    before_names = {obj_item.name for obj_item in scene_objects} if scene_objects is not None else set()
+    import_result = _import_fbx_guarded(bpy_module, **fbx_kwargs)
+    if fbx_kwargs.get("filepath") and scene_objects is not None:
+        new_objects = [obj_item for obj_item in bpy_module.data.objects if obj_item.name not in before_names]
+        apply_unity_fbx_normal_import(bpy_module, fbx_kwargs["filepath"], new_objects)
+    return import_result
+
+
+def _import_fbx_guarded(bpy_module: Any, **fbx_kwargs: Any) -> Any:
+    """Run the Blender FBX importer with the directory texture-path guard."""
     try:
         from bpy_extras import image_utils
     except Exception:
