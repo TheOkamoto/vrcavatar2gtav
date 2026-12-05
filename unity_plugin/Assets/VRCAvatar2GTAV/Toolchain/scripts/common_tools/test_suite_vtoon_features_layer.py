@@ -1,0 +1,178 @@
+"""Source-only checks for the per-feature lilToon modules (vtoon_<feature>.py), called from the PhysBones/Unity suite."""
+
+import tempfile
+from pathlib import Path
+
+
+def run_vtoon_feature_checks(print_status_result) -> bool:
+    """Main Color 2nd / 3rd bake: decal clip, angle-free UV, colour-only layer, skipped UV modes."""
+    import numpy
+    from PIL import Image
+
+    import vtoon_main_layers
+
+    suite_passed = True
+    grid_u = numpy.array([[0.25, 0.75]], dtype=numpy.float32)
+    grid_v = numpy.array([[0.25, 0.75]], dtype=numpy.float32)
+    same_u, same_v = vtoon_main_layers.decal_uv(grid_u, grid_v, (1.0, 1.0, 0.0, 0.0), 0.0, {})
+    turned_u, turned_v = vtoon_main_layers.decal_uv(grid_u, grid_v, (1.0, 1.0, 0.0, 0.0), 3.14159265, {})
+    copied_u, _copied_v = vtoon_main_layers.decal_uv(grid_u, grid_v, (1.0, 1.0, 0.0, 0.0), 0.0, {"ShouldCopy": True})
+    with tempfile.TemporaryDirectory() as layer_dir:
+        Image.new("RGBA", (4, 4), (255, 255, 255, 255)).save(white_png := str(Path(layer_dir) / "white.png"))
+        decal_info = {
+            "floats": {"_UseMain2ndTex": 1.0, "_Main2ndTexIsDecal": 1.0, "_UseMain3rdTex": 1.0, "_Main3rdTex_UVMode": 1.0},
+            "colors": {"_Color2nd": (1.0, 0.0, 0.0, 1.0), "_Color3rd": (0.0, 1.0, 0.0, 1.0)},
+            "tex_envs": {"_Main2ndTex": {"path": white_png, "scale": (2.0, 2.0), "offset": (0.0, 0.0)},
+                         "_Main3rdTex": {"path": white_png, "scale": (1.0, 1.0), "offset": (0.0, 0.0)}},
+        }
+        decal_rgb, _decal_alpha = vtoon_main_layers.bake_main_layers(numpy.zeros((8, 8, 3), numpy.float32), numpy.full((8, 8, 1), 255.0), decal_info, True)
+    tint_info = {"floats": {"_UseMain2ndTex": 1.0, "_Main2ndTexAlphaMode": 2.0}, "colors": {"_Color2nd": (0.0, 0.0, 1.0, 0.5)}, "tex_envs": {}}
+    tint_rgb, tint_alpha = vtoon_main_layers.bake_main_layers(numpy.zeros((2, 2, 3), numpy.float32), numpy.full((2, 2, 1), 255.0), tint_info, True)
+    layers_ok = (
+        numpy.allclose(same_u, grid_u) and numpy.allclose(same_v, grid_v)
+        and numpy.allclose(turned_u, [[0.75, 0.25]], atol=1e-4) and numpy.allclose(turned_v, [[0.75, 0.25]], atol=1e-4)
+        and numpy.allclose(copied_u, [[0.75, 0.75]])
+        and decal_rgb[7, 0, 0] > 0.99 and decal_rgb[0, 7, 0] < 0.01  # decal only in the bottom-left quarter (uv 0..0.5)
+        and float(decal_rgb[..., 1].max()) < 0.01  # UV1 layer is not baked on UV0
+        and numpy.allclose(tint_rgb[..., 2], 1.0) and numpy.allclose(tint_alpha, 127.5)  # texture-less colour layer
+    )
+    suite_passed &= print_status_result(
+        "Main Color 2nd/3rd: lilToon decal UV (angle, Copy), decal clipped once, colour-only layer, alpha mode, UV1 layer skipped",
+        layers_ok,
+        f"decal_corner={decal_rgb[7, 0].round(2).tolist()} far={decal_rgb[0, 7].round(2).tolist()} tint={tint_rgb[0, 0].round(2).tolist()} alpha={float(tint_alpha[0, 0, 0])}",
+    )
+    suite_passed &= _fur_checks(print_status_result)
+    suite_passed &= _slot_variant_checks(print_status_result)
+    suite_passed &= _matcap_tile_checks(print_status_result)
+    suite_passed &= _glitter_checks(print_status_result)
+    return suite_passed
+
+
+def _matcap_tile_checks(print_status_result) -> bool:
+    """Own main MatCap per slot: grid tile shared with MatCap 2nd, deduplicated, and different MatCaps never share a slot."""
+    from PIL import Image
+
+    import vtoon_matcap2nd
+    import vtoon_slot_variants
+
+    with tempfile.TemporaryDirectory() as cap_dir:
+        Image.new("RGB", (8, 8), (255, 0, 0)).save(red_png := Path(cap_dir) / "red.png")
+        Image.new("RGB", (8, 8), (0, 0, 255)).save(blue_png := Path(cap_dir) / "blue.png")
+        tile_slots = {0: {}, 7: {}, 9: {}}
+        wide_img = vtoon_matcap2nd.attach_matcap2nd_grid(Image.new("RGB", (512, 512)), {0: red_png}, tile_slots, {0: blue_png, 7: red_png, 9: None})
+        tile_px = vtoon_matcap2nd.TILE_PX
+        main_path = vtoon_matcap2nd.matcap_main_texture_from_mat(
+            {"floats": {"_UseMatCap": 1.0}, "tex_guids": {"_MatCapTex": "cap"}}, lambda tex_guid: str(blue_png))
+        off_path = vtoon_matcap2nd.matcap_main_texture_from_mat({"floats": {}, "tex_guids": {"_MatCapTex": "cap"}}, lambda tex_guid: str(blue_png))
+        split_slots = vtoon_slot_variants.assign_variant_slots([
+            {"slot_type": 0, "area": 0.3, "fields": {"rim_border": 0.5}, "matcap_tex": red_png},
+            {"slot_type": 0, "area": 0.2, "fields": {"rim_border": 0.5}, "matcap_tex": blue_png},
+            {"slot_type": 0, "area": 0.1, "fields": {"rim_border": 0.5}, "matcap_tex": red_png},
+        ])
+        tiles_ok = (
+            wide_img.size == (1024, 512) and tile_slots[0] == {"matcap2nd_tile": 0.0, "matcap_tile": 1.0}
+            and tile_slots[7] == {"matcap_tile": 0.0} and tile_slots[9] == {}  # same texture reuses tile 0, no texture keeps the quadrant
+            and wide_img.getpixel((512 + tile_px + 4, 4)) == (0, 0, 255)
+            and main_path == blue_png and off_path is None and split_slots == [0, 9, 0]
+        )
+    return print_status_result(
+        "VToon own MatCap per slot: main MatCap tiles in the shared grid (deduplicated), different MatCap textures get different slots",
+        tiles_ok,
+        f"slots={tile_slots} split={split_slots}",
+    )
+
+
+def _glitter_checks(print_status_result) -> bool:
+    """lilToon Glitter fields: HDR colour, params, off state fixed, tiling rescaled to the atlas region."""
+    import vtoon_glitter
+
+    glitter_mat = {"floats": {"_UseGlitter": 1.0, "_GlitterSensitivity": 8.25, "_GlitterShadowMask": 1.0},
+                   "colors": {"_GlitterColor": (2.0, 2.0, 2.0, 1.0), "_GlitterParams1": (256.0, 128.0, 0.9, 400.0),
+                              "_GlitterParams2": (0.001, 0.5, 0.25, 0.1)}}
+    glitter_fields = vtoon_glitter.glitter_fields_from_mat(glitter_mat)
+    vtoon_glitter.glitter_tiling_to_atlas(glitter_fields, 0.25, 0.5)
+    uv1_fields = vtoon_glitter.glitter_fields_from_mat({"floats": {"_UseGlitter": 1.0, "_GlitterUVMode": 1.0}})
+    glitter_ok = (
+        abs(glitter_fields["glitter_color"][0] - 2.0 ** 2.2) < 1e-6 and glitter_fields["glitter_color"][3] == 1.0
+        and glitter_fields["glitter_tiling"] == (1024.0, 256.0) and glitter_fields["glitter_size"] == 0.9
+        and glitter_fields["glitter_contrast"] == 400.0 and glitter_fields["glitter_angle"] == 0.5
+        and glitter_fields["glitter_light_direction"] == 0.25 and glitter_fields["glitter_random_color"] == 0.1
+        and glitter_fields["glitter_sensitivity"] == 8.25 and glitter_fields["glitter_shadow_mask"] == 1.0
+        and uv1_fields["glitter_color"][3] == 0.0 and uv1_fields == vtoon_glitter.glitter_fields_from_mat({})
+    )
+    return print_status_result(
+        "lilToon Glitter: HDR colour, params, cell tiling rescaled to the atlas region, off / UV1 materials identical",
+        glitter_ok,
+        f"tiling={glitter_fields['glitter_tiling']} color={glitter_fields['glitter_color']}",
+    )
+
+
+def _slot_variant_checks(print_status_result) -> bool:
+    """Per-material VToon slots: a metal button's settings no longer leak into tights sharing its surface type."""
+    import vtoon_profile_helper as vtp
+    import vtoon_slot_variants
+
+    metal_id = vtp.SLOT_METAL
+    # Real pair from an outfit colour pack: Coat Button (HDR backlight, no MatCap) and metallic Tights with a faint MatCap
+    button_mat = {"floats": {"_Metallic": 0.964, "_UseReflection": 1.0, "_UseBacklight": 1.0, "_UseRim": 0.0},
+                  "colors": {"_BacklightColor": (9.08, 9.08, 9.08, 1.0)}, "tex_guids": {}}
+    tights_mat = {"floats": {"_Metallic": 0.889, "_UseReflection": 1.0, "_UseMatCap": 1.0, "_MatCapBlendMode": 1.0, "_UseRim": 1.0},
+                  "colors": {"_MatCapColor": (1.0, 1.0, 1.0, 0.089)}, "tex_guids": {"_MatCapTex": "matcap"}}
+    button_slot = vtp.build_vtoon_slot_from_mat(button_mat, metal_id, albedo_color_already_baked=True)
+    tights_slot = vtp.build_vtoon_slot_from_mat(tights_mat, metal_id, albedo_color_already_baked=True)
+    picked = vtoon_slot_variants.assign_variant_slots([
+        {"slot_type": metal_id, "area": 0.01, "fields": button_slot},
+        {"slot_type": metal_id, "area": 0.04, "fields": tights_slot},
+        {"slot_type": metal_id, "area": 0.02, "fields": dict(tights_slot)},
+        {"slot_type": vtp.SLOT_CLOTH, "area": 0.04, "fields": {}},
+    ])
+    crowded = vtoon_slot_variants.assign_variant_slots(
+        [{"slot_type": 0, "area": 1.0 - idx * 0.01, "fields": {"rim_border": 2.0 ** idx}} for idx in range(10)])
+    variants_ok = (
+        picked == [9, metal_id, metal_id, vtp.SLOT_CLOTH]  # largest metal keeps the base slot, identical settings share it
+        and tights_slot["matcap_color"] == (1.0, 1.0, 1.0, 1.0) and tights_slot["use_rim"] == 1.0  # own MatCap: LUT carries 0.089
+        and button_slot["matcap_color"][:3] == (0.80, 0.72, 0.68) and button_slot["use_rim"] == 1.0  # preset metal shine kept
+        and crowded[:8] == [0, 9, 10, 11, 12, 13, 14, 15] and crowded[8:] == [15, 15]  # pool used up: closest slot of the type
+    )
+    return print_status_result(
+        "VToon per-material slots: same-type materials with different lilToon settings get free LUT slots 9..15, metal with own MatCap keeps it",
+        variants_ok,
+        f"picked={picked} crowded={crowded} tights_mc={tights_slot['matcap_color']} button_mc={button_slot['matcap_color']}",
+    )
+
+
+def _fur_checks(print_status_result) -> bool:
+    """lilToon Fur strip: shader detection, two-pass length, parameter slices, noise slice, non-fur material skipped."""
+    import numpy
+    from PIL import Image
+
+    import vtoon_fur
+
+    with tempfile.TemporaryDirectory() as fur_dir:
+        Image.new("RGB", (8, 8), (200, 200, 200)).save(noise_png := str(Path(fur_dir) / "noise.png"))
+        Path(noise_png + ".meta").write_text("  sRGBTexture: 0\n", encoding="utf-8")
+        fur_mat = {
+            "shader_guid": "54bc8b41278802d4a81b27fe402994e2",  # lts_fur_two
+            "floats": {"_FurCutoutLength": 1.5, "_FurLayerNum": 4.0, "_FurRootOffset": -0.5, "_FurAO": 0.8, "_FurGravity": 0.0},
+            "colors": {"_FurVector": (0.0, 0.0, 1.0, 0.02), "_FurRimColor": (0.5, 0.5, 0.5, 1.0)},
+            "tex_guids": {"_FurNoiseMask": "noise"},
+            "tex_scales": {"_FurNoiseMask": (32.0, 32.0)},
+        }
+        fur_fields = vtoon_fur.fur_fields_from_mat(fur_mat, lambda tex_guid: noise_png)
+        plain_fields = vtoon_fur.fur_fields_from_mat({"shader_guid": "plain", "floats": {}}, lambda tex_guid: noise_png)
+        fur_strip = vtoon_fur.build_fur_strip([{"u0": 0.0, "v0": 0.0, "u1": 0.5, "v1": 0.5, **fur_fields}, {"u0": 0.5, "v0": 0.5, "u1": 1.0, "v1": 1.0}])
+    strip_px = numpy.asarray(fur_strip) if fur_strip is not None else numpy.zeros((1, 1, 4), numpy.uint8)
+    size_px = vtoon_fur.SLICE_SIZE
+    fur_ok = (
+        plain_fields == {} and abs(fur_fields.get("fur_length", 0.0) - 0.03) < 1e-6 and fur_fields.get("fur_layers") == 3
+        and fur_fields.get("fur_cutout") is True and fur_strip is not None and fur_strip.size == (size_px, size_px * 5)
+        and strip_px[10, 10, 0] == 4 and strip_px[10, 10, 1] == round(6.0 / vtoon_fur.TILING_LOG2_RANGE * 255.0)  # log2(32 / 0.5)
+        and strip_px[10, 10, 2] == round(0.03 / vtoon_fur.LENGTH_RANGE * 255.0) and strip_px[size_px - 10, size_px - 10, 0] == 0
+        and strip_px[size_px + 10, 10, 3] == 3 + 4 and strip_px[size_px * 2 + 10, 10, 2] == 255  # layers + cutout, +Z vector
+        and strip_px[size_px * 4 + 10, 10, 0] == 200  # linear noise kept as is
+    )
+    return print_status_result(
+        "lilToon Fur: fur shader detection, two-pass fin length, region / shape / vector slices, noise slice, plain material skipped",
+        fur_ok,
+        f"fields={ {field_key: fur_fields.get(field_key) for field_key in ('fur_length', 'fur_layers', 'fur_cutout')} } region={strip_px[10, 10].tolist()}",
+    )

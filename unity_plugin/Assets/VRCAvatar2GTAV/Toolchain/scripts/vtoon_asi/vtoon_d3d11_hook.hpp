@@ -11,7 +11,11 @@
  */
 
 #include "vtoon_bump2nd.hpp"
+#include "vtoon_fur.hpp"
 #include "vtoon_light_transfer.hpp"
+#include "vtoon_local_light.hpp"
+#include "vtoon_local_receive.hpp"
+#include "vtoon_local_receive_hlsl.hpp"
 #include "vtoon_probe.hpp"
 #include "vtoon_shaders_hlsl.hpp"
 #include "vtoon_zwrite_pass.hpp"
@@ -32,6 +36,7 @@ enum class GtaShaderKind {
     PedForwardAlpha = 5,
     DirectionalLighting = 6,
     DirectionalLightingMsaa = 7,
+    LocalLight = 8, // deferred point / spot / capsule light volume (vtoon_local_light.hpp)
 };
 
 struct ShaderClassification {
@@ -44,6 +49,8 @@ struct ShaderClassification {
     bool hasStencilTex = false;
     bool isMsaaGbuf = false;
     bool fwdSvPosAtV7 = false; // ped_alpha PS input signature allows the light-transfer variant
+    int localLightIdx = -1;    // registration index of a LocalLight shader
+    int receiveKind = 0;       // VToonLocalReceive::ReplayKind of a LocalLight (vtoon_local_receive.hpp)
 };
 
 using FnCreatePixelShader = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
@@ -73,8 +80,8 @@ public:
         ReloadConfigUnlocked();
         diagState_.forceLiveDump.store(true, std::memory_order_release);
         for (VToonCharacterProfile& profItem : runtimeConfig_.characters) {
-            for (ID3D11ShaderResourceView** srvSlot : {&profItem.lutSrv, &profItem.matcapSrv, &profItem.shadowSrv, &profItem.bump2ndSrv}) if (*srvSlot) { (*srvSlot)->Release(); *srvSlot = nullptr; }
-            profItem.texturesAttempted = false;
+            for (ID3D11ShaderResourceView** srvSlot : {&profItem.lutSrv, &profItem.matcapSrv, &profItem.shadowSrv, &profItem.bump2ndSrv, &profItem.furSrv}) if (*srvSlot) { (*srvSlot)->Release(); *srvSlot = nullptr; }
+            profItem.texturesAttempted = profItem.furAttempted = false;
         }
         LogVToonMessage("Hot-reloaded GTAVVToon.ini (live CB snapshot queued)");
     }
@@ -111,6 +118,7 @@ public:
 
         std::string combinedOverlay = std::string(kVToonCoreEvalHlsl) + "\n" + kVToonDeferredOverlayHlsl;
         std::string combinedForward = std::string(kVToonCoreEvalHlsl) + "\n" + kVToonForwardAlphaHlsl;
+        std::string combinedReceive = combinedOverlay + "\n" + kVToonLocalReceiveHlsl;
         const D3D_SHADER_MACRO a2cMacros[] = {{"VTOON_A2C_MASK", "1"}, {nullptr, nullptr}};
         const D3D_SHADER_MACRO stdMacros[] = {{"VTOON_PED_STD", "1"}, {nullptr, nullptr}};
         const D3D_SHADER_MACRO msaaMacros[] = {{"VTOON_MSAA", "1"}, {nullptr, nullptr}};
@@ -121,9 +129,18 @@ public:
         allOk &= compilePs(combinedOverlay.c_str(), "MainDeferredOverlay", "ps_4_0", nullptr, &psOverlay_);
         allOk &= compilePs(combinedOverlay.c_str(), "MainDeferredOverlay", "ps_5_0", msaaMacros, &psOverlayMsaa_);
         allOk &= compilePs(combinedForward.c_str(), "MainForwardAlpha", "ps_4_0", nullptr, &psForwardAlpha_);
+        if (!localReceive_.Initialize(d3dDevice_)) LogVToonMessage("Local light replay states failed; lamps and ped ambient keep GTA's occlusion on VToon");
+        const char* receiveEntries[2] = {"MainLocalReceive", "MainAmbientSsao"};
+        for (int kindIdx = 0; kindIdx < 2; ++kindIdx) {
+            ID3D11PixelShader *receivePs = nullptr, *receiveMsaaPs = nullptr;
+            compilePs(combinedReceive.c_str(), receiveEntries[kindIdx], "ps_4_0", nullptr, &receivePs);
+            compilePs(combinedReceive.c_str(), receiveEntries[kindIdx], "ps_5_0", msaaMacros, &receiveMsaaPs);
+            localReceive_.SetShaders(kindIdx + 1, receivePs, receiveMsaaPs);
+        }
         lightTransfer_.CompileVariants([&](const D3D_SHADER_MACRO* macros, ID3D11PixelShader** outShader) {
             compilePs(combinedForward.c_str(), "MainForwardAlpha", "ps_5_0", macros, outShader);
         });
+        VToonFur::CompileVariants(d3dDevice_, [&](const D3D_SHADER_MACRO* macros, ID3D11PixelShader** outShader) { compilePs(kVToonPedGBufferHlsl, "MainPedGBuffer", "ps_4_0", macros, outShader); });
 
         auto makeDynCb = [&](UINT byteLen, ID3D11Buffer** outBuf) {
             D3D11_BUFFER_DESC cbDesc{byteLen, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
@@ -235,6 +252,10 @@ public:
                                   : GtaShaderKind::DirectionalLighting;
             classified.hasLightingLocals = hasLightingLocals;
             classified.hasViewInverse = hasRageMatrices;
+        } else if (!hasPedCommon && (hasDeferredLight || hasGbuf0 || hasGbuf1)) {
+            classified.kind = GtaShaderKind::LocalLight;
+            classified.localLightIdx = VToonLocalLightProbe::Instance().LogShader(shaderRefl, shaderDesc, bytecode, bytecodeLen);
+            classified.receiveKind = VToonLocalReceive::ClassifyLight(shaderRefl, shaderDesc);
         }
         if (classified.kind == GtaShaderKind::PedForwardAlpha) {
             classified.fwdSvPosAtV7 = VToonLightTransfer::HasSvPositionAtV7(shaderRefl, shaderDesc.InputParameters);
@@ -549,8 +570,7 @@ public:
             origPedBlend->Release();
         }
 
-        ID3D11ShaderResourceView* nullMaskSrv = nullptr;
-        d3dCtx->PSSetShaderResources(16, 1, &nullMaskSrv);
+        ID3D11ShaderResourceView* nullMaskSrv = nullptr; d3dCtx->PSSetShaderResources(16, 1, &nullMaskSrv);
         ID3D11RenderTargetView* extendedRtvs[5] = {origRtvs[0], origRtvs[1], origRtvs[2], origRtvs[3], localMaskRtv};
         d3dCtx->OMSetRenderTargets(5, extendedRtvs, origDsv);
 
@@ -560,7 +580,8 @@ public:
         VToonBump2nd::Bind(d3dCtx, charProf->bump2ndSrv); // t22 / s14, restored by RestoreAfterPedOverride
         ID3D11PixelShader* chosenPs = (kind == GtaShaderKind::PedGbufHairA2C) ? psPedGbufA2C_ :
             ((kind == GtaShaderKind::PedGbufStandard && psPedGbufStd_) ? psPedGbufStd_ : psPedGbuf_);
-        d3dCtx->PSSetShader(chosenPs, nullptr, 0);
+        // lilToon Fur fins (GS + t23) on opaque ped draws, undone by RestoreAfterPedOverride
+        d3dCtx->PSSetShader((kind == GtaShaderKind::PedGbufDefault || kind == GtaShaderKind::PedGbufStandard) ? VToonFur::Begin(d3dCtx, *charProf, chosenPs == psPedGbufStd_, chosenPs) : chosenPs, nullptr, 0);
         LogMilestoneOnce(1u << 14, "First GBuffer override kind=" + std::to_string(static_cast<int>(kind)) +
             " mask=" + std::to_string(maskWidth_) + "x" + std::to_string(maskHeight_) + " ms=" + std::to_string(maskSampleCount_));
         LogMilestoneOnce(1u << 3, "Applied VToon GBuffer ped override and mask emission");
@@ -710,6 +731,32 @@ public:
         releaseCaptured();
     }
 
+    // GTA local light volume: drawn as usual, then shadowed lamps and ped ambient volumes are replayed (vtoon_local_receive.hpp)
+    template <typename FnDrawCall>
+    void ExecuteLocalLight(ID3D11DeviceContext* d3dCtx, const ShaderClassification& lightClass, ID3D11Buffer* ctxGlobalCb, FnDrawCall&& invokeOriginalDraw) {
+        invokeOriginalDraw();
+        const uint32_t seenMask = charsSeenMask_.load(std::memory_order_acquire);
+        ID3D11Buffer* activeGlobalCb = ctxGlobalCb ? ctxGlobalCb : cbGlobal_;
+        const bool isCaptureFrame = VToonLocalLightProbe::Instance().Enabled() && VToonFrameCapture::Instance().State() == VToonFrameCapture::kCapturePending;
+        if (isCaptureFrame && lightClass.receiveKind != 0) LogVToonMessage("[LocalReceive] ps#" + std::to_string(lightClass.localLightIdx) + " kind=" + std::to_string(lightClass.receiveKind) +
+            " seen=" + std::to_string(seenMask) + " mask=" + std::to_string(maskSrv_ ? 1 : 0) + " samples=" + std::to_string(maskSampleCount_));
+        if (lightClass.receiveKind == 0 || !runtimeConfig_.enabled || (runtimeConfig_.localLightReceive & (1 << (lightClass.receiveKind - 1))) == 0 || seenMask == 0u ||
+            !shadersCompiled_.load(std::memory_order_acquire) || !maskSrv_) return;
+        const bool didReplay = localReceive_.Replay(d3dCtx, lightClass.receiveKind, maskSrv_, maskSampleCount_, activeGlobalCb, linearClampSamp_, invokeOriginalDraw, [&](auto&& drawForChar) {
+            for (int charId = 1; charId < kMaxVToonCharacters; ++charId) {
+                if ((seenMask & (1u << static_cast<uint32_t>(charId))) == 0u) continue;
+                VToonCharacterProfile* charProf = nullptr;
+                { std::lock_guard<std::mutex> lockGuard(stateMutex_); charProf = GetCharacterProfile(charId); }
+                if (!charProf) continue;
+                UploadGlobalConstants(d3dCtx, charId, charProf, false, activeGlobalCb);
+                if (isCaptureFrame) LogVToonMessage("[LocalReceive]   char " + std::to_string(charId) + " lut=" + std::to_string(charProf->lutSrv ? 1 : 0));
+                drawForChar(charProf->lutSrv);
+            }
+        });
+        if (isCaptureFrame) LogVToonMessage(std::string("[LocalReceive]   replay=") + (didReplay ? "1" : "0") + " skip=" + std::to_string(localReceive_.LastSkip()));
+        if (didReplay) LogMilestoneOnce(1u << 22, "Replayed a GTA light volume for VToon (kind " + std::to_string(lightClass.receiveKind) + ")");
+    }
+
     void EndFrameResetWithContext(ID3D11DeviceContext* immCtx) {
         if (immCtx && immCtx->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && hasPendingProbes_.load(std::memory_order_acquire)) {
             DrainPendingTextureProbes(immCtx);
@@ -771,6 +818,8 @@ private:
     void ReloadConfigUnlocked() {
         LoadVToonIniConfig(GetModuleDirectoryA() + "\\GTAVVToon.ini", runtimeConfig_);
         configEnabled_.store(runtimeConfig_.enabled, std::memory_order_release);
+        VToonLocalLightProbe::Instance().SetEnabled(runtimeConfig_.probeLocalLights);
+        VToonLocalLightProbe::Instance().SetDebugMode(runtimeConfig_.debugMode);
     }
 
     void UpdateDrawConstantBuffer(ID3D11DeviceContext* d3dCtx, int charId, bool isCutout, const VToonCharacterProfile* charProf, ID3D11Buffer* targetDrawCb) {
@@ -829,6 +878,7 @@ private:
     ID3D11PixelShader* psOverlayMsaa_ = nullptr;
     ID3D11PixelShader* psForwardAlpha_ = nullptr;
     VToonLightTransfer lightTransfer_{};
+    VToonLocalReceive localReceive_{};
     VToonZWritePass zwritePass_{};
     VToonWatermarkProber watermarkProber_{};
     VToonLiveDiagDumper liveDiagDumper_{};

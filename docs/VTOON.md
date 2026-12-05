@@ -21,6 +21,7 @@ Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_
 | lilToon feature | In GTA V | INI keys / files |
 | :--- | :--- | :--- |
 | Main color / texture, Emission | Baked into the diffuse atlas (static, no animation) | — |
+| Main Color 2nd / 3rd | Baked into the atlas like lilToon: decals (clipped once, angle, Copy / Flip, first flipbook frame), MSDF, blend mask, Normal / Add / Screen / Multiply, alpha modes; UV0 layers only, the unlit share is baked as lit | `vtoon_main_layers.py` |
 | Alpha cutout / transparent | Cutout threshold, forward `ped_alpha` shader, hair depth writes like Unity, light taken over from the opaque neighbour, per-triangle split of garments with partly transparent textures | `cutoff`, `double_sided`, `[Global]` `hair_zwrite`, `hair_unity_alpha`, `alpha_light_transfer`, `alpha_boost` |
 | Shadow (1st / 2nd / 3rd) | Half-Lambert cel borders with blur, border colour and range | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
 | Shadow AO map / strength mask | `_ShadowBorderMask` (with AO shift) and `_ShadowStrengthMask` packed per character | `shadow_png` |
@@ -29,17 +30,19 @@ Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_
 | Rim Light | Fresnel rim with border, blur and main-colour mix | `use_rim`, `rim_color`, `rim_border`, `rim_blur`, `rim_fresnel`, `rim_main_strength` |
 | Rim Shade | Darkened rim | `rim_shade_color`, `rim_shade_border`, `rim_shade_blur`, `rim_shade_fresnel` |
 | Backlight | Light through thin edges facing away from the sun | `backlight_color`, `backlight_border`, `backlight_blur`, `backlight_directivity`, `backlight_view_strength`, `backlight_main_strength`, `backlight_receive_shadow` |
-| MatCap | MatCap texture with mask | `use_matcap`, `matcap_color`, `matcap_png` |
+| MatCap | MatCap texture with mask; each clothing or accessory slot keeps its own `_MatCapTex` (a tile of the MatCap PNG), hair and skin use the role MatCap | `use_matcap`, `matcap_color`, `matcap_tile`, `matcap_png` |
 | MatCap 2nd | Second MatCap with blend mode, lighting, shadow mask and per-pixel mask | `matcap2nd_*` (`color`, `blend`, `blend_mode`, `enable_lighting`, `shadow_mask`, `main_strength`, `tile`) |
 | Reflection / Specular | Smoothness, metallic, reflectance, toon specular, blend mode, anisotropy (hair) | `reflection_*`, `specular_intensity`, `anisotropy` |
 | Feature masks | `_MetallicGlossMap`, `_MatCap2ndBlendMask`, `_ReflectionColorTex`, `_SmoothnessTex` per pixel (right half of the LUT PNG) | `lut_png` |
 | Normal Map | Main `_BumpMap` goes into the `.ydd` material | — |
 | Normal Map 2nd | Tiled detail normal with `_Bump2ndMap` tiling, `_Bump2ndScale` and `_Bump2ndScaleMask` | `bump2nd_png` |
+| Fur | lilToon fins grown by a geometry shader in the G-buffer pass: `_FurVector` (+ `_FurVectorTex`), length, gravity, randomize, `_FurLayerNum`, noise with its tiling, `_FurMask`, `_FurLengthMask`, root width, fur AO and fur rim; cutout / two-pass shaders use their cutout pass. Opaque in the G-buffer (cut at half alpha), no touch | `fur_png` |
+| Glitter | lilToon Voronoi glitter over the material UV (rescaled to the atlas region): colour, tiling, particle size, contrast, sensitivity, post contrast, angle, light direction, random colour, main strength, lighting and shadow mask. A sparkle stops at twice a lit white surface, like the clipped HDR sparkle in Unity. Not supported: colour / shape textures, scale randomize, backface mask, animation speed, UV1 | `glitter_*` (`color`, `tiling`, `size`, `contrast`, `sensitivity`, `post_contrast`, `angle`, `light_direction`, `random_color`, `main_strength`, `enable_lighting`, `shadow_mask`) |
 | Outline | Screen-space outline in lilToon width (metres), thinner with distance; optional real inverted hull from the exporter | `outline_color`, `outline_width`, `[Global]` `outline*` |
 
 A face MatCap (eye or lip shine) stays a MatCap; only body skin turns an oily MatCap into sun specular.
 
-**Not supported yet:** Main 2nd/3rd layers, Glitter, animated Emission (blink, 2nd emission), Dissolve, Parallax, Distance Fade, AudioLink, Fur, Gem, Refraction and shadow colour textures (`_ShadowColorTex`, …).
+**Not supported yet:** Main 2nd/3rd layers on UV1–3 or MatCap UV, animated Emission (blink, 2nd emission), Dissolve, Parallax, Distance Fade, AudioLink, Gem, Refraction and shadow colour textures (`_ShadowColorTex`, …).
 
 ## 3. Material slots
 
@@ -52,6 +55,8 @@ Each material gets a slot type, which picks small shading rules (skin warmth, ey
 | `2` | Face | `7` | Metal |
 | `3` | Eyes | `8` | Transparent (glass, lenses) |
 | `4` | Hair | | |
+
+A character has 16 slots (`S` = 0–15). Slots 0–8 start as the base slot of their type; when two materials of the same type have clearly different settings (a brass button and matte tights are both Metal), the second one gets a free slot 9–15 with its own settings and keeps its `slot_type`. Materials with near-identical settings and the same MatCap texture share one slot. A Metal material with its own MatCap keeps that MatCap and its rim setting instead of the brass preset.
 
 ## 4. `GTAVVToon.ini`
 
@@ -81,7 +86,7 @@ The file sits next to the ASI in the GTA V folder. The exporter rewrites the `[C
 
 ### `[Char_N]`
 
-`name` (ped model), `lut_png` (material regions + feature masks), `matcap_png`, `shadow_png`, `bump2nd_png` — paths relative to the game folder (`vtoon_profiles\…`). Missing maps are simply skipped.
+`name` (ped model), `lut_png` (material regions + feature masks), `matcap_png`, `shadow_png`, `bump2nd_png`, `fur_png` — paths relative to the game folder (`vtoon_profiles\…`). Missing maps are simply skipped.
 
 ### `[Mat_N_S]`
 

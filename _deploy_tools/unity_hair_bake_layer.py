@@ -957,43 +957,10 @@ def composite_unity_material_textures(
     base_lin = base_lin * _srgb_vec_to_lin(base_color)[None, None, :]
     alpha_channel = base_arr[..., 3:4]
 
-    # Composite lilToon 2nd and 3rd layers (_Main2ndTex / _Main3rdTex) in linear space
-    for idx_str, use_flag, col_key, mask_key, blend_keys in (
-        ("2nd", "_UseMain2ndTex", "_Color2nd", "_Main2ndBlendMask", ("_Main2ndTexBlendMode", "_Main2ndTex_BlendMode")),
-        ("3rd", "_UseMain3rdTex", "_Color3rd", "_Main3rdBlendMask", ("_Main3rdTexBlendMode", "_Main3rdTex_BlendMode")),
-    ):
-        if floats.get(use_flag, 0.0) < 0.5:
-            continue
-        layer_tex_key = f"_Main{idx_str}Tex"
-        layer_entry = tex_envs.get(layer_tex_key)
-        has_layer_tex = bool(
-            layer_entry and layer_entry.get("path") and os.path.isfile(layer_entry["path"])
-        )
-        mask_entry = tex_envs.get(mask_key)
-        has_layer_mask = bool(
-            mask_entry and mask_entry.get("path") and os.path.isfile(mask_entry["path"])
-        )
-        if not has_layer_tex and not has_layer_mask:
-            continue
-        layer_col = colors.get(col_key, [1.0, 1.0, 1.0, 1.0])
-        layer_img, layer_scale, layer_off = _load_slot_rgba((layer_tex_key,), (255, 255, 255, 255))
-        layer_img = _apply_uv_tile_transform(layer_img, layer_scale, layer_off)
-        layer_arr = numpy_mod.array(layer_img, dtype=numpy_mod.float32)
+    # lilToon Main Color 2nd / 3rd (decal, angle, copy/flip, mask, alpha mode) in linear space: vtoon_main_layers.py
+    import vtoon_main_layers
 
-        layer_lin = numpy_mod.power(numpy_mod.clip(layer_arr[..., :3] / 255.0, 0.0, 1.0), 2.2)
-        layer_lin = layer_lin * _srgb_vec_to_lin(layer_col)[None, None, :]
-        blend_mask_img, mask_scale, mask_off = _load_slot_rgba((mask_key,), (255, 255, 255, 255))
-        blend_mask_img = _apply_uv_tile_transform(blend_mask_img, mask_scale, mask_off)
-        blend_mask_arr = numpy_mod.array(blend_mask_img, dtype=numpy_mod.float32)[..., 0:1] / 255.0
-        layer_alpha = (layer_arr[..., 3:4] / 255.0) * blend_mask_arr * max(0.0, min(1.0, float(layer_col[3])))
-
-        raw_blend_val = 0.0
-        for blend_key in blend_keys:
-            if blend_key in floats:
-                raw_blend_val = floats[blend_key]
-                break
-        blend_mode = 0 if (force_iris_normal_2nd and idx_str == "2nd") else int(round(raw_blend_val))
-        base_lin = _lil_blend_linear(base_lin, layer_lin, layer_alpha, blend_mode, numpy_mod)
+    base_lin, alpha_channel = vtoon_main_layers.bake_main_layers(base_lin, alpha_channel, mat_info, preserve_alpha, force_iris_normal_2nd)
 
     # Apply diffuse-multiply MatCap2nd (e.g. Lueur Body Pinkpresetreal warm.png / Miltina cool.png)
     if (

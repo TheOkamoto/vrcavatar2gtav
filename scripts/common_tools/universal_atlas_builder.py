@@ -1131,6 +1131,7 @@ def build_universal_avatar_atlas(
     ytd_path = output_dir / f"{safe_prefix}_atlas.ytd"
 
     import vtoon_profile_helper
+    import vtoon_slot_variants
 
     if vtoon_char_id >= 1:
         atlas_canvas = vtoon_profile_helper.stamp_vtoon_watermark_block(atlas_canvas, vtoon_char_id)
@@ -1143,6 +1144,12 @@ def build_universal_avatar_atlas(
         metal_tokens = (
             "metal", "silver", "gold", "halo", "pin", "acc", "chain",
             "ring", "buckle", "zip", "button", "glass", "lens", "pearl",
+        )
+        region_records = []
+        matcap_main_textures = {}
+        role_quadrant_slots = (
+            vtoon_profile_helper.SLOT_HAIR, vtoon_profile_helper.SLOT_HAIR_ALPHA,
+            vtoon_profile_helper.SLOT_SKIN, vtoon_profile_helper.SLOT_FACE,
         )
         for reg_name, reg_data in uv_regions_by_mat.items():
             low_mat = reg_name.lower()
@@ -1219,6 +1226,30 @@ def build_universal_avatar_atlas(
                 rim_mask, rim_mask_second = compute_cloth_matcap_lut_weights(parsed_mat)
                 active_second_mask = resolved_second_mask
                 preset_shadow_mask = 0.95
+            if slot_id == vtoon_profile_helper.SLOT_METAL and vtoon_profile_helper.material_has_own_matcap(parsed_mat):
+                # Metal with its own lilToon MatCap: its own weights instead of the preset metal shine
+                rim_mask, rim_mask_second = compute_cloth_matcap_lut_weights(parsed_mat)
+                active_second_mask = resolved_second_mask
+            own_matcap_tex = None
+            if reg_mat_path and slot_id not in role_quadrant_slots and (slot_id != vtoon_profile_helper.SLOT_METAL or vtoon_profile_helper.material_has_own_matcap(parsed_mat)):
+                # Its own main MatCap in the texture grid instead of the shared role quadrant (vtoon_matcap2nd.py)
+                own_matcap_tex = vtoon_profile_helper.vtoon_matcap2nd.matcap_main_texture_from_mat(
+                    parsed_mat, lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor))
+            slot_fields = vtoon_profile_helper.build_vtoon_slot_from_mat(parsed_mat, slot_type=slot_id, albedo_color_already_baked=True)
+            # lilToon Glitter cells are tiled over the material UV: rescale to this region of the atlas (vtoon_glitter.py)
+            vtoon_profile_helper.vtoon_glitter.glitter_tiling_to_atlas(slot_fields, reg_data["u_scale"], reg_data["v_scale"])
+            region_records.append({
+                "reg_name": reg_name, "reg_data": reg_data, "reg_mat_path": reg_mat_path, "parsed_mat": parsed_mat, "matcap_tex": own_matcap_tex,
+                "slot_type": slot_id, "rim_mask": rim_mask, "rim_mask_second": rim_mask_second, "shadow_mask": preset_shadow_mask,
+                "blend_mask": resolved_blend_mask, "second_mask": active_second_mask,
+                "area": float(reg_data["u_scale"]) * float(reg_data["v_scale"]),
+                "fields": slot_fields,
+            })
+        # Materials of one surface type with different lilToon settings get their own LUT slot (vtoon_slot_variants.py)
+        variant_slots = vtoon_slot_variants.assign_variant_slots(region_records)
+        for rec_item, slot_id in zip(region_records, variant_slots):
+            reg_name, reg_data, reg_mat_path, parsed_mat = rec_item["reg_name"], rec_item["reg_data"], rec_item["reg_mat_path"], rec_item["parsed_mat"]
+            rim_mask, rim_mask_second = rec_item["rim_mask"], rec_item["rim_mask_second"]
             lut_regions.append(
                 vtoon_profile_helper.blender_uv_rect_to_lut_rect(
                     reg_data["u_offset"],
@@ -1226,11 +1257,11 @@ def build_universal_avatar_atlas(
                     reg_data["u_scale"],
                     reg_data["v_scale"],
                     slot_id=slot_id,
-                    shadow_mask=preset_shadow_mask,
+                    shadow_mask=rec_item["shadow_mask"],
                     rim_mask=rim_mask,
-                    rim_mask_tex=resolved_blend_mask,
+                    rim_mask_tex=rec_item["blend_mask"],
                     rim_mask_second=rim_mask_second,
-                    rim_mask_second_tex=active_second_mask,
+                    rim_mask_second_tex=rec_item["second_mask"],
                 )
             )
             if reg_mat_path and not reg_name.startswith(outline_hull_layer.OUTLINE_HULL_PREFIX):
@@ -1245,6 +1276,8 @@ def build_universal_avatar_atlas(
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_reflection.reflection_mask_fields_from_mat(parsed_mat, resolve_mat_tex))
                 # Tiled lilToon Normal Map 2nd, sampled by the G-buffer shader (vtoon_bump2nd.py)
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_bump2nd.bump2nd_fields_from_mat(parsed_mat, resolve_mat_tex))
+                # lilToon Fur: fins grown by the G-buffer geometry shader (vtoon_fur.py)
+                lut_regions[-1].update(vtoon_profile_helper.vtoon_fur.fur_fields_from_mat(parsed_mat, resolve_mat_tex, reg_mat_path))
             if slot_id in slot_materials and slot_materials[slot_id].get("outline_width", 0.0) <= 0.0:
                 # A slot draws the outline when any of its materials uses a lilToon outline shader
                 slot_materials[slot_id].update(vtoon_profile_helper.outline_fields_from_mat(parsed_mat))
@@ -1253,12 +1286,9 @@ def build_universal_avatar_atlas(
                     matcap_candidates.append(reg_mat_path)
                     matcap2nd_textures[slot_id] = vtoon_profile_helper.vtoon_matcap2nd.matcap2nd_texture_from_mat(
                         parsed_mat, lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor))
-                slot_materials[slot_id] = vtoon_profile_helper.build_vtoon_slot_from_mat(
-                    parsed_mat,
-                    slot_type=slot_id,
-                    albedo_color_already_baked=True,
-                )
-            elif slot_id == vtoon_profile_helper.SLOT_CLOTH and max(rim_mask, rim_mask_second) >= 0.35:
+                    matcap_main_textures[slot_id] = rec_item["matcap_tex"]
+                slot_materials[slot_id] = rec_item["fields"]
+            elif rec_item["slot_type"] == vtoon_profile_helper.SLOT_CLOTH and max(rim_mask, rim_mask_second) >= 0.35:
                 if reg_mat_path:
                     matcap_candidates.append(reg_mat_path)
                 if slot_materials[slot_id].get("use_matcap", 0.0) < 0.5:
@@ -1285,6 +1315,7 @@ def build_universal_avatar_atlas(
             sync_dirs=sync_targets,
             mat_paths_by_role=_collect_mat_paths_by_role(tile_entries),
             matcap2nd_textures=matcap2nd_textures,
+            matcap_main_textures=matcap_main_textures,
         )
 
     resampling_enum = getattr(Image, "Resampling", Image)

@@ -15,6 +15,8 @@
  *     so eyelashes/eyebrows remain smoothly visible through wispy hair strands.
  */
 
+#include "vtoon_fur_hlsl.hpp" // kVToonFurGsHlsl + VTOON_FUR_PS_HLSL (lilToon Fur fins)
+
 namespace gtav_vtoon {
 
 inline const char* kVToonPedGBufferHlsl = R"HLSL(
@@ -65,6 +67,9 @@ SamplerState pedSpecSamp : register(s4);
 #include "vtoon_bump2nd_hlsl.hpp" // VToonBump2ndXy: tiled lilToon Normal Map 2nd (t22 / s14)
 R"HLSL(
 #endif
+)HLSL"
+VTOON_FUR_PS_HLSL // VToonFurPixel: lilToon fur noise / AO / rim on the fins of the fur geometry shader (t23)
+R"HLSL(
 
 struct PedGbufInput {
     float4 svPosition  : SV_Position;
@@ -75,6 +80,9 @@ struct PedGbufInput {
     float3 extraTex4   : TEXCOORD4;
     float3 worldTan    : TEXCOORD5;
     float3 worldBitan  : TEXCOORD6;
+#endif
+#ifdef VTOON_FUR
+    float2 furData     : TEXCOORD7;
 #endif
 };
 
@@ -111,6 +119,9 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
     if (drawTint.w > 0.5 && effectiveAlpha < drawCharInfo.y) {
         discard;
     }
+#ifdef VTOON_FUR
+    if (!VToonFurPixel(inputData.texCoord0, inputData.furData, texSample.a, texSample.rgb)) discard;
+#endif
 
     float3 surfNormal = normalize(inputData.worldNormal);
     float gbufSpecInt = 0.0;
@@ -171,6 +182,7 @@ inline const char* kVToonCoreEvalHlsl =
 #include "vtoon_backlight_hlsl.hpp" // string piece: ApplyLilBacklight
 #include "vtoon_reflection_hlsl.hpp" // string piece: ApplyLilReflection
 #include "vtoon_matcap2nd_hlsl.hpp" // string piece: ApplyLilMatCap2nd
+#include "vtoon_glitter_hlsl.hpp" // string piece: ApplyLilGlitter
 R"HLSL(
 struct VToonMaterialData {
     float4 colorTint;
@@ -197,7 +209,11 @@ struct VToonMaterialData {
     float4 reflectionApply;  // x = _ApplySpecular
     float4 matcap2ndColor;   // rgb = _MatCap2ndColor (linear), w = its alpha, 0 = no MatCap 2nd
     float4 matcap2ndParams;  // x = _MatCap2ndBlend, y = _MatCap2ndBlendMode, z = _MatCap2ndEnableLighting, w = _MatCap2ndShadowMask
-    float4 matcap2ndExtra;   // x = _MatCap2ndMainStrength, y = grid tile (-1 = no texture)
+    float4 matcap2ndExtra;   // x = _MatCap2ndMainStrength, y = grid tile (-1 = no texture), z = main MatCap grid tile (-1 = role quadrant)
+    float4 glitterColor;     // rgb = _GlitterColor (linear HDR), w = its alpha, 0 = no Glitter
+    float4 glitterParams1;   // xy = cell tiling in atlas UV, z = particle size, w = contrast
+    float4 glitterParams2;   // x = _GlitterShadowMask, y = angle, z = light direction, w = random colour
+    float4 glitterExtra;     // x = _GlitterSensitivity, y = _GlitterPostContrast, z = _GlitterMainStrength, w = _GlitterEnableLighting
 };
 
 float ComputeTooningStep(float lightVal, float borderVal, float blurVal) {
@@ -228,7 +244,9 @@ float3 EvaluateLilToonSurface(
     float hasMatcapTex,
     float3 camRightVec,
     float3 camUpVec,
-    float specMask
+    float specMask,
+    float2 atlasUv,
+    float4 atlasUvDeriv
 ) {
     float3 tintedAlbedo = albedoLinear * matSlot.colorTint.rgb;
 
@@ -335,6 +353,7 @@ float3 EvaluateLilToonSurface(
             else if (matSlot.flagsMisc.x < 0.5 || matSlot.flagsMisc.x > 7.5) quadOff = float2(0.0, 0.5);
             mcSampleUv = clamp(matcapUv, 0.015, 0.985) * 0.5 + quadOff;
             if (hasMatcapTex > 2.5) mcSampleUv.x *= 0.5; // role atlas is the left half when the MatCap 2nd grid is present
+            if (hasMatcapTex > 2.5 && matSlot.matcap2ndExtra.z > -0.5) mcSampleUv = MatCapGridUv(matSlot.matcap2ndExtra.z, matcapUv); // own MatCap
         }
         float3 mcSample = float3(1.0, 1.0, 1.0);
         if (hasMatcapTex > 0.5) {
@@ -354,6 +373,9 @@ float3 EvaluateLilToonSurface(
     // lilToon MatCap 2nd (vtoon_matcap2nd_hlsl.hpp)
     outColor = ApplyLilMatCap2nd(outColor, tintedAlbedo, worldNorm, camRightVec, camUpVec, lightColor, step1, matcapTex, linearSamp,
                                  hasMatcapTex, matSlot.matcap2ndColor, matSlot.matcap2ndParams, matSlot.matcap2ndExtra);
+    // lilToon Glitter (vtoon_glitter_hlsl.hpp)
+    outColor = ApplyLilGlitter(outColor, tintedAlbedo, worldNorm, viewVec, sunDir, lightColor, step1, atlasUv, atlasUvDeriv,
+                               matSlot.glitterColor, matSlot.glitterParams1, matSlot.glitterParams2, matSlot.glitterExtra);
 
     // Directional & studio top-fill specular sheen driven strictly by Unity _UseReflection / _Specular / _Smoothness / _UseAnisotropy
     if (matSlot.tuningC.w > 0.02) {
@@ -549,6 +571,7 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     float4 globalScalars3 = miscRaw[miscIdx + 2];
 
     float4 texSample = diffuseTex.Sample(diffuseSamp, inputData.texCoord0);
+    float4 atlasUvDeriv = float4(ddx(inputData.texCoord0), ddy(inputData.texCoord0)); // before any branching (glitter)
 #ifdef VTOON_LIGHT_TRANSFER
     float2 xferDerivs = VToonXferDerivs(inputData.texCoord0, inputData.worldPos.xyz); // before any branching
 #endif
@@ -646,7 +669,9 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
         charParams.w,
         camRight,
         camUp,
-        specHairMask
+        specHairMask,
+        inputData.texCoord0,
+        atlasUvDeriv
     );
 
     float3 localLightAccum = float3(0.0, 0.0, 0.0);

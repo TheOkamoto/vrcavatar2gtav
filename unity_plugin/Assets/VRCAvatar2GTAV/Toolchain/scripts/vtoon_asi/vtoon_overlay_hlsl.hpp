@@ -45,7 +45,7 @@ cbuffer VToonGlobalCB : register(b7) {
     float4 charParams;
     float4 extraParams;
     VToonMaterialData activeMaterials[16];
-    float4 outlineParams; // after the 16 materials (13 float4s each); x = outline on, y = fixed/cap line px at 1080p, z = depth step ratio, w = lens px factor
+    float4 outlineParams; // after the 16 materials (VToonMaterialData each); x = outline on, y = fixed/cap line px at 1080p, z = depth step ratio, w = lens px factor
 };
 
 Texture2D gDeferredShadowTex  : register(t4);
@@ -107,6 +107,9 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
 
     int2 pxCoord = int2(inputData.svPosition.xy);
     float4 maskSample = VTOON_TAP(vtoonMaskTex, pxCoord);
+    // Atlas UV derivatives for the glitter cells, before any discard; a jump to another region or the background is no slope
+    float4 atlasUvDeriv = float4(ddx(maskSample.zw), ddy(maskSample.zw));
+    atlasUvDeriv = (max(max(abs(atlasUvDeriv.x), abs(atlasUvDeriv.y)), max(abs(atlasUvDeriv.z), abs(atlasUvDeriv.w))) > 0.02) ? float4(0.0, 0.0, 0.0, 0.0) : atlasUvDeriv;
 
     // Reject untouched pixels always, and depth-test only when t12 is bound for this directional pass
     float maskCharId = floor(maskSample.x + 0.01);
@@ -255,12 +258,24 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
         charParams.w,
         camRight,
         camUp,
-        specMaskVal
+        specMaskVal,
+        maskSample.zw,
+        atlasUvDeriv
     );
 
     if (extraParams.w > 0.5 && extraParams.w < 1.5) {
         // Optional debug visualization mode via INI debug_mode=1 (show slot ID color); 2..4 are ped_alpha views
         shadedHdr = float3((float)slotIdx / 15.0, lutMask.g, lutMask.b);
+    } else if (extraParams.w > 4.5 && extraParams.w < 5.5) {
+        // debug_mode=5: occlusion inputs of the ambient term (r = screen-space AO, g = natural AO, b = artificial AO)
+        shadedHdr = float3(ssaoVal, natTmp, artTmp) * 0.5;
+    } else if (extraParams.w > 12.5 && extraParams.w < 13.5) {
+        // debug_mode=13: G-Buffer stencil bits 0 / 1 / 2 as r / g / b (GTA's ped-only lights test stencil & 7 == 1)
+        shadedHdr = float3(stencilVal & 1u, (stencilVal >> 1) & 1u, (stencilVal >> 2) & 1u) * 0.5 + 0.02;
+    } else if (extraParams.w > 13.5 && extraParams.w < 14.5) {
+        shadedHdr = float3(0.0, 0.0, 0.0); // debug_mode=14: black, so only GTA's ped-only lights show on top
+    } else if (extraParams.w > 14.5 && extraParams.w < 15.5) {
+        shadedHdr = (worldNormal * 0.5 + 0.5) * 0.6; // debug_mode=15: G-Buffer world normal as colour
     }
 
     return float4(shadedHdr * max(globalScalars3.z, 0.001), 0.0);

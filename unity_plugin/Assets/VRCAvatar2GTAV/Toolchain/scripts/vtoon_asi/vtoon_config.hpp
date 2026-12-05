@@ -31,7 +31,7 @@ constexpr int kMaxVToonMaterialSlots = 16;
 constexpr float kMinLumDefault = 0.25f;
 constexpr float kMaxLumDefault = 0.86f;
 
-/** Unpacked GPU-ready per-material lilToon shading parameters (13 float4s, mirrored by `VToonMaterialData` in HLSL). */
+/** Unpacked GPU-ready per-material lilToon shading parameters (float4 rows, mirrored field by field by `VToonMaterialData` in HLSL). */
 struct alignas(16) VToonGpuMaterial {
     float colorTint[4];        // rgb = _Color linear/tint, w = cutoff
     float shadowColor[4];      // rgb = _ShadowColor, w = _ShadowBorder
@@ -57,7 +57,11 @@ struct alignas(16) VToonGpuMaterial {
     float reflectionApply[4];  // x=_ApplySpecular, yzw=reserved
     float matcap2ndColor[4];   // rgb = _MatCap2ndColor (linear), w = its alpha (0 = no MatCap 2nd)
     float matcap2ndParams[4];  // x=_MatCap2ndBlend, y=_MatCap2ndBlendMode, z=_MatCap2ndEnableLighting, w=_MatCap2ndShadowMask
-    float matcap2ndExtra[4];   // x=_MatCap2ndMainStrength, y=grid tile (-1 = no texture), zw=reserved
+    float matcap2ndExtra[4];   // x=_MatCap2ndMainStrength, y=grid tile (-1 = no texture), z=main MatCap grid tile (-1 = role quadrant), w=reserved
+    float glitterColor[4];     // rgb = _GlitterColor (linear HDR), w = its alpha (0 = no Glitter)
+    float glitterParams1[4];   // xy=cell tiling in atlas UV, z=particle size, w=contrast (vtoon_glitter_hlsl.hpp)
+    float glitterParams2[4];   // x=_GlitterShadowMask, y=angle, z=light direction, w=random colour
+    float glitterExtra[4];     // x=_GlitterSensitivity, y=_GlitterPostContrast, z=_GlitterMainStrength, w=_GlitterEnableLighting
 };
 
 /** Global VToon lighting & exposure constants passed in constant buffer `b7` / `b9`. */
@@ -85,13 +89,16 @@ struct VToonCharacterProfile {
     std::string matcapPngPath;
     std::string shadowPngPath; // atlas-space lilToon AO map (rgb, _ShadowBorderMask) + strength mask (a)
     std::string bump2ndPngPath; // tiled lilToon Normal Map 2nd: region map + detail normals strip (vtoon_bump2nd.hpp)
+    std::string furPngPath;     // lilToon Fur: parameter maps + noise strip for the fin geometry shader (vtoon_fur.hpp)
     std::vector<VToonGpuMaterial> slots;
     ID3D11ShaderResourceView* lutSrv = nullptr;
     ID3D11ShaderResourceView* matcapSrv = nullptr;
     ID3D11ShaderResourceView* shadowSrv = nullptr;
     ID3D11ShaderResourceView* bump2ndSrv = nullptr;
+    ID3D11ShaderResourceView* furSrv = nullptr; // loaded by VToonFur on the first fur-eligible draw
     uint32_t matcapLayout = 0;  // 0 = single matcap, 1 = 2x2 role atlas, 2 = role atlas + MatCap 2nd grid (1024x512)
     bool texturesAttempted = false;
+    bool furAttempted = false;
 };
 
 /** Top-level runtime configuration synchronized across threads. */
@@ -108,6 +115,8 @@ struct VToonRuntimeConfig {
     bool alphaLightTransfer = true; // ped_alpha inherits the deferred lighting of the adjacent opaque surface
     bool hairZWrite = true;         // ped_alpha hair slots write depth like lilToon hair in Unity
     bool hairUnityAlpha = true;     // ped_alpha hair blends with its plain alpha like Unity (no opacity compensation)
+    int localLightReceive = 0;      // experimental bit mask (vtoon_local_receive.hpp): 1 lamps follow _ShadowReceive, 2 flat ped ambient under the mild SSAO
+    bool probeLocalLights = false;  // dev probe of GTA deferred local light passes (vtoon_local_light.hpp)
     bool debugHud = false;          // on-screen panel with the test switches (vtoon_debug_hud.hpp)
     bool outline = true;            // screen-space lilToon outline on slots whose material uses an outline shader
     float outlinePx = 1.5f;         // fixed width (px at 1080p, _OutlineWidth 0.05) without distance mode; cap = 2x this with it
@@ -233,6 +242,9 @@ inline VToonGpuMaterial MakeDefaultMaterialSlot() {
     mat.matcap2ndParams[1] = 1.0f;   // blend mode Add
     mat.matcap2ndParams[2] = 1.0f;   // enableLighting
     mat.matcap2ndExtra[1] = -1.0f;   // no grid tile
+    mat.matcap2ndExtra[2] = -1.0f;   // main MatCap from the role quadrant
+    mat.glitterExtra[1] = 1.0f;      // glitterPostContrast
+    mat.glitterExtra[3] = 1.0f;      // glitterEnableLighting
     return mat;
 }
 
@@ -318,6 +330,8 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
         if (ToLowerAscii(curSection) == "global") {
             if (keyStr == "enabled") parsedCfg.enabled = (std::atoi(valStr.c_str()) != 0);
             else if (keyStr == "debug_mode") parsedCfg.debugMode = std::atoi(valStr.c_str());
+            else if (keyStr == "local_light_receive") parsedCfg.localLightReceive = std::atoi(valStr.c_str());
+            else if (keyStr == "probe_local_lights") parsedCfg.probeLocalLights = (std::atoi(valStr.c_str()) != 0);
             else if (keyStr == "daylight_scale") parsedCfg.daylightScale = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "min_world_lum") parsedCfg.minWorldLum = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "max_world_lum") parsedCfg.maxWorldLum = std::strtof(valStr.c_str(), nullptr);
@@ -340,6 +354,7 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "matcap_png") curCharPtr->matcapPngPath = valStr;
             else if (keyStr == "shadow_png") curCharPtr->shadowPngPath = valStr;
             else if (keyStr == "bump2nd_png") curCharPtr->bump2ndPngPath = valStr;
+            else if (keyStr == "fur_png") curCharPtr->furPngPath = valStr;
         } else if (curMatPtr != nullptr) {
             if (keyStr == "color") ParseVec4Field(valStr, curMatPtr->colorTint, 3);
             else if (keyStr == "cutoff") curMatPtr->colorTint[3] = std::strtof(valStr.c_str(), nullptr);
@@ -400,6 +415,19 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "matcap2nd_shadow_mask") curMatPtr->matcap2ndParams[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "matcap2nd_main_strength") curMatPtr->matcap2ndExtra[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "matcap2nd_tile") curMatPtr->matcap2ndExtra[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "matcap_tile") curMatPtr->matcap2ndExtra[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_color") ParseVec4Field(valStr, curMatPtr->glitterColor, 4);
+            else if (keyStr == "glitter_tiling") ParseVec4Field(valStr, curMatPtr->glitterParams1, 2);
+            else if (keyStr == "glitter_size") curMatPtr->glitterParams1[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_contrast") curMatPtr->glitterParams1[3] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_shadow_mask") curMatPtr->glitterParams2[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_angle") curMatPtr->glitterParams2[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_light_direction") curMatPtr->glitterParams2[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_random_color") curMatPtr->glitterParams2[3] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_sensitivity") curMatPtr->glitterExtra[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_post_contrast") curMatPtr->glitterExtra[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_main_strength") curMatPtr->glitterExtra[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "glitter_enable_lighting") curMatPtr->glitterExtra[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "anisotropy") {
                 float parsedAniso = std::strtof(valStr.c_str(), nullptr);
                 curMatPtr->flagsMisc[3] = (parsedAniso < 0.0f) ? 0.0f : ((parsedAniso > 1.0f) ? 1.0f : parsedAniso);

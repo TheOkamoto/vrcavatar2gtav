@@ -21,6 +21,7 @@ Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEP
 | Feature do lilToon | No GTA V | Chaves do INI / arquivos |
 | :--- | :--- | :--- |
 | Cor e textura principal, Emission | Embutidas no atlas difuso (estático, sem animação) | — |
+| Main Color 2nd / 3rd | Embutidas no atlas como no lilToon: decais (recortados uma vez, ângulo, Copy / Flip, primeiro quadro do flipbook), MSDF, máscara de mistura, Normal / Add / Screen / Multiply, modos de alfa; só camadas em UV0, a parte sem iluminação vai como iluminada | `vtoon_main_layers.py` |
 | Recorte de alfa / transparente | Limiar de recorte, shader forward `ped_alpha`, cabelo grava profundidade como no Unity, luz herdada da parte opaca vizinha, divisão por triângulo de roupas com textura parcialmente transparente | `cutoff`, `double_sided`, `[Global]` `hair_zwrite`, `hair_unity_alpha`, `alpha_light_transfer`, `alpha_boost` |
 | Sombra (1ª / 2ª / 3ª) | Bordas cel Half-Lambert com desfoque, cor e alcance da borda | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
 | Mapa AO de sombra / máscara de força | `_ShadowBorderMask` (com AO shift) e `_ShadowStrengthMask` empacotados por personagem | `shadow_png` |
@@ -29,17 +30,19 @@ Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEP
 | Rim Light | Rim fresnel com borda, desfoque e mistura com a cor principal | `use_rim`, `rim_color`, `rim_border`, `rim_blur`, `rim_fresnel`, `rim_main_strength` |
 | Rim Shade | Borda escurecida | `rim_shade_color`, `rim_shade_border`, `rim_shade_blur`, `rim_shade_fresnel` |
 | Backlight | Luz atravessando bordas finas de costas para o sol | `backlight_color`, `backlight_border`, `backlight_blur`, `backlight_directivity`, `backlight_view_strength`, `backlight_main_strength`, `backlight_receive_shadow` |
-| MatCap | Textura MatCap com máscara | `use_matcap`, `matcap_color`, `matcap_png` |
+| MatCap | Textura MatCap com máscara; cada slot de roupa ou acessório usa o seu próprio `_MatCapTex` (um tile do PNG de MatCap), cabelo e pele usam o MatCap do papel | `use_matcap`, `matcap_color`, `matcap_tile`, `matcap_png` |
 | MatCap 2nd | Segundo MatCap com modo de mistura, iluminação, máscara de sombra e máscara por pixel | `matcap2nd_*` (`color`, `blend`, `blend_mode`, `enable_lighting`, `shadow_mask`, `main_strength`, `tile`) |
 | Reflection / Specular | Smoothness, metallic, reflectance, especular toon, modo de mistura, anisotropia (cabelo) | `reflection_*`, `specular_intensity`, `anisotropy` |
 | Máscaras de feature | `_MetallicGlossMap`, `_MatCap2ndBlendMask`, `_ReflectionColorTex`, `_SmoothnessTex` por pixel (metade direita do PNG de LUT) | `lut_png` |
 | Normal Map | O `_BumpMap` principal vai no material do `.ydd` | — |
 | Normal Map 2nd | Normal de detalhe repetida, com o tiling do `_Bump2ndMap`, `_Bump2ndScale` e `_Bump2ndScaleMask` | `bump2nd_png` |
+| Glitter | Glitter de Voronoi do lilToon sobre o UV do material (reescalado para a região do atlas): cor, tiling, tamanho da partícula, contraste, sensibilidade, pós-contraste, ângulo, direção da luz, cor aleatória, força da cor principal, iluminação e máscara de sombra. O brilho para em duas vezes uma superfície branca iluminada, como o brilho HDR cortado no Unity. Não suportado: texturas de cor / forma, escala aleatória, máscara de face traseira, velocidade da animação, UV1 | `glitter_*` (`color`, `tiling`, `size`, `contrast`, `sensitivity`, `post_contrast`, `angle`, `light_direction`, `random_color`, `main_strength`, `enable_lighting`, `shadow_mask`) |
+| Fur | Pelos do lilToon gerados por um geometry shader no passe de G-buffer: `_FurVector` (+ `_FurVectorTex`), comprimento, gravidade, aleatoriedade, `_FurLayerNum`, ruído com o seu tiling, `_FurMask`, `_FurLengthMask`, largura da raiz, AO e rim do pelo; shaders cutout / two-pass usam o passe cutout. Opaco no G-buffer (cortado na metade do alfa), sem toque | `fur_png` |
 | Outline | Contorno em espaço de tela na largura do lilToon (metros), mais fino com a distância; casco invertido real opcional no exportador | `outline_color`, `outline_width`, `[Global]` `outline*` |
 
 Um MatCap de rosto (brilho de olho ou de lábio) continua sendo MatCap; só a pele do corpo transforma um MatCap oleoso em especular do sol.
 
-**Ainda não suportado:** camadas Main 2nd/3rd, Glitter, Emission animado (piscar, 2nd emission), Dissolve, Parallax, Distance Fade, AudioLink, Fur, Gem, Refraction e texturas de cor de sombra (`_ShadowColorTex`, …).
+**Ainda não suportado:** camadas Main 2nd/3rd em UV1–3 ou UV de MatCap, Emission animado (piscar, 2nd emission), Dissolve, Parallax, Distance Fade, AudioLink, Gem, Refraction e texturas de cor de sombra (`_ShadowColorTex`, …).
 
 ## 3. Slots de material
 
@@ -52,6 +55,8 @@ Cada material recebe um tipo de slot, que escolhe pequenas regras de sombreament
 | `2` | Rosto | `7` | Metal |
 | `3` | Olhos | `8` | Transparente (vidro, lentes) |
 | `4` | Cabelo | | |
+
+Cada personagem tem 16 slots (`S` = 0–15). Os slots 0–8 começam como o slot base de cada tipo; quando dois materiais do mesmo tipo têm ajustes bem diferentes (um botão de latão e uma meia-calça fosca são ambos Metal), o segundo ganha um slot livre 9–15 com os próprios ajustes e mantém o `slot_type`. Materiais com ajustes quase iguais e a mesma textura de MatCap dividem um slot. Um material Metal com MatCap próprio mantém esse MatCap e o rim dele em vez do preset de latão.
 
 ## 4. `GTAVVToon.ini`
 
@@ -81,7 +86,7 @@ O arquivo fica ao lado do ASI na pasta do GTA V. O exportador reescreve as seç�
 
 ### `[Char_N]`
 
-`name` (modelo do ped), `lut_png` (regiões dos materiais + máscaras de feature), `matcap_png`, `shadow_png`, `bump2nd_png` — caminhos relativos à pasta do jogo (`vtoon_profiles\…`). Mapas ausentes são simplesmente ignorados.
+`name` (modelo do ped), `lut_png` (regiões dos materiais + máscaras de feature), `matcap_png`, `shadow_png`, `bump2nd_png`, `fur_png` — caminhos relativos à pasta do jogo (`vtoon_profiles\…`). Mapas ausentes são simplesmente ignorados.
 
 ### `[Mat_N_S]`
 

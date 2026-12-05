@@ -158,6 +158,7 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
         d3dCtx->PSSetSamplers(13, 2, capState.psSamps);
         d3dCtx->RSSetState(capState.rastState);
     }
+    gtav_vtoon::VToonFur::End(d3dCtx); // GS stage and t23 of the lilToon Fur fins
     for (UINT idx = 0; idx < 8; ++idx) {
         if (capState.rtvs[idx]) capState.rtvs[idx]->Release();
         if (idx < capState.psInstCount && capState.psInst[idx]) capState.psInst[idx]->Release();
@@ -219,6 +220,24 @@ void DispatchTrackedDraw(ID3D11DeviceContext* d3dCtx, FnInvokeOrig&& invokeOrig)
     engine.LogMilestoneOnce(1u << 12, std::string("Entered first DispatchTrackedDraw (") + (isImmediate ? "imm" : "def") + ", kind=" + std::to_string(static_cast<int>(kind)) + ")");
     if (kind == gtav_vtoon::GtaShaderKind::None) {
         invokeOrig();
+        SyncContextHooksAfterCall(d3dCtx);
+        return;
+    }
+    if (kind == gtav_vtoon::GtaShaderKind::LocalLight) {
+        gtav_vtoon::VToonLocalLightProbe& lightProbe = gtav_vtoon::VToonLocalLightProbe::Instance();
+        bool skipDraw = false;
+        {
+            gtav_vtoon::ScopedDrawHookBypass probeGuard;
+            lightProbe.LogDraw(d3dCtx, shaderClass.localLightIdx);
+            if (isImmediate) skipDraw = lightProbe.SkipDrawForDebug(d3dCtx);
+        }
+        if (!skipDraw && !isImmediate) {
+            invokeOrig();
+        } else if (!skipDraw) {
+            if (!ctxState->cbGlobal || !ctxState->cbDraw) engine.CreateContextConstantBuffers(&ctxState->cbGlobal, &ctxState->cbDraw);
+            gtav_vtoon::ScopedDrawHookBypass bypassGuard;
+            engine.ExecuteLocalLight(d3dCtx, shaderClass, ctxState->cbGlobal, invokeOrig);
+        }
         SyncContextHooksAfterCall(d3dCtx);
         return;
     }

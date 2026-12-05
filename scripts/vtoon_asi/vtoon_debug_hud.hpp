@@ -108,6 +108,15 @@ private:
             case 2: return "(ped_alpha em magenta)";
             case 3: return "(transferencia: verde ok, vermelho falhou)";
             case 4: return "(cor forward com alpha 1)";
+            case 5: return "(oclusao: R ssao, G natural, B artificial)";
+            case 6: return "(sem as luzes locais com sombra)";
+            case 7: return "(sem as luzes locais sem sombra)";
+            case 8: return "(sem os volumes de luz aditivos)";
+            case 9: return "(sem o passe de pele dos peds)";
+            case 12: return "(sem as luzes aditivas so de peds)";
+            case 13: return "(stencil do G-Buffer: bits 0/1/2 em r/g/b)";
+            case 14: return "(so as luzes aditivas de peds, overlay preto)";
+            case 15: return "(normal do G-Buffer em cor)";
             default: return "(desconhecido)";
         }
     }

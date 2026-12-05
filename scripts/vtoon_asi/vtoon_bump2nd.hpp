@@ -77,7 +77,7 @@ public:
             d3dDevice->CreateShaderResourceView(arrayTex, &srvDesc, &outSrv);
             arrayTex->Release();
         }
-        LogVToonMessage(std::string("Normal Map 2nd strip ") + (outSrv ? "loaded: " : "failed: ") + stripPath +
+        LogVToonMessage(std::string("Texture strip ") + (outSrv ? "loaded: " : "failed: ") + stripPath +
             " (" + std::to_string(sliceCount) + " slices of " + std::to_string(sliceSize) + " px)");
         return outSrv;
     }

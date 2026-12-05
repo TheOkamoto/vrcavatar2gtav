@@ -17,6 +17,8 @@ import modular_avatar_yaml_layer as ma_yaml_layer
 import vtoon_backlight
 import vtoon_bump2nd
 import vtoon_feature_mask_lut
+import vtoon_fur
+import vtoon_glitter
 import vtoon_matcap2nd
 import vtoon_reflection
 import vtoon_rimshade
@@ -245,6 +247,16 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
     }
 
 
+def material_has_own_matcap(parsed_mat: dict | None) -> bool:
+    """lilToon MatCap on with a texture in add / screen mode (the modes VToon draws per pixel from the LUT weight)."""
+    floats = (parsed_mat or {}).get("floats", {})
+    return (
+        floats.get("_UseMatCap", 0.0) >= 0.5
+        and bool((parsed_mat or {}).get("tex_guids", {}).get("_MatCapTex"))
+        and int(round(float(floats.get("_MatCapBlendMode", 1.0)))) in (1, 2)
+    )
+
+
 def outline_fields_from_mat(parsed_mat: dict | None) -> dict:
     """VToon screen-space outline of a lilToon material: linear _OutlineColor and _OutlineWidth (0 = no outline)."""
     floats = (parsed_mat or {}).get("floats", {})
@@ -334,11 +346,15 @@ def build_vtoon_slot_from_mat(
     elif slot_type == SLOT_METAL:
         light_min = max(floats.get("_LightMinLimit", 0.12), 0.22)
         light_max = min(floats.get("_LightMaxLimit", 1.0), 0.92)
-        use_rim_default = 1.0
         use_matcap_default = 1.0
-        if raw_matcap_col == (1.0, 1.0, 1.0):
-            raw_matcap_col = (0.80, 0.72, 0.68)
-        matcap_raw_alpha = max(matcap_raw_alpha, 0.58)
+        if material_has_own_matcap(parsed_mat):
+            # The author's own MatCap colour and rim switch; the LUT carries this material's MatCap weight
+            use_rim_default = 1.0 if rim_enabled_mat else 0.0
+        else:
+            use_rim_default = 1.0
+            if raw_matcap_col == (1.0, 1.0, 1.0):
+                raw_matcap_col = (0.80, 0.72, 0.68)
+            matcap_raw_alpha = max(matcap_raw_alpha, 0.58)
     elif slot_type == SLOT_TRANSPARENT:
         shadow_strength = min(shadow_strength, 0.15)
         light_min = max(floats.get("_LightMinLimit", 0.30), 0.50)
@@ -355,6 +371,8 @@ def build_vtoon_slot_from_mat(
     double_sided = 1.0 if cull_mode < 0.5 else 0.0
     spec_val = float(gloss_info["specular_intensity"])
     matcap_weight = float(gloss_info["matcap_weight"]) if use_matcap_default >= 0.5 else min(0.75, max(0.20, matcap_raw_alpha))
+    if slot_type == SLOT_METAL and material_has_own_matcap(parsed_mat):
+        matcap_weight = 1.0
     rim_blur_val = floats.get("_RimBlur", 0.18)
     rim_fresnel_val = floats.get("_RimFresnelPower", 3.0)
     if slot_type in (SLOT_HAIR, SLOT_HAIR_ALPHA):
@@ -401,6 +419,7 @@ def build_vtoon_slot_from_mat(
         **vtoon_backlight.backlight_fields_from_mat(parsed_mat),
         **vtoon_reflection.reflection_fields_from_mat(parsed_mat),
         **vtoon_matcap2nd.matcap2nd_fields_from_mat(parsed_mat),
+        **vtoon_glitter.glitter_fields_from_mat(parsed_mat),
     }
     if override_params:
         slot_dict.update(override_params)
@@ -745,6 +764,7 @@ def upsert_vtoon_ini_character(
     slots_dict: dict[int, dict],
     shadow_rel_path: str = "",
     bump2nd_rel_path: str = "",
+    fur_rel_path: str = "",
 ) -> None:
     """Merge [Char_<id>] and [Mat_<id>_<slot>] blocks into every target GTAVVToon.ini."""
     serialized_slots = {}
@@ -769,6 +789,7 @@ def upsert_vtoon_ini_character(
                 "matcap_png": matcap_rel_path,
                 **({"shadow_png": shadow_rel_path} if shadow_rel_path else {}),
                 **({"bump2nd_png": bump2nd_rel_path} if bump2nd_rel_path else {}),
+                **({"fur_png": fur_rel_path} if fur_rel_path else {}),
             },
             "slots": serialized_slots,
         }
@@ -943,6 +964,7 @@ def generate_character_vtoon_assets(
     extra_eye_rects: list[tuple[float, float, float, float]] | None = None,
     mat_paths_by_role: dict[str, list[Path | str | None]] | None = None,
     matcap2nd_textures: dict[int, Path | None] | None = None,
+    matcap_main_textures: dict[int, Path | None] | None = None,
 ) -> tuple[Path, Path]:
     """Build vtoon_lut_<slug>.png, vtoon_matcap_<slug>.png, and update GTAVVToon.ini."""
     package_dir = Path(package_dir)
@@ -959,7 +981,7 @@ def generate_character_vtoon_assets(
     lut_img.save(lut_path)
 
     matcap_img = create_packed_matcap_atlas(mat_paths_by_role, mat_paths_for_matcap or [], assets_root)
-    matcap_img = vtoon_matcap2nd.attach_matcap2nd_grid(matcap_img, matcap2nd_textures or {}, slot_materials)
+    matcap_img = vtoon_matcap2nd.attach_matcap2nd_grid(matcap_img, matcap2nd_textures or {}, slot_materials, matcap_main_textures)
     matcap_img.save(matcap_path)
 
     shadow_path = prof_dir / f"vtoon_shadow_{slug}.png"
@@ -971,6 +993,8 @@ def generate_character_vtoon_assets(
     shadow_rel = f"vtoon_profiles\\vtoon_shadow_{slug}.png" if shadow_img is not None else ""
     bump2nd_path = vtoon_bump2nd.write_bump2nd_strip(lut_regions, prof_dir, slug)  # tiled lilToon Normal Map 2nd
     bump2nd_rel = f"vtoon_profiles\\{bump2nd_path.name}" if bump2nd_path else ""
+    fur_path = vtoon_fur.write_fur_strip(lut_regions, prof_dir, slug)  # lilToon Fur fins (geometry shader)
+    fur_rel = f"vtoon_profiles\\{fur_path.name}" if fur_path else ""
 
     ini_targets = [package_dir / "GTAVVToon.ini"]
     for extra_dir in sync_dirs or []:
@@ -981,8 +1005,9 @@ def generate_character_vtoon_assets(
             shutil.copy2(matcap_path, extra_prof / matcap_path.name)
             if shadow_img is not None:
                 shutil.copy2(shadow_path, extra_prof / shadow_path.name)
-            if bump2nd_path:
-                shutil.copy2(bump2nd_path, extra_prof / bump2nd_path.name)
+            for strip_path in (bump2nd_path, fur_path):
+                if strip_path:
+                    shutil.copy2(strip_path, extra_prof / strip_path.name)
             ini_targets.append(Path(extra_dir) / "GTAVVToon.ini")
 
     upsert_vtoon_ini_character(
@@ -994,5 +1019,6 @@ def generate_character_vtoon_assets(
         slots_dict=slot_materials,
         shadow_rel_path=shadow_rel,
         bump2nd_rel_path=bump2nd_rel,
+        fur_rel_path=fur_rel,
     )
     return lut_path, matcap_path

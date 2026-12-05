@@ -21,6 +21,7 @@
 | lilToon 機能 | GTA V での扱い | INI キー / ファイル |
 | :--- | :--- | :--- |
 | メインカラー / テクスチャ、Emission | ディフューズアトラスに焼き込み（静的、アニメーションなし） | — |
+| メインカラー 2nd / 3rd | lilToon と同じくアトラスに焼き込み：デカール（1 回だけ表示、角度、コピー / 反転、フリップブックの最初のコマ）、MSDF、合成マスク、通常 / 加算 / スクリーン / 乗算、アルファモード。UV0 のレイヤーのみで、ライティング無効分もライティングありとして焼き込みます | `vtoon_main_layers.py` |
 | アルファカットアウト / 半透明 | カットアウトしきい値、フォワード `ped_alpha` シェーダー、Unity と同じ髪の深度書き込み、隣の不透明部分からのライト引き継ぎ、一部が透明なテクスチャを持つ衣装の三角形単位の分割 | `cutoff`、`double_sided`、`[Global]` の `hair_zwrite`、`hair_unity_alpha`、`alpha_light_transfer`、`alpha_boost` |
 | 影（1影 / 2影 / 3影） | ぼかし、境界色、境界範囲付きの Half-Lambert セル境界 | `shadow_color`、`shadow_border`、`shadow_blur`、`shadow_2nd_*`、`shadow_3rd_*`、`shadow_border_color`、`shadow_border_range`、`shadow_strength`、`shadow_main_strength`、`shadow_receive`、`shadow_post_ao` |
 | 影の AO マップ / 強度マスク | `_ShadowBorderMask`（AO シフト付き）と `_ShadowStrengthMask` をキャラクターごとにまとめて格納 | `shadow_png` |
@@ -29,17 +30,19 @@
 | リムライト | 境界、ぼかし、メインカラーとの合成付きのフレネルリム | `use_rim`、`rim_color`、`rim_border`、`rim_blur`、`rim_fresnel`、`rim_main_strength` |
 | リムシェード | 暗くなるリム | `rim_shade_color`、`rim_shade_border`、`rim_shade_blur`、`rim_shade_fresnel` |
 | 逆光ライト | 太陽の反対側を向いた薄い縁を透ける光 | `backlight_color`、`backlight_border`、`backlight_blur`、`backlight_directivity`、`backlight_view_strength`、`backlight_main_strength`、`backlight_receive_shadow` |
-| MatCap | マスク付き MatCap テクスチャ | `use_matcap`、`matcap_color`、`matcap_png` |
+| MatCap | マスク付き MatCap テクスチャ。服やアクセサリーのスロットはそれぞれ自分の `_MatCapTex`（MatCap PNG のタイル）を使い、髪と肌は役割ごとの MatCap を使います | `use_matcap`、`matcap_color`、`matcap_tile`、`matcap_png` |
 | MatCap 2nd | 合成モード、ライティング、影マスク、ピクセル単位マスク付きの 2 つ目の MatCap | `matcap2nd_*`（`color`、`blend`、`blend_mode`、`enable_lighting`、`shadow_mask`、`main_strength`、`tile`） |
 | 反射 / スペキュラー | 滑らかさ、メタリック、反射率、トゥーンスペキュラー、合成モード、異方性（髪） | `reflection_*`、`specular_intensity`、`anisotropy` |
 | 機能マスク | `_MetallicGlossMap`、`_MatCap2ndBlendMask`、`_ReflectionColorTex`、`_SmoothnessTex` をピクセル単位で（LUT PNG の右半分） | `lut_png` |
 | ノーマルマップ | メインの `_BumpMap` は `.ydd` のマテリアルに入ります | — |
 | ノーマルマップ 2nd | `_Bump2ndMap` のタイリング、`_Bump2ndScale`、`_Bump2ndScaleMask` を使った繰り返しディテール法線 | `bump2nd_png` |
+| ラメ | マテリアル UV 上の lilToon のボロノイ式ラメ（アトラスの領域に合わせて再スケール）：色、タイリング、粒子サイズ、コントラスト、感度、ポストコントラスト、角度、ライト方向、ランダム色、メインカラーの強さ、ライティング、影マスク。Unity で HDR のきらめきがクリップされるのと同じように、明るく照らされた白い面の 2 倍で頭打ちになります。未対応：色 / 形状テクスチャ、スケールのランダム化、裏面マスク、アニメーション速度、UV1 | `glitter_*`（`color`、`tiling`、`size`、`contrast`、`sensitivity`、`post_contrast`、`angle`、`light_direction`、`random_color`、`main_strength`、`enable_lighting`、`shadow_mask`） |
+| ファー | G バッファパスのジオメトリシェーダーで lilToon のファーを生成：`_FurVector`（+ `_FurVectorTex`）、長さ、重力、ランダム化、`_FurLayerNum`、ノイズとそのタイリング、`_FurMask`、`_FurLengthMask`、根元の幅、ファーの AO とリム。カットアウト / 2 パスのシェーダーはカットアウトパスを使います。G バッファでは不透明（アルファ半分で切り抜き）、タッチは非対応 | `fur_png` |
 | 輪郭線 | lilToon の幅（メートル）で描く画面空間の輪郭線、距離に応じて細くなります。エクスポーターで実ジオメトリの裏面法（任意）も使えます | `outline_color`、`outline_width`、`[Global]` の `outline*` |
 
 顔の MatCap（目や唇のツヤ）は MatCap のままです。テカリのある MatCap を太陽のスペキュラーにするのは体の肌だけです。
 
-**未対応:** メイン 2nd/3rd レイヤー、ラメ、アニメーションする Emission（点滅、Emission 2nd）、ディゾルブ、視差、距離フェード、AudioLink、ファー、宝石、屈折、影色テクスチャ（`_ShadowColorTex` など）。
+**未対応:** UV1〜3 または MatCap UV のメイン 2nd/3rd レイヤー、アニメーションする Emission（点滅、Emission 2nd）、ディゾルブ、視差、距離フェード、AudioLink、宝石、屈折、影色テクスチャ（`_ShadowColorTex` など）。
 
 ## 3. マテリアルスロット
 
@@ -52,6 +55,8 @@
 | `2` | 顔 | `7` | 金属 |
 | `3` | 目 | `8` | 透明（ガラス、レンズ） |
 | `4` | 髪 | | |
+
+1 キャラクターに 16 スロット（`S` = 0〜15）があります。スロット 0〜8 は各種別の基本スロットです。同じ種別でも設定が大きく違うマテリアル（真鍮のボタンとマットなタイツはどちらも金属）は、空きスロット 9〜15 に自分の設定で入り、`slot_type` はそのまま保ちます。設定がほぼ同じで MatCap テクスチャも同じマテリアルは 1 つのスロットを共有します。独自の MatCap を持つ金属マテリアルは、真鍮プリセットではなくその MatCap とリム設定を使います。
 
 ## 4. `GTAVVToon.ini`
 
@@ -81,7 +86,7 @@
 
 ### `[Char_N]`
 
-`name`（ペッドのモデル）、`lut_png`（マテリアルの領域 + 機能マスク）、`matcap_png`、`shadow_png`、`bump2nd_png` — ゲームフォルダーからの相対パス（`vtoon_profiles\…`）。存在しないマップは単にスキップされます。
+`name`（ペッドのモデル）、`lut_png`（マテリアルの領域 + 機能マスク）、`matcap_png`、`shadow_png`、`bump2nd_png`、`fur_png` — ゲームフォルダーからの相対パス（`vtoon_profiles\…`）。存在しないマップは単にスキップされます。
 
 ### `[Mat_N_S]`
 
