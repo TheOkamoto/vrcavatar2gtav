@@ -19,6 +19,8 @@ import sys
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 COMMON_TOOLS_DIR = Path(__file__).resolve().parent
+# A colliding outfit bone this close (head and tail) to the grafted bone of that name is the same bone.
+DUPLICATE_BONE_TOLERANCE_M = 0.002
 if str(COMMON_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(COMMON_TOOLS_DIR))
 
@@ -1046,10 +1048,25 @@ def _apply_unity_transform_deltas_to_outfit(
     elif delta_by_bone:
         host_fallback = next(iter(delta_by_bone.values()))
 
-    # Disambiguate unmapped custom bone names colliding with already-grafted bones
+    # Disambiguate unmapped custom bone names colliding with already-grafted bones. Another import of
+    # the same model grafts its bones at the very same place: those are the same bone, kept by name so
+    # the PhysBone chains configured for it still drive this copy's weights.
     used_names = set(base_names_set)
+    base_world = base_arm_obj.matrix_world
+
+    def _same_place_as_base_bone(bone_obj: Any) -> bool:
+        base_twin = base_arm_obj.data.bones.get(bone_obj.name)
+        if base_twin is None:
+            return False
+        bone_delta = delta_by_bone.get(bone_obj.name, ident_mat)
+        head_gap = (bone_delta @ (outfit_mat_world @ bone_obj.head_local) - base_world @ base_twin.head_local).length
+        tail_gap = (bone_delta @ (outfit_mat_world @ bone_obj.tail_local) - base_world @ base_twin.tail_local).length
+        return max(head_gap, tail_gap) <= DUPLICATE_BONE_TOLERANCE_M
+
     for bone in outfit_arm_obj.data.bones:
         if bone.name in bone_map:
+            continue
+        if bone.name in used_names and _same_place_as_base_bone(bone):
             continue
         if bone.name in used_names:
             cand_name = f"{bone.name}__{instance_tag}"

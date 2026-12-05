@@ -1391,6 +1391,14 @@ def build_and_deploy_npc_from_source(
         ],
     )
     subprocess.run(blender_cmd, env=blender_env, stdin=subprocess.DEVNULL, check=True)
+    # Blender may bake into the atlas (blender_sheer_garment_layer.bake_see_through); the .ytd is older then.
+    atlas_png_path = Path(str(project_paths.to_host_path(manifest["atlas_png"]))) if manifest.get("atlas_png") else Path()
+    atlas_ytd_path = Path(str(project_paths.to_host_path(manifest["ytd_file"]))) if manifest.get("ytd_file") else Path()
+    if manifest.get("atlas_png") and manifest.get("ytd_file") and atlas_png_path.is_file() and atlas_ytd_path.is_file() and atlas_png_path.stat().st_mtime > atlas_ytd_path.stat().st_mtime:
+        import universal_atlas_builder
+
+        print("[4/4] Atlas changed in Blender, rebuilding the .ytd...", flush=True)
+        universal_atlas_builder.build_atlas_ytd(atlas_ytd_path, atlas_png_path)
 
     reg_data = npc_registry_helper.load_npc_registry(project_paths.get_project_root())
     npc_entry = reg_data["npcs"][manifest["ped_name"]]

@@ -1373,21 +1373,7 @@ def build_universal_avatar_atlas(
     # Build single-texture external .ytd matching vanilla GTA V streamed ped layout
     # so DiffuseSampler (index 0) always binds the diffuse atlas reliably in-game.
     # Bump/Spec maps remain saved on disk for embedded .ydd shader export.
-    build_cmd = npc_registry_helper.build_safe_rage_cmd(
-        "textures", "build", "--mips", "1", "-o", str(ytd_path), str(atlas_png_path),
-    )
-    subprocess.run(build_cmd, stdin=subprocess.DEVNULL, check=True)
-    try:
-        rage_cli_path = project_paths.get_rage_cli()
-    except FileNotFoundError:
-        rage_cli_path = ""
-    if rage_cli_path:
-        ped_damage_helper.enforce_ytd_rpf7_size_budget(
-            rage_cli_path,
-            ytd_path,
-            [atlas_png_path],
-        )
-    ped_damage_helper.validate_rpf7_resource_file(ytd_path)
+    build_atlas_ytd(ytd_path, atlas_png_path)
 
     manifest_data = {
         "ped_name": ped_name,
@@ -1415,6 +1401,25 @@ def build_universal_avatar_atlas(
     )
     manifest_data["manifest_path"] = str(manifest_path)
     return manifest_data
+
+
+def build_atlas_ytd(ytd_path: Path, atlas_png_path: Path) -> None:
+    """(Re)build the single-texture streamed .ytd of the diffuse atlas, inside the RPF7 size budget."""
+    build_cmd = npc_registry_helper.build_safe_rage_cmd(
+        "textures", "build", "--mips", "1", "-o", str(ytd_path), str(atlas_png_path),
+    )
+    subprocess.run(build_cmd, stdin=subprocess.DEVNULL, check=True)
+    try:
+        rage_cli_path = project_paths.get_rage_cli()
+    except FileNotFoundError:
+        rage_cli_path = ""
+    if rage_cli_path:
+        ped_damage_helper.enforce_ytd_rpf7_size_budget(
+            rage_cli_path,
+            ytd_path,
+            [atlas_png_path],
+        )
+    ped_damage_helper.validate_rpf7_resource_file(ytd_path)
 
 
 def _cli_main() -> int:

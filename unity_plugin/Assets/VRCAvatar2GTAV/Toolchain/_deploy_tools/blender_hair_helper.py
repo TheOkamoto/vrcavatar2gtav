@@ -1610,6 +1610,8 @@ def resolve_translucent_polygons_by_atlas_alpha(
             for loop_idx in poly_item.loop_indices
         ]
         poly_threshold = (slot_thresholds or {}).get(int(poly_item.material_index), alpha_threshold)
+        if float(poly_threshold) <= 0.0:
+            continue  # sheer garment kept whole in the opaque pass (blender_sheer_garment_layer.py)
         poly_min_alpha = sample_uv_min_alpha(poly_uvs, alpha_grid, img_width, img_height)
         poly_min_alphas[poly_seq_idx] = poly_min_alpha
         if poly_min_alpha < float(poly_threshold):
@@ -1660,6 +1662,20 @@ def apply_atlas_uv_and_alpha_routing(
             local_v = max(0.001, min(0.999, uv_coord.y % 1.0 if (uv_coord.y < 0.0 or uv_coord.y > 1.0) else uv_coord.y))
             uv_coord.x = local_u * scl_u + off_u
             uv_coord.y = local_v * scl_v + off_v
+    garment_slots = [slot_idx for slot_idx, slot_thr in alpha_thresholds.items() if slot_thr == GARMENT_TRANSLUCENT_ALPHA]
+    if garment_slots and alpha_shader_mat is not None:
+        import blender_sheer_garment_layer
+
+        sheer_slots = sorted(blender_sheer_garment_layer.find_soft_sheer_slots(joined_mesh_obj, atlas_img, garment_slots))
+        for sheer_slot in sheer_slots:
+            alpha_thresholds[sheer_slot] = 0.0
+            sheer_mat = Path(str(slot_regions.get(sheer_slot, {}).get("mat_path", "") or "")).stem
+            print(f"[VToon] Sheer garment '{sheer_mat or sheer_slot}' stays in the opaque pass (see-through baked, no ped_alpha split).", flush=True)
+        if sheer_slots:
+            baked_texels = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots)
+            if baked_texels > 0:
+                atlas_img.save()
+                print(f"[VToon] Baked what shows through the sheer garments into {baked_texels} atlas texels.", flush=True)
     if double_sided_slots:
         exclude_hair_trans: set[int] = set()
         if transparent_orig_slots and alpha_shader_mat is not None:

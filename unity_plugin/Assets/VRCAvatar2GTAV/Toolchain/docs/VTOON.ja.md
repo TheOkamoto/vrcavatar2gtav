@@ -22,7 +22,7 @@
 | :--- | :--- | :--- |
 | メインカラー / テクスチャ、Emission | ディフューズアトラスに焼き込み（静的、アニメーションなし） | — |
 | メインカラー 2nd / 3rd | lilToon と同じくアトラスに焼き込み：デカール（1 回だけ表示、角度、コピー / 反転、フリップブックの最初のコマ）、MSDF、合成マスク、通常 / 加算 / スクリーン / 乗算、アルファモード。UV0 のレイヤーのみで、ライティング無効分もライティングありとして焼き込みます | `vtoon_main_layers.py` |
-| アルファカットアウト / 半透明 | カットアウトしきい値、フォワード `ped_alpha` シェーダー、Unity と同じ髪の深度書き込み、隣の不透明部分からのライト引き継ぎ、一部が透明なテクスチャを持つ衣装の三角形単位の分割 | `cutoff`、`double_sided`、`[Global]` の `hair_zwrite`、`hair_unity_alpha`、`alpha_light_transfer`、`alpha_boost` |
+| アルファカットアウト / 半透明 | カットアウトしきい値、フォワード `ped_alpha` シェーダー、Unity と同じ髪の深度書き込み、隣の不透明部分からのライト引き継ぎ、透明な部分を持つ衣装の三角形単位の分割。薄い透け生地(透けシャツ、タイツ)は不透明のまま、下にあるものをアルファに応じてテクセルに焼き込む(`blender_sheer_garment_layer.py`) | `cutoff`、`double_sided`、`[Global]` の `hair_zwrite`、`hair_unity_alpha`、`alpha_light_transfer`、`alpha_boost` |
 | 影（1影 / 2影 / 3影） | ぼかし、境界色、境界範囲付きの Half-Lambert セル境界 | `shadow_color`、`shadow_border`、`shadow_blur`、`shadow_2nd_*`、`shadow_3rd_*`、`shadow_border_color`、`shadow_border_range`、`shadow_strength`、`shadow_main_strength`、`shadow_receive`、`shadow_post_ao` |
 | 影の AO マップ / 強度マスク | `_ShadowBorderMask`（AO シフト付き）と `_ShadowStrengthMask` をキャラクターごとにまとめて格納 | `shadow_png` |
 | 太陽の影（受け影） | GTA のカスケード太陽影を、同じキャラクターの小さな画面上の円で平均し、顔に四角い斑点が出ないようにします | `shadow_receive`、`[Global]` の `shadow_scale` |
