@@ -36,7 +36,7 @@
 | 機能マスク | `_MetallicGlossMap`、`_MatCap2ndBlendMask`、`_ReflectionColorTex`、`_SmoothnessTex` をピクセル単位で（LUT PNG の右半分） | `lut_png` |
 | ノーマルマップ | メインの `_BumpMap` は `.ydd` のマテリアルに入ります | — |
 | ノーマルマップ 2nd | `_Bump2ndMap` のタイリング、`_Bump2ndScale`、`_Bump2ndScaleMask` を使った繰り返しディテール法線 | `bump2nd_png` |
-| ラメ | マテリアル UV 上の lilToon のボロノイ式ラメ（アトラスの領域に合わせて再スケール）：色、タイリング、粒子サイズ、コントラスト、感度、ポストコントラスト、角度、ライト方向、ランダム色、メインカラーの強さ、ライティング、影マスク。Unity で HDR のきらめきがクリップされるのと同じように、明るく照らされた白い面の 2 倍で頭打ちになります。未対応：色 / 形状テクスチャ、スケールのランダム化、裏面マスク、アニメーション速度、UV1 | `glitter_*`（`color`、`tiling`、`size`、`contrast`、`sensitivity`、`post_contrast`、`angle`、`light_direction`、`random_color`、`main_strength`、`enable_lighting`、`shadow_mask`） |
+| ラメ | マテリアル UV 上の lilToon のボロノイ式ラメ（アトラスの領域に合わせて再スケール）：色、タイリング、粒子サイズ、コントラスト、感度、ポストコントラスト、角度、ライト方向、ランダム色、メインカラーの強さ、ライティング、影マスク。Unity で HDR のきらめきがクリップされるのと同じように、明るく照らされた白い面の 2 倍で頭打ちになります。色テクスチャはその平均でラメの色に乗算されるため、マテリアルの一部だけにラメを残すマスク（顔テクスチャ上の瞳のきらめき）は全体に散らばらず弱まります。未対応：ピクセル単位の色テクスチャ、形状テクスチャ、スケールのランダム化、裏面マスク、アニメーション速度、UV1 | `glitter_*`（`color`、`tiling`、`size`、`contrast`、`sensitivity`、`post_contrast`、`angle`、`light_direction`、`random_color`、`main_strength`、`enable_lighting`、`shadow_mask`） |
 | ファー | G バッファパスのジオメトリシェーダーで lilToon のファーを生成：`_FurVector`（+ `_FurVectorTex`）、長さ、重力、ランダム化、`_FurLayerNum`、ノイズとそのタイリング、`_FurMask`、`_FurLengthMask`、根元の幅、ファーの AO とリム。カットアウト / 2 パスのシェーダーはカットアウトパスを使います。G バッファでは不透明（アルファ半分で切り抜き）、タッチは非対応 | `fur_png` |
 | 輪郭線 | lilToon の幅（メートル）で描く画面空間の輪郭線、距離に応じて細くなります。エクスポーターで実ジオメトリの裏面法（任意）も使えます | `outline_color`、`outline_width`、`[Global]` の `outline*` |
 

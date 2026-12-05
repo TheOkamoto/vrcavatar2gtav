@@ -1667,15 +1667,17 @@ def apply_atlas_uv_and_alpha_routing(
         import blender_sheer_garment_layer
 
         sheer_slots = sorted(blender_sheer_garment_layer.find_soft_sheer_slots(joined_mesh_obj, atlas_img, garment_slots))
+        baked_texels, baked_slots = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots)
+        if baked_slots:
+            atlas_img.save()
+            print(f"[VToon] Baked what shows through the sheer garments into {baked_texels} atlas texels.", flush=True)
         for sheer_slot in sheer_slots:
-            alpha_thresholds[sheer_slot] = 0.0
             sheer_mat = Path(str(slot_regions.get(sheer_slot, {}).get("mat_path", "") or "")).stem
-            print(f"[VToon] Sheer garment '{sheer_mat or sheer_slot}' stays in the opaque pass (see-through baked, no ped_alpha split).", flush=True)
-        if sheer_slots:
-            baked_texels = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots)
-            if baked_texels > 0:
-                atlas_img.save()
-                print(f"[VToon] Baked what shows through the sheer garments into {baked_texels} atlas texels.", flush=True)
+            if sheer_slot in baked_slots:
+                alpha_thresholds[sheer_slot] = 0.0
+                print(f"[VToon] Sheer garment '{sheer_mat or sheer_slot}' stays in the opaque pass (see-through baked, no ped_alpha split).", flush=True)
+            else:
+                print(f"[VToon] Sheer garment '{sheer_mat or sheer_slot}' hangs loose, keeps the ped_alpha split.", flush=True)
     if double_sided_slots:
         exclude_hair_trans: set[int] = set()
         if transparent_orig_slots and alpha_shader_mat is not None:

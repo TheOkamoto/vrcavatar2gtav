@@ -8,7 +8,7 @@ what shows through it is baked into its atlas texels (`bake_see_through`): each 
 the fabric, takes the colour of the surface there (skin, a tie, a harness) and mixes it in by (1 - alpha), the blend
 Unity does on screen. Garments with clear parts (lace windows, fishnet, glass) keep the split.
 """
-from typing import Any, Dict, List, Sequence, Set
+from typing import Any, Dict, List, Sequence, Set, Tuple
 
 # A translucent triangle under this alpha is a clear (see-through) part, not a veil.
 SHEER_ALPHA_FLOOR = 0.35
@@ -57,9 +57,14 @@ def find_soft_sheer_slots(mesh_obj: Any, atlas_image: Any, garment_slots: Sequen
 # Texels at or above this alpha are drawn as they are (3% see-through does not show).
 SEE_THROUGH_MAX_ALPHA = 0.97
 # How far under the fabric (metres) to look for the surface that shows through it.
-SEE_THROUGH_DEPTH_M = 0.04
+SEE_THROUGH_DEPTH_M = 0.12
 # The ray starts this far under the fabric so it does not hit the garment itself.
 SEE_THROUGH_START_M = 0.0002
+# Probe depths (metres) logged per slot, so a loose garment is easy to tell from a fitted one in the build log.
+SEE_THROUGH_PROBE_DEPTHS_M = (0.04, 0.08, 0.12, 0.2, 0.3)
+# A garment is baked only when this share of its translucent texels lies on something (a fitted veil). Loose sheer
+# cloth (a cape, a floating sleeve) has the background behind it, which no bake can show, so it keeps the split.
+SEE_THROUGH_MIN_COVER = 0.85
 
 
 def _srgb_to_linear(srgb_arr: Any) -> Any:
@@ -75,12 +80,13 @@ def _linear_to_srgb(lin_arr: Any) -> Any:
     return numpy_mod.where(lin_arr <= 0.0031308, lin_arr * 12.92, 1.055 * lin_arr ** (1.0 / 2.4) - 0.055)
 
 
-def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]) -> int:
+def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]) -> Tuple[int, Set[int]]:
     """Mix what lies under each translucent texel of the sheer slots into its colour and make it opaque.
 
-    Needs the atlas UVs packed and runs before the double-sided back faces are added. Returns the texels changed;
-    the caller saves the atlas image. Texels with nothing under them within SEE_THROUGH_DEPTH_M keep their colour.
-    A baked texel gets alpha 1, so a second run over the same atlas changes nothing.
+    Needs the atlas UVs packed and runs before the double-sided back faces are added. Returns the texels changed and
+    the slots baked (at least SEE_THROUGH_MIN_COVER of their translucent texels lie on something within
+    SEE_THROUGH_DEPTH_M); other slots are left untouched. The caller saves the atlas image. A baked texel gets
+    alpha 1, so a second run over the same atlas changes nothing.
     """
     import numpy as numpy_mod
     from mathutils import Vector
@@ -90,10 +96,10 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
     slot_set = {int(slot_idx) for slot_idx in sheer_slots}
     mesh_data = getattr(mesh_obj, "data", None)
     if not slot_set or mesh_data is None or atlas_image is None or not getattr(mesh_data, "uv_layers", None):
-        return 0
+        return 0, set()
     img_width, img_height = int(atlas_image.size[0]), int(atlas_image.size[1])
     if img_width <= 0 or img_height <= 0:
-        return 0
+        return 0, set()
     pixel_arr = numpy_mod.empty(img_width * img_height * 4, dtype=numpy_mod.float32)
     atlas_image.pixels.foreach_get(pixel_arr)
     pixel_arr = pixel_arr.reshape((img_height, img_width, 4))
@@ -108,7 +114,7 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
     for tri_item in mesh_data.loop_triangles:
         (sheer_tris if int(tri_item.material_index) in slot_set else under_tris).append(tri_item)
     if not sheer_tris or not under_tris:
-        return 0
+        return 0, set()
     under_bvh = BVHTree.FromPolygons(world_cos, [tuple(tri_item.vertices) for tri_item in under_tris])
 
     def _uv_vec(loop_idx: int) -> Any:
@@ -117,6 +123,8 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
     done_mask = numpy_mod.zeros((img_height, img_width), dtype=bool)
     texel_rows: List[int] = []
     texel_cols: List[int] = []
+    texel_slots: List[int] = []
+    hit_dists: List[float] = []
     under_colours: List[Any] = []
     for tri_item in sheer_tris:
         # triangle corners in pixel space, pixel (col, row) centre at UV ((col + 0.5) / width, (row + 0.5) / height)
@@ -150,9 +158,15 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
         ):
             done_mask[pick_row, pick_col] = True
             surf_pos = corner_cos[0] * float(wgt_zero) + corner_cos[1] * float(wgt_one) + corner_cos[2] * float(wgt_two)
-            hit_pos, _hit_nrm, hit_idx, _hit_dist = under_bvh.ray_cast(surf_pos + down_dir * SEE_THROUGH_START_M, down_dir, SEE_THROUGH_DEPTH_M)
+            hit_pos, _hit_nrm, hit_idx, hit_dist = under_bvh.ray_cast(
+                surf_pos + down_dir * SEE_THROUGH_START_M, down_dir, max(SEE_THROUGH_PROBE_DEPTHS_M[-1], SEE_THROUGH_DEPTH_M)
+            )
+            hit_dists.append(float(hit_dist) if hit_pos is not None else float("inf"))
+            if hit_pos is not None and hit_dist > SEE_THROUGH_DEPTH_M:
+                hit_pos = None
             texel_rows.append(int(pick_row))
             texel_cols.append(int(pick_col))
+            texel_slots.append(int(tri_item.material_index))
             if hit_pos is None:
                 under_colours.append(None)
                 continue
@@ -164,10 +178,24 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
             hit_row = min(img_height - 1, max(0, int(hit_uv.y * img_height)))
             under_colours.append(pixel_arr[hit_row, hit_col, :3].copy())
     if not texel_rows:
-        return 0
-    row_idx = numpy_mod.array(texel_rows)
-    col_idx = numpy_mod.array(texel_cols)
+        return 0, set()
+    slot_idx_arr = numpy_mod.array(texel_slots)
     has_under = numpy_mod.array([colour_item is not None for colour_item in under_colours])
+    baked_slots: Set[int] = set()
+    for slot_idx in numpy_mod.unique(slot_idx_arr):
+        cover_share = float(has_under[slot_idx_arr == slot_idx].mean())
+        slot_dists = numpy_mod.array(hit_dists)[slot_idx_arr == slot_idx]
+        probe_text = ", ".join(f"{probe_depth * 100:.0f} cm {float((slot_dists <= probe_depth).mean()):.0%}" for probe_depth in SEE_THROUGH_PROBE_DEPTHS_M)
+        print(f"[VToon] Sheer slot {int(slot_idx)}: {cover_share:.0%} of its see-through texels lie on something ({probe_text}).", flush=True)
+        if cover_share >= SEE_THROUGH_MIN_COVER:
+            baked_slots.add(int(slot_idx))
+    keep_mask = numpy_mod.isin(slot_idx_arr, list(baked_slots))
+    if not keep_mask.any():
+        return 0, set()
+    row_idx = numpy_mod.array(texel_rows)[keep_mask]
+    col_idx = numpy_mod.array(texel_cols)[keep_mask]
+    under_colours = [colour_item for colour_item, keep_flag in zip(under_colours, keep_mask) if keep_flag]
+    has_under = has_under[keep_mask]
     if has_under.any():
         under_arr = numpy_mod.array([colour_item for colour_item in under_colours if colour_item is not None], dtype=numpy_mod.float32)
         sel_rows, sel_cols = row_idx[has_under], col_idx[has_under]
@@ -179,4 +207,4 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
     pixel_arr[row_idx, col_idx, 3] = 1.0
     atlas_image.pixels.foreach_set(pixel_arr.ravel())
     atlas_image.update()
-    return int(has_under.sum())
+    return int(has_under.sum()), baked_slots

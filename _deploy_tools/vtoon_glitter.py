@@ -5,10 +5,18 @@ mesh carries atlas UVs, so the cell tiling is rescaled per region: atlas tiling 
 same rule as vtoon_bump2nd.py. Materials with different glitter settings or region sizes get their own slot through
 vtoon_slot_variants.py, because these fields differ.
 The shading lives in scripts/vtoon_asi/vtoon_glitter_hlsl.hpp.
-Not supported: _GlitterColorTex, _GlitterShapeTex (shape, atlas, angle randomize), _GlitterBackfaceMask,
+_GlitterColorTex multiplies the glitter colour like lilToon, but by its average (rgb x alpha, linear): one slot has one
+glitter colour, so a mask that keeps the glitter on part of the material (eye sparkle on a face texture) dims it over
+the whole material instead of scattering it everywhere (glitter_color_tex_scale).
+Not supported: per-pixel _GlitterColorTex, _GlitterShapeTex (shape, atlas, angle randomize), _GlitterBackfaceMask,
 _GlitterApplyTransparency, VR parallax, the _GlitterParams2.x animation speed and _GlitterUVMode = 1 (uv1).
 Generic: only lilToon material properties, nothing per avatar.
 """
+
+from pathlib import Path
+
+import numpy as numpy_mod
+from PIL import Image
 
 
 def _hdr_channel_to_linear(val: float) -> float:
@@ -55,3 +63,24 @@ def glitter_tiling_to_atlas(slot_fields: dict, region_width: float, region_heigh
         round(float(tiling_u) / max(float(region_width), 1e-4), 3),
         round(float(tiling_v) / max(float(region_height), 1e-4), 3),
     )
+
+
+def glitter_color_tex_scale(slot_fields: dict, parsed_mat: dict | None, resolve_tex) -> None:
+    """Multiply `glitter_color` rgb in place by the average of _GlitterColorTex (`resolve_tex(guid)` -> path or None)."""
+    color_rgba = tuple(slot_fields.get("glitter_color", (0.0, 0.0, 0.0, 0.0)))
+    tex_guid = (parsed_mat or {}).get("tex_guids", {}).get("_GlitterColorTex")
+    if len(color_rgba) < 4 or color_rgba[3] <= 0.0 or not tex_guid:
+        return
+    tex_path = resolve_tex(tex_guid)
+    if not tex_path or not Path(tex_path).is_file():
+        return
+    try:
+        with Image.open(tex_path) as tex_img:
+            small_img = tex_img.convert("RGBA").resize((128, 128), Image.Resampling.BOX)
+    except OSError:
+        return
+    tex_arr = numpy_mod.asarray(small_img, dtype=numpy_mod.float32) / 255.0
+    # a colour texture: sRGB-encoded rgb, weighted by its alpha like the glitter blend
+    tex_linear = numpy_mod.power(tex_arr[..., :3], 2.2) * tex_arr[..., 3:4]
+    mean_rgb = tex_linear.reshape(-1, 3).mean(axis=0)
+    slot_fields["glitter_color"] = tuple(float(color_rgba[chan_idx]) * float(mean_rgb[chan_idx]) for chan_idx in range(3)) + (float(color_rgba[3]),)

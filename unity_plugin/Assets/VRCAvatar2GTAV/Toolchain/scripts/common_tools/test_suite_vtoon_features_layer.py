@@ -100,10 +100,21 @@ def _glitter_checks(print_status_result) -> bool:
         and glitter_fields["glitter_sensitivity"] == 8.25 and glitter_fields["glitter_shadow_mask"] == 1.0
         and uv1_fields["glitter_color"][3] == 0.0 and uv1_fields == vtoon_glitter.glitter_fields_from_mat({})
     )
+    # _GlitterColorTex: a mask that is white on a quarter of the texture leaves a quarter of the glitter colour
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        mask_path = Path(tmp_dir) / "glitter_mask.png"
+        mask_img = Image.new("RGBA", (64, 64), (0, 0, 0, 255))
+        mask_img.paste((255, 255, 255, 255), (0, 0, 32, 32))
+        mask_img.save(mask_path)
+        masked_fields = vtoon_glitter.glitter_fields_from_mat({**glitter_mat, "tex_guids": {"_GlitterColorTex": "mask_guid"}})
+        vtoon_glitter.glitter_color_tex_scale(masked_fields, {"tex_guids": {"_GlitterColorTex": "mask_guid"}}, lambda tex_guid: mask_path)
+    masked_ok = abs(masked_fields["glitter_color"][0] - 0.25 * 2.0 ** 2.2) < 1e-3 and masked_fields["glitter_color"][3] == 1.0
     return print_status_result(
-        "lilToon Glitter: HDR colour, params, cell tiling rescaled to the atlas region, off / UV1 materials identical",
-        glitter_ok,
-        f"tiling={glitter_fields['glitter_tiling']} color={glitter_fields['glitter_color']}",
+        "lilToon Glitter: HDR colour, params, cell tiling rescaled to the atlas region, off / UV1 materials identical, colour texture average",
+        glitter_ok and masked_ok,
+        f"tiling={glitter_fields['glitter_tiling']} color={glitter_fields['glitter_color']} masked={masked_fields['glitter_color']}",
     )
 
 

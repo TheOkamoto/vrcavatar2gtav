@@ -344,6 +344,25 @@ def compute_directory_total_bytes(target_directory: Path) -> int:
     return total_size_bytes
 
 
+# An antivirus or the search indexer may hold a freshly written multi-GB archive for a few seconds.
+REPLACE_RETRY_SECONDS = 30.0
+
+
+def replace_file_with_retry(temp_path: Path, destination_path: Path) -> None:
+    """os.replace that waits out a short-lived lock on the destination (Windows error 5 / 32)."""
+    give_up_time = time.time() + REPLACE_RETRY_SECONDS
+    wait_seconds = 0.25
+    while True:
+        try:
+            os.replace(temp_path, destination_path)
+            return
+        except PermissionError:
+            if time.time() >= give_up_time:
+                raise
+            time.sleep(wait_seconds)
+            wait_seconds = min(2.0, wait_seconds * 2.0)
+
+
 def copy_file_with_progress(
     source_file_path: Path, destination_file_path: Path, copy_label: str
 ) -> None:
@@ -372,7 +391,7 @@ def copy_file_with_progress(
     try:
         if total_file_bytes == 0:
             shutil.copy2(str(source_file_path), str(temp_dest_path))
-            os.replace(temp_dest_path, destination_file_path)
+            replace_file_with_retry(temp_dest_path, destination_file_path)
             write_progress_line(
                 project_i18n.translate(
                     "repack.copy_zero_done", bar=format_progress_bar(1.0)
@@ -432,7 +451,7 @@ def copy_file_with_progress(
                             next_non_tty_milestone += 25.0
 
         shutil.copystat(str(source_file_path), str(temp_dest_path))
-        os.replace(temp_dest_path, destination_file_path)
+        replace_file_with_retry(temp_dest_path, destination_file_path)
     except Exception:
         if temp_dest_path.exists():
             try:
