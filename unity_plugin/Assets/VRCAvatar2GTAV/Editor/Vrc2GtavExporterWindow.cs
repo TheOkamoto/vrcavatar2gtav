@@ -413,7 +413,7 @@ namespace Vrc2Gtav.Editor
             {
                 if (stepList[i] != null && stepList[i].Command.HasValidationError)
                 {
-                    SetStatus(stepList[i].Command.ValidationError, MessageType.Error);
+                    SetStatus(string.Format(T("err.linux_path_native"), stepList[i].Command.ValidationError), MessageType.Error);
                     return;
                 }
             }

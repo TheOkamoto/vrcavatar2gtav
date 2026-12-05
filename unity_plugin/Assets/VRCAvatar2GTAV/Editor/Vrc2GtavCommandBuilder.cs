@@ -313,7 +313,7 @@ namespace Vrc2Gtav.Editor
                     }
                     else if (Vrc2GtavIniAndWsl.IsLinuxStylePath(raw))
                     {
-                        errMsg = "Windows Native command cannot include Linux path: " + raw;
+                        errMsg = raw;
                         argVal = string.Empty;
                     }
                     else
@@ -326,7 +326,7 @@ namespace Vrc2Gtav.Editor
                                 argVal = raw.Substring(0, eqIdx + 1) + Vrc2GtavIniAndWsl.SanitizePathForWindows(rhs);
                             else if (Vrc2GtavIniAndWsl.IsLinuxStylePath(rhs))
                             {
-                                errMsg = "Windows Native command cannot include Linux path: " + rhs;
+                                errMsg = rhs;
                                 argVal = string.Empty;
                             }
                         }

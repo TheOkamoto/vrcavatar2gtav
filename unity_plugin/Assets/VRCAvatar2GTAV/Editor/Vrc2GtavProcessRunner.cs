@@ -481,7 +481,7 @@ namespace Vrc2Gtav.Editor
             if (showCliPreview)
             {
                 ExecutionCommandSpec previewSpec = buildPreviewSpec();
-                if (previewSpec.HasValidationError) EditorGUILayout.HelpBox(previewSpec.ValidationError, MessageType.Error);
+                if (previewSpec.HasValidationError) EditorGUILayout.HelpBox(string.Format(T("err.linux_path_native"), previewSpec.ValidationError), MessageType.Error);
                 else EditorGUILayout.TextArea(previewSpec.PreviewCommand, EditorStyles.wordWrappedLabel);
             }
         }

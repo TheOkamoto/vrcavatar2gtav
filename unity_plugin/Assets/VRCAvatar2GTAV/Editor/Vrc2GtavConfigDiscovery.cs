@@ -35,6 +35,7 @@ namespace Vrc2Gtav.Editor
         public string WorkingDirectory;
         public bool UsesWsl;
         public string PreviewCommand;
+        /// <summary>The Linux-only path a Windows Native command cannot use (shown through `err.linux_path_native`).</summary>
         public string ValidationError;
         public bool HasValidationError => !string.IsNullOrEmpty(ValidationError);
     }
@@ -272,8 +273,6 @@ namespace Vrc2Gtav.Editor
                 if (drive.DriveType != DriveType.Fixed && drive.DriveType != DriveType.Network) continue;
                 string root = drive.RootDirectory.FullName;
                 candidates.Add(Path.Combine(root, "vrc2gtav"));
-                candidates.Add(Path.Combine(root, "New Google Drive", "vrc2gtav"));
-                candidates.Add(Path.Combine(root, "Google Drive", "vrc2gtav"));
             }
 
             // Fallback only when bundled Assets/VRCAvatar2GTAV/Toolchain is absent: prefer an external folder with vrc2gtav.cfg
@@ -329,10 +328,7 @@ namespace Vrc2Gtav.Editor
 
         public static string DetectBlender(string repoRoot)
         {
-            var candidates = new List<string>
-            {
-                Path.Combine(GetUnityProjectRoot(), "BlenderTools", "blender-4.0.2-windows-x64", "blender.exe")
-            };
+            var candidates = new List<string>();
             string workRoot = GetUnityWorkRootIfBundled(repoRoot);
             if (!string.IsNullOrWhiteSpace(workRoot)) AddBlenderToolDirCandidates(candidates, Path.Combine(workRoot, "tools"));
             if (!string.IsNullOrWhiteSpace(repoRoot)) AddBlenderToolDirCandidates(candidates, Path.Combine(repoRoot, "tools"));
@@ -376,7 +372,7 @@ namespace Vrc2Gtav.Editor
             if (mode == BackendExecutionMode.WindowsNative) return string.Empty;
 
             string wslRage = Vrc2GtavIniAndWsl.ProbeWslCommandOutput(
-                "command -v rage || ls \"$HOME/.gemini/antigravity/scratch/gtav_tools/rage\" 2>/dev/null");
+                "command -v rage");
             return !string.IsNullOrEmpty(wslRage) && Vrc2GtavIniAndWsl.ProbeWslFileExists(wslRage) ? wslRage : string.Empty;
         }
 
@@ -397,7 +393,7 @@ namespace Vrc2Gtav.Editor
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             AddPythonDirs(winCandidates, Path.Combine(localApp, "Programs", "Python"));
             AddPythonDirs(winCandidates, @"C:\Program Files");
-            winCandidates.Add(Path.Combine(localApp, "Microsoft", "WindowsApps", "python.exe"));
+            Vrc2GtavIniAndWsl.AddStorePythons(winCandidates, Path.Combine(localApp, "Microsoft", "WindowsApps"));
             string wherePy = FindOnWindowsPath("python.exe");
             if (!string.IsNullOrEmpty(wherePy)) winCandidates.Add(wherePy);
 
@@ -463,7 +459,7 @@ namespace Vrc2Gtav.Editor
                 if (string.IsNullOrEmpty(dir)) continue;
                 string full = Path.Combine(dir, exeName);
                 if (!File.Exists(full)) continue;
-                if (exeName.Equals("python.exe", StringComparison.OrdinalIgnoreCase) && !TestWindowsPythonBinary(full)) continue;
+                if (exeName.Equals("python.exe", StringComparison.OrdinalIgnoreCase) && (Vrc2GtavIniAndWsl.IsStoreStub(full) || !TestWindowsPythonBinary(full))) continue;
                 return full;
             }
             return string.Empty;

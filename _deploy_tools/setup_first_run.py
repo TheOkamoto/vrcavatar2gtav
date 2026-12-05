@@ -82,6 +82,7 @@ DEFAULT_CHARACTER_ANIM_FILES = {
 
 PLACEHOLDER_MARKERS = (
     "C:/Games/Grand Theft Auto V",
+    "C:/VRChatProjects/MyProject/Assets",
     "C:/VRChatProjects/waifuv4/Assets",
     "C:/Program Files/Blender Foundation/Blender 4.0/blender.exe",
 )
@@ -191,17 +192,7 @@ def detect_unity_assets(current_value: str) -> Optional[Path]:
     work_root = err_helper.resolve_workspace_root(PROJECT_ROOT_HINT)
     if work_root != PROJECT_ROOT_HINT.resolve():
         candidate_paths.append(work_root.parent / "Assets")
-    candidate_paths.extend(
-        [
-            PROJECT_ROOT_HINT / "Assets",
-            PROJECT_ROOT_HINT.parent / "waifuv4" / "Assets",
-        ]
-    )
-    for drive_char in ("c", "d", "e", "f"):
-        if project_paths.is_windows_host():
-            candidate_paths.append(Path(f"{drive_char.upper()}:/waifuv4/Assets"))
-        else:
-            candidate_paths.append(Path(f"/mnt/{drive_char}/waifuv4/Assets"))
+    candidate_paths.append(PROJECT_ROOT_HINT / "Assets")
 
     for candidate_path in candidate_paths:
         if is_valid_unity_assets_dir(candidate_path):
@@ -243,9 +234,6 @@ def detect_blender_executable(current_value: str) -> Optional[str]:
             else Path(f"/mnt/{drive_char}")
         )
         for version_tag in blender_versions:
-            blender_candidates.append(
-                prefix_base / "waifuv4" / "BlenderTools" / f"blender-{version_tag}-windows-x64" / "blender.exe"
-            )
             major_minor = ".".join(version_tag.split(".")[:2])
             blender_candidates.append(
                 prefix_base / "Program Files" / "Blender Foundation" / f"Blender {major_minor}" / "blender.exe"
@@ -286,7 +274,6 @@ def detect_rage_executable(current_value: str) -> Optional[str]:
             PROJECT_ROOT_HINT / "tools" / "rage",
             Path.home() / ".local" / "bin" / "rage",
             Path.home() / ".cargo" / "bin" / "rage",
-            Path.home() / ".gemini" / "antigravity" / "scratch" / "gtav_tools" / "rage",
         ]
     )
     for candidate_bin in rage_candidates:

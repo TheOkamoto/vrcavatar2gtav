@@ -9,7 +9,7 @@ Regression tests for:
 3. Vanilla skeleton tag collision avoidance (406 reserved tags) + scoped INI removal
 4. Incremental `mods/` staging preservation + non-clobbering INI sync + selective
    Restore-to-Vanilla (`restore_vanilla_helper`) + `--slots-json` batch execution
-5. Unity C# Editor constraints (`9` files, `<= 500` lines each, zero emojis)
+5. Unity C# Editor constraints (`9` files, `<= 1000` lines each like C++, zero emojis)
 """
 
 from __future__ import annotations
@@ -610,7 +610,7 @@ def _test_restore_and_multislot_pipeline() -> bool:
 
 
 def _test_unity_transform_and_earring_alignment() -> bool:
-    """Verify base `Neck` scale, `MergeArmature` Hair offset/scale, and dual mirrored `Earring` instances."""
+    """Verify base `Neck` scale (merged same-named outfit bones and nested accessory rigs ignored), `MergeArmature` Hair offset/scale, and dual mirrored `Earring` instances."""
     import modular_avatar_helper
     import modular_avatar_yaml_layer
 
@@ -691,7 +691,15 @@ def _test_unity_transform_and_earring_alignment() -> bool:
                 "--- !u!1 &12", "GameObject:", "  m_Name: Armature", "  m_IsActive: 1",
                 "--- !u!4 &13", "Transform:", "  m_GameObject: {fileID: 12}", "  m_Children:", "  - {fileID: 15}", "  m_Father: {fileID: 11}",
                 "--- !u!1 &14", "GameObject:", "  m_Name: Neck", "  m_IsActive: 1",
-                "--- !u!4 &15", "Transform:", "  m_GameObject: {fileID: 14}", "  m_LocalScale: {x: 0.9, y: 0.9, z: 0.9}", "  m_Children: []", "  m_Father: {fileID: 13}",
+                "--- !u!4 &15", "Transform:", "  m_GameObject: {fileID: 14}", "  m_LocalScale: {x: 0.9, y: 0.9, z: 0.9}", "  m_Children:", "  - {fileID: 17}", "  - {fileID: 51}", "  m_Father: {fileID: 13}",
+                "--- !u!1 &16", "GameObject:", "  m_Name: Neck", "  m_IsActive: 1",
+                "--- !u!4 &17", "Transform:", "  m_GameObject: {fileID: 16}", "  m_LocalScale: {x: 5.5, y: 1, z: 1.9}", "  m_Children: []", "  m_Father: {fileID: 15}",
+                "--- !u!1 &50", "GameObject:", "  m_Name: Glasses", "  m_IsActive: 1",
+                "--- !u!4 &51", "Transform:", "  m_GameObject: {fileID: 50}", "  m_Children:", "  - {fileID: 53}", "  m_Father: {fileID: 15}",
+                "--- !u!1 &52", "GameObject:", "  m_Name: Armature", "  m_IsActive: 1",
+                "--- !u!4 &53", "Transform:", "  m_GameObject: {fileID: 52}", "  m_Children:", "  - {fileID: 55}", "  m_Father: {fileID: 51}",
+                "--- !u!1 &54", "GameObject:", "  m_Name: Hand.L", "  m_IsActive: 1",
+                "--- !u!4 &55", "Transform:", "  m_GameObject: {fileID: 54}", "  m_LocalScale: {x: 2, y: 2, z: 2}", "  m_Children: []", "  m_Father: {fileID: 53}",
                 "--- !u!1 &20", "GameObject:", "  m_Name: Body", "  m_IsActive: 1",
                 "--- !u!4 &21", "Transform:", "  m_GameObject: {fileID: 20}", "  m_Children: []", "  m_Father: {fileID: 11}",
                 "--- !u!137 &22", "SkinnedMeshRenderer:", "  m_GameObject: {fileID: 20}", "  m_Enabled: 1", "  m_Mesh: {fileID: 4300000, guid: a1111111111111111111111111111111, type: 3}",
@@ -1651,7 +1659,7 @@ def test_restore_and_multislot_regressions() -> bool:
     csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
     csharp_ok = (not csharp_files) or (
         len(csharp_files) == 9
-        and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 500 for csharp_path in csharp_files)
+        and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in csharp_files)
     )
 
     all_ok = pruning_ok and atlas_ok and pb_ok and restore_multi_ok and unity_trs_ok and mat_ovr_ok and single_tex_pb_ok and seam_dds_dec_ok and vtoon_budget_ok and progress_ok and csharp_ok

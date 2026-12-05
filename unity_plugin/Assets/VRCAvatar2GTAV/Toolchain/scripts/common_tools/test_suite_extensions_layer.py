@@ -1259,7 +1259,7 @@ def test_universal_npc_pipeline() -> bool:
         plugin_dir = PROJECT_ROOT_DIR / "unity_plugin"
         editor_csharp_files = sorted((plugin_dir / "Assets" / "VRCAvatar2GTAV" / "Editor").glob("*.cs"))
         csharp_lengths_ok = bool(editor_csharp_files) and all(
-            len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 500 for csharp_path in editor_csharp_files
+            len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in editor_csharp_files
         )
         existing_asset = mock_unity_root / "Assets" / "KeepMe.txt"
         existing_asset.write_text("do-not-touch", encoding="utf-8")

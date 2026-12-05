@@ -77,7 +77,17 @@ namespace Vrc2Gtav.Editor
         {
             if (arg == null) return "\"\"";
             if (arg.Length > 0 && arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) return arg;
-            return "\"" + arg.Replace("\"", "\\\"") + "\"";
+            // CommandLineToArgvW rules: backslashes only escape before a quote, so a folder ending in '\' keeps its closing quote.
+            var quotedArg = new StringBuilder("\"");
+            int slashRun = 0;
+            foreach (char argChar in arg)
+            {
+                if (argChar == '\\') { slashRun++; continue; }
+                quotedArg.Append('\\', argChar == '"' ? slashRun * 2 + 1 : slashRun);
+                quotedArg.Append(argChar);
+                slashRun = 0;
+            }
+            return quotedArg.Append('\\', slashRun * 2).Append('"').ToString();
         }
 
         public static string DetectWslPython(string repoRoot)
@@ -89,9 +99,8 @@ namespace Vrc2Gtav.Editor
                 if (ProbeWslFileExists(localVenv)) return localVenv;
             }
 
-            string scratchVenv = ProbeWslCommandOutput(
-                "ls \"$HOME/.gemini/antigravity/scratch/vrc-avatar-to-gtav/.venv/bin/python3\" 2>/dev/null || command -v python3");
-            return !string.IsNullOrEmpty(scratchVenv) ? scratchVenv : string.Empty;
+            string pathPython = ProbeWslCommandOutput("command -v python3");
+            return !string.IsNullOrEmpty(pathPython) ? pathPython : string.Empty;
         }
 
         public static bool ProbeWslFileExists(string linuxPath)
@@ -326,6 +335,42 @@ namespace Vrc2Gtav.Editor
             lines.InsertRange(insertAt, toInsert);
             cursorIndex += toInsert.Count;
             rem.Clear();
+        }
+
+        /// <summary>
+        /// Microsoft Store Python lives behind per-package aliases (`WindowsApps\PythonSoftwareFoundation.Python.3.12_*\python.exe`).
+        /// The bare `WindowsApps\python.exe` is only a stub when Python is missing and opens the Store, so it is never run.
+        /// </summary>
+        internal static void AddStorePythons(List<string> targets, string windowsAppsDir)
+        {
+            if (!Directory.Exists(windowsAppsDir)) return;
+            try
+            {
+                var packageDirs = new List<string>(Directory.GetDirectories(windowsAppsDir, "PythonSoftwareFoundation.Python.3*"));
+                packageDirs.Sort((left, right) => StoreMinorVersion(right).CompareTo(StoreMinorVersion(left)));
+                foreach (string dir in packageDirs) targets.Add(Path.Combine(dir, "python.exe"));
+                if (!IsStoreStub(Path.Combine(windowsAppsDir, "python.exe"))) targets.Add(Path.Combine(windowsAppsDir, "python.exe"));
+            }
+            catch { }
+        }
+
+        private static int StoreMinorVersion(string packageDir)
+        {
+            string name = Path.GetFileName(packageDir) ?? string.Empty;
+            int start = name.IndexOf("Python.3.", StringComparison.OrdinalIgnoreCase);
+            if (start < 0) return 0;
+            int cursor = start + "Python.3.".Length, minor = 0;
+            while (cursor < name.Length && char.IsDigit(name[cursor])) minor = minor * 10 + (name[cursor++] - '0');
+            return minor;
+        }
+
+        /// <summary>`WindowsApps\python.exe` is real only while a Store Python or the Python Install Manager package is installed.</summary>
+        internal static bool IsStoreStub(string exePath)
+        {
+            string dir = (Path.GetDirectoryName(exePath) ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!dir.EndsWith(Path.Combine("Microsoft", "WindowsApps"), StringComparison.OrdinalIgnoreCase)) return false;
+            try { return Directory.GetDirectories(dir, "PythonSoftwareFoundation.Python*").Length == 0; }
+            catch { return true; }
         }
     }
 

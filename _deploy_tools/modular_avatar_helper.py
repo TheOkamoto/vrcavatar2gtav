@@ -421,8 +421,10 @@ def build_modular_avatar_bake_plan(
         doc_transform_map: Dict[str, Dict[str, Any]],
         arm_root_transform: str,
         stop_sub_roots: Set[str],
+        parents_out: Optional[Dict[str, str]] = None,
     ) -> Dict[str, List[List[float]]]:
-        """Collect Blender-space target bone 4x4 matrices under an FBX `Armature` transform."""
+        """Collect Blender-space target bone 4x4 matrices under an FBX `Armature` transform; `parents_out` gets
+        `{bone: scene parent bone}` (the hierarchy as placed in the scene, which can differ from the FBX)."""
         if not arm_root_transform or arm_root_transform not in doc_transform_map:
             return {}
         children_by_father: Dict[str, List[str]] = {}
@@ -444,6 +446,10 @@ def build_modular_avatar_bake_plan(
                 bone_mats[game_object_name] = unity_trs_to_blender_matrix_rows(
                     transform_entry["world"], is_bone=True
                 )
+                father_entry = doc_transform_map.get(str(transform_entry.get("father_tr", "0") or "0"))
+                father_name = str((father_entry or {}).get("name", "") or "").strip()
+                if parents_out is not None and father_name and transform_entry.get("father_tr") != arm_root_transform:
+                    parents_out[game_object_name] = father_name
             for child_transform in children_by_father.get(cur_transform, ()):
                 if child_transform not in seen_trs and child_transform not in stop_sub_roots:
                     bfs_nodes.append(child_transform)
@@ -500,6 +506,13 @@ def build_modular_avatar_bake_plan(
                     or (len(path_parts) >= 2 and path_parts[0] == "Armature")
                 )
                 if not in_primary_arm:
+                    continue
+                # Outfit bones merged under the same base bone (Hand_L/Hand.L) and accessory rigs nested in the
+                # armature (Head/Glasses/Armature/...) are not base bones: their scale must not reach the body
+                arm_idx = path_parts.index("Armature")
+                if "Armature" in path_parts[arm_idx + 1:]:
+                    continue
+                if len(path_parts) >= 2 and normalize_bone_match_key(path_parts[-1]) == normalize_bone_match_key(path_parts[-2]):
                     continue
                 if not _is_game_object_active_in_doc(doc_data, game_object_id, stop_transform=doc_stop_transform):
                     continue
@@ -560,6 +573,8 @@ def build_modular_avatar_bake_plan(
         )
         doc_sub_arm_stops: Set[Tuple[str, str]] = set()
         rend_instance_metas: List[Tuple[str, Dict[str, Any], Path, List[str], str, str, str, List[Dict[str, Any]]]] = []
+        rend_name_keys = {(entry_info.get("mesh_guid", "") or doc_filters.get(entry_fid, ""), entry_name) for entry_fid, entry_info, entry_name in active_renderer_entries}
+        doc_mesh_copies: Dict[str, Tuple[str, str]] = {}
         for game_object_file_id, rend_info, game_object_name in active_renderer_entries:
             mguid = rend_info.get("mesh_guid", "") or doc_filters.get(game_object_file_id, "")
             mesh_asset = resolved_doc_guids.get(mguid) or guid_map.get(mguid)
@@ -579,8 +594,14 @@ def build_modular_avatar_bake_plan(
                     fbx_fids = _read_fbx_meta_mesh_fids(mesh_asset)
                     fbx_meta_fids_cache[fbx_str] = fbx_fids
                 mesh_fid = str(rend_info.get("mesh_fid", "") or "").strip()
+                if mesh_fid in ("", "0"):
+                    mesh_fid = str(doc_data.get("mesh_filter_fids", {}).get(game_object_file_id, "") or "").strip()
                 meta_mesh_name = fbx_fids.get(mesh_fid, "") if mesh_fid else ""
-                if meta_mesh_name and meta_mesh_name not in resolved_mesh_names:
+                if meta_mesh_name and meta_mesh_name != game_object_name and (mguid, meta_mesh_name) in rend_name_keys:
+                    # a second renderer drawing an FBX mesh another renderer already shows under its own name (Lottie's
+                    # black Inner_Top_Half over the white Inner_Top): a copy of that mesh with this renderer's materials
+                    doc_mesh_copies[game_object_file_id] = (game_object_name, meta_mesh_name)
+                elif meta_mesh_name and meta_mesh_name not in resolved_mesh_names:
                     resolved_mesh_names.append(meta_mesh_name)
                     if meta_mesh_name not in active_meshes:
                         active_meshes.append(meta_mesh_name)
@@ -626,8 +647,9 @@ def build_modular_avatar_bake_plan(
                     other_stops.add(sub_arm)
                     if sub_host and sub_host != host_transform and sub_host != arm_root_transform:
                         other_stops.add(sub_host)
+                bone_parents: Dict[str, str] = {}
                 bone_mats = (
-                    _collect_arm_subtree_matrices(doc_data, doc_transform_map, arm_root_transform, other_stops)
+                    _collect_arm_subtree_matrices(doc_data, doc_transform_map, arm_root_transform, other_stops, bone_parents)
                     if arm_root_transform
                     else {}
                 )
@@ -652,7 +674,12 @@ def build_modular_avatar_bake_plan(
                         else None
                     ),
                     "bone_matrices": bone_mats,
+                    "bone_parents": bone_parents,
+                    "mesh_copies": {},
                 }
+            if game_object_file_id in doc_mesh_copies:
+                copy_name, source_name = doc_mesh_copies[game_object_file_id]
+                inst_buckets[bucket_key]["mesh_copies"][copy_name] = source_name
             bucket_meshes = inst_buckets[bucket_key]["mesh_names"]
             bucket_mats = inst_buckets[bucket_key]["mesh_materials"]
             for mesh_name in rend_names:
@@ -1153,6 +1180,58 @@ def _apply_unity_transform_deltas_to_outfit(
     return delta_by_bone, custom_renames
 
 
+def _add_mesh_copies(bpy_mod: Any, mesh_list: List[Any], mesh_copies: Dict[str, str], keep_names: Sequence[str]) -> None:
+    """Duplicate each source mesh of `mesh_copies` (`{copy name: source mesh}`) under the copy's name, then drop the sources
+    that were only imported to be copied. The copy keeps the parent, armature modifier and weights of its source."""
+    keep_low = {str(name).strip().lower() for name in keep_names}
+    by_name = {re.sub(r"\.\d{3}$", "", obj.name).strip().lower(): obj for obj in mesh_list if obj.type == "MESH"}
+    for copy_name, source_name in mesh_copies.items():
+        source_obj = by_name.get(str(source_name).strip().lower())
+        if source_obj is None:
+            continue
+        copy_obj = source_obj.copy()
+        copy_obj.data = source_obj.data.copy()
+        for coll in source_obj.users_collection:
+            coll.objects.link(copy_obj)
+        copy_obj.name = copy_name
+        mesh_list.append(copy_obj)
+    for source_name in set(mesh_copies.values()):
+        source_obj = by_name.get(str(source_name).strip().lower())
+        if source_obj is not None and str(source_name).strip().lower() not in keep_low:
+            mesh_list.remove(source_obj)
+            bpy_mod.data.objects.remove(source_obj, do_unlink=True)
+
+
+def _drop_imported_armatures(bpy_mod: Any, arm_objs: Sequence[Any], mesh_objs: Sequence[Any]) -> None:
+    """Detach `mesh_objs` from the imported `arm_objs` (world placement kept, armature modifiers removed) and delete the rigs."""
+    for mesh_obj in mesh_objs:
+        world_mat = mesh_obj.matrix_world.copy()
+        if mesh_obj.parent is not None and any(mesh_obj.parent is arm_obj for arm_obj in arm_objs):
+            mesh_obj.parent = None
+            mesh_obj.matrix_world = world_mat
+        for mod_item in [mod for mod in mesh_obj.modifiers if mod.type == "ARMATURE"]:
+            mesh_obj.modifiers.remove(mod_item)
+    for arm_obj in arm_objs:
+        bpy_mod.data.objects.remove(arm_obj, do_unlink=True)
+
+
+def _resolve_scene_parent_bone(
+    scene_parent: str, scene_parents: Dict[str, str], map_name: Any, edit_bones: Any, bone_name: str
+) -> str:
+    """Nearest scene ancestor of a grafted bone that exists in the merged armature. Helper objects of the scene
+    (`UN_BagRoot`, `Ribbon_2`) are walked through; `Bone 1` (Unity's import name of a bone sharing its name with a
+    mesh) is also tried as `Bone`."""
+    cur_name, seen_names = str(scene_parent or ""), {bone_name}
+    while cur_name and cur_name not in seen_names and len(seen_names) < 64:
+        seen_names.add(cur_name)
+        for cand_name in dict.fromkeys((cur_name, re.sub(r" \d+$", "", cur_name))):
+            mapped_name = map_name(cand_name)
+            if mapped_name and mapped_name != bone_name and mapped_name in edit_bones:
+                return mapped_name
+        cur_name = str(scene_parents.get(cur_name, "") or "")
+    return ""
+
+
 def _bind_mesh_object_to_bone(mesh_obj: Any, base_arm_obj: Any, target_bone: str) -> bool:
     """Bind an unskinned mesh object rigidly (`weight=1.0`) to `target_bone` on `base_arm_obj`."""
     if not target_bone or mesh_obj.vertex_groups:
@@ -1270,6 +1349,9 @@ def _bake_merge_armature_in_blender(
             {
                 "name": custom_renames.get(bone.name, bone.name),
                 "parent_src": parent_name,
+                # the scene hierarchy wins over the FBX one: a hair FBX rooted at `Hair` dragged under `Head`,
+                # accessories moved under helper objects, `Bone 1` names of Unity's import
+                "scene_parent": str(((instance_spec or {}).get("bone_parents") or {}).get(bone.name, "") or ""),
                 "head_world": head_world,
                 "tail_world": tail_weight,
                 "roll": bone.matrix_local.to_3x3().to_euler().y,
@@ -1299,6 +1381,8 @@ def _bake_merge_armature_in_blender(
                 new_edit_bone.roll = spec["roll"]
                 grafted_count += 1
 
+            scene_parents = dict((instance_spec or {}).get("bone_parents") or {})
+            custom_names = {spec["name"] for spec in custom_bone_specs}
             for spec in custom_bone_specs:
                 bname = spec["name"]
                 edit_bone_cur = edit_bones.get(bname)
@@ -1306,12 +1390,25 @@ def _bake_merge_armature_in_blender(
                     continue
                 parent_src = spec["parent_src"]
                 resolved_parent = custom_renames.get(parent_src) or bone_map.get(parent_src, parent_src)
-                if resolved_parent in edit_bones:
+                resolved_scene = _resolve_scene_parent_bone(
+                    spec.get("scene_parent", ""), scene_parents, lambda src: custom_renames.get(src) or bone_map.get(src, src), edit_bones, bname
+                )
+                if resolved_scene:
+                    edit_bone_cur.parent = edit_bones[resolved_scene]
+                elif parent_src and resolved_parent in edit_bones:
                     edit_bone_cur.parent = edit_bones[resolved_parent]
                 elif resolved_attach_parent and resolved_attach_parent in edit_bones:
                     edit_bone_cur.parent = edit_bones[resolved_attach_parent]
-                elif "Hips" in edit_bones:
-                    edit_bone_cur.parent = edit_bones["Hips"]
+                else:
+                    nearest_base = min(
+                        (cand for cand in edit_bones.values() if cand.name not in custom_names),
+                        key=lambda cand: (cand.head - edit_bone_cur.head).length,
+                        default=None,
+                    )
+                    if nearest_base is not None:
+                        edit_bone_cur.parent = nearest_base
+                    elif "Hips" in edit_bones:
+                        edit_bone_cur.parent = edit_bones["Hips"]
         finally:
             bpy_mod.ops.object.mode_set(mode="OBJECT")
 
@@ -1519,11 +1616,15 @@ def apply_modular_avatar_plan_in_blender(
                 active_logger.warning(f"Failed importing MA outfit FBX {fbx_file}: {exc}")
                 continue
             newly_imported = [obj for obj in bpy_mod.data.objects if obj.name not in before_names]
+            mesh_copies = dict(inst_spec.get("mesh_copies") or {})
+            allowed_names = list(inst_spec.get("mesh_names") or [])
             _prune_mesh_list(
                 newly_imported,
                 str(fbx_file),
-                explicit_allowed=inst_spec.get("mesh_names") or None,
+                explicit_allowed=(allowed_names + [src for src in mesh_copies.values() if src not in allowed_names]) or None,
             )
+            if mesh_copies:
+                _add_mesh_copies(bpy_mod, newly_imported, mesh_copies, allowed_names)
             stamp_unity_mats_on_blender_objects(
                 newly_imported, inst_spec.get("mesh_materials") or bake_plan.get("mesh_materials")
             )
@@ -1568,6 +1669,10 @@ def apply_modular_avatar_plan_in_blender(
     for _fbx_str, imp_list, inst_spec in imported_entries:
         arm_objs = [obj for obj in imp_list if obj.type == "ARMATURE"]
         mesh_objs = [obj for obj in imp_list if obj.type == "MESH"]
+        if arm_objs and inst_spec and inst_spec.get("uses_mesh_asset_only") and not inst_spec.get("is_skinned", True):
+            # a MeshFilter only uses the mesh asset: the rig that came with the FBX would place it a second time
+            _drop_imported_armatures(bpy_mod, arm_objs, mesh_objs)
+            arm_objs = []
         all_imported_meshes.extend(mesh_objs)
         inst_tag = str((inst_spec or {}).get("instance_tag", "inst"))
         for outfit_arm in arm_objs:

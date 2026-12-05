@@ -307,6 +307,12 @@ namespace Vrc2Gtav.Editor
             ["status.done_ok"] = new[] { "Completed successfully.", "Concluído com sucesso.", "正常に完了しました。" },
             ["status.done_err"] = new[] { "Finished with errors (exit code {0}).", "Finalizado com erro (código {0}).", "エラーで終了しました（終了コード {0}）。" },
             ["status.cancelled"] = new[] { "Cancelled by user.", "Cancelado pelo usuário.", "ユーザーによりキャンセルされました。" },
+            ["err.linux_path_native"] = new[]
+            {
+                "Windows Native mode cannot use the Linux path: {0}",
+                "O modo Windows Nativo não aceita o caminho Linux: {0}",
+                "Windows ネイティブモードでは Linux パスを使用できません: {0}"
+            },
             ["err.need_gtav_for_setup"] = new[]
             {
                 "Select a valid GTA V folder (containing GTA5.exe) or let Auto-Detect find it before full setup, or continue with tools download only.",

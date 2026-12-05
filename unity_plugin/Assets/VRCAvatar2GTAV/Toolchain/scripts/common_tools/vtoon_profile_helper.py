@@ -316,7 +316,8 @@ def build_vtoon_slot_from_mat(
         # Skin & face: prevent chalky GTA V HDR blowout, preserve warm peach terminator + optional oiliness
         shadow_strength = min(0.85, max(0.50, shadow_strength))
         shadow_blur = max(shadow_blur, 0.16)
-        shadow_border_range = max(shadow_border_range, 0.08)
+        # an explicit `_ShadowBorderRange: 0` turns the border colour off in lilToon (forcing 0.08 drew a pink band
+        # along the terminator, e.g. on the breasts under a camisole); the 0.08 default above only covers a missing value
         if min(raw_shadow_col) > 0.78:
             raw_shadow_col = (0.84, 0.68, 0.69)
         light_min = max(floats.get("_LightMinLimit", 0.08), 0.20)

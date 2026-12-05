@@ -145,8 +145,12 @@ def _slot_variant_checks(print_status_result) -> bool:
         and button_slot["matcap_color"][:3] == (0.80, 0.72, 0.68) and button_slot["use_rim"] == 1.0  # preset metal shine kept
         and crowded[:8] == [0, 9, 10, 11, 12, 13, 14, 15] and crowded[8:] == [15, 15]  # pool used up: closest slot of the type
     )
+    # Shinano's Big_Body skin sets `_ShadowBorderRange: 0` with a pink border colour: no pink band along the terminator
+    skin_off = vtp.build_vtoon_slot_from_mat({"floats": {"_ShadowBorderRange": 0.0}, "colors": {"_ShadowBorderColor": (1.0, 0.46, 0.64, 1.0)}}, vtp.SLOT_SKIN)
+    skin_default = vtp.build_vtoon_slot_from_mat({"floats": {}, "colors": {}}, vtp.SLOT_SKIN)
+    variants_ok &= skin_off["shadow_border_range"] == 0.0 and skin_default["shadow_border_range"] == 0.08
     return print_status_result(
-        "VToon per-material slots: same-type materials with different lilToon settings get free LUT slots 9..15, metal with own MatCap keeps it",
+        "VToon per-material slots: same-type materials with different lilToon settings get free LUT slots 9..15, metal with own MatCap keeps it, skin border range 0 stays off",
         variants_ok,
         f"picked={picked} crowded={crowded} tights_mc={tights_slot['matcap_color']} button_mc={button_slot['matcap_color']}",
     )

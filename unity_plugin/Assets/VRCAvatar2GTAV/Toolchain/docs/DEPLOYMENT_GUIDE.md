@@ -239,6 +239,35 @@ python run_mod_manager.py --deploy-only
 python run_mod_manager.py --check-env
 ```
 
+#### Builder flags (`scripts/common_tools/universal_gtav_builder.py`)
+
+The Unity exporter runs these same flags; open its **Generated Command Preview** foldout to copy the exact command for the current settings. `--help` prints this list.
+
+| Flag | What it does |
+| --- | --- |
+| `--source PATH` | `.zip` / `.unitypackage` / `.prefab` / `.unity` / folder |
+| `--avatar-name NAME` | Avatar root GameObject inside a `.unity` scene (or a prefab with several avatars) |
+| `--target-ped PEDS` | `player_zero`, `player_one`, `player_two`, any NPC (`ig_lamardavis`) or a comma list |
+| `--target-character NAME` | `michael` / `franklin` / `trevor` alias resolved from `vrc2gtav.cfg` |
+| `--slots-json FILE` | Several ped→avatar slots in one run |
+| `--no-deploy / --no-repack` | Build only / deploy without repacking the RPF7 |
+| `--atlas-only / --skip-atlas` | Only the texture atlas / reuse the last atlas |
+| `--force-reextract` | Re-extract the `.zip` / `.unitypackage` |
+| `--atlas-size N / --normal-size N / --secondary-atlas-size N` | Atlas sizes (default `2048`; normal `0` = default, `≤64` = flat) |
+| `--texture-overrides FILE / --texture-override MAT=TEX` | Replace material textures (JSON map / repeatable pair) |
+| `--import-face-blendshapes / --import-body-blendshapes` | Scene face / body weights (body includes MA ShapeChanger, BlendshapeSync and the VRChat FX starting state); `--no-…` to skip |
+| `--blendshapes-source / --physbones-source` | `auto` / `unity` / `cfg` |
+| `--blendshapes-cfg FILE / --physbones-cfg FILE` | Preset `.cfg` used with the `cfg` source |
+| `--face-anim FILE` | Face `.anim` that overrides the scene expression |
+| `--mouth-open-strength X` | Lip sync jaw ceiling (default `0.70`) |
+| `--eye-blink / --eye-blink-strength X` | Natural blinking via `GTAVPhysBones.asi` (`--no-eye-blink` to disable) |
+| `--physbones-marshmallow` | Marshmallow-style breast PhysBones (`--no-…` to disable) |
+| `--blood-decals` | Blood and wound decals (default on, `--no-blood-decals`) |
+| `--outline-hull X` | lilToon inverted-hull outline (`0` = off, `1` = lilToon width; adds polygons) |
+| `--vtoon-char-id N` | `GTAVVToon.asi` character slot (default: chosen per ped) |
+| `--restore-peds PEDS / --restore-all` | Restore peds to Rockstar vanilla |
+| `--lang auto|en|ja|pt` | Message language |
+
 ### 8.4 Automated Validation Suite
 [`scripts/common_tools/test_mod_suite.py`](../scripts/common_tools/test_mod_suite.py) validates both source invariants (including Unity C# exporter bounds, `.unitypackage` build & Toolchain mirror parity, VToon watermark/INI/ALU checks, single-mip `.ytd`s, Restore-Vanilla, scene/`.zip` `.cfg` headers & Booth compatibility, and multi-slot pipeline) and compiled game outputs:
 

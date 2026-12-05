@@ -234,6 +234,35 @@ python run_mod_manager.py --deploy-only
 python run_mod_manager.py --check-env
 ```
 
+#### Flags do builder (`scripts/common_tools/universal_gtav_builder.py`)
+
+O exportador do Unity roda exatamente essas flags; abra a **Prévia do Comando Gerado** para copiar o comando das configurações atuais. O `--help` mostra esta lista.
+
+| Flag | O que faz |
+| --- | --- |
+| `--source PATH` | `.zip` / `.unitypackage` / `.prefab` / `.unity` / pasta |
+| `--avatar-name NAME` | GameObject raiz do avatar dentro de uma cena `.unity` (ou de um prefab com vários avatares) |
+| `--target-ped PEDS` | `player_zero`, `player_one`, `player_two`, qualquer NPC (`ig_lamardavis`) ou lista com vírgulas |
+| `--target-character NAME` | Apelido `michael` / `franklin` / `trevor` resolvido pelo `vrc2gtav.cfg` |
+| `--slots-json FILE` | Vários slots ped→avatar numa execução |
+| `--no-deploy / --no-repack` | Só construir / instalar sem reempacotar o RPF7 |
+| `--atlas-only / --skip-atlas` | Só o atlas de texturas / reaproveitar o último atlas |
+| `--force-reextract` | Extrair de novo o `.zip` / `.unitypackage` |
+| `--atlas-size N / --normal-size N / --secondary-atlas-size N` | Tamanhos de atlas (padrão `2048`; normal `0` = padrão, `≤64` = plano) |
+| `--texture-overrides FILE / --texture-override MAT=TEX` | Trocar texturas de materiais (mapa JSON / par repetível) |
+| `--import-face-blendshapes / --import-body-blendshapes` | Pesos de rosto / corpo da cena (corpo inclui MA ShapeChanger, BlendshapeSync e o estado inicial do FX do VRChat); `--no-…` desliga |
+| `--blendshapes-source / --physbones-source` | `auto` / `unity` / `cfg` |
+| `--blendshapes-cfg FILE / --physbones-cfg FILE` | Preset `.cfg` usado com a fonte `cfg` |
+| `--face-anim FILE` | `.anim` de rosto que substitui a expressão da cena |
+| `--mouth-open-strength X` | Abertura máxima da boca no lip sync (padrão `0.70`) |
+| `--eye-blink / --eye-blink-strength X` | Piscar natural pelo `GTAVPhysBones.asi` (`--no-eye-blink` desliga) |
+| `--physbones-marshmallow` | PhysBones de seios estilo marshmallow (`--no-…` desliga) |
+| `--blood-decals` | Decals de sangue e ferimentos (padrão ligado, `--no-blood-decals`) |
+| `--outline-hull X` | Contorno inverted hull do lilToon (`0` = desligado, `1` = largura do lilToon; soma polígonos) |
+| `--vtoon-char-id N` | Slot de personagem do `GTAVVToon.asi` (padrão: escolhido por ped) |
+| `--restore-peds PEDS / --restore-all` | Restaurar peds para o original da Rockstar |
+| `--lang auto|en|ja|pt` | Idioma das mensagens |
+
 ### 8.4 Suíte de Validação Automatizada
 O arquivo [`scripts/common_tools/test_mod_suite.py`](../scripts/common_tools/test_mod_suite.py) valida tanto regras de código-fonte (UI C#, `.unitypackage` e espelhos `Toolchain/`, VToon LUT/watermark/INI, `--mips 1`, Restore Vanilla, nomes `.cfg` + compatibilidade BOOTH e multi-slot) quanto os arquivos compilados em `mods/`:
 

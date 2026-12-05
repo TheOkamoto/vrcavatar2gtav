@@ -217,6 +217,35 @@ python run_mod_manager.py --deploy-only
 python run_mod_manager.py --check-env
 ```
 
+#### ビルダーのフラグ（`scripts/common_tools/universal_gtav_builder.py`）
+
+Unity エクスポーターも同じフラグで実行します。**生成されるコマンドのプレビュー** を開くと現在の設定どおりのコマンドをコピーできます。`--help` でもこの一覧を表示します。
+
+| フラグ | 内容 |
+| --- | --- |
+| `--source PATH` | `.zip` / `.unitypackage` / `.prefab` / `.unity` / フォルダー |
+| `--avatar-name NAME` | `.unity` シーン（または複数アバター入りプレハブ）内のアバタールート GameObject |
+| `--target-ped PEDS` | `player_zero`・`player_one`・`player_two`・任意の NPC（`ig_lamardavis`）またはカンマ区切り |
+| `--target-character NAME` | `vrc2gtav.cfg` から解決する `michael` / `franklin` / `trevor` エイリアス |
+| `--slots-json FILE` | 1 回の実行で複数の ped→アバター スロット |
+| `--no-deploy / --no-repack` | ビルドのみ / RPF7 を再パックせずにデプロイ |
+| `--atlas-only / --skip-atlas` | テクスチャアトラスのみ / 前回のアトラスを再利用 |
+| `--force-reextract` | `.zip` / `.unitypackage` を再展開 |
+| `--atlas-size N / --normal-size N / --secondary-atlas-size N` | アトラスサイズ（既定 `2048`、ノーマル `0` = 既定、`≤64` = フラット） |
+| `--texture-overrides FILE / --texture-override MAT=TEX` | マテリアルのテクスチャ置換（JSON マップ / 繰り返し可能なペア） |
+| `--import-face-blendshapes / --import-body-blendshapes` | シーンの顔 / 体ウェイト（体は MA ShapeChanger・BlendshapeSync・VRChat FX 初期状態を含む）。`--no-…` で無効 |
+| `--blendshapes-source / --physbones-source` | `auto` / `unity` / `cfg` |
+| `--blendshapes-cfg FILE / --physbones-cfg FILE` | `cfg` ソースで使うプリセット `.cfg` |
+| `--face-anim FILE` | シーンの表情を上書きする顔 `.anim` |
+| `--mouth-open-strength X` | リップシンクの顎の上限（既定 `0.70`） |
+| `--eye-blink / --eye-blink-strength X` | `GTAVPhysBones.asi` による自然なまばたき（`--no-eye-blink` で無効） |
+| `--physbones-marshmallow` | マシュマロ系の胸 PhysBones（`--no-…` で無効） |
+| `--blood-decals` | 出血・傷デカール（既定オン、`--no-blood-decals`） |
+| `--outline-hull X` | lilToon の反転ハル輪郭（`0` = オフ、`1` = lilToon の幅、ポリゴン増加） |
+| `--vtoon-char-id N` | `GTAVVToon.asi` のキャラクタースロット（既定: ped ごとに自動） |
+| `--restore-peds PEDS / --restore-all` | ped を Rockstar のバニラに復元 |
+| `--lang auto|en|ja|pt` | メッセージ言語 |
+
 ### 8.4 自動検証スイート
 [`scripts/common_tools/test_mod_suite.py`](../scripts/common_tools/test_mod_suite.py) は Unity C# UI・`.unitypackage` & `Toolchain/` 同期・VToon LUT/ウォーターマーク・`--mips 1`・バニラ復元・`.cfg` 命名/汎用 BOOTH 互換・マルチスロットとビルド済み出力を検証します:
 

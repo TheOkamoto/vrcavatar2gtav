@@ -189,9 +189,307 @@ def _stripped_fbx_bone_checks(print_status_result, scene_path_text: str) -> bool
         f"nested={nested}",
     )
     suite_passed &= _implicit_instance_id_checks(print_status_result)
+    suite_passed &= _mesh_filter_name_checks(print_status_result)
+    suite_passed &= _hashed_renderer_material_checks(print_status_result)
+    suite_passed &= _mesh_copy_checks(print_status_result)
+    suite_passed &= _scene_parent_checks(print_status_result)
+    suite_passed &= _animator_default_checks(print_status_result)
     return suite_passed & print_status_result(
         "Stripped FBX bones are named from Unity's XXH64 fileIDs (accessory on Head no longer lands at the feet)",
         stripped == {"2011426478541105510": ("747969231759637169", "1a29c66f31bab3e439e2090d1804646f")}
         and head_fid == "747969231759637169" and unity_fbx_fileid_layer.xxh64(b"") == 0xEF46DB3751D8E999,
         f"stripped={stripped} head_fid={head_fid}",
+    )
+
+
+def _mesh_filter_name_checks(print_status_result) -> bool:
+    """A MeshFilter whose object was renamed (Airi's `chounomannaka` showing mesh `球`) is named from the mesh fileID."""
+    import unity_fbx_fileid_layer
+
+    saved_func = unity_fbx_fileid_layer._fbx_node_paths
+    unity_fbx_fileid_layer._fbx_node_paths = lambda _path: ["Armature", "chou", "球"]
+    try:
+        name_map = unity_fbx_fileid_layer.fbx_mesh_names_by_file_id(Path("suite_mesh_names_fake.fbx"))
+    finally:
+        unity_fbx_fileid_layer._fbx_node_paths = saved_func
+    # real pair from chouchotuki.fbx (Airi's butterfly): the wings `chou` are skinned, the body `球` only uses the mesh asset
+    return print_status_result(
+        "Meshes of name-table-less FBX are named from Unity's `Type:Mesh-><name><index>` fileIDs (butterfly body no longer pulls the whole FBX)",
+        name_map.get("-854089519793114051") == "chou" and name_map.get("-1974612598188881842") == "球",
+        f"names={name_map}",
+    )
+
+
+def _hashed_renderer_material_checks(print_status_result) -> bool:
+    """Renderer overrides of a name-table-less FBX reach their mesh by the hashed renderer fileID, not by material names."""
+    import blendshape_unity_yaml_layer as yaml_layer
+
+    # Crash on you (Manuka): FBX slots "Material" / "Cube_018" are drawn with Brown.mat / Button.mat; socks have no FBX slot
+    fbx_slots = {"Coat Low": ["Material", "Cube_018"], "Socks": [], "Bag": ["Bag"]}
+    mat_paths = {f"{idx:032x}": Path(f"Mat/{stem}.mat") for idx, stem in enumerate(("Brown", "Button", "Knit"), 1)}
+    guid_of = {path.stem: guid for guid, path in mat_paths.items()}
+    pool_mods = [
+        {"target_fid": rend_fid, "target_guid": "", "property": f"m_Materials.Array.data[{slot_idx}]", "value": "", "ref_fid": "2100000", "ref_guid": guid_of[stem]}
+        for rend_fid, stems in (("-226951426003016930", ["Brown", "Button"]), ("-1826501757033644749", ["Knit"])) for slot_idx, stem in enumerate(stems)
+    ]
+    # the prefab hides the socks and the bag, the scene (later in the pool) shows the socks again
+    pool_mods += [{"target_fid": obj_fid, "target_guid": "", "property": "m_IsActive", "value": flag, "ref_fid": "", "ref_guid": ""}
+                  for obj_fid, flag in (("3321899847089777275", "0"), ("777", "0"), ("3321899847089777275", "1"))]
+    saved_funcs = (yaml_layer.extract_fbx_model_meshes_and_materials, yaml_layer._read_fbx_meta_external_materials, yaml_layer._hashed_renderer_meshes)
+    yaml_layer.extract_fbx_model_meshes_and_materials = lambda _path: {name: list(slots) for name, slots in fbx_slots.items()}
+    yaml_layer._read_fbx_meta_external_materials = lambda _path: {}
+    yaml_layer._hashed_renderer_meshes = lambda _path, _slots: {"-226951426003016930": "Coat Low", "-1826501757033644749": "Socks", "3321899847089777275": "Socks", "777": "Bag"}
+    try:
+        payload = yaml_layer.collect_model_prefab_instance_payload(
+            Path("Outfit.fbx"), pool_mods, Path("Scene.unity"),
+            lambda guids, _anchor: {guid: mat_paths[guid] for guid in guids if guid in mat_paths},
+            lambda guids, _anchor, resolved: [{"mat_path": str(resolved[guids[0]])}] if guids[0] in resolved else [],
+        )
+    finally:
+        yaml_layer.extract_fbx_model_meshes_and_materials, yaml_layer._read_fbx_meta_external_materials, yaml_layer._hashed_renderer_meshes = saved_funcs
+    got = {mesh: [Path(item["mat_path"]).stem for item in mats] for mesh, mats in payload.get("mesh_materials", {}).items()}
+    return print_status_result(
+        "Name-table-less FBX meshes are found by hashed renderer / GameObject fileIDs (Crash on you: coat materials, scene hides the coat, last m_IsActive wins)",
+        got == {"Coat Low": ["Brown", "Button"], "Socks": ["Knit"]} and payload.get("disabled_meshes") == ["Bag"],
+        f"got={got} disabled={payload.get('disabled_meshes')}",
+    )
+
+
+def _mesh_copy_checks(print_status_result) -> bool:
+    """A second renderer drawing an FBX mesh under its own name gets its own copy (Lottie's black Inner_Top_Half)."""
+    import types
+    import modular_avatar_helper
+
+    class FakeColl:
+        def __init__(self):
+            self.objects = types.SimpleNamespace(link=lambda obj: linked.append(obj.name))
+
+    class FakeObj:
+        def __init__(self, name, data):
+            self.name, self.type, self.data, self.users_collection = name, "MESH", data, [coll]
+
+        def copy(self):
+            return FakeObj(self.name + ".001", self.data)
+
+    class FakeData:
+        def __init__(self, tag):
+            self.tag = tag
+
+        def copy(self):
+            return FakeData(self.tag + "+copy")
+
+    linked: list = []
+    removed: list = []
+    coll = FakeColl()
+    fake_bpy = types.SimpleNamespace(data=types.SimpleNamespace(objects=types.SimpleNamespace(remove=lambda obj, do_unlink: removed.append(obj.name))))
+    meshes = [FakeObj("Lottie_Inner_Top", FakeData("inner")), FakeObj("Lottie_Knit_Base.001", FakeData("knit"))]
+    modular_avatar_helper._add_mesh_copies(fake_bpy, meshes, {"Lottie_Inner_Top_Half": "Lottie_Inner_Top"}, ["Lottie_Inner_Top"])
+    shown = sorted((obj.name, obj.data.tag) for obj in meshes)
+    # the source is only an import for the copy here, so it goes away; `.001` suffixes still match their source name
+    only_copy = [FakeObj("Lottie_Knit_Base.001", FakeData("knit"))]
+    modular_avatar_helper._add_mesh_copies(fake_bpy, only_copy, {"Knit_Half": "Lottie_Knit_Base"}, [])
+    return print_status_result(
+        "Renderers reusing another renderer's FBX mesh get their own mesh copy (Lottie's black inner top over the white one)",
+        shown == [("Lottie_Inner_Top", "inner"), ("Lottie_Inner_Top_Half", "inner+copy"), ("Lottie_Knit_Base.001", "knit")]
+        and [obj.name for obj in only_copy] == ["Knit_Half"] and removed == ["Lottie_Knit_Base.001"] and linked == ["Lottie_Inner_Top.001", "Lottie_Knit_Base.001.001"],
+        f"shown={shown} only_copy={[obj.name for obj in only_copy]} removed={removed} linked={linked}",
+    )
+
+
+def _scene_parent_checks(print_status_result) -> bool:
+    """Grafted bones hang where the scene placed them, not where their FBX did (Manuka's hair FBX dragged under Head)."""
+    import modular_avatar_helper
+
+    arm_bones = {"Hips": 1, "Chest": 1, "Head": 1, "UN_Ribbon": 1, "Pocket Watch": 1, "Hair": 1}
+    scene_parents = {"Hair": "Head", "Ribbon_2": "UN_Ribbon", "UN_BagRoot": "Chest", "Loop_A": "Loop_B", "Loop_B": "Loop_A"}
+    renames = {"UN_Ribbon": "UN_Ribbon"}
+
+    def _resolve(scene_parent: str, bone_name: str) -> str:
+        return modular_avatar_helper._resolve_scene_parent_bone(scene_parent, scene_parents, lambda src: renames.get(src, src), arm_bones, bone_name)
+
+    got = {
+        "root bone of a hair FBX": _resolve("Head", "Hair"),
+        "helper objects walked": _resolve("Ribbon_2", "UN_Ribbon_L.002"),
+        "scene-only bag root": _resolve("UN_BagRoot", "UN_bag"),
+        "Unity import suffix": _resolve("Pocket Watch 1", "Pocket Watch_Gear_1"),
+        "no scene parent": _resolve("", "Loose"),
+        "scene loop": _resolve("Loop_A", "Loose"),
+        "never itself": _resolve("Hair", "Hair"),
+    }
+    want = {"root bone of a hair FBX": "Head", "helper objects walked": "UN_Ribbon", "scene-only bag root": "Chest", "Unity import suffix": "Pocket Watch",
+            "no scene parent": "", "scene loop": "", "never itself": ""}
+    return print_status_result(
+        "Grafted bones follow the scene hierarchy (hair FBX dragged under Head no longer pins the hair to the pelvis)",
+        got == want,
+        f"got={got}",
+    )
+
+
+_FX_SCENE = """%YAML 1.1
+--- !u!1 &100
+GameObject:
+  m_Name: 'Ava '
+  m_IsActive: 0
+--- !u!4 &101
+Transform:
+  m_GameObject: {fileID: 100}
+  m_Children:
+  - {fileID: 111}
+  - {fileID: 121}
+--- !u!1 &110
+GameObject:
+  m_Name: Body
+--- !u!4 &111
+Transform:
+  m_GameObject: {fileID: 110}
+  m_Children: []
+--- !u!4 &121 stripped
+Transform:
+  m_PrefabInstance: {fileID: 120}
+--- !u!1001 &120
+PrefabInstance:
+  m_Modification:
+    m_Modifications:
+    - target: {fileID: 1}
+      propertyPath: m_Name
+      value: Legs
+--- !u!114 &102
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  m_Enabled: 1
+  customizeAnimationLayers: 1
+  baseAnimationLayers:
+  - isEnabled: 0
+    type: 5
+    animatorController: {fileID: 9100000, guid: cccccccccccccccccccccccccccccccc,
+      type: 2}
+    isDefault: 0
+  expressionParameters: {fileID: 11400000, guid: pppppppppppppppppppppppppppppppp,
+    type: 2}
+"""
+
+_FX_PARAMS = """--- !u!114 &11400000
+MonoBehaviour:
+  parameters:
+  - name: Breast size
+    valueType: 1
+    defaultValue: 0.25
+  - name: Stocking
+    valueType: 2
+    defaultValue: 1
+"""
+
+_FX_CONTROLLER = """--- !u!91 &9100000
+AnimatorController:
+  m_AnimatorParameters:
+  - m_Name: Stocking
+    m_Type: 4
+    m_DefaultBool: 0
+  m_AnimatorLayers:
+  - m_Name: Base
+    m_StateMachine: {fileID: 1}
+    m_DefaultWeight: 0
+  - m_Name: Breast size
+    m_StateMachine: {fileID: 2}
+    m_DefaultWeight: 1
+  - m_Name: Stocking
+    m_StateMachine: {fileID: 3}
+    m_DefaultWeight: 1
+--- !u!1107 &1
+AnimatorStateMachine:
+  m_ChildStates: []
+  m_DefaultState: {fileID: 0}
+--- !u!1107 &2
+AnimatorStateMachine:
+  m_ChildStates:
+  - m_State: {fileID: 20}
+  m_DefaultState: {fileID: 20}
+--- !u!1102 &20
+AnimatorState:
+  m_Name: Breast size
+  m_Motion: {fileID: 7400000, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 2}
+  m_WriteDefaultValues: 0
+  m_TimeParameterActive: 1
+  m_TimeParameter: Breast size
+--- !u!1107 &3
+AnimatorStateMachine:
+  m_ChildStates:
+  - m_State: {fileID: 30}
+  - m_State: {fileID: 31}
+  m_AnyStateTransitions:
+  - {fileID: 32}
+  m_DefaultState: {fileID: 30}
+--- !u!1102 &30
+AnimatorState:
+  m_Name: Stocking_OFF
+  m_Motion: {fileID: 7400000, guid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, type: 2}
+  m_WriteDefaultValues: 1
+--- !u!1102 &31
+AnimatorState:
+  m_Name: Stocking_ON
+  m_Motion: {fileID: 7400000, guid: dddddddddddddddddddddddddddddddd, type: 2}
+  m_WriteDefaultValues: 1
+--- !u!1101 &32
+AnimatorStateTransition:
+  m_Conditions:
+  - m_ConditionMode: 1
+    m_ConditionEvent: Stocking
+    m_EventTreshold: 0
+  m_DstState: {fileID: 31}
+  m_Mute: 0
+"""
+
+
+def _layer_clip(curves: str, stop_time: float) -> str:
+    return f"""--- !u!74 &7400000
+AnimationClip:
+  m_FloatCurves:
+{curves}  m_AnimationClipSettings:
+    m_StopTime: {stop_time}
+"""
+
+
+def _layer_curve(path: str, shape: str, keys: list) -> str:
+    key_text = "".join(
+        f"      - serializedVersion: 3\n        time: {at_time}\n        value: {value}\n        inSlope: {slope}\n        outSlope: {slope}\n"
+        for at_time, value, slope in keys
+    )
+    return f"""  - curve:
+      serializedVersion: 2
+      m_Curve:
+{key_text}    attribute: blendShape.{shape}
+    path: {path}
+    classID: 137
+"""
+
+
+def _animator_default_checks(print_status_result) -> bool:
+    """The FX starting state overrides scene blendshapes (Manuka's `Breast size` radial defaults to 0 in VRChat)."""
+    import fx_default_layer
+
+    clips = {
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": _layer_clip(
+            _layer_curve("Body", "Breast_big", [(0, 0, 100), (1, 100, 100)]) + _layer_curve("Old_hair", "Back", [(0, 0, 0)]), 1.0
+        ),
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": _layer_clip(_layer_curve("Legs", "Stocking", [(0, 0, 0)]), 0.0),
+        "dddddddddddddddddddddddddddddddd": _layer_clip(_layer_curve("Legs", "Stocking", [(0, 100, 0)]), 0.0),
+    }
+    with tempfile.TemporaryDirectory() as tmp_text:
+        tmp_dir = Path(tmp_text)
+        files = {"cccccccccccccccccccccccccccccccc": ("fx.controller", _FX_CONTROLLER), "pppppppppppppppppppppppppppppppp": ("params.asset", _FX_PARAMS)}
+        files.update({guid: (f"{guid[:4]}.anim", text) for guid, text in clips.items()})
+        guid_paths = {}
+        for guid, (file_name, text) in files.items():
+            (tmp_dir / file_name).write_text(text, encoding="utf-8")
+            guid_paths[guid] = tmp_dir / file_name
+        (tmp_dir / "Scene.unity").write_text(_FX_SCENE, encoding="utf-8")
+        weights = {"Body": {"Breast_big": 1.0, "Smile": 0.4}, "Legs": {"Stocking": 0.0}, "Old_hair": {"Back": 1.0}}
+        notes = fx_default_layer.bake_animator_default_blendshapes(tmp_dir / "Scene.unity", "Ava", weights, lambda guid, _anchor: guid_paths.get(guid))
+        hermite_mid = fx_default_layer._eval_curve([{"time": 0, "value": 0, "inSlope": 0, "outSlope": 0}, {"time": 1, "value": 100, "inSlope": 0, "outSlope": 0}], 0.5)
+    return print_status_result(
+        "FX starting state overrides scene blendshapes (radial at its default, Any State toggle on, untouched keys kept, curve path must exist)",
+        abs(weights["Body"]["Breast_big"] - 0.25) < 1e-6 and weights["Legs"]["Stocking"] == 1.0 and weights["Body"]["Smile"] == 0.4
+        and weights["Old_hair"]["Back"] == 1.0
+        and len(notes) == 2 and abs(hermite_mid - 50.0) < 1e-6,
+        f"weights={weights} notes={notes} hermite={hermite_mid}",
     )

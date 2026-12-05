@@ -376,6 +376,27 @@ PLAYER_ONE_FRANKLIN_EXTRA_MESHES: Tuple[str, ...] = (
 )
 
 
+def _apply_animator_starting_state(scene_path: Union[str, Path], avatar_name: str, mesh_weights: Dict[str, Dict[str, float]]) -> None:
+    """VRChat plays the FX controller from the start: its default states override the scene weights (a `Breast size`
+    radial whose parameter defaults to 0 shows `Breast_big = 0` even if the scene saved 100)."""
+    try:
+        import fx_default_layer
+
+        layer_notes = fx_default_layer.bake_animator_default_blendshapes(Path(scene_path), str(avatar_name or ""), mesh_weights)
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        print(f"[Blendshapes] FX starting state skipped: {exc}", flush=True)
+        return
+    if layer_notes:
+        changed_notes = [note for note in layer_notes if " - -> " not in note]
+        shown_notes = (changed_notes or layer_notes)[:8]
+        print(
+            f"[Blendshapes] FX starting state changed {len(changed_notes)} weight(s) and pinned {len(layer_notes) - len(changed_notes)} unset key(s): "
+            + ", ".join(shown_notes)
+            + (f", +{len(changed_notes) - len(shown_notes)} more" if len(changed_notes) > len(shown_notes) else ""),
+            flush=True,
+        )
+
+
 def resolve_character_blendshapes(
     char_cfg: Dict[str, Any],
     fbx_paths: Sequence[Union[str, Path]] = (),
@@ -539,6 +560,7 @@ def resolve_character_blendshapes(
             if unity_data["loaded"]:
                 resolved_meshes = unity_data["mesh_weights"]
                 root_name = unity_data["root_name"] or effective_avatar
+                _apply_animator_starting_state(effective_scene, root_name, resolved_meshes)
                 source_used = "unity"
                 resolved_metadata = {
                     "avatar": root_name,

@@ -293,6 +293,23 @@ def _read_fbx_meta_external_materials(fbx_path: Path) -> Dict[str, str]:
     return ext_map
 
 
+def _hashed_renderer_meshes(fbx_path: Path, mesh_to_slots: Dict[str, List[str]]) -> Dict[str, str]:
+    """`{fileID: mesh name}` from Unity's XXH64 fileIDs of the renderer and GameObject of each mesh node."""
+    import unity_fbx_fileid_layer
+
+    try:
+        node_paths = list(unity_fbx_fileid_layer.fbx_node_paths_by_model_id(Path(fbx_path)).values())
+    except (OSError, ValueError):
+        return {}
+    fid_map: Dict[str, str] = {}
+    for node_path in node_paths:
+        leaf_name = node_path.rsplit("/", 1)[-1]
+        if leaf_name in mesh_to_slots:
+            for comp_type in ("SkinnedMeshRenderer", "MeshRenderer", "GameObject"):
+                fid_map.setdefault(unity_fbx_fileid_layer.unity_model_file_id(comp_type, node_path), leaf_name)
+    return fid_map
+
+
 def collect_model_prefab_instance_payload(
     fbx_path: Path,
     pool_mods: Sequence[Dict[str, Any]],
@@ -307,6 +324,7 @@ def collect_model_prefab_instance_payload(
     pair_ref_path: Dict[str, str] = {}
     ref_fid_to_mesh: Dict[str, str] = {}
     inactive_fids: Set[str] = set()
+    editor_only_fids: Set[str] = set()
     removed_fids: Set[str] = set()
     transform_scales: Dict[str, float] = {}
     override_mat_guids: List[str] = []
@@ -338,11 +356,15 @@ def collect_model_prefab_instance_payload(
             if ref_guid not in seen_ovr:
                 seen_ovr.add(ref_guid)
                 override_mat_guids.append(ref_guid)
-        elif (prop_name == "m_IsActive" and val_str == "0") or (
-            prop_name == "m_TagString" and val_str == "EditorOnly"
-        ):
-            if tgt_fid:
+        elif prop_name == "m_IsActive" and tgt_fid:
+            # pool order is source first, outer prefab / scene last: the last value wins (scene re-shows a sock the prefab hid)
+            if val_str == "0":
                 inactive_fids.add(tgt_fid)
+            elif tgt_fid not in editor_only_fids:
+                inactive_fids.discard(tgt_fid)
+        elif prop_name == "m_TagString" and val_str == "EditorOnly" and tgt_fid:
+            editor_only_fids.add(tgt_fid)
+            inactive_fids.add(tgt_fid)
         elif prop_name == "m_RemovedGameObject" and tgt_fid:
             removed_fids.add(tgt_fid)  # deleted from the instance: hides that mesh, never the whole FBX (bones are removed too)
         elif prop_name == "m_LocalScale.x" and tgt_fid:
@@ -367,6 +389,10 @@ def collect_model_prefab_instance_payload(
                         ref_fid_to_mesh.setdefault(fid_str, clean_name)
         except OSError:
             pass
+    # name-table-less FBX: an outer prefab or scene toggling a mesh object (Crash on you coat hidden by the scene) names it by hash
+    hashed_meshes = _hashed_renderer_meshes(fbx_path, mesh_to_slots)
+    for fid_str, mesh_label in hashed_meshes.items():
+        ref_fid_to_mesh.setdefault(fid_str, mesh_label)
     disabled_meshes: List[str] = []
     unresolved_inactive = [fid_val for fid_val in inactive_fids if fid_val not in ref_fid_to_mesh]
     zero_scale_count = sum(1 for scale_val in transform_scales.values() if scale_val <= 1e-4)
@@ -444,10 +470,15 @@ def collect_model_prefab_instance_payload(
         return left_key == right_key or (min(len(left_key), len(right_key)) >= 3 and (left_key in right_key or right_key in left_key))
 
     unity_mesh_guids: Dict[str, List[str]] = {}
-    for rend_slots in rend_mat_slots.values():
-        if not rend_slots or sorted(rend_slots) != list(range(len(rend_slots))):
-            continue
-        rend_guids = [guid_val for _idx, guid_val in sorted(rend_slots.items())]
+    full_lists = {rend_fid: [guid_val for _idx, guid_val in sorted(rend_slots.items())] for rend_fid, rend_slots in rend_mat_slots.items()
+                  if rend_slots and sorted(rend_slots) == list(range(len(rend_slots)))}
+    # The renderer's fileID is Unity's hash of its FBX node path, so it names its mesh even when no material name matches
+    # (Crash on you: slots "Material" / "Cube_018" drawn with ブラウン.mat / ボタンichicoro.mat)
+    for rend_fid, mesh_name in hashed_meshes.items():
+        # a mesh whose FBX material layer came back empty (socks, laces) takes the renderer's list as it is
+        if rend_fid in full_lists and mesh_name not in unity_mesh_guids and len(mesh_to_slots[mesh_name]) in (0, len(full_lists[rend_fid])):
+            unity_mesh_guids[mesh_name] = full_lists.pop(rend_fid)
+    for rend_guids in full_lists.values():
         rend_keys = [resolved_guids[guid_val].stem.strip().lower() if guid_val in resolved_guids else "" for guid_val in rend_guids]
         best_mesh, best_score = "", 0
         for mesh_name, slot_names in mesh_to_slots.items():

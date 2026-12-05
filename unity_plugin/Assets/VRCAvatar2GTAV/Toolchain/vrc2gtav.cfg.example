@@ -22,7 +22,7 @@ language = auto
 [directories]
 # '.' resolves automatically to the directory containing vrc2gtav.cfg.
 project_root = .
-unity_assets = C:/VRChatProjects/waifuv4/Assets
+unity_assets = C:/VRChatProjects/MyProject/Assets
 gtav_root = C:/Games/Grand Theft Auto V
 gtav_mods = ${gtav_root}/mods
 staging = ${project_root}/staging

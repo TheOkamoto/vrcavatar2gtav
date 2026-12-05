@@ -110,6 +110,24 @@ def fbx_transform_paths_by_file_id(fbx_path: Path) -> Dict[str, str]:
     return _NAME_CACHE[cache_key]
 
 
+def fbx_mesh_names_by_file_id(fbx_path: Path) -> Dict[str, str]:
+    """`{fileID: mesh name}` for the meshes of a binary FBX whose `.meta` keeps no name table (Unity 2019+ hashes
+    `Type:Mesh-><name><index>`). A MeshFilter can point at a mesh whose scene object was renamed (e.g. `球` shown as
+    `chounomannaka`), so the name has to come from the fileID."""
+    cache_key = f"mesh::{fbx_path}"
+    if cache_key not in _NAME_CACHE:
+        name_map: Dict[str, str] = {}
+        seen_count: Dict[str, int] = {}
+        for node_path in _fbx_node_paths(Path(fbx_path)):
+            leaf_name = node_path.rsplit("/", 1)[-1]
+            dup_index = seen_count.get(leaf_name, 0)
+            seen_count[leaf_name] = dup_index + 1
+            raw_val = xxh64(f"Type:Mesh->{leaf_name}{dup_index}".encode("utf-8"))
+            name_map[str(raw_val - (1 << 64) if raw_val >= 1 << 63 else raw_val)] = leaf_name
+        _NAME_CACHE[cache_key] = name_map
+    return _NAME_CACHE[cache_key]
+
+
 def asset_guid_from_meta(asset_path: Path) -> str:
     """Lower-case GUID from `<asset>.meta` (empty when missing)."""
     try:

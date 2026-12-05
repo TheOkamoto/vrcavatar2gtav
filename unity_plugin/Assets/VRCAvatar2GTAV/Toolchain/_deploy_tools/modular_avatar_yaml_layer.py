@@ -335,6 +335,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
         "go_to_tr": {},
         "renderers": {},
         "mesh_filters": {},
+        "mesh_filter_fids": {},
         "prefab_instances": {},
         "merge_armatures": [],
         "bone_proxies": [],
@@ -373,6 +374,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
     game_object_to_transform: Dict[str, str] = {}
     renderers: Dict[str, Dict[str, Any]] = {}
     mesh_filters: Dict[str, str] = {}
+    mesh_filter_fids: Dict[str, str] = {}
     prefab_instances: Dict[str, Dict[str, Any]] = {}
     merge_armatures: List[Dict[str, Any]] = []
     bone_proxies: List[Dict[str, Any]] = []
@@ -465,9 +467,10 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
             game_object_match = re.search(r"m_GameObject:\s*\{fileID:\s*(-?\d+)", block)
             mesh_match = re.search(r"m_Mesh:\s*\{([^\}]*)\}", block)
             if game_object_match and mesh_match:
-                _mfid, mguid = _extract_inline_ref(mesh_match.group(1))
+                filter_mesh_fid, mguid = _extract_inline_ref(mesh_match.group(1))
                 if mguid:
                     mesh_filters[game_object_match.group(1)] = mguid
+                    mesh_filter_fids[game_object_match.group(1)] = filter_mesh_fid
         elif class_id == "1001":
             parent_match = re.search(r"m_TransformParent:\s*\{fileID:\s*(-?\d+)", block)
             source_match = re.search(
@@ -716,6 +719,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
         "go_to_tr": game_object_to_transform,
         "renderers": renderers,
         "mesh_filters": mesh_filters,
+        "mesh_filter_fids": mesh_filter_fids,
         "prefab_instances": prefab_instances,
         "stripped_sources": stripped_sources,
         "merge_armatures": merge_armatures,
@@ -1643,5 +1647,10 @@ def _read_fbx_meta_mesh_fids(fbx_path: Path) -> Dict[str, str]:
             mesh_val = entry_match.group(2).strip().strip("\"'")
             if fid_val and mesh_val:
                 fid_map[fid_val] = mesh_val
+    if str(fbx_path).lower().endswith(".fbx"):
+        import unity_fbx_fileid_layer
+
+        for fid_val, mesh_val in unity_fbx_fileid_layer.fbx_mesh_names_by_file_id(Path(fbx_path)).items():
+            fid_map.setdefault(fid_val, mesh_val)
     return fid_map
 
