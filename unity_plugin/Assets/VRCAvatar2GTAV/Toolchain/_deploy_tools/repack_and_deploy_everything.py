@@ -1119,6 +1119,36 @@ def sync_gtav_runtime_mods(
             if "vtoon_profiles/" not in installed_files:
                 installed_files.append("vtoon_profiles/")
 
+        anim_src_candidates = (
+            pkg_dir / "animator_runtime",
+            project_root / "npcs" / pkg_name / "5_rpf_package" / "animator_runtime",
+        )
+        for anim_src in anim_src_candidates:
+            if anim_src.is_dir() and (anim_src / "animator_manifest.json").is_file():
+                anim_dst = gtav_root / "animator_profiles" / pkg_name
+                anim_dst.mkdir(parents=True, exist_ok=True)
+                for anim_item in anim_src.iterdir():
+                    if anim_item.is_file():
+                        shutil.copy2(anim_item, anim_dst / anim_item.name)
+                if "animator_profiles/" not in installed_files:
+                    installed_files.append("animator_profiles/")
+                break
+
+    npcs_root = project_root / "npcs"
+    if npcs_root.is_dir():
+        for npc_dir in sorted(npcs_root.iterdir()):
+            if not npc_dir.is_dir():
+                continue
+            npc_anim_src = npc_dir / "5_rpf_package" / "animator_runtime"
+            if npc_anim_src.is_dir() and (npc_anim_src / "animator_manifest.json").is_file():
+                npc_anim_dst = gtav_root / "animator_profiles" / npc_dir.name
+                npc_anim_dst.mkdir(parents=True, exist_ok=True)
+                for anim_item in npc_anim_src.iterdir():
+                    if anim_item.is_file():
+                        shutil.copy2(anim_item, npc_anim_dst / anim_item.name)
+                if "animator_profiles/" not in installed_files:
+                    installed_files.append("animator_profiles/")
+
     if installed_files:
         print(
             project_i18n.translate(

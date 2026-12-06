@@ -17,9 +17,11 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "vtoon_animator_runtime.hpp"
 #include "vtoon_autotest.hpp"
 #include "vtoon_debug_hud_info.hpp"
 #include "vtoon_native_call.hpp"
+#include "vtoon_radial_menu.hpp"
 
 namespace gtav_vtoon {
 
@@ -41,6 +43,8 @@ public:
         if (!scriptRegister_ || !scriptWait_ || !natives_.Bind(shvModule)) return false;
         infoSource_ = infoSource;
         ownModule_ = ownModule;
+        VToonAnimatorRuntime::Instance().Initialize(ownModule);
+        VToonRadialMenu::Instance().Initialize(ownModule);
         VToonAutoTest::Instance().Load(ownModule);
         scriptRegister_(ownModule, &ScriptMain);
         registered_ = true;
@@ -48,6 +52,7 @@ public:
     }
 
     void Unregister() {
+        VToonRadialMenu::Instance().ForceShutdownCleanup(natives_);
         if (registered_ && scriptUnregister_) scriptUnregister_(ownModule_);
         registered_ = false;
     }
@@ -80,8 +85,14 @@ private:
         bool iniShow = false;
         bool hudVisible = false;
         bool prevKeyDown = false;
+        uint64_t lastTickMs = GetTickCount64();
         VToonAutoTest& autoTest = VToonAutoTest::Instance();
+        VToonAnimatorRuntime& animRuntime = VToonAnimatorRuntime::Instance();
+        VToonRadialMenu& radialMenu = VToonRadialMenu::Instance();
         for (;;) {
+            const uint64_t nowTickMs = GetTickCount64();
+            const float deltaSec = static_cast<float>(nowTickMs - lastTickMs) * 0.001f;
+            lastTickMs = nowTickMs;
             const VToonDebugHudInfo hudInfo = infoSource_();
             VToonCameraLens::FovDeg().store(natives_.CallFloat(kFinalCamFov), std::memory_order_relaxed);
             VToonCameraLens::NearClip().store(natives_.CallFloat(kFinalCamNearClip), std::memory_order_relaxed);
@@ -92,6 +103,8 @@ private:
             const bool keyDown = (GetAsyncKeyState(kToggleKey) & 0x8000) != 0;
             if (keyDown && !prevKeyDown) hudVisible = !hudVisible;
             prevKeyDown = keyDown;
+            animRuntime.Tick(natives_, deltaSec);
+            radialMenu.Tick(natives_, !autoTest.IsActive());
             if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud()) { // automated shots without the panel
                 scriptWait_(0);
                 continue;

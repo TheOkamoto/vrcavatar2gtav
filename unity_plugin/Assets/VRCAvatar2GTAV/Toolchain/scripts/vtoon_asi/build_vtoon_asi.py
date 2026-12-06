@@ -79,7 +79,7 @@ def compile_vtoon_asi(
     win_out_dir = _to_windows_path(output_asi.parent)
 
     build_bat = _SCRIPT_DIR / "_build_gtav_vtoon.bat"
-    libs_arg = "d3d11.lib dxgi.lib d3dcompiler.lib windowscodecs.lib ole32.lib user32.lib"
+    libs_arg = "d3d11.lib dxgi.lib d3dcompiler.lib windowscodecs.lib ole32.lib user32.lib gdi32.lib"
     bat_lines = [
         "@echo off",
         f'call "{win_vcvars}" > NUL < NUL',

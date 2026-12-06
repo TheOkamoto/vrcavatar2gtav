@@ -8,6 +8,7 @@
  */
 
 #include "vtoon_detour.hpp"
+#include "vtoon_radial_overlay.hpp"
 
 #include <atomic>
 #include <unordered_map>
@@ -582,7 +583,11 @@ void ProcessFrameBoundary(IDXGISwapChain* swapChain) {
 
     bool f10Down = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     bool prevDown = gPrevF10Down.exchange(f10Down, std::memory_order_acq_rel);
-    if (f10Down && !prevDown) engine.ReloadConfigIfRequested(true);
+    if (f10Down && !prevDown) {
+        engine.ReloadConfigIfRequested(true);
+        gtav_vtoon::VToonRadialMenu::Instance().ReloadControls();
+        gtav_vtoon::VToonAnimatorRuntime::Instance().ReloadActiveProfile();
+    }
 
     const uint32_t frameNum = gFrameCount.fetch_add(1u, std::memory_order_relaxed) + 1u;
     const uint64_t pssTotal = gPssCalls.load(std::memory_order_relaxed);
@@ -636,6 +641,7 @@ void OnScriptHookVPresent(void* swapPtr) {
     IDXGISwapChain* swapChain = static_cast<IDXGISwapChain*>(swapPtr);
     if (!gLoggedScriptHookPresent.exchange(true)) gtav_vtoon::LogVToonMessage("Captured live IDXGISwapChain via ScriptHookV present callback");
     if (!gHookPresentSawFrame.exchange(false, std::memory_order_acq_rel)) ProcessFrameBoundary(swapChain);
+    gtav_vtoon::VToonRadialOverlay::Instance().RenderIfVisible(swapChain);
     gtav_vtoon::VToonFrameCapture::Instance().OnPresent(swapChain); // automated test screenshots (vtoon_autotest.hpp)
 }
 
@@ -825,6 +831,7 @@ BOOL APIENTRY DllMain(HMODULE moduleHandle, DWORD callReason, LPVOID) {
             gBootstrapThread = nullptr;
         }
         gtav_vtoon::VToonDebugHud::Instance().Unregister();
+        gtav_vtoon::VToonRadialOverlay::Instance().ReleaseResources();
         if (gScriptHookCallbackRegistered.exchange(false)) {
             HMODULE shvMod = GetModuleHandleA("ScriptHookV.dll");
             if (shvMod) {
