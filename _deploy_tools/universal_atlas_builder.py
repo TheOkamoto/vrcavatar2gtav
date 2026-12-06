@@ -128,16 +128,12 @@ def _collect_mat_paths_by_role(tile_entries: Sequence[Dict[str, Any]]) -> Dict[s
     return grouped
 
 
-def _paint_tile_spec_map(
+def _compute_tile_spec_payload(
     entry_data: Dict[str, Any],
     cell_width: int,
     cell_height: int,
-    spec_canvas: Image.Image,
-    paste_x: int,
-    paste_y: int,
-    gloss_stats: Dict[str, Any],
-) -> None:
-    """Paint tile specular (R), smoothness (G), and skin flag (B) from Unity .mat properties."""
+) -> Dict[str, Any]:
+    """Compute tile specular image + gloss stats purely without mutating shared canvases."""
     vtoon_mod = _import_vtoon_profile_helper()
     mat_names = [str(name or "") for name in (entry_data.get("materials") or [])]
     mat_path_str = str(entry_data.get("mat_path") or "").strip()
@@ -148,27 +144,31 @@ def _paint_tile_spec_map(
         else {}
     )
     metrics = vtoon_mod.compute_material_gloss_metrics(parsed_mat, slot_guess)
+    max_bump = 0.0
     bump_tex = entry_data.get("bump_tex")
     if bump_tex and Path(str(bump_tex)).is_file():
-        bscale = max(0.15, min(1.25, float(entry_data.get("bump_scale", 0.5))))
-        gloss_stats["max_bump"] = max(gloss_stats["max_bump"], bscale)
+        max_bump = max(0.15, min(1.25, float(entry_data.get("bump_scale", 0.5))))
+    glossy_names: set[str] = set()
     if metrics.get("has_gloss") or float(metrics.get("use_matcap", 0.0)) > 0.5:
         for raw_name in mat_names:
             cleaned = str(raw_name or "").strip().lower()
             if cleaned:
-                gloss_stats["glossy_mats"].add(cleaned)
+                glossy_names.add(cleaned)
         if mat_path_str:
-            gloss_stats["glossy_mats"].add(mat_path_str.lower())
-            gloss_stats["glossy_mats"].add(Path(mat_path_str).stem.lower())
+            glossy_names.add(mat_path_str.lower())
+            glossy_names.add(Path(mat_path_str).stem.lower())
     if not metrics.get("has_gloss") or float(metrics.get("specular_intensity", 0.0)) <= 0.01:
-        return
+        return {
+            "spec_tile": None,
+            "has_spec_map": False,
+            "max_spec": 0.0,
+            "max_smooth": 0.0,
+            "max_bump": max_bump,
+            "glossy_mats": glossy_names,
+        }
 
-    gloss_stats["has_spec_map"] = True
-    gloss_stats["max_spec"] = max(gloss_stats["max_spec"], float(metrics.get("specular_intensity", 0.0)))
-    gloss_stats["max_smooth"] = max(gloss_stats["max_smooth"], float(metrics.get("smoothness", 0.0)))
     resampling_enum = getattr(Image, "Resampling", Image)
     lanczos_filter = getattr(resampling_enum, "LANCZOS", Image.LANCZOS)
-
     base_red = max(0.0, min(255.0, float(metrics.get("spec_tile_luma", 0.0))))
     base_green = max(0.0, min(255.0, float(metrics.get("smooth_tile_luma", 0.0))))
     base_blue = 255.0 if slot_guess in (vtoon_mod.SLOT_SKIN, vtoon_mod.SLOT_FACE) else 0.0
@@ -181,26 +181,67 @@ def _paint_tile_spec_map(
 
     spec_tex_path = entry_data.get("spec_gloss_tex") or entry_data.get("metallic_gloss_tex")
     if spec_tex_path and Path(str(spec_tex_path)).is_file():
-        spec_rgb = numpy_lib.array(
-            Image.open(spec_tex_path).convert("RGBA").resize((cell_width, cell_height), lanczos_filter),
-            dtype=numpy_lib.float32,
-        )
+        with Image.open(spec_tex_path) as raw_spec_img:
+            spec_rgb = numpy_lib.array(
+                raw_spec_img.convert("RGBA").resize((cell_width, cell_height), lanczos_filter),
+                dtype=numpy_lib.float32,
+            )
         spec_luma = (0.299 * spec_rgb[:, :, 0] + 0.587 * spec_rgb[:, :, 1] + 0.114 * spec_rgb[:, :, 2]) / 255.0
         tile_arr[:, :, 0] *= spec_luma
 
     smooth_tex_path = entry_data.get("smoothness_tex")
     if smooth_tex_path and Path(str(smooth_tex_path)).is_file():
-        smooth_rgb = numpy_lib.array(
-            Image.open(smooth_tex_path).convert("RGBA").resize((cell_width, cell_height), lanczos_filter),
-            dtype=numpy_lib.float32,
-        )
+        with Image.open(smooth_tex_path) as raw_smooth_img:
+            smooth_rgb = numpy_lib.array(
+                raw_smooth_img.convert("RGBA").resize((cell_width, cell_height), lanczos_filter),
+                dtype=numpy_lib.float32,
+            )
         smooth_luma = (0.299 * smooth_rgb[:, :, 0] + 0.587 * smooth_rgb[:, :, 1] + 0.114 * smooth_rgb[:, :, 2]) / 255.0
         tile_arr[:, :, 1] *= smooth_luma
 
     spec_tile = Image.fromarray(
         numpy_lib.clip(tile_arr, 0.0, 255.0).astype(numpy_lib.uint8), "RGBA"
     )
-    spec_canvas.paste(spec_tile, (paste_x, paste_y))
+    return {
+        "spec_tile": spec_tile,
+        "has_spec_map": True,
+        "max_spec": float(metrics.get("specular_intensity", 0.0)),
+        "max_smooth": float(metrics.get("smoothness", 0.0)),
+        "max_bump": max_bump,
+        "glossy_mats": glossy_names,
+    }
+
+
+def _apply_tile_spec_payload(
+    spec_payload: Dict[str, Any],
+    spec_canvas: Image.Image,
+    paste_x: int,
+    paste_y: int,
+    gloss_stats: Dict[str, Any],
+) -> None:
+    gloss_stats["max_bump"] = max(gloss_stats["max_bump"], float(spec_payload.get("max_bump", 0.0)))
+    gloss_stats["glossy_mats"].update(spec_payload.get("glossy_mats") or ())
+    if spec_payload.get("has_spec_map"):
+        gloss_stats["has_spec_map"] = True
+        gloss_stats["max_spec"] = max(gloss_stats["max_spec"], float(spec_payload.get("max_spec", 0.0)))
+        gloss_stats["max_smooth"] = max(gloss_stats["max_smooth"], float(spec_payload.get("max_smooth", 0.0)))
+    spec_tile = spec_payload.get("spec_tile")
+    if spec_tile is not None:
+        spec_canvas.paste(spec_tile, (paste_x, paste_y))
+
+
+def _paint_tile_spec_map(
+    entry_data: Dict[str, Any],
+    cell_width: int,
+    cell_height: int,
+    spec_canvas: Image.Image,
+    paste_x: int,
+    paste_y: int,
+    gloss_stats: Dict[str, Any],
+) -> None:
+    """Paint tile specular (R), smoothness (G), and skin flag (B) from Unity .mat properties."""
+    spec_payload = _compute_tile_spec_payload(entry_data, cell_width, cell_height)
+    _apply_tile_spec_payload(spec_payload, spec_canvas, paste_x, paste_y, gloss_stats)
 
 
 def _encode_aux_dds(
@@ -978,6 +1019,7 @@ def build_universal_avatar_atlas(
                 tile_size=(cell_width, cell_height),
                 preserve_alpha=(not is_opaque_tile),
                 unity_assets_root=assets_anchor,
+                diffuse_only=True,
             )
             if baked_res is not None:
                 tile_img = baked_res[0]
@@ -1005,13 +1047,31 @@ def build_universal_avatar_atlas(
             tile_img = tile_img.resize((cell_width, cell_height), Image.Resampling.LANCZOS)
         return tile_img
 
+    # Pre-warm GUID index once before fanning out tile threads so workers hit the in-memory cache.
+    if hasattr(hair_bake_layer, "_index_meta_tree") and assets_anchor.is_dir():
+        try:
+            hair_bake_layer._index_meta_tree(assets_anchor, use_disk_cache=True)
+        except Exception:
+            pass
+
     # Flat-colour materials share one cell as small swatches; the rest get >= 1024 px cells. A bump map does
     # not keep a flat material out: the atlas normal map is at most 512 px for every tile together anyway
+    import concurrent.futures
+
     probe_px = atlas_tile_layout.SWATCH_PROBE_PX
-    swatch_flags = [
-        atlas_tile_layout.is_flat_colour_tile(render_tile_image(entry_data, probe_px, probe_px))
-        for entry_data in tile_entries
-    ]
+    tile_worker_count = min(8, max(1, os.cpu_count() or 4), max(1, len(tile_entries)))
+
+    def _probe_tile_swatch(entry_data: Dict[str, Any]) -> bool:
+        entry_mat_path = entry_data.get("mat_path", "")
+        if entry_data.get("main_tex") == "__SOLID_COLOR__" and not (entry_mat_path and Path(entry_mat_path).is_file()):
+            return True
+        return atlas_tile_layout.is_flat_colour_tile(render_tile_image(entry_data, probe_px, probe_px))
+
+    if tile_worker_count > 1 and len(tile_entries) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=tile_worker_count) as probe_pool:
+            swatch_flags = list(probe_pool.map(_probe_tile_swatch, tile_entries))
+    else:
+        swatch_flags = [_probe_tile_swatch(entry_data) for entry_data in tile_entries]
     atlas_plan = atlas_tile_layout.plan_atlas_layout(swatch_flags, atlas_size)
     if atlas_plan["atlas_size"] != atlas_size:
         print(
@@ -1042,7 +1102,8 @@ def build_universal_avatar_atlas(
     uv_regions_by_mat_path: Dict[str, Dict[str, Any]] = {}
     uv_regions_by_tex_stem: Dict[str, Dict[str, Any]] = {}
 
-    for tile_idx, entry_data in enumerate(tile_entries):
+    def _build_single_tile_bundle(tile_pair: Tuple[int, Dict[str, Any]]) -> Dict[str, Any]:
+        tile_idx, entry_data = tile_pair
         tile_plan = atlas_plan["tiles"][tile_idx]
         paste_x = int(tile_plan["paint_x0"])
         paste_y = int(tile_plan["paint_y0"])
@@ -1058,15 +1119,12 @@ def build_universal_avatar_atlas(
         )
         if effective_alpha_mode == "opaque":
             tile_img = tile_img.convert("RGB").convert("RGBA")
-        atlas_canvas.paste(tile_img, (paste_x, paste_y))
 
+        normal_tile = None
         bump_tex = entry_data.get("bump_tex")
         if bump_tex and Path(bump_tex).is_file() and effective_alpha_mode != "transparent":
-            bump_img = (
-                Image.open(bump_tex)
-                .convert("RGBA")
-                .resize((cell_width, cell_height), Image.Resampling.LANCZOS)
-            )
+            with Image.open(bump_tex) as raw_bump_img:
+                bump_img = raw_bump_img.convert("RGBA").resize((cell_width, cell_height), Image.Resampling.LANCZOS)
             bump_arr = numpy_lib.array(bump_img, dtype=numpy_lib.float32)
             bscale = max(0.15, min(1.0, float(entry_data.get("bump_scale", 0.5))))
             bump_arr[:, :, 0] = 128.0 + (bump_arr[:, :, 0] - 128.0) * bscale
@@ -1076,17 +1134,38 @@ def build_universal_avatar_atlas(
             normal_tile = Image.fromarray(
                 numpy_lib.clip(bump_arr, 0.0, 255.0).astype(numpy_lib.uint8), "RGBA"
             )
-            normal_canvas.paste(normal_tile, (paste_x, paste_y))
+        spec_payload = _compute_tile_spec_payload(entry_data, cell_width, cell_height)
+        return {
+            "tile_idx": tile_idx,
+            "entry_data": entry_data,
+            "tile_plan": tile_plan,
+            "paste_x": paste_x,
+            "paste_y": paste_y,
+            "tile_img": tile_img,
+            "effective_alpha_mode": effective_alpha_mode,
+            "normal_tile": normal_tile,
+            "spec_payload": spec_payload,
+        }
+
+    indexed_entries = list(enumerate(tile_entries))
+    if tile_worker_count > 1 and len(indexed_entries) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=tile_worker_count) as render_pool:
+            rendered_bundles = list(render_pool.map(_build_single_tile_bundle, indexed_entries))
+    else:
+        rendered_bundles = [_build_single_tile_bundle(tile_pair) for tile_pair in indexed_entries]
+
+    for tile_bundle in rendered_bundles:
+        tile_idx = int(tile_bundle["tile_idx"])
+        entry_data = tile_bundle["entry_data"]
+        tile_plan = tile_bundle["tile_plan"]
+        paste_x = int(tile_bundle["paste_x"])
+        paste_y = int(tile_bundle["paste_y"])
+        effective_alpha_mode = str(tile_bundle["effective_alpha_mode"])
+        atlas_canvas.paste(tile_bundle["tile_img"], (paste_x, paste_y))
+        if tile_bundle["normal_tile"] is not None:
+            normal_canvas.paste(tile_bundle["normal_tile"], (paste_x, paste_y))
             has_bump_map = True
-        _paint_tile_spec_map(
-            entry_data,
-            cell_width,
-            cell_height,
-            spec_canvas,
-            paste_x,
-            paste_y,
-            gloss_stats,
-        )
+        _apply_tile_spec_payload(tile_bundle["spec_payload"], spec_canvas, paste_x, paste_y, gloss_stats)
 
         # PIL top row corresponds to top V=[1 - uv_y1/atlas_size, ...] in Blender/RAGE UV space
         u_offset = float(tile_plan["uv_x0"]) / float(atlas_size)
@@ -1354,29 +1433,39 @@ def build_universal_avatar_atlas(
         if (not has_alpha_tile or atlas_alpha_min >= 254)
         else atlas_canvas
     )
-    diffuse_to_save.save(atlas_png_path, format="PNG")
-    normal_canvas.save(normal_png_path, format="PNG")
-    spec_img.save(spec_png_path, format="PNG")
-    bump_dds_path = _encode_aux_dds(
-        normal_png_path,
-        normal_png_path.with_suffix(".dds"),
-        use_flat_normal,
-        (128, 128, 255, 255),
-    )
-    spec_dds_path = _encode_aux_dds(
-        spec_png_path,
-        spec_png_path.with_suffix(".dds"),
-        use_flat_spec,
-        (0, 0, 0, 255),
-    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as save_pool:
+        save_futures = [
+            save_pool.submit(diffuse_to_save.save, atlas_png_path, format="PNG"),
+            save_pool.submit(normal_canvas.save, normal_png_path, format="PNG"),
+            save_pool.submit(spec_img.save, spec_png_path, format="PNG"),
+        ]
+        for save_fut in save_futures:
+            save_fut.result()
+
+    # Build single-texture external .ytd and auxiliary BC1 .dds maps concurrently (independent outputs).
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as encode_pool:
+        bump_fut = encode_pool.submit(
+            _encode_aux_dds,
+            normal_png_path,
+            normal_png_path.with_suffix(".dds"),
+            use_flat_normal,
+            (128, 128, 255, 255),
+        )
+        spec_fut = encode_pool.submit(
+            _encode_aux_dds,
+            spec_png_path,
+            spec_png_path.with_suffix(".dds"),
+            use_flat_spec,
+            (0, 0, 0, 255),
+        )
+        ytd_fut = encode_pool.submit(build_atlas_ytd, ytd_path, atlas_png_path)
+        bump_dds_path = bump_fut.result()
+        spec_dds_path = spec_fut.result()
+        ytd_fut.result()
+
     shader_bumpiness = 0.0 if use_flat_normal else 1.0
     shader_specular_intensity = 0.0 if use_flat_spec else round(max(0.15, min(0.85, gloss_stats["max_spec"])), 4)
     shader_specular_falloff = 1.0 if use_flat_spec else round(32.0 + 384.0 * max(0.0, min(1.0, gloss_stats["max_smooth"])), 1)
-
-    # Build single-texture external .ytd matching vanilla GTA V streamed ped layout
-    # so DiffuseSampler (index 0) always binds the diffuse atlas reliably in-game.
-    # Bump/Spec maps remain saved on disk for embedded .ydd shader export.
-    build_atlas_ytd(ytd_path, atlas_png_path)
 
     manifest_data = {
         "ped_name": ped_name,

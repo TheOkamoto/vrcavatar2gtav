@@ -1307,29 +1307,38 @@ def _bake_merge_armature_in_blender(
     for mesh_obj in outfit_meshes:
         if mesh_obj.type != "MESH":
             continue
-        remapped_groups: Dict[str, List[Tuple[int, float]]] = {}
-        existing_vgroup_names = [vgroup.name for vgroup in mesh_obj.vertex_groups]
-        for vgroup_name in existing_vgroup_names:
-            target_bone = bone_map.get(vgroup_name)
-            if not target_bone or target_bone == vgroup_name:
+        remapped_groups: Dict[str, Dict[int, float]] = {}
+        src_index_to_target: Dict[int, str] = {}
+        vgroups_to_remove: List[Any] = []
+        for vgroup_obj in list(mesh_obj.vertex_groups):
+            target_bone = bone_map.get(vgroup_obj.name)
+            if not target_bone or target_bone == vgroup_obj.name:
                 continue
-            src_vgroup = mesh_obj.vertex_groups.get(vgroup_name)
-            if src_vgroup is None:
-                continue
-            src_idx = src_vgroup.index
-            weights_for_target = remapped_groups.setdefault(target_bone, [])
-            for vtx in mesh_obj.data.vertices:
-                for grp_elem in vtx.groups:
-                    if grp_elem.group == src_idx and grp_elem.weight > 0.0:
-                        weights_for_target.append((vtx.index, grp_elem.weight))
-            mesh_obj.vertex_groups.remove(src_vgroup)
+            src_index_to_target[vgroup_obj.index] = target_bone
+            vgroups_to_remove.append(vgroup_obj)
 
-        for target_bone, pairs in remapped_groups.items():
+        if src_index_to_target:
+            for vtx in mesh_obj.data.vertices:
+                vtx_idx = vtx.index
+                for grp_elem in vtx.groups:
+                    target_bone = src_index_to_target.get(grp_elem.group)
+                    if target_bone is not None and grp_elem.weight > 0.0:
+                        target_map = remapped_groups.setdefault(target_bone, {})
+                        target_map[vtx_idx] = target_map.get(vtx_idx, 0.0) + float(grp_elem.weight)
+            for src_vgroup in vgroups_to_remove:
+                mesh_obj.vertex_groups.remove(src_vgroup)
+
+        for target_bone, weight_by_vert in remapped_groups.items():
             dst_vgroup = mesh_obj.vertex_groups.get(target_bone)
             if dst_vgroup is None:
                 dst_vgroup = mesh_obj.vertex_groups.new(name=target_bone)
-            for vtx_idx, weight_val in pairs:
-                dst_vgroup.add([vtx_idx], weight_val, "ADD")
+            batches_by_weight: Dict[float, List[int]] = {}
+            for vtx_idx, weight_val in weight_by_vert.items():
+                quant_weight = round(weight_val, 5)
+                if quant_weight > 0.0:
+                    batches_by_weight.setdefault(quant_weight, []).append(vtx_idx)
+            for quant_weight, vert_indices in batches_by_weight.items():
+                dst_vgroup.add(vert_indices, quant_weight, "ADD")
 
     # Collect world-space rest geometry for unmapped custom outfit bones
     outfit_matrix = outfit_arm_obj.matrix_world.copy()

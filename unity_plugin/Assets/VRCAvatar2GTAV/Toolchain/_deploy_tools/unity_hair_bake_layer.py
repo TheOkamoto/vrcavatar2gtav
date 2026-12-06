@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import threading
 import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -289,18 +290,36 @@ def _collect_meta_files_under_dir(scan_dir: str, max_files: int) -> List[str]:
     return collected_metas
 
 
+_GUID_CACHE_LOCK = threading.Lock()
+_PARSED_UNITY_MAT_CACHE: Dict[Tuple[str, int, int, str], Dict[str, Any]] = {}
+_PARSED_UNITY_MAT_LOCK = threading.Lock()
+
+
+def _clone_parsed_unity_material(mat_dict: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        **mat_dict,
+        "tex_envs": {prop_key: dict(prop_val) for prop_key, prop_val in mat_dict.get("tex_envs", {}).items()},
+        "floats": dict(mat_dict.get("floats", {})),
+        "colors": {prop_key: list(prop_val) for prop_key, prop_val in mat_dict.get("colors", {}).items()},
+        "semantic_tokens": list(mat_dict.get("semantic_tokens", ())),
+    }
+
+
 def _index_meta_tree(root_dir: Path, max_files: int = 80000, use_disk_cache: bool = False) -> Dict[str, Path]:
     """Build a GUID -> asset Path map under root_dir using parallel I/O while pruning heavy folders."""
     import concurrent.futures
 
     cache_key = str(root_dir.resolve())
-    if cache_key in _GUID_CACHE_BY_ROOT:
-        return _GUID_CACHE_BY_ROOT[cache_key]
+    with _GUID_CACHE_LOCK:
+        cached_guid_map = _GUID_CACHE_BY_ROOT.get(cache_key)
+    if cached_guid_map is not None:
+        return cached_guid_map
 
     if use_disk_cache:
         disk_cached = _load_disk_guid_cache(root_dir)
         if disk_cached is not None:
-            _GUID_CACHE_BY_ROOT[cache_key] = disk_cached
+            with _GUID_CACHE_LOCK:
+                _GUID_CACHE_BY_ROOT[cache_key] = disk_cached
             return disk_cached
 
     meta_paths: List[str] = []
@@ -348,7 +367,8 @@ def _index_meta_tree(root_dir: Path, max_files: int = 80000, use_disk_cache: boo
                     guid_str, asset_str = pair_result
                     guid_map[guid_str] = Path(asset_str)
 
-    _GUID_CACHE_BY_ROOT[cache_key] = guid_map
+    with _GUID_CACHE_LOCK:
+        _GUID_CACHE_BY_ROOT[cache_key] = guid_map
     if use_disk_cache and guid_map and not was_truncated:
         _save_disk_guid_cache(root_dir, guid_map, truncated=was_truncated)
     return guid_map
@@ -478,6 +498,18 @@ def parse_unity_material(
             "render_queue": 2000,
         }
     seen_mats.add(mat_key)
+    mat_cache_key: Optional[Tuple[str, int, int, str]] = None
+    if _visited_mats is None:
+        try:
+            mat_stat = resolved_mat.stat()
+            root_sig = str(unity_assets_root.resolve()).lower() if unity_assets_root else ""
+            mat_cache_key = (mat_key, int(mat_stat.st_mtime_ns), int(mat_stat.st_size), root_sig)
+            with _PARSED_UNITY_MAT_LOCK:
+                cached_mat = _PARSED_UNITY_MAT_CACHE.get(mat_cache_key)
+            if cached_mat is not None:
+                return _clone_parsed_unity_material(cached_mat)
+        except OSError:
+            mat_cache_key = None
     raw_text = resolved_mat.read_text(encoding="utf-8", errors="ignore")
 
     parent_data: Optional[Dict[str, Any]] = None
@@ -640,7 +672,7 @@ def parse_unity_material(
     else:
         alpha_mode = "opaque"
 
-    return {
+    parsed_result = {
         "material_id": str(resolved_mat),
         "name": mat_name,
         "mat_stem": resolved_mat.stem,
@@ -657,6 +689,10 @@ def parse_unity_material(
         "cutoff": float(floats_dict.get("_Cutoff", 0.38)),
         "render_queue": render_queue,
     }
+    if mat_cache_key is not None:
+        with _PARSED_UNITY_MAT_LOCK:
+            _PARSED_UNITY_MAT_CACHE[mat_cache_key] = _clone_parsed_unity_material(parsed_result)
+    return parsed_result
 
 
 def make_synthetic_texture_material(
@@ -889,6 +925,7 @@ def composite_unity_material_textures(
     preserve_alpha: bool = True,
     apply_matcap2nd_mul: bool = True,
     force_iris_normal_2nd: bool = False,
+    diffuse_only: bool = False,
 ) -> Tuple[Any, Any, Any]:
     """
     Bake a single Unity lilToon/Standard .mat into (diffuse_rgba, normal_rgb, spec_rgb)
@@ -1113,6 +1150,8 @@ def composite_unity_material_textures(
     if not preserve_alpha or alpha_mode == "opaque":
         rgba_dilated[..., 3] = 255
     diffuse_out = pil_image.fromarray(rgba_dilated, mode="RGBA")
+    if diffuse_only:
+        return diffuse_out, None, None
 
     # Normal tile: use _BumpMap if _UseBumpMap enabled, else generate subtle strand normal
     use_bump = floats.get("_UseBumpMap", 0.0) >= 0.5
@@ -1156,6 +1195,7 @@ def bake_liltoon_mat_to_image(
     unity_assets_root: Optional[Path] = None,
     apply_matcap2nd_mul: bool = True,
     force_iris_normal_2nd: bool = False,
+    diffuse_only: bool = False,
 ) -> Optional[Tuple[Any, Any, Any, Dict[str, Any]]]:
     """Parse a Unity .mat (with m_Parent inheritance) and bake diffuse, normal, spec images."""
     resolved = project_paths.to_host_path(mat_path)
@@ -1169,6 +1209,7 @@ def bake_liltoon_mat_to_image(
         preserve_alpha=preserve_alpha,
         apply_matcap2nd_mul=apply_matcap2nd_mul,
         force_iris_normal_2nd=force_iris_normal_2nd,
+        diffuse_only=diffuse_only,
     )
     return diff_img, norm_img, spec_img, parsed_mat
 

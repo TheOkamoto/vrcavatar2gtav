@@ -771,6 +771,7 @@ def prepare_universal_npc_build(
         max_custom_bones=physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED,
         override_excluded_meshes=disabled_meshes,
         override_active_meshes=active_meshes,
+        precomputed_ma_plan=ma_plan if ma_plan.get("loaded") else None,
         verbose=True,
     )
 
@@ -1453,35 +1454,52 @@ def _is_torso_clothing_mesh(mesh_obj) -> bool:
     return not any(tok in low_name for tok in _NON_TORSO_CLOTH_TOKENS)
 
 
-def _extract_vertex_weight_map(mesh_obj, vertex_obj) -> dict:
-    group_lookup = {grp.index: grp.name for grp in mesh_obj.vertex_groups}
+def _extract_vertex_weight_map(mesh_obj, vertex_obj, group_lookup: Optional[Dict[int, str]] = None) -> dict:
+    resolved_lookup = (
+        group_lookup
+        if group_lookup is not None
+        else {grp.index: grp.name for grp in mesh_obj.vertex_groups}
+    )
     weight_map = {}
     for gpe in vertex_obj.groups:
-        grp_name = group_lookup.get(gpe.group)
+        grp_name = resolved_lookup.get(gpe.group)
         if grp_name and gpe.weight > 1e-5:
             weight_map[grp_name] = float(gpe.weight)
     return weight_map
 
 
-def _assign_vertex_weight_map(mesh_obj, vertex_index: int, weight_map: dict) -> None:
+def _assign_vertex_weight_map(
+    mesh_obj,
+    vertex_index: int,
+    weight_map: dict,
+    existing_groups: Optional[Dict[str, Any]] = None,
+    previous_bones: Optional[Sequence[str]] = None,
+) -> None:
     filtered = {weight_bone_name: val for weight_bone_name, val in weight_map.items() if val > 1e-5}
     total = sum(filtered.values())
     if total <= 1e-6:
         return
     inv_total = 1.0 / total
-    existing = {grp.name: grp for grp in mesh_obj.vertex_groups}
+    existing = (
+        existing_groups
+        if existing_groups is not None
+        else {grp.name: grp for grp in mesh_obj.vertex_groups}
+    )
     for weight_bone_name, raw_val in filtered.items():
         grp = existing.get(weight_bone_name)
         if grp is None:
             grp = mesh_obj.vertex_groups.new(name=weight_bone_name)
             existing[weight_bone_name] = grp
         grp.add([vertex_index], raw_val * inv_total, "REPLACE")
-    for weight_bone_name, grp in existing.items():
+    remove_candidates = previous_bones if previous_bones is not None else list(existing.keys())
+    for weight_bone_name in remove_candidates:
         if weight_bone_name not in filtered:
-            try:
-                grp.remove([vertex_index])
-            except RuntimeError:
-                pass
+            grp = existing.get(weight_bone_name)
+            if grp is not None:
+                try:
+                    grp.remove([vertex_index])
+                except RuntimeError:
+                    pass
 
 
 def _resolve_torso_bounds(armature_obj) -> tuple:
@@ -1525,6 +1543,7 @@ def conform_tight_torso_clothing_weights(
     for skin_obj in mesh_objects:
         if not _is_torso_skin_mesh(skin_obj):
             continue
+        skin_group_lookup = {grp.index: grp.name for grp in skin_obj.vertex_groups}
         mtx = skin_obj.matrix_world
         nrm_mtx = mtx.to_3x3()
         for vtx in skin_obj.data.vertices:
@@ -1538,7 +1557,7 @@ def conform_tight_torso_clothing_weights(
             world_normal = (nrm_mtx @ vtx.normal).normalized()
             if world_normal.y >= 0.25:
                 continue
-            skin_weight_map = _extract_vertex_weight_map(skin_obj, vtx)
+            skin_weight_map = _extract_vertex_weight_map(skin_obj, vtx, group_lookup=skin_group_lookup)
             if not skin_weight_map:
                 continue
             skin_samples.append((world_pos, world_normal, skin_weight_map))
@@ -1557,6 +1576,8 @@ def conform_tight_torso_clothing_weights(
         if not _is_torso_clothing_mesh(cloth_obj):
             continue
         cloth_data = cloth_obj.data
+        cloth_group_lookup = {grp.index: grp.name for grp in cloth_obj.vertex_groups}
+        cloth_existing_groups = {grp.name: grp for grp in cloth_obj.vertex_groups}
         mtx = cloth_obj.matrix_world
         inv_mtx = mtx.inverted()
         nrm_mtx = mtx.to_3x3()
@@ -1596,7 +1617,7 @@ def conform_tight_torso_clothing_weights(
             if edge_fade <= 1e-4:
                 continue
 
-            cur_weights = _extract_vertex_weight_map(cloth_obj, vtx)
+            cur_weights = _extract_vertex_weight_map(cloth_obj, vtx, group_lookup=cloth_group_lookup)
             arm_weight = sum(cur_weights.get(weight_bone_name, 0.0) for weight_bone_name in _TORSO_ARM_BONES)
             prox_blend = min(1.0, 0.70 + 0.30 * (1.0 - (best_dist / max_skin_dist)))
             blend_amt = edge_fade * prox_blend
@@ -1615,7 +1636,13 @@ def conform_tight_torso_clothing_weights(
                     if weight_bone_name in _TORSO_ARM_BONES:
                         continue
                     new_weights[weight_bone_name] = new_weights.get(weight_bone_name, 0.0) + (sample_weight * blend_amt)
-                _assign_vertex_weight_map(cloth_obj, vtx.index, new_weights)
+                _assign_vertex_weight_map(
+                    cloth_obj,
+                    vtx.index,
+                    new_weights,
+                    existing_groups=cloth_existing_groups,
+                    previous_bones=tuple(cur_weights.keys()),
+                )
                 did_modify_vtx = True
 
             signed_clear = (world_pos - sample_pos).dot(sample_normal)

@@ -599,53 +599,71 @@ def run_in_blender_build(manifest_path: Path) -> None:
         }
 
         is_skirt_mesh = "skirt" in src_obj.name.lower() or "dress" in src_obj.name.lower()
+        lower_source_name = src_obj.name.lower()
+        is_head_mesh = src_obj == body_obj or any(
+            tok in lower_source_name
+            for tok in (
+                "hair", "back", "side", "bang", "beret", "halo", "ear",
+                "glasses", "pocky", "horn", "face", "head", "eyelash", "eyebrow",
+            )
+        )
+        src_mesh_verts = src_obj.data.vertices
+        src_vert_count = len(src_mesh_verts)
+        new_mesh_verts = new_mesh.vertices
+        new_vert_count = len(new_mesh_verts)
+        pending_vgroup_batches: Dict[str, Dict[float, List[int]]] = {}
+
         for new_idx, orig_idx in enumerate(kept_orig_indices):
             if is_skirt_mesh:
                 vert_weight = _compute_soft_skirt_weights(
                     src_obj,
                     orig_idx,
-                    new_mesh.vertices[new_idx].co,
+                    new_mesh_verts[new_idx].co,
                     vgroup_names_by_idx,
                     vgroup_target_names,
                 )
             else:
                 vert_weight = {}
-                if orig_idx < len(src_obj.data.vertices):
-                    for grp_elem in src_obj.data.vertices[orig_idx].groups:
+                if orig_idx < src_vert_count:
+                    for grp_elem in src_mesh_verts[orig_idx].groups:
                         if grp_elem.weight > 0.001 and grp_elem.group in vgroup_target_names:
                             tgt_name = vgroup_target_names[grp_elem.group]
                             vert_weight[tgt_name] = vert_weight.get(tgt_name, 0.0) + grp_elem.weight
 
             total_weight = sum(vert_weight.values())
             if total_weight > 0.0:
+                inv_total_weight = 1.0 / total_weight
                 for tgt_name, weight_val in vert_weight.items():
-                    vgroup = new_obj.vertex_groups.get(tgt_name) or new_obj.vertex_groups.new(name=tgt_name)
-                    vgroup.add([new_idx], weight_val / total_weight, "ADD")
+                    quant_weight = round(weight_val * inv_total_weight, 5)
+                    if quant_weight > 0.0:
+                        pending_vgroup_batches.setdefault(tgt_name, {}).setdefault(quant_weight, []).append(new_idx)
             else:
-                lower_source_name = src_obj.name.lower()
-                is_head_mesh = src_obj == body_obj or any(
-                    tok in lower_source_name
-                    for tok in (
-                        "hair", "back", "side", "bang", "beret", "halo", "ear",
-                        "glasses", "pocky", "horn", "face", "head", "eyelash", "eyebrow",
-                    )
-                )
                 def_bone = (
                     "SKEL_Head"
-                    if (is_head_mesh or (new_idx < len(new_mesh.vertices) and float(new_mesh.vertices[new_idx].co.z) >= 0.45))
+                    if (is_head_mesh or (new_idx < new_vert_count and float(new_mesh_verts[new_idx].co.z) >= 0.45))
                     else "SKEL_Pelvis"
                 )
-                vgroup = new_obj.vertex_groups.get(def_bone) or new_obj.vertex_groups.new(name=def_bone)
-                vgroup.add([new_idx], 1.0, "REPLACE")
+                pending_vgroup_batches.setdefault(def_bone, {}).setdefault(1.0, []).append(new_idx)
+
+        for tgt_name, weight_buckets in pending_vgroup_batches.items():
+            vgroup = new_obj.vertex_groups.get(tgt_name) or new_obj.vertex_groups.new(name=tgt_name)
+            for quant_weight, vert_indices in weight_buckets.items():
+                vgroup.add(vert_indices, quant_weight, "REPLACE")
 
         if src_obj == body_obj and body_jaw_weights and jaw_bone_name is not None:
             jaw_grp = new_obj.vertex_groups.get(jaw_bone_name) or new_obj.vertex_groups.new(name=jaw_bone_name)
             head_grp = new_obj.vertex_groups.get("SKEL_Head") or new_obj.vertex_groups.new(name="SKEL_Head")
+            jaw_batches: Dict[float, List[int]] = {}
+            head_jaw_batches: Dict[float, List[int]] = {}
             for new_idx, orig_idx in enumerate(kept_orig_indices):
                 if orig_idx in body_jaw_weights:
-                    jaw_val = body_jaw_weights[orig_idx]
-                    jaw_grp.add([new_idx], jaw_val, "REPLACE")
-                    head_grp.add([new_idx], max(0.0, 1.0 - jaw_val), "REPLACE")
+                    jaw_val = round(float(body_jaw_weights[orig_idx]), 5)
+                    jaw_batches.setdefault(jaw_val, []).append(new_idx)
+                    head_jaw_batches.setdefault(round(max(0.0, 1.0 - jaw_val), 5), []).append(new_idx)
+            for quant_weight, vert_indices in jaw_batches.items():
+                jaw_grp.add(vert_indices, quant_weight, "REPLACE")
+            for quant_weight, vert_indices in head_jaw_batches.items():
+                head_grp.add(vert_indices, quant_weight, "REPLACE")
 
         if src_obj == blink_body_obj and blink_rig_data.get("enabled"):
             eye_blink_helper.apply_eyelid_blink_weights_to_mesh(
@@ -759,14 +777,30 @@ def run_in_blender_build(manifest_path: Path) -> None:
             vgrp for vgrp in list(proc_obj.vertex_groups)
             if vgrp.name.lower() not in target_bones_lower and vgrp.name.startswith("PB_")
         ]
-        for missing_vgroup in missing_vgrps:
-            fallback_bone_name = pb_fallback_parents.get(missing_vgroup.name.lower(), "SKEL_Pelvis")
+        if not missing_vgrps:
+            continue
+        miss_idx_to_fallback = {
+            missing_vgroup.index: pb_fallback_parents.get(missing_vgroup.name.lower(), "SKEL_Pelvis")
+            for missing_vgroup in missing_vgrps
+        }
+        fallback_sums: Dict[str, Dict[int, float]] = {}
+        for vert_elem in proc_obj.data.vertices:
+            vert_idx = vert_elem.index
+            for grp_elem in vert_elem.groups:
+                fallback_bone_name = miss_idx_to_fallback.get(grp_elem.group)
+                if fallback_bone_name is not None and grp_elem.weight > 0.0:
+                    bone_vert_map = fallback_sums.setdefault(fallback_bone_name, {})
+                    bone_vert_map[vert_idx] = bone_vert_map.get(vert_idx, 0.0) + float(grp_elem.weight)
+        for fallback_bone_name, bone_vert_map in fallback_sums.items():
             fallback_vgroup = proc_obj.vertex_groups.get(fallback_bone_name) or proc_obj.vertex_groups.new(name=fallback_bone_name)
-            miss_idx = missing_vgroup.index
-            for vert_elem in proc_obj.data.vertices:
-                for grp_elem in vert_elem.groups:
-                    if grp_elem.group == miss_idx and grp_elem.weight > 0.0:
-                        fallback_vgroup.add([vert_elem.index], grp_elem.weight, "ADD")
+            weight_buckets: Dict[float, List[int]] = {}
+            for vert_idx, weight_sum in bone_vert_map.items():
+                quant_weight = round(weight_sum, 5)
+                if quant_weight > 0.0:
+                    weight_buckets.setdefault(quant_weight, []).append(vert_idx)
+            for quant_weight, vert_indices in weight_buckets.items():
+                fallback_vgroup.add(vert_indices, quant_weight, "ADD")
+        for missing_vgroup in missing_vgrps:
             proc_obj.vertex_groups.remove(missing_vgroup)
 
     custom_blink_bones = []
@@ -1117,12 +1151,15 @@ def run_in_blender_build(manifest_path: Path) -> None:
             bpy.ops.object.select_all(action="DESELECT")
             dict_empty.select_set(True)
             bpy.context.view_layer.objects.active = dict_empty
+            export_xml_enabled = bool(manifest.get("export_xml")) or (
+                str(os.environ.get("VRC2GTAV_EXPORT_XML", "")).strip().lower() in ("1", "true", "yes")
+            )
             bpy.ops.sollumz.export_assets(
                 directory=exported_dir,
                 direct_export=True,
                 use_custom_settings=True,
                 target_versions={"GEN8"},
-                target_formats={"NATIVE", "CWXML"},
+                target_formats=({"NATIVE", "CWXML"} if export_xml_enabled else {"NATIVE"}),
                 limit_to_selected=False,
             )
             if not ydd_out.is_file() or ydd_out.stat().st_size <= 16_400_000 or attempt_idx >= 2:

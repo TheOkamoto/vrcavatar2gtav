@@ -1200,6 +1200,11 @@ def apply_eyelid_blink_weights_to_mesh(
     else:
         index_pairs = list(enumerate(kept_orig_vert_indices))
 
+    head_batches: Dict[float, List[int]] = {}
+    eyelid_batches: Dict[str, Dict[float, List[int]]] = {}
+    head_vgroup_idx = head_vgroup.index
+    mesh_verts = target_obj.data.vertices
+
     for mesh_vert_idx, orig_vert_idx in index_pairs:
         if mesh_vert_idx >= num_mesh_verts:
             continue
@@ -1213,24 +1218,31 @@ def apply_eyelid_blink_weights_to_mesh(
         scale_factor = 1.0 / lid_sum if lid_sum > 1.0 else 1.0
 
         head_weight = 0.0
-        for grp_elem in target_obj.data.vertices[mesh_vert_idx].groups:
-            if grp_elem.group == head_vgroup.index:
+        for grp_elem in mesh_verts[mesh_vert_idx].groups:
+            if grp_elem.group == head_vgroup_idx:
                 head_weight = float(grp_elem.weight)
                 break
         if head_weight <= 0.0:
             head_weight = 1.0
 
         scaled_sum = min(1.0, lid_sum * scale_factor)
-        new_head_weight = max(0.0, head_weight * (1.0 - scaled_sum))
-        head_vgroup.add([mesh_vert_idx], new_head_weight, "REPLACE")
+        new_head_weight = round(max(0.0, head_weight * (1.0 - scaled_sum)), 5)
+        head_batches.setdefault(new_head_weight, []).append(mesh_vert_idx)
 
         for bone_name, raw_lid_weight in lid_weights.items():
-            grp_obj = eyelid_vgroups.get(bone_name)
-            if grp_obj is not None:
+            if bone_name in eyelid_vgroups:
                 final_weight = min(1.0, float(raw_lid_weight) * scale_factor * head_weight)
                 if final_weight > 0.001:
-                    grp_obj.add([mesh_vert_idx], final_weight, "REPLACE")
+                    quant_weight = round(final_weight, 5)
+                    eyelid_batches.setdefault(bone_name, {}).setdefault(quant_weight, []).append(mesh_vert_idx)
         painted_count += 1
+
+    for quant_weight, vert_indices in head_batches.items():
+        head_vgroup.add(vert_indices, quant_weight, "REPLACE")
+    for bone_name, weight_map in eyelid_batches.items():
+        grp_obj = eyelid_vgroups[bone_name]
+        for quant_weight, vert_indices in weight_map.items():
+            grp_obj.add(vert_indices, quant_weight, "REPLACE")
 
     return painted_count
 

@@ -236,10 +236,12 @@ def discover_npc_location(
     prop_locations: List[Dict[str, str]] = []
 
     search_pattern = f"*{ped_name}*"
-    for source_tag, archive_path in candidate_archives:
+
+    def _run_archive_search(archive_pair: Tuple[str, Path]) -> Tuple[str, Path, str]:
+        tag_val, arch_path = archive_pair
         cmd = build_safe_rage_cmd(
             "search",
-            str(archive_path),
+            str(arch_path),
             search_pattern,
             gtav_root=resolved_gtav,
             staging_dir=resolved_staging,
@@ -254,7 +256,19 @@ def discover_npc_location(
             timeout=120.0,
             check=False,
         )
-        for hit_line in _parse_rage_search_hits(proc.stdout):
+        return tag_val, arch_path, proc.stdout
+
+    if len(candidate_archives) > 1:
+        import concurrent.futures
+
+        search_workers = min(8, len(candidate_archives))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=search_workers) as search_pool:
+            search_outputs = list(search_pool.map(_run_archive_search, candidate_archives))
+    else:
+        search_outputs = [_run_archive_search(pair_item) for pair_item in candidate_archives]
+
+    for source_tag, archive_path, search_stdout in search_outputs:
+        for hit_line in _parse_rage_search_hits(search_stdout):
             outer_path, inner_rel, member_rel = _split_archive_hit(hit_line)
             low_member = member_rel.lower()
             low_inner = inner_rel.lower()

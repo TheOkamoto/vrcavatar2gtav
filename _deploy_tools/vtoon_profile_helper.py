@@ -9,6 +9,7 @@ from Unity `lilToon` material (.mat) properties.
 from pathlib import Path
 import re
 import shutil
+import threading
 
 import numpy as numpy_mod
 from PIL import Image
@@ -96,6 +97,20 @@ def _infer_assets_root_from_mat(mat_path: Path) -> Path | None:
     return None
 
 
+_PARSED_LILTOON_MAT_CACHE: dict[tuple[str, int, int, str], dict] = {}
+_PARSED_LILTOON_MAT_LOCK = threading.Lock()
+
+
+def _clone_parsed_liltoon_mat(cached_mat: dict) -> dict:
+    return {
+        "floats": dict(cached_mat.get("floats", {})),
+        "colors": dict(cached_mat.get("colors", {})),
+        "tex_guids": dict(cached_mat.get("tex_guids", {})),
+        "tex_scales": dict(cached_mat.get("tex_scales", {})),
+        "shader_guid": str(cached_mat.get("shader_guid", "")),
+    }
+
+
 def parse_liltoon_mat_file(
     mat_path: Path | str | None,
     assets_root: Path | str | None = None,
@@ -114,6 +129,19 @@ def parse_liltoon_mat_file(
     if resolved_key in seen_set:
         return result
     seen_set.add(resolved_key)
+
+    cache_key: tuple[str, int, int, str] | None = None
+    if _visited_paths is None:
+        try:
+            stat_info = path_obj.stat()
+            root_sig = str(Path(assets_root).resolve()).lower() if assets_root else ""
+            cache_key = (resolved_key, int(stat_info.st_mtime_ns), int(stat_info.st_size), root_sig)
+            with _PARSED_LILTOON_MAT_LOCK:
+                cached_entry = _PARSED_LILTOON_MAT_CACHE.get(cache_key)
+            if cached_entry is not None:
+                return _clone_parsed_liltoon_mat(cached_entry)
+        except OSError:
+            cache_key = None
 
     text = path_obj.read_text(encoding="utf-8", errors="ignore")
     parent_match = re.search(r"m_Parent:\s*\{[^}]*guid:\s*([0-9a-fA-F]{32})", text)
@@ -165,6 +193,10 @@ def parse_liltoon_mat_file(
             result.setdefault("tex_scales", {})[scale_match.group(1)] = (float(scale_match.group(2)), float(scale_match.group(3)))
         except ValueError:
             pass
+
+    if cache_key is not None:
+        with _PARSED_LILTOON_MAT_LOCK:
+            _PARSED_LILTOON_MAT_CACHE[cache_key] = _clone_parsed_liltoon_mat(result)
 
     return result
 

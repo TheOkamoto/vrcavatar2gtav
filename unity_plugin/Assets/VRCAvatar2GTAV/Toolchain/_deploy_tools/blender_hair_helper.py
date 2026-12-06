@@ -836,6 +836,18 @@ def weld_symmetry_midline_seams(
     used_verts: Set[int] = set()
     max_dist_squared = match_dist * match_dist
     cand_count = len(candidates)
+    kdtree_index = None
+    if cand_count >= 16:
+        try:
+            from mathutils import kdtree as mathutils_kdtree
+
+            kdtree_index = mathutils_kdtree.KDTree(cand_count)
+            for cand_pos_idx, cand_entry in enumerate(candidates):
+                kdtree_index.insert(cand_entry[0].co, cand_pos_idx)
+            kdtree_index.balance()
+        except Exception:
+            kdtree_index = None
+
     for idx_first in range(cand_count):
         vert_first, mat_first, color_first, row_first, norm_first = candidates[idx_first]
         if vert_first.index in used_verts:
@@ -843,7 +855,15 @@ def weld_symmetry_midline_seams(
         neighbors_first = {edge_item.other_vert(vert_first).index for edge_item in vert_first.link_edges}
         best_match = None
         best_dist_squared = max_dist_squared
-        for idx_second in range(idx_first + 1, cand_count):
+        if kdtree_index is not None:
+            nearby_indices = sorted(
+                cand_hit_idx
+                for _hit_pos, cand_hit_idx, _hit_dist in kdtree_index.find_range(vert_first.co, match_dist + 1e-6)
+                if cand_hit_idx > idx_first
+            )
+        else:
+            nearby_indices = range(idx_first + 1, cand_count)
+        for idx_second in nearby_indices:
             vert_second, mat_second, color_second, row_second, norm_second = candidates[idx_second]
             if vert_second.index in used_verts or vert_second.index in neighbors_first:
                 continue
@@ -1572,30 +1592,119 @@ HAIR_TRANSLUCENT_ALPHA = 0.995
 GARMENT_TRANSLUCENT_ALPHA = 0.75
 
 
+def extract_atlas_alpha_grid(atlas_image: Any) -> Tuple[Any, int, int]:
+    """Read an atlas image's alpha channel into a float32 `(height, width)` array via `foreach_get`."""
+    import numpy as numpy_mod
+
+    if atlas_image is None:
+        return None, 0, 0
+    img_width, img_height = int(atlas_image.size[0]), int(atlas_image.size[1])
+    if img_width <= 0 or img_height <= 0:
+        return None, 0, 0
+    pixels_prop = getattr(atlas_image, "pixels", None)
+    if pixels_prop is None:
+        return None, 0, 0
+    pixel_count = img_width * img_height * 4
+    if hasattr(pixels_prop, "foreach_get"):
+        pixel_buf = numpy_mod.empty(pixel_count, dtype=numpy_mod.float32)
+        pixels_prop.foreach_get(pixel_buf)
+    else:
+        pixel_buf = numpy_mod.asarray(pixels_prop[:], dtype=numpy_mod.float32)
+    alpha_grid = pixel_buf.reshape((img_height, img_width, 4))[..., 3].copy()
+    return alpha_grid, img_width, img_height
+
+
+def _pack_mesh_atlas_uvs_fast(
+    mesh_data: Any,
+    uv_layer: Any,
+    slot_regions: Dict[int, Dict[str, Any]],
+    default_region: Dict[str, Any],
+) -> None:
+    """Pack per-slot UVs into atlas regions using vectorized `foreach_get`/`foreach_set` when available."""
+    uv_data = uv_layer.data
+    polygons = mesh_data.polygons
+    poly_total = len(polygons)
+    loop_total = len(uv_data)
+    if poly_total == 0 or loop_total == 0:
+        return
+    if (
+        hasattr(uv_data, "foreach_get")
+        and hasattr(uv_data, "foreach_set")
+        and hasattr(polygons, "foreach_get")
+    ):
+        try:
+            import numpy as numpy_mod
+
+            poly_slots = numpy_mod.empty(poly_total, dtype=numpy_mod.int32)
+            poly_loop_totals = numpy_mod.empty(poly_total, dtype=numpy_mod.int32)
+            polygons.foreach_get("material_index", poly_slots)
+            polygons.foreach_get("loop_total", poly_loop_totals)
+            if int(poly_loop_totals.sum()) == loop_total:
+                uv_flat = numpy_mod.empty(loop_total * 2, dtype=numpy_mod.float32)
+                uv_data.foreach_get("uv", uv_flat)
+                uv_pairs = uv_flat.reshape((loop_total, 2))
+                loop_slots = numpy_mod.repeat(poly_slots, poly_loop_totals)
+                def_off_u = float(default_region["u_offset"])
+                def_off_v = float(default_region["v_offset"])
+                def_scl_u = float(default_region["u_scale"])
+                def_scl_v = float(default_region["v_scale"])
+                off_u_arr = numpy_mod.full(loop_total, def_off_u, dtype=numpy_mod.float32)
+                off_v_arr = numpy_mod.full(loop_total, def_off_v, dtype=numpy_mod.float32)
+                scl_u_arr = numpy_mod.full(loop_total, def_scl_u, dtype=numpy_mod.float32)
+                scl_v_arr = numpy_mod.full(loop_total, def_scl_v, dtype=numpy_mod.float32)
+                for slot_key, reg_spec in slot_regions.items():
+                    slot_mask = loop_slots == int(slot_key)
+                    if bool(slot_mask.any()):
+                        off_u_arr[slot_mask] = float(reg_spec["u_offset"])
+                        off_v_arr[slot_mask] = float(reg_spec["v_offset"])
+                        scl_u_arr[slot_mask] = float(reg_spec["u_scale"])
+                        scl_v_arr[slot_mask] = float(reg_spec["v_scale"])
+                raw_u = uv_pairs[:, 0]
+                raw_v = uv_pairs[:, 1]
+                wrapped_u = numpy_mod.where((raw_u < 0.0) | (raw_u > 1.0), numpy_mod.mod(raw_u, 1.0), raw_u)
+                wrapped_v = numpy_mod.where((raw_v < 0.0) | (raw_v > 1.0), numpy_mod.mod(raw_v, 1.0), raw_v)
+                uv_pairs[:, 0] = numpy_mod.clip(wrapped_u, 0.001, 0.999) * scl_u_arr + off_u_arr
+                uv_pairs[:, 1] = numpy_mod.clip(wrapped_v, 0.001, 0.999) * scl_v_arr + off_v_arr
+                uv_data.foreach_set("uv", uv_flat)
+                return
+        except Exception:
+            pass
+    for poly_item in polygons:
+        reg_spec = slot_regions.get(int(poly_item.material_index), default_region)
+        off_u, off_v = float(reg_spec["u_offset"]), float(reg_spec["v_offset"])
+        scl_u, scl_v = float(reg_spec["u_scale"]), float(reg_spec["v_scale"])
+        for loop_idx in poly_item.loop_indices:
+            uv_coord = uv_data[loop_idx].uv
+            local_u = max(0.001, min(0.999, uv_coord.x % 1.0 if (uv_coord.x < 0.0 or uv_coord.x > 1.0) else uv_coord.x))
+            local_v = max(0.001, min(0.999, uv_coord.y % 1.0 if (uv_coord.y < 0.0 or uv_coord.y > 1.0) else uv_coord.y))
+            uv_coord.x = local_u * scl_u + off_u
+            uv_coord.y = local_v * scl_v + off_v
+
+
 def resolve_translucent_polygons_by_atlas_alpha(
     mesh_obj: Any,
     atlas_image: Any,
     target_slot_indices: Sequence[int],
     alpha_threshold: float = 0.98,
     slot_thresholds: Optional[Dict[int, float]] = None,
+    alpha_grid: Any = None,
 ) -> set[int]:
     """Polygons in `target_slot_indices` whose baked atlas UVs touch alpha below their slot's threshold."""
-    import numpy as numpy_mod
-
     mesh_data = getattr(mesh_obj, "data", None)
     slot_set = {int(slot_idx) for slot_idx in target_slot_indices}
     if (
         mesh_data is None
-        or atlas_image is None
+        or (atlas_image is None and alpha_grid is None)
         or not slot_set
         or not getattr(mesh_data, "uv_layers", None)
     ):
         return set()
-    img_width, img_height = int(atlas_image.size[0]), int(atlas_image.size[1])
-    if img_width <= 0 or img_height <= 0:
+    if alpha_grid is not None:
+        img_height, img_width = int(alpha_grid.shape[0]), int(alpha_grid.shape[1])
+    else:
+        alpha_grid, img_width, img_height = extract_atlas_alpha_grid(atlas_image)
+    if alpha_grid is None or img_width <= 0 or img_height <= 0:
         return set()
-    pixel_arr = numpy_mod.array(atlas_image.pixels[:], dtype=numpy_mod.float32)
-    alpha_grid = pixel_arr.reshape((img_height, img_width, 4))[..., 3]
     uv_layer = mesh_data.uv_layers[0]
     uv_data = uv_layer.data
 
@@ -1652,24 +1761,23 @@ def apply_atlas_uv_and_alpha_routing(
         slot_remap[old_idx] = mat_ptr_to_idx[mat_key_name]
     uv_layer = joined_mesh_obj.data.uv_layers[0]
     uv_layer.name = "UVMap 0"
-    for poly_item in joined_mesh_obj.data.polygons:
-        reg_spec = slot_regions.get(int(poly_item.material_index), default_region)
-        off_u, off_v = float(reg_spec["u_offset"]), float(reg_spec["v_offset"])
-        scl_u, scl_v = float(reg_spec["u_scale"]), float(reg_spec["v_scale"])
-        for loop_idx in poly_item.loop_indices:
-            uv_coord = uv_layer.data[loop_idx].uv
-            local_u = max(0.001, min(0.999, uv_coord.x % 1.0 if (uv_coord.x < 0.0 or uv_coord.x > 1.0) else uv_coord.x))
-            local_v = max(0.001, min(0.999, uv_coord.y % 1.0 if (uv_coord.y < 0.0 or uv_coord.y > 1.0) else uv_coord.y))
-            uv_coord.x = local_u * scl_u + off_u
-            uv_coord.y = local_v * scl_v + off_v
+    _pack_mesh_atlas_uvs_fast(joined_mesh_obj.data, uv_layer, slot_regions, default_region)
+    cached_alpha_grid: Any = None
+    if (transparent_orig_slots or alpha_thresholds) and alpha_shader_mat is not None and atlas_img is not None:
+        cached_alpha_grid, _atlas_width, _atlas_height = extract_atlas_alpha_grid(atlas_img)
     garment_slots = [slot_idx for slot_idx, slot_thr in alpha_thresholds.items() if slot_thr == GARMENT_TRANSLUCENT_ALPHA]
     if garment_slots and alpha_shader_mat is not None:
         import blender_sheer_garment_layer
 
-        sheer_slots = sorted(blender_sheer_garment_layer.find_soft_sheer_slots(joined_mesh_obj, atlas_img, garment_slots))
+        sheer_slots = sorted(
+            blender_sheer_garment_layer.find_soft_sheer_slots(
+                joined_mesh_obj, atlas_img, garment_slots, alpha_grid=cached_alpha_grid
+            )
+        )
         baked_texels, baked_slots = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots)
         if baked_slots:
             atlas_img.save()
+            cached_alpha_grid, _atlas_width, _atlas_height = extract_atlas_alpha_grid(atlas_img)
             print(f"[VToon] Baked what shows through the sheer garments into {baked_texels} atlas texels.", flush=True)
         for sheer_slot in sheer_slots:
             sheer_mat = Path(str(slot_regions.get(sheer_slot, {}).get("mat_path", "") or "")).stem
@@ -1678,25 +1786,38 @@ def apply_atlas_uv_and_alpha_routing(
                 print(f"[VToon] Sheer garment '{sheer_mat or sheer_slot}' stays in the opaque pass (see-through baked, no ped_alpha split).", flush=True)
             else:
                 print(f"[VToon] Sheer garment '{sheer_mat or sheer_slot}' hangs loose, keeps the ped_alpha split.", flush=True)
+    pre_trans_cache: Optional[set[int]] = None
+    dup_faces_added = 0
     if double_sided_slots:
         exclude_hair_trans: set[int] = set()
         if transparent_orig_slots and alpha_shader_mat is not None:
-            pre_trans = resolve_translucent_polygons_by_atlas_alpha(
-                joined_mesh_obj, atlas_img, sorted(transparent_orig_slots), slot_thresholds=alpha_thresholds
+            pre_trans_cache = resolve_translucent_polygons_by_atlas_alpha(
+                joined_mesh_obj,
+                atlas_img,
+                sorted(transparent_orig_slots),
+                slot_thresholds=alpha_thresholds,
+                alpha_grid=cached_alpha_grid,
             )
             exclude_hair_trans = {
-                idx for idx in pre_trans
+                idx for idx in pre_trans_cache
                 if slot_roles.get(int(joined_mesh_obj.data.polygons[idx].material_index), "other") not in ("body_skin", "face")
             }
-        dup_faces = duplicate_double_sided_backfaces(
+        dup_faces_added = duplicate_double_sided_backfaces(
             joined_mesh_obj, material_indices=double_sided_slots, normal_offset=0.00012, exclude_polys=exclude_hair_trans
         )
-        print(f"[VToon] Duplicated {dup_faces} open-sheet double-sided faces for slots {double_sided_slots}", flush=True)
+        print(f"[VToon] Duplicated {dup_faces_added} open-sheet double-sided faces for slots {double_sided_slots}", flush=True)
     translucent_poly_set: set[int] = set()
     if transparent_orig_slots and alpha_shader_mat is not None:
-        translucent_poly_set = resolve_translucent_polygons_by_atlas_alpha(
-            joined_mesh_obj, atlas_img, sorted(transparent_orig_slots), slot_thresholds=alpha_thresholds
-        )
+        if pre_trans_cache is not None and dup_faces_added == 0:
+            translucent_poly_set = set(pre_trans_cache)
+        else:
+            translucent_poly_set = resolve_translucent_polygons_by_atlas_alpha(
+                joined_mesh_obj,
+                atlas_img,
+                sorted(transparent_orig_slots),
+                slot_thresholds=alpha_thresholds,
+                alpha_grid=cached_alpha_grid,
+            )
         import blender_alpha_seam_layer
 
         seam_ring = blender_alpha_seam_layer.duplicate_alpha_seam_ring(

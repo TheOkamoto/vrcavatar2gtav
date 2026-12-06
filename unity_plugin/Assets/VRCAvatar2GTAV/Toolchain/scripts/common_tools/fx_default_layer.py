@@ -590,13 +590,38 @@ _GUID_INDEX_CACHE: Dict[str, Dict[str, Path]] = {}
 _INDEXED_SUFFIXES = (".anim.meta", ".controller.meta", ".asset.meta", ".overrideController.meta", ".prefab.meta")
 
 
+def _read_guid_from_meta_file(meta_path_str: str) -> Optional[Tuple[str, Path]]:
+    try:
+        with open(meta_path_str, "r", encoding="utf-8", errors="ignore") as meta_handle:
+            head_text = meta_handle.read(400)
+    except OSError:
+        return None
+    guid_match = re.search(r"^guid:\s*([0-9a-f]{32})", head_text, re.M)
+    if not guid_match:
+        return None
+    meta_path = Path(meta_path_str)
+    return guid_match.group(1), meta_path.with_suffix("")
+
+
+def _collect_filtered_metas_in_dir(scan_root_str: str, lower_suffixes: Tuple[str, ...]) -> List[str]:
+    import os
+
+    matched_paths: List[str] = []
+    for dir_path, dir_names, file_names in os.walk(scan_root_str):
+        dir_names[:] = [folder_name for folder_name in dir_names if folder_name not in (".git", "__pycache__")]
+        for file_name in file_names:
+            if file_name.lower().endswith(lower_suffixes):
+                matched_paths.append(os.path.join(dir_path, file_name))
+    return matched_paths
+
+
 def make_guid_resolver(
     scene_path: Path,
     extra_suffixes: Tuple[str, ...] = (),
     include_packages: bool = False,
 ) -> Callable[[str, Path], Optional[Path]]:
     """GUID -> path over the animation assets of the scene's `Assets` folder (and optionally sibling `Packages`)."""
-    import os
+    import concurrent.futures
 
     assets_dir = next((folder for folder in Path(scene_path).resolve().parents if folder.name.lower() == "assets"), Path(scene_path).parent)
     lower_suffixes = tuple(sorted({suf.lower() for suf in (_INDEXED_SUFFIXES + tuple(extra_suffixes))}))
@@ -608,21 +633,65 @@ def make_guid_resolver(
             packages_dir = assets_dir.parent / "Packages"
             if packages_dir.is_dir():
                 scan_roots.append(packages_dir)
+
+        hair_bake_cache: Dict[str, Dict[str, Path]] = {}
+        try:
+            import unity_hair_bake_layer as hair_bake_mod
+
+            hair_bake_cache = getattr(hair_bake_mod, "_GUID_CACHE_BY_ROOT", {}) or {}
+        except Exception:
+            hair_bake_cache = {}
+
+        uncached_roots: List[Path] = []
         for scan_root in scan_roots:
-            for dir_path, dir_names, file_names in os.walk(scan_root):
-                dir_names[:] = [folder_name for folder_name in dir_names if folder_name not in (".git", "__pycache__")]
-                for file_name in file_names:
-                    if not file_name.lower().endswith(lower_suffixes):
-                        continue
-                    meta_path = Path(dir_path) / file_name
-                    try:
-                        with open(meta_path, "r", encoding="utf-8", errors="ignore") as meta_handle:
-                            head_text = meta_handle.read(400)
-                    except OSError:
-                        continue
-                    guid_match = re.search(r"^guid:\s*([0-9a-f]{32})", head_text, re.M)
-                    if guid_match:
-                        guid_map[guid_match.group(1)] = meta_path.with_suffix("")
+            resolved_root_key = str(scan_root.resolve())
+            shared_map = hair_bake_cache.get(resolved_root_key)
+            if shared_map:
+                asset_suffixes = tuple(suf[:-5] for suf in lower_suffixes if suf.endswith(".meta"))
+                for guid_val, asset_path in shared_map.items():
+                    if str(asset_path).lower().endswith(asset_suffixes):
+                        guid_map[guid_val] = asset_path
+            else:
+                uncached_roots.append(scan_root)
+
+        meta_paths: List[str] = []
+        for scan_root in uncached_roots:
+            try:
+                top_entries = list(scan_root.iterdir())
+            except OSError:
+                top_entries = []
+            top_subdirs = [
+                str(entry)
+                for entry in top_entries
+                if entry.is_dir() and entry.name not in (".git", "__pycache__")
+            ]
+            for entry in top_entries:
+                if entry.is_file() and entry.name.lower().endswith(lower_suffixes):
+                    meta_paths.append(str(entry))
+            if len(top_subdirs) > 2:
+                walk_workers = min(4, len(top_subdirs))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=walk_workers) as walk_pool:
+                    for branch_paths in walk_pool.map(
+                        lambda sub_dir: _collect_filtered_metas_in_dir(sub_dir, lower_suffixes),
+                        top_subdirs,
+                    ):
+                        meta_paths.extend(branch_paths)
+            else:
+                for sub_dir in top_subdirs:
+                    meta_paths.extend(_collect_filtered_metas_in_dir(sub_dir, lower_suffixes))
+
+        if len(meta_paths) >= 64:
+            read_workers = min(4, max(2, len(meta_paths) // 64))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=read_workers) as read_pool:
+                for pair_item in read_pool.map(_read_guid_from_meta_file, meta_paths, chunksize=64):
+                    if pair_item is not None:
+                        guid_map[pair_item[0]] = pair_item[1]
+        else:
+            for meta_path_str in meta_paths:
+                pair_item = _read_guid_from_meta_file(meta_path_str)
+                if pair_item is not None:
+                    guid_map[pair_item[0]] = pair_item[1]
+
         _GUID_INDEX_CACHE[cache_key] = guid_map
     guid_map = _GUID_INDEX_CACHE[cache_key]
     return lambda guid, _anchor: guid_map.get(str(guid).lower())

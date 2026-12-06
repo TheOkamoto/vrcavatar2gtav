@@ -18,20 +18,30 @@ SHEER_MAX_CLEAR_SHARE = 0.02
 SHEER_OPAQUE_ALPHA = 0.995
 
 
-def find_soft_sheer_slots(mesh_obj: Any, atlas_image: Any, garment_slots: Sequence[int]) -> Set[int]:
+def find_soft_sheer_slots(
+    mesh_obj: Any,
+    atlas_image: Any,
+    garment_slots: Sequence[int],
+    alpha_grid: Any = None,
+) -> Set[int]:
     """Garment material slots (atlas UVs already packed) whose translucent triangles are all a soft veil."""
-    import numpy as numpy_mod
-
     import blender_hair_helper
 
     slot_set = {int(slot_idx) for slot_idx in garment_slots}
     mesh_data = getattr(mesh_obj, "data", None)
-    if not slot_set or mesh_data is None or atlas_image is None or not getattr(mesh_data, "uv_layers", None):
+    if (
+        not slot_set
+        or mesh_data is None
+        or (atlas_image is None and alpha_grid is None)
+        or not getattr(mesh_data, "uv_layers", None)
+    ):
         return set()
-    img_width, img_height = int(atlas_image.size[0]), int(atlas_image.size[1])
-    if img_width <= 0 or img_height <= 0:
+    if alpha_grid is not None:
+        img_height, img_width = int(alpha_grid.shape[0]), int(alpha_grid.shape[1])
+    else:
+        alpha_grid, img_width, img_height = blender_hair_helper.extract_atlas_alpha_grid(atlas_image)
+    if alpha_grid is None or img_width <= 0 or img_height <= 0:
         return set()
-    alpha_grid = numpy_mod.array(atlas_image.pixels[:], dtype=numpy_mod.float32).reshape((img_height, img_width, 4))[..., 3]
     uv_data = mesh_data.uv_layers[0].data
 
     translucent_counts: Dict[int, int] = {}
@@ -116,9 +126,12 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
     if not sheer_tris or not under_tris:
         return 0, set()
     under_bvh = BVHTree.FromPolygons(world_cos, [tuple(tri_item.vertices) for tri_item in under_tris])
-
-    def _uv_vec(loop_idx: int) -> Any:
-        return Vector((uv_data[loop_idx].uv.x, uv_data[loop_idx].uv.y, 0.0))
+    under_tri_cos = [tuple(world_cos[vert_idx] for vert_idx in tri_item.vertices) for tri_item in under_tris]
+    under_tri_uvs = [
+        tuple(Vector((uv_data[loop_idx].uv.x, uv_data[loop_idx].uv.y, 0.0)) for loop_idx in tri_item.loops)
+        for tri_item in under_tris
+    ]
+    ray_max_depth = max(SEE_THROUGH_PROBE_DEPTHS_M[-1], SEE_THROUGH_DEPTH_M)
 
     done_mask = numpy_mod.zeros((img_height, img_width), dtype=bool)
     texel_rows: List[int] = []
@@ -153,27 +166,26 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
             continue
         corner_cos = [world_cos[vert_idx] for vert_idx in tri_item.vertices]
         down_dir = -(normal_mtx @ tri_item.normal).normalized()
+        ray_offset = down_dir * SEE_THROUGH_START_M
+        slot_num = int(tri_item.material_index)
         for pick_row, pick_col, wgt_zero, wgt_one, wgt_two in zip(
             grid_rows[pick_mask], grid_cols[pick_mask], weight_zero[pick_mask], weight_one[pick_mask], weight_two[pick_mask]
         ):
             done_mask[pick_row, pick_col] = True
             surf_pos = corner_cos[0] * float(wgt_zero) + corner_cos[1] * float(wgt_one) + corner_cos[2] * float(wgt_two)
             hit_pos, _hit_nrm, hit_idx, hit_dist = under_bvh.ray_cast(
-                surf_pos + down_dir * SEE_THROUGH_START_M, down_dir, max(SEE_THROUGH_PROBE_DEPTHS_M[-1], SEE_THROUGH_DEPTH_M)
+                surf_pos + ray_offset, down_dir, ray_max_depth
             )
             hit_dists.append(float(hit_dist) if hit_pos is not None else float("inf"))
             if hit_pos is not None and hit_dist > SEE_THROUGH_DEPTH_M:
                 hit_pos = None
             texel_rows.append(int(pick_row))
             texel_cols.append(int(pick_col))
-            texel_slots.append(int(tri_item.material_index))
+            texel_slots.append(slot_num)
             if hit_pos is None:
                 under_colours.append(None)
                 continue
-            hit_tri = under_tris[hit_idx]
-            hit_uv = barycentric_transform(
-                hit_pos, *[world_cos[vert_idx] for vert_idx in hit_tri.vertices], *[_uv_vec(loop_idx) for loop_idx in hit_tri.loops]
-            )
+            hit_uv = barycentric_transform(hit_pos, *under_tri_cos[hit_idx], *under_tri_uvs[hit_idx])
             hit_col = min(img_width - 1, max(0, int(hit_uv.x * img_width)))
             hit_row = min(img_height - 1, max(0, int(hit_uv.y * img_height)))
             under_colours.append(pixel_arr[hit_row, hit_col, :3].copy())

@@ -792,36 +792,48 @@ def run_repack_and_deploy() -> None:
                 f"{pack_name}/dlc.rpf",
             )
 
-        # 4. Repack streamedpeds_players.rpf (compact secondary YTD variants if x64v nears 4 GiB)
+        # 4 + 4B. Repack streamedpeds_players.rpf & streamedpedprops.rpf (independent before x64v)
         ensure_x64v_streamed_budget(
             x64v_extracted_dir,
             streamedpeds_extracted_dir,
             rage_cli_tool,
         )
-        stage_title = project_i18n.translate(
+        streamed_stage_title = project_i18n.translate(
             "repack.stage_repacking", name="streamedpeds_players.rpf"
         )
-        stage_tracker.begin_stage(stage_title)
-        repack_single_rpf_stage(
-            streamedpeds_rpf_file,
-            streamedpeds_extracted_dir,
-            stage_title,
-            rage_cli_tool,
-        )
-
-        # 4B. Repack streamedpedprops.rpf (props and eyewear dummies)
         if has_streamedpedprops_staging:
-            stage_title = project_i18n.translate(
+            import concurrent.futures
+
+            props_stage_title = project_i18n.translate(
                 "repack.stage_repacking", name="streamedpedprops.rpf"
             )
-            stage_tracker.begin_stage(stage_title)
+            stage_tracker.begin_stage(streamed_stage_title)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as rpf_pool:
+                streamed_fut = rpf_pool.submit(
+                    repack_single_rpf_stage,
+                    streamedpeds_rpf_file,
+                    streamedpeds_extracted_dir,
+                    streamed_stage_title,
+                    rage_cli_tool,
+                )
+                props_fut = rpf_pool.submit(
+                    repack_single_rpf_stage,
+                    streamedpedprops_rpf_file,
+                    streamedpedprops_extracted_dir,
+                    props_stage_title,
+                    rage_cli_tool,
+                )
+                streamed_fut.result()
+                stage_tracker.begin_stage(props_stage_title)
+                props_fut.result()
+        else:
+            stage_tracker.begin_stage(streamed_stage_title)
             repack_single_rpf_stage(
-                streamedpedprops_rpf_file,
-                streamedpedprops_extracted_dir,
-                stage_title,
+                streamedpeds_rpf_file,
+                streamedpeds_extracted_dir,
+                streamed_stage_title,
                 rage_cli_tool,
             )
-        else:
             print(
                 project_i18n.translate(
                     "repack.props_missing_skip", path=streamedpedprops_extracted_dir
@@ -872,9 +884,18 @@ def run_repack_and_deploy() -> None:
             ]
             return enc_flag, len(compressed_list)
 
-        dlc_encryption_flag, dlc_compressed_count = _inspect_open_uncompressed_rpf(
-            target_dlc_rpf_path
-        )
+        import concurrent.futures
+
+        patchday_targets = [
+            Path(pack_spec["target_dlc_path"])
+            for pack_spec in active_patchday_specs
+            if Path(pack_spec["target_dlc_path"]).is_file()
+        ]
+        inspect_targets = [target_dlc_rpf_path, target_x64v_rpf_path, *patchday_targets]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(inspect_targets))) as verify_pool:
+            inspect_results = list(verify_pool.map(_inspect_open_uncompressed_rpf, inspect_targets))
+
+        dlc_encryption_flag, dlc_compressed_count = inspect_results[0]
         print(
             project_i18n.translate("repack.verify_dlc_header", flag=dlc_encryption_flag)
         )
@@ -884,9 +905,7 @@ def run_repack_and_deploy() -> None:
             )
         )
 
-        x64v_encryption_flag, x64v_compressed_count = _inspect_open_uncompressed_rpf(
-            target_x64v_rpf_path
-        )
+        x64v_encryption_flag, x64v_compressed_count = inspect_results[1]
         print(
             project_i18n.translate("repack.verify_x64v_header", flag=x64v_encryption_flag)
         )
@@ -896,16 +915,10 @@ def run_repack_and_deploy() -> None:
             )
         )
 
-        are_patchdays_valid = True
-        for pack_spec in active_patchday_specs:
-            pack_target_dlc = Path(pack_spec["target_dlc_path"])
-            if not pack_target_dlc.is_file():
-                continue
-            pack_flag, pack_compressed_count = _inspect_open_uncompressed_rpf(
-                pack_target_dlc
-            )
-            if pack_compressed_count != 0 or pack_flag != b"OPEN":
-                are_patchdays_valid = False
+        are_patchdays_valid = all(
+            pack_compressed_count == 0 and pack_flag == b"OPEN"
+            for pack_flag, pack_compressed_count in inspect_results[2:]
+        )
 
         is_dlc_valid = dlc_compressed_count == 0 and dlc_encryption_flag == b"OPEN"
         is_x64v_valid = x64v_compressed_count == 0 and x64v_encryption_flag == b"OPEN"
@@ -1379,18 +1392,37 @@ def _compact_protagonist_uppr_ytds(
             for cand_file in candidates:
                 file_hash = _compute_file_sha256(cand_file)
                 hash_groups.setdefault(file_hash, []).append(cand_file)
+            pending_hashes = [
+                (src_hash, target_files[0], cache_dir / f"cmp_{src_hash[:12]}.ytd")
+                for src_hash, target_files in hash_groups.items()
+                if src_hash not in compact_by_hash
+            ]
+
+            def _build_compact_entry(entry_tuple: tuple[str, Path, Path]) -> tuple[str, Optional[Path]]:
+                hash_key, sample_src, out_ytd_path = entry_tuple
+                try:
+                    built_path = compact_builder(
+                        sample_src,
+                        out_ytd_path,
+                        max_diffuse_px=max_diffuse_px,
+                        max_normal_px=max_normal_px,
+                    )
+                    return hash_key, built_path
+                except Exception:
+                    return hash_key, None
+
+            if len(pending_hashes) > 1:
+                import concurrent.futures
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(pending_hashes))) as compact_pool:
+                    for hash_key, built_path in compact_pool.map(_build_compact_entry, pending_hashes):
+                        compact_by_hash[hash_key] = built_path
+            else:
+                for entry_tuple in pending_hashes:
+                    hash_key, built_path = _build_compact_entry(entry_tuple)
+                    compact_by_hash[hash_key] = built_path
+
             for src_hash, target_files in hash_groups.items():
-                if src_hash not in compact_by_hash:
-                    out_ytd = cache_dir / f"cmp_{src_hash[:12]}.ytd"
-                    try:
-                        compact_by_hash[src_hash] = compact_builder(
-                            target_files[0],
-                            out_ytd,
-                            max_diffuse_px=max_diffuse_px,
-                            max_normal_px=max_normal_px,
-                        )
-                    except Exception:
-                        compact_by_hash[src_hash] = None
                 built_ytd = compact_by_hash[src_hash]
                 if built_ytd is None or not built_ytd.is_file():
                     continue

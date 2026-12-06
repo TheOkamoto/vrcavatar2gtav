@@ -991,6 +991,40 @@ def _build_guid_lookup(
     if not remaining:
         return resolved_map
 
+    try:
+        import unity_hair_bake_layer as hair_bake_mod
+
+        hair_bake_cache = getattr(hair_bake_mod, "_GUID_CACHE_BY_ROOT", {}) or {}
+    except Exception:
+        hair_bake_cache = {}
+
+    if hair_bake_cache:
+        for root_dir, _max_depth, _time_budget in tiered_roots:
+            if not remaining:
+                return resolved_map
+            if not root_dir or not root_dir.is_dir():
+                continue
+            try:
+                root_resolved_str = str(root_dir.resolve())
+            except OSError:
+                continue
+            cached_tree = hair_bake_cache.get(root_resolved_str)
+            if not cached_tree:
+                continue
+            for req_guid in list(remaining):
+                asset_cand = cached_tree.get(req_guid)
+                if asset_cand is None:
+                    continue
+                if prefab_only and not str(asset_cand).lower().endswith(".prefab"):
+                    continue
+                if asset_cand.is_file():
+                    if shared_cache is not None:
+                        shared_cache.setdefault(req_guid, asset_cand)
+                    resolved_map[req_guid] = asset_cand
+                    remaining.discard(req_guid)
+        if not remaining:
+            return resolved_map
+
     visited_dirs: Set[str] = set()
     for root_dir, max_depth, time_budget_sec in tiered_roots:
         if not remaining:

@@ -55,6 +55,7 @@ def run_scene_override_checks(print_status_result) -> bool:
         "  m_CorrespondingSourceObject: {fileID: 747969231759637169, guid: 1a29c66f31bab3e439e2090d1804646f,\n    type: 3}\n"
         "  m_PrefabInstance: {fileID: 1264200551025185751}\n"
     ))
+    suite_passed &= _build_performance_equivalence_checks(print_status_result)
     return suite_passed & print_status_result(
         "Prefab instance m_RemovedGameObjects hide the deleted parts (mixed hair assets keep only the parts left in the scene)",
         active_map == {"7270527422185052599": False, "-2083930915437197177": False} and inst_info.get("active") is True
@@ -492,4 +493,222 @@ def _animator_default_checks(print_status_result) -> bool:
         and weights["Old_hair"]["Back"] == 1.0
         and len(notes) == 2 and abs(hermite_mid - 50.0) < 1e-6,
         f"weights={weights} notes={notes} hermite={hermite_mid}",
+    )
+
+
+def _build_performance_equivalence_checks(print_status_result) -> bool:
+    """Verify build-speed optimizations preserve bit-equivalent alpha grids, packed UVs, .mat caching, diffuse_only bake, and batched weights."""
+    import numpy as numpy_mod
+    from PIL import Image
+
+    import blender_hair_helper
+    import eye_blink_helper
+    import fx_default_layer
+    import unity_hair_bake_layer
+    import vtoon_profile_helper
+
+    # 1. foreach_get alpha grid matches legacy slice copy
+    class _FakePixelSeq:
+        def __init__(self, raw_vals):
+            self._arr = numpy_mod.asarray(raw_vals, dtype=numpy_mod.float32)
+
+        def __getitem__(self, item_slice):
+            return self._arr[item_slice].tolist()
+
+        def foreach_get(self, dest_buf):
+            dest_buf[:] = self._arr
+
+    class _FakeAtlasImg:
+        def __init__(self, width_px, height_px, raw_vals):
+            self.size = (width_px, height_px)
+            self.pixels = _FakePixelSeq(raw_vals)
+
+    rgba_vals = numpy_mod.linspace(0.0, 1.0, 4 * 4 * 4, dtype=numpy_mod.float32)
+    fake_img = _FakeAtlasImg(4, 4, rgba_vals)
+    fast_alpha, grid_width, grid_height = blender_hair_helper.extract_atlas_alpha_grid(fake_img)
+    expected_alpha = rgba_vals.reshape((4, 4, 4))[..., 3]
+    alpha_ok = (
+        grid_width == 4
+        and grid_height == 4
+        and bool(numpy_mod.array_equal(fast_alpha, expected_alpha))
+    )
+
+    # 2. Vectorized UV packing matches loop semantics (including wrap & clamp)
+    class _FakeUvPoint:
+        def __init__(self, coord_x, coord_y):
+            self.x = float(coord_x)
+            self.y = float(coord_y)
+
+    class _FakeLoopUv:
+        def __init__(self, coord_x, coord_y):
+            self.uv = _FakeUvPoint(coord_x, coord_y)
+
+    class _FakeUvData(list):
+        def foreach_get(self, attr_name, dest_buf):
+            assert attr_name == "uv"
+            flat_vals = []
+            for item_uv in self:
+                flat_vals.extend((item_uv.uv.x, item_uv.uv.y))
+            dest_buf[:] = numpy_mod.asarray(flat_vals, dtype=numpy_mod.float32)
+
+        def foreach_set(self, attr_name, src_buf):
+            assert attr_name == "uv"
+            for idx_loop, item_uv in enumerate(self):
+                item_uv.uv.x = float(src_buf[idx_loop * 2])
+                item_uv.uv.y = float(src_buf[idx_loop * 2 + 1])
+
+    class _FakePoly:
+        def __init__(self, slot_idx, loop_indices):
+            self.material_index = slot_idx
+            self.loop_indices = loop_indices
+            self.loop_total = len(loop_indices)
+
+    class _FakePolyList(list):
+        def foreach_get(self, attr_name, dest_buf):
+            dest_buf[:] = [getattr(poly_item, attr_name) for poly_item in self]
+
+    class _FakeMesh:
+        def __init__(self, polys_seq):
+            self.polygons = _FakePolyList(polys_seq)
+
+    class _FakeUvLayer:
+        def __init__(self, uv_items):
+            self.data = _FakeUvData(uv_items)
+
+    raw_uv_pairs = [(-0.25, 1.5), (0.0, 1.0), (0.5, 0.25), (1.2, -0.1), (0.8, 0.9), (0.1, 0.2)]
+    slot_regions = {
+        0: {"u_offset": 0.0, "v_offset": 0.5, "u_scale": 0.5, "v_scale": 0.5},
+        1: {"u_offset": 0.5, "v_offset": 0.0, "u_scale": 0.25, "v_scale": 0.25},
+    }
+    default_region = slot_regions[0]
+    fast_uv_layer = _FakeUvLayer([_FakeLoopUv(pair_u, pair_v) for pair_u, pair_v in raw_uv_pairs])
+    fake_mesh = _FakeMesh([_FakePoly(0, [0, 1, 2]), _FakePoly(1, [3, 4, 5])])
+    blender_hair_helper._pack_mesh_atlas_uvs_fast(fake_mesh, fast_uv_layer, slot_regions, default_region)
+    uv_ok = True
+    for loop_idx, (orig_u, orig_v) in enumerate(raw_uv_pairs):
+        reg_spec = slot_regions[0 if loop_idx < 3 else 1]
+        loc_u = max(0.001, min(0.999, orig_u % 1.0 if (orig_u < 0.0 or orig_u > 1.0) else orig_u))
+        loc_v = max(0.001, min(0.999, orig_v % 1.0 if (orig_v < 0.0 or orig_v > 1.0) else orig_v))
+        exp_u = loc_u * reg_spec["u_scale"] + reg_spec["u_offset"]
+        exp_v = loc_v * reg_spec["v_scale"] + reg_spec["v_offset"]
+        got_u = fast_uv_layer.data[loop_idx].uv.x
+        got_v = fast_uv_layer.data[loop_idx].uv.y
+        if abs(got_u - exp_u) > 1e-5 or abs(got_v - exp_v) > 1e-5:
+            uv_ok = False
+
+    # 3. .mat cache isolation + invalidation + diffuse_only bit-equivalence + parallel GUID resolver
+    mat_cache_ok = False
+    diffuse_only_ok = False
+    guid_ok = False
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_perf_equiv_") as tmp_str:
+        tmp_root = Path(tmp_str)
+        assets_dir = tmp_root / "Assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        tex_path = assets_dir / "albedo.png"
+        Image.new("RGBA", (16, 16), (120, 180, 240, 255)).save(tex_path, format="PNG")
+        tex_guid = "11223344556677889900aabbccddeeff"
+        (assets_dir / "albedo.png.meta").write_text(f"fileFormatVersion: 2\nguid: {tex_guid}\n", encoding="utf-8")
+        anim_guid = "ffeeddccbbaa00998877665544332211"
+        (assets_dir / "smile.anim").write_text("%YAML 1.1\n", encoding="utf-8")
+        (assets_dir / "smile.anim.meta").write_text(f"fileFormatVersion: 2\nguid: {anim_guid}\n", encoding="utf-8")
+        scene_path = assets_dir / "Main.unity"
+        scene_path.write_text("%YAML 1.1\n", encoding="utf-8")
+        mat_path = assets_dir / "TestMat.mat"
+        mat_body = (
+            "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: TestMat\n"
+            "  m_SavedProperties:\n    m_TexEnvs:\n"
+            f"    - _MainTex:\n        m_Texture: {{fileID: 2800000, guid: {tex_guid}, type: 3}}\n"
+            "        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n"
+            "    m_Floats:\n    - _Metallic: 0.25\n    - _Smoothness: 0.75\n"
+            "    m_Colors:\n    - _Color: {r: 1, g: 0.9, b: 0.8, a: 1}\n"
+        )
+        mat_path.write_text(mat_body, encoding="utf-8")
+
+        parsed_first = vtoon_profile_helper.parse_liltoon_mat_file(mat_path, assets_root=assets_dir)
+        parsed_first["floats"]["_Metallic"] = 999.0
+        parsed_second = vtoon_profile_helper.parse_liltoon_mat_file(mat_path, assets_root=assets_dir)
+        mat_cache_ok = (
+            abs(parsed_second["floats"].get("_Metallic", 0.0) - 0.25) < 1e-6
+            and abs(parsed_second["floats"].get("_Smoothness", 0.0) - 0.75) < 1e-6
+        )
+
+        full_bake = unity_hair_bake_layer.bake_liltoon_mat_to_image(
+            mat_path, tile_size=(16, 16), preserve_alpha=False, unity_assets_root=assets_dir, diffuse_only=False
+        )
+        diff_only_bake = unity_hair_bake_layer.bake_liltoon_mat_to_image(
+            mat_path, tile_size=(16, 16), preserve_alpha=False, unity_assets_root=assets_dir, diffuse_only=True
+        )
+        if full_bake is not None and diff_only_bake is not None:
+            diffuse_only_ok = (
+                diff_only_bake[1] is None
+                and diff_only_bake[2] is None
+                and bool(numpy_mod.array_equal(numpy_mod.array(full_bake[0]), numpy_mod.array(diff_only_bake[0])))
+            )
+
+        guid_resolver = fx_default_layer.make_guid_resolver(scene_path)
+        resolved_anim = guid_resolver(anim_guid, scene_path)
+        guid_ok = resolved_anim is not None and resolved_anim.name == "smile.anim"
+
+    # 4. Batched eyelid vertex group weight assignment produces exact expected weights
+    class _FakeGrpElem:
+        def __init__(self, grp_idx, weight_val):
+            self.group = grp_idx
+            self.weight = weight_val
+
+    class _FakeVert:
+        def __init__(self, groups_list):
+            self.groups = groups_list
+
+    class _FakeVGroup:
+        def __init__(self, grp_name, grp_idx):
+            self.name = grp_name
+            self.index = grp_idx
+            self.assigned = {}
+            self.call_count = 0
+
+        def add(self, vert_indices, weight_val, mode_str):
+            self.call_count += 1
+            for vert_idx in vert_indices:
+                self.assigned[vert_idx] = (float(weight_val), mode_str)
+
+    class _FakeVGroups(list):
+        def get(self, grp_name):
+            for grp_obj in self:
+                if grp_obj.name == grp_name:
+                    return grp_obj
+            return None
+
+        def new(self, name):
+            grp_obj = _FakeVGroup(name, len(self))
+            self.append(grp_obj)
+            return grp_obj
+
+    class _FakeBlinkObj:
+        def __init__(self):
+            self.vertex_groups = _FakeVGroups([_FakeVGroup("SKEL_Head", 0)])
+            self.data = type(
+                "_FakeMeshData",
+                (),
+                {"vertices": [_FakeVert([_FakeGrpElem(0, 1.0)]), _FakeVert([_FakeGrpElem(0, 1.0)])]},
+            )()
+
+    blink_obj = _FakeBlinkObj()
+    painted_total = eye_blink_helper.apply_eyelid_blink_weights_to_mesh(
+        blink_obj,
+        {0: {"PB_Blink_L": 0.5}, 1: {"PB_Blink_L": 0.5}},
+    )
+    head_grp = blink_obj.vertex_groups.get("SKEL_Head")
+    lid_grp = blink_obj.vertex_groups.get("PB_Blink_L")
+    blink_batch_ok = (
+        painted_total == 2
+        and head_grp.call_count == 1
+        and lid_grp.call_count == 1
+        and abs(head_grp.assigned[0][0] - 0.5) < 1e-5
+        and abs(lid_grp.assigned[1][0] - 0.5) < 1e-5
+    )
+
+    return print_status_result(
+        "Build-performance optimizations preserve bit-equivalent alpha grids, packed UVs, .mat caches, diffuse-only bakes, and batched weights",
+        alpha_ok and uv_ok and mat_cache_ok and diffuse_only_ok and guid_ok and blink_batch_ok,
+        f"alpha={alpha_ok} uv={uv_ok} mat_cache={mat_cache_ok} diffuse_only={diffuse_only_ok} guid={guid_ok} blink_batch={blink_batch_ok}",
     )

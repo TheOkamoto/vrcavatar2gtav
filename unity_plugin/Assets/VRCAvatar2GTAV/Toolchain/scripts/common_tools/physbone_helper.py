@@ -731,6 +731,7 @@ def resolve_character_physbones(
     override_excluded_meshes: Sequence[str] = (),
     override_active_meshes: Sequence[str] = (),
     prune_orphaned: Optional[bool] = None,
+    precomputed_ma_plan: Optional[Dict[str, Any]] = None,
     verbose: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -834,6 +835,7 @@ def resolve_character_physbones(
             excluded_meshes=override_excluded_meshes,
             active_meshes=override_active_meshes,
             prune_orphaned=(True if prune_orphaned is None else bool(prune_orphaned)),
+            precomputed_ma_plan=precomputed_ma_plan,
             verbose=verbose,
         )
         orphaned_physbones = list(extracted.get("orphaned_physbones") or ())

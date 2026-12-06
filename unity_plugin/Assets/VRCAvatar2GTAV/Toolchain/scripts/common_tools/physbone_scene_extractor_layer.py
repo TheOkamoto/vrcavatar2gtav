@@ -58,6 +58,7 @@ def extract_unity_scene_physbones(
     excluded_meshes: Sequence[str] = (),
     active_meshes: Sequence[str] = (),
     prune_orphaned: bool = True,
+    precomputed_ma_plan: Optional[Dict[str, Any]] = None,
     verbose: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -333,7 +334,9 @@ def extract_unity_scene_physbones(
     except ImportError:
         ma_helper = None
 
-    if ma_helper is not None:
+    if isinstance(precomputed_ma_plan, dict) and precomputed_ma_plan.get("loaded"):
+        ma_plan = precomputed_ma_plan
+    elif ma_helper is not None:
         try:
             ma_plan = ma_helper.build_modular_avatar_bake_plan(
                 resolved_unity,
@@ -342,26 +345,29 @@ def extract_unity_scene_physbones(
                 character_hints=character_hints,
                 resolve_materials=False,
             )
-            if ma_plan.get("loaded"):
-                for dis_mesh in ma_plan.get("disabled_meshes", ()):
-                    low_mesh = str(dis_mesh).strip().lower()
-                    if low_mesh and not _is_fallback_hair_protected(low_mesh):
-                        excluded_meshes_lower.add(low_mesh)
-                for act_mesh in ma_plan.get("active_meshes", ()):
-                    low_mesh = str(act_mesh).strip().lower()
-                    if low_mesh:
-                        active_scene_meshes_lower.add(low_mesh)
-                for raw_ma_fbx in list(ma_plan.get("base_fbx_paths", ())) + list(ma_plan.get("extra_fbx_paths", ())):
-                    if raw_ma_fbx:
-                        fbx_obj = Path(raw_ma_fbx)
-                        if fbx_obj.is_file() and fbx_obj not in ma_discovered_fbxs:
-                            ma_discovered_fbxs.append(fbx_obj)
-                for fbx_key, mesh_names_list in (ma_plan.get("active_meshes_by_fbx") or {}).items():
-                    lower_mesh_set = {str(mesh_item_name).strip().lower() for mesh_item_name in (mesh_names_list or ()) if str(mesh_item_name).strip()}
-                    if lower_mesh_set:
-                        ma_active_by_fbx_norm[str(fbx_key).replace("\\", "/").strip().lower()] = lower_mesh_set
         except Exception:
-            pass
+            ma_plan = {}
+    else:
+        ma_plan = {}
+
+    if isinstance(ma_plan, dict) and ma_plan.get("loaded"):
+        for dis_mesh in ma_plan.get("disabled_meshes", ()):
+            low_mesh = str(dis_mesh).strip().lower()
+            if low_mesh and not _is_fallback_hair_protected(low_mesh):
+                excluded_meshes_lower.add(low_mesh)
+        for act_mesh in ma_plan.get("active_meshes", ()):
+            low_mesh = str(act_mesh).strip().lower()
+            if low_mesh:
+                active_scene_meshes_lower.add(low_mesh)
+        for raw_ma_fbx in list(ma_plan.get("base_fbx_paths", ())) + list(ma_plan.get("extra_fbx_paths", ())):
+            if raw_ma_fbx:
+                fbx_obj = Path(raw_ma_fbx)
+                if fbx_obj.is_file() and fbx_obj not in ma_discovered_fbxs:
+                    ma_discovered_fbxs.append(fbx_obj)
+        for fbx_key, mesh_names_list in (ma_plan.get("active_meshes_by_fbx") or {}).items():
+            lower_mesh_set = {str(mesh_item_name).strip().lower() for mesh_item_name in (mesh_names_list or ()) if str(mesh_item_name).strip()}
+            if lower_mesh_set:
+                ma_active_by_fbx_norm[str(fbx_key).replace("\\", "/").strip().lower()] = lower_mesh_set
 
     game_object_to_transform = {
         transform_data["go"][0]: transform_id
