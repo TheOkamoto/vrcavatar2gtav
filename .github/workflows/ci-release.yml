@@ -51,6 +51,53 @@ jobs:
       - name: Run SemVer release calculator unit checks
         run: python .github/scripts/compute_release_version.py --self-test
 
+  beta-package:
+    name: 2.0 Beta UnityPackage (animator-layer, artifact only)
+    needs: validate
+    # The animator-layer branch is the 2.0 beta line: it gets a downloadable workflow artifact,
+    # never a tag nor a GitHub Release, so it cannot collide with the 1.x SemVer releases of unity-ui.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/animator-layer'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Build & verify the 2.0 beta UnityPackage
+        run: |
+          mkdir -p dist
+          BASE=$(git merge-base origin/main HEAD 2>/dev/null || true)
+          if [ -n "${BASE}" ]; then BETA_NUM=$(git rev-list --count "${BASE}..HEAD"); else BETA_NUM="${{ github.run_number }}"; fi
+          VER="2.0.0-beta.${BETA_NUM}"
+          PKG="dist/VRCAvatar2GTAV-v${VER}.unitypackage"
+          python unity_plugin/build_unitypackage.py --version "${VER}" --output "${PKG}" --verify
+          sha256sum "${PKG}" > "${PKG}.sha256"
+          echo "BETA_VER=${VER}" >> "${GITHUB_ENV}"
+
+      - name: Upload the beta UnityPackage as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRCAvatar2GTAV-v${{ env.BETA_VER }}
+          path: dist/VRCAvatar2GTAV-*.unitypackage*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Write workflow summary
+        run: |
+          {
+            echo "### VRCAvatar2GTAV 2.0 beta (animator-layer)"
+            echo "- **UnityPackage**: \`VRCAvatar2GTAV-v${BETA_VER}.unitypackage\` (workflow artifact only: no tag, no GitHub Release)"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
   release:
     name: SemVer UnityPackage Release (Every 3 Commits)
     needs: validate
