@@ -102,6 +102,8 @@ namespace Vrc2Gtav.Editor
                 EditorGUILayout.Space(6f);
                 _texturesPanel.DrawSection(_options.Shared, _options, _langMode, _avatar, _protagonistSlots);
                 EditorGUILayout.Space(6f);
+                Vrc2GtavOptionsUi.DrawAnimatorLayersSection(_options.Shared, _avatar, _langMode, _wrapMiniLabelStyle);
+                EditorGUILayout.Space(6f);
                 DrawOptionsSection(_options.Shared, T("sec.options"));
             }
             else
@@ -124,6 +126,13 @@ namespace Vrc2Gtav.Editor
                         activeSlot.Avatar,
                         _protagonistSlots,
                         Vrc2GtavLocalization.Format(_langMode, "sec.textures_for", shortPed));
+                    EditorGUILayout.Space(6f);
+                    Vrc2GtavOptionsUi.DrawAnimatorLayersSection(
+                        activeSlot.Profile,
+                        activeSlot.Avatar,
+                        _langMode,
+                        _wrapMiniLabelStyle,
+                        Vrc2GtavLocalization.Format(_langMode, "sec.animator_layers_for", shortPed));
                     EditorGUILayout.Space(6f);
                     DrawOptionsSection(
                         activeSlot.Profile,

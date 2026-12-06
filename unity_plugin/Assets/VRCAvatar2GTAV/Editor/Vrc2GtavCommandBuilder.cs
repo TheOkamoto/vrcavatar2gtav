@@ -136,6 +136,46 @@ namespace Vrc2Gtav.Editor
             if (prof.ForceReextract) args.Add("--force-reextract");
             if (!string.IsNullOrWhiteSpace(prof.BlendshapesCfg)) { args.Add("--blendshapes-cfg"); args.Add(prof.BlendshapesCfg); }
             if (!string.IsNullOrWhiteSpace(prof.PhysbonesCfg)) { args.Add("--physbones-cfg"); args.Add(prof.PhysbonesCfg); }
+            AppendAnimatorLayerFlags(args, paths, prof);
+        }
+
+        private static void AppendAnimatorLayerFlags(
+            List<string> args,
+            Vrc2GtavToolPaths paths,
+            Vrc2GtavSlotProfile prof)
+        {
+            if (prof == null) return;
+            args.Add(prof.ExportAnimatorLayers ? "--animator-export" : "--no-animator-export");
+            if (!prof.ExportAnimatorLayers) return;
+            args.Add(prof.EnableFxLayer ? "--animator-enable-fx" : "--no-animator-enable-fx");
+            args.Add(prof.EnableGestureLayer ? "--animator-enable-gesture" : "--no-animator-enable-gesture");
+            args.Add(prof.EnableActionLayer ? "--animator-enable-action" : "--no-animator-enable-action");
+            args.Add(prof.EnableBaseLayer ? "--animator-enable-base" : "--no-animator-enable-base");
+            args.Add(prof.EnableAdditiveLayer ? "--animator-enable-additive" : "--no-animator-enable-additive");
+
+            bool useWsl = Vrc2GtavConfigDiscovery.DetermineShouldUseWsl(paths, paths.BackendMode);
+            AddOptionalPathFlag(args, "--animator-fx-controller", ResolveAnimatorPath(prof.FxControllerObj, prof.FxControllerPath), useWsl);
+            AddOptionalPathFlag(args, "--animator-gesture-controller", ResolveAnimatorPath(prof.GestureControllerObj, prof.GestureControllerPath), useWsl);
+            AddOptionalPathFlag(args, "--animator-action-controller", ResolveAnimatorPath(prof.ActionControllerObj, prof.ActionControllerPath), useWsl);
+            AddOptionalPathFlag(args, "--animator-base-controller", ResolveAnimatorPath(prof.BaseControllerObj, prof.BaseControllerPath), useWsl);
+            AddOptionalPathFlag(args, "--animator-additive-controller", ResolveAnimatorPath(prof.AdditiveControllerObj, prof.AdditiveControllerPath), useWsl);
+            AddOptionalPathFlag(args, "--animator-menu-asset", ResolveAnimatorPath(prof.ExpressionsMenuObj, prof.ExpressionsMenuPath), useWsl);
+            AddOptionalPathFlag(args, "--animator-params-asset", ResolveAnimatorPath(prof.ExpressionParametersObj, prof.ExpressionParametersPath), useWsl);
+        }
+
+        private static string ResolveAnimatorPath(UnityEngine.Object assetObj, string fallbackPath)
+        {
+            string fromObj = Vrc2GtavAvatarResolver.ResolveUnityAssetDiskPath(assetObj);
+            if (!string.IsNullOrEmpty(fromObj)) return fromObj;
+            return fallbackPath ?? string.Empty;
+        }
+
+        private static void AddOptionalPathFlag(List<string> args, string flagName, string rawPath, bool useWsl)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath)) return;
+            string norm = NormalizeBackendPath(rawPath, useWsl);
+            args.Add(flagName);
+            args.Add(string.IsNullOrEmpty(norm) ? rawPath : norm);
         }
 
         public static ExecutionCommandSpec BuildExportCommand(
@@ -219,7 +259,34 @@ namespace Vrc2Gtav.Editor
                 }
                 if (texItems.Count > 0) fields.Add("\"texture_overrides\": {" + string.Join(", ", texItems) + "}");
             }
+            var animOverrides = new List<string>();
+            AddJsonPathPair(animOverrides, "fx", ResolveAnimatorPath(prof.FxControllerObj, prof.FxControllerPath), useWsl);
+            AddJsonPathPair(animOverrides, "gesture", ResolveAnimatorPath(prof.GestureControllerObj, prof.GestureControllerPath), useWsl);
+            AddJsonPathPair(animOverrides, "action", ResolveAnimatorPath(prof.ActionControllerObj, prof.ActionControllerPath), useWsl);
+            AddJsonPathPair(animOverrides, "base", ResolveAnimatorPath(prof.BaseControllerObj, prof.BaseControllerPath), useWsl);
+            AddJsonPathPair(animOverrides, "additive", ResolveAnimatorPath(prof.AdditiveControllerObj, prof.AdditiveControllerPath), useWsl);
+            AddJsonPathPair(animOverrides, "expressions_menu", ResolveAnimatorPath(prof.ExpressionsMenuObj, prof.ExpressionsMenuPath), useWsl);
+            AddJsonPathPair(animOverrides, "expression_parameters", ResolveAnimatorPath(prof.ExpressionParametersObj, prof.ExpressionParametersPath), useWsl);
+            string animEnabledJson = string.Format(
+                CultureInfo.InvariantCulture,
+                "{{\"fx\": {0}, \"gesture\": {1}, \"action\": {2}, \"base\": {3}, \"additive\": {4}}}",
+                prof.EnableFxLayer ? "true" : "false",
+                prof.EnableGestureLayer ? "true" : "false",
+                prof.EnableActionLayer ? "true" : "false",
+                prof.EnableBaseLayer ? "true" : "false",
+                prof.EnableAdditiveLayer ? "true" : "false");
+            fields.Add(
+                "\"animator_layers\": {\"export\": " + (prof.ExportAnimatorLayers ? "true" : "false")
+                + ", \"layer_enabled\": " + animEnabledJson
+                + ", \"layer_overrides\": {" + string.Join(", ", animOverrides) + "}}");
             return "    {" + string.Join(", ", fields) + "}";
+        }
+
+        private static void AddJsonPathPair(List<string> pairs, string keyName, string rawPath, bool useWsl)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath)) return;
+            string norm = NormalizeBackendPath(rawPath, useWsl);
+            pairs.Add("\"" + EscapeJson(keyName) + "\": \"" + EscapeJson(string.IsNullOrEmpty(norm) ? rawPath : norm) + "\"");
         }
 
         public static ExecutionCommandSpec BuildMultiSlotExportCommand(
@@ -469,6 +536,12 @@ namespace Vrc2Gtav.Editor
                 opts.Shared.AtlasResolutionIdx = EditorPrefs.GetInt(prefix + "AtlasResIdx", 2);
                 opts.Shared.NormalResolutionIdx = EditorPrefs.GetInt(prefix + "NormalResIdx", 0);
                 opts.Shared.SecondaryResolutionIdx = EditorPrefs.GetInt(prefix + "SecondaryResIdx", 0);
+                opts.Shared.ExportAnimatorLayers = EditorPrefs.GetBool(prefix + "ExportAnimatorLayers", true);
+                opts.Shared.EnableFxLayer = EditorPrefs.GetBool(prefix + "EnableFxLayer", true);
+                opts.Shared.EnableGestureLayer = EditorPrefs.GetBool(prefix + "EnableGestureLayer", true);
+                opts.Shared.EnableActionLayer = EditorPrefs.GetBool(prefix + "EnableActionLayer", true);
+                opts.Shared.EnableBaseLayer = EditorPrefs.GetBool(prefix + "EnableBaseLayer", false);
+                opts.Shared.EnableAdditiveLayer = EditorPrefs.GetBool(prefix + "EnableAdditiveLayer", true);
             }
         }
 
@@ -493,6 +566,12 @@ namespace Vrc2Gtav.Editor
                 EditorPrefs.SetInt(prefix + "AtlasResIdx", opts.Shared.AtlasResolutionIdx);
                 EditorPrefs.SetInt(prefix + "NormalResIdx", opts.Shared.NormalResolutionIdx);
                 EditorPrefs.SetInt(prefix + "SecondaryResIdx", opts.Shared.SecondaryResolutionIdx);
+                EditorPrefs.SetBool(prefix + "ExportAnimatorLayers", opts.Shared.ExportAnimatorLayers);
+                EditorPrefs.SetBool(prefix + "EnableFxLayer", opts.Shared.EnableFxLayer);
+                EditorPrefs.SetBool(prefix + "EnableGestureLayer", opts.Shared.EnableGestureLayer);
+                EditorPrefs.SetBool(prefix + "EnableActionLayer", opts.Shared.EnableActionLayer);
+                EditorPrefs.SetBool(prefix + "EnableBaseLayer", opts.Shared.EnableBaseLayer);
+                EditorPrefs.SetBool(prefix + "EnableAdditiveLayer", opts.Shared.EnableAdditiveLayer);
             }
         }
     }

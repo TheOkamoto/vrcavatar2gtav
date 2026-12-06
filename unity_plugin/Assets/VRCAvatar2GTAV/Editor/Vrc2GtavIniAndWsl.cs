@@ -399,6 +399,30 @@ namespace Vrc2Gtav.Editor
         public int NormalResolutionIdx;
         public int SecondaryResolutionIdx;
 
+        // VRChat Animator Playable Layers (Phase 2: auto-import from VRCAvatarDescriptor or manual override)
+        public bool ExportAnimatorLayers = true;
+        public bool EnableFxLayer = true;
+        public bool EnableGestureLayer = true;
+        public bool EnableActionLayer = true;
+        public bool EnableBaseLayer;
+        public bool EnableAdditiveLayer = true;
+        public RuntimeAnimatorController FxControllerObj;
+        public string FxControllerPath = string.Empty;
+        public RuntimeAnimatorController GestureControllerObj;
+        public string GestureControllerPath = string.Empty;
+        public RuntimeAnimatorController ActionControllerObj;
+        public string ActionControllerPath = string.Empty;
+        public RuntimeAnimatorController BaseControllerObj;
+        public string BaseControllerPath = string.Empty;
+        public RuntimeAnimatorController AdditiveControllerObj;
+        public string AdditiveControllerPath = string.Empty;
+        public UnityEngine.Object ExpressionsMenuObj;
+        public string ExpressionsMenuPath = string.Empty;
+        public UnityEngine.Object ExpressionParametersObj;
+        public string ExpressionParametersPath = string.Empty;
+        public bool AnimatorFoldout;
+        public string AnimatorImportStatus = string.Empty;
+
         public void CopyFrom(Vrc2GtavSlotProfile src)
         {
             if (src == null) return;
@@ -421,6 +445,27 @@ namespace Vrc2Gtav.Editor
             AtlasResolutionIdx = src.AtlasResolutionIdx;
             NormalResolutionIdx = src.NormalResolutionIdx;
             SecondaryResolutionIdx = src.SecondaryResolutionIdx;
+            ExportAnimatorLayers = src.ExportAnimatorLayers;
+            EnableFxLayer = src.EnableFxLayer;
+            EnableGestureLayer = src.EnableGestureLayer;
+            EnableActionLayer = src.EnableActionLayer;
+            EnableBaseLayer = src.EnableBaseLayer;
+            EnableAdditiveLayer = src.EnableAdditiveLayer;
+            FxControllerObj = src.FxControllerObj;
+            FxControllerPath = src.FxControllerPath ?? string.Empty;
+            GestureControllerObj = src.GestureControllerObj;
+            GestureControllerPath = src.GestureControllerPath ?? string.Empty;
+            ActionControllerObj = src.ActionControllerObj;
+            ActionControllerPath = src.ActionControllerPath ?? string.Empty;
+            BaseControllerObj = src.BaseControllerObj;
+            BaseControllerPath = src.BaseControllerPath ?? string.Empty;
+            AdditiveControllerObj = src.AdditiveControllerObj;
+            AdditiveControllerPath = src.AdditiveControllerPath ?? string.Empty;
+            ExpressionsMenuObj = src.ExpressionsMenuObj;
+            ExpressionsMenuPath = src.ExpressionsMenuPath ?? string.Empty;
+            ExpressionParametersObj = src.ExpressionParametersObj;
+            ExpressionParametersPath = src.ExpressionParametersPath ?? string.Empty;
+            AnimatorImportStatus = src.AnimatorImportStatus ?? string.Empty;
         }
 
         public void SanitizePathsForWindows()
@@ -428,6 +473,13 @@ namespace Vrc2Gtav.Editor
             BlendshapesCfg = Vrc2GtavIniAndWsl.SanitizePathForWindows(BlendshapesCfg);
             FaceBlendshapesAnim = Vrc2GtavIniAndWsl.SanitizePathForWindows(FaceBlendshapesAnim);
             PhysbonesCfg = Vrc2GtavIniAndWsl.SanitizePathForWindows(PhysbonesCfg);
+            FxControllerPath = Vrc2GtavIniAndWsl.SanitizePathForWindows(FxControllerPath);
+            GestureControllerPath = Vrc2GtavIniAndWsl.SanitizePathForWindows(GestureControllerPath);
+            ActionControllerPath = Vrc2GtavIniAndWsl.SanitizePathForWindows(ActionControllerPath);
+            BaseControllerPath = Vrc2GtavIniAndWsl.SanitizePathForWindows(BaseControllerPath);
+            AdditiveControllerPath = Vrc2GtavIniAndWsl.SanitizePathForWindows(AdditiveControllerPath);
+            ExpressionsMenuPath = Vrc2GtavIniAndWsl.SanitizePathForWindows(ExpressionsMenuPath);
+            ExpressionParametersPath = Vrc2GtavIniAndWsl.SanitizePathForWindows(ExpressionParametersPath);
         }
     }
 }

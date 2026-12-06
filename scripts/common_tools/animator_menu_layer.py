@@ -131,11 +131,13 @@ class MenuGraphBuilder:
         project_root: Path,
         icons_output_dir: Optional[Path] = None,
         warnings: Optional[List[str]] = None,
+        root_menu_path_override: Optional[Path] = None,
     ) -> None:
         self.root_node = root_node
         self.ordered_nodes = ordered_nodes
         self.node_by_doc_obj = node_by_doc_obj
         self.root_menu_guid = root_menu_guid.lower() if root_menu_guid else ""
+        self.root_menu_path_override = Path(root_menu_path_override) if root_menu_path_override else None
         self.resolve_guid = resolve_guid
         self.project_root = project_root
         self.icons_output_dir = icons_output_dir
@@ -530,7 +532,26 @@ class MenuGraphBuilder:
         root_controls: List[Dict[str, Any]] = []
         root_asset_path: Optional[Path] = None
         root_title = self.root_node.name or "Expressions"
-        if self.root_menu_guid and self.root_menu_guid != "0" * 32:
+        if self.root_menu_path_override and self.root_menu_path_override.is_file():
+            root_asset_path = self.root_menu_path_override
+            override_docs = base_yaml.load_unity_docs(root_asset_path, lambda cls_id, _body: cls_id == "114")
+            override_fields = next((doc_fields for _cid, doc_fields in override_docs.values() if "controls" in doc_fields), {})
+            if override_fields:
+                asset_title = str(override_fields.get("m_Name", "") or root_asset_path.stem)
+                if asset_title:
+                    root_title = asset_title
+                for raw_ctrl in base_yaml._as_list(override_fields.get("controls")):
+                    if isinstance(raw_ctrl, dict):
+                        root_controls.append(
+                            self._normalize_control(
+                                raw_ctrl,
+                                anchor_path=root_asset_path,
+                                param_remap={},
+                                visited_stack=(f"override:{str(root_asset_path).lower()}",),
+                                depth=0,
+                            )
+                        )
+        elif self.root_menu_guid and self.root_menu_guid != "0" * 32:
             root_asset_path, asset_title = self._append_asset_controls(
                 self.root_menu_guid,
                 anchor_path=self.root_node.source_doc_path,

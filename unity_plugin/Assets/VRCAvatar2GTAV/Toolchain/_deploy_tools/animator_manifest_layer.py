@@ -1214,6 +1214,8 @@ def extract_avatar_animator_manifest(
     icons_output_dir: Optional[Path] = None,
     resolve_icons: bool = False,
     include_inactive_ma: bool = False,
+    layer_overrides: Optional[Dict[str, Any]] = None,
+    layer_enabled: Optional[Dict[str, bool]] = None,
 ) -> Dict[str, Any]:
     """Extract a complete, portable Animator/Menu/Parameters manifest for one VRChat avatar."""
     resolved_source = Path(source_path)
@@ -1229,6 +1231,15 @@ def extract_avatar_animator_manifest(
         include_packages=True,
     )
     warnings: List[str] = []
+    norm_overrides: Dict[str, Path] = {}
+    for ovr_key, ovr_val in (layer_overrides or {}).items():
+        if ovr_val and str(ovr_val).strip():
+            norm_overrides[str(ovr_key).strip().lower()] = Path(str(ovr_val).strip())
+    norm_enabled: Dict[str, bool] = {
+        str(slot_key).strip().lower(): bool(flag_val)
+        for slot_key, flag_val in (layer_enabled or {}).items()
+        if flag_val is not None
+    }
 
     tree_builder = _SceneTreeBuilder(
         resolved_source,
@@ -1360,9 +1371,33 @@ def extract_avatar_animator_manifest(
             if not layer_zero_mask_guid and mask_zero:
                 layer_zero_mask_guid = mask_zero
 
-        # 2. Base controller for this slot (either MA Replace or VRCAvatarDescriptor)
+        # 2. Base controller for this slot (manual UI/CLI override > MA Replace > VRCAvatarDescriptor)
         base_layers_only: List[Dict[str, Any]] = []
-        if replace_merges:
+        manual_ctrl_path = norm_overrides.get(slot_name)
+        if manual_ctrl_path is not None:
+            if manual_ctrl_path.is_file():
+                params_found, extracted_layers, mask_zero = ctrl_layer.extract_controller_layers(
+                    manual_ctrl_path,
+                    guid_resolver,
+                    clip_registry=clip_registry,
+                    path_prefix="",
+                    param_remap={},
+                    source_origin="manual_override",
+                    layer_priority=0,
+                    layer_offset=len(slot_layers),
+                    target_slot=slot_name,
+                    project_root=project_root,
+                    warnings=warnings,
+                )
+                all_controller_params.extend(params_found)
+                base_layers_only = extracted_layers
+                slot_layers.extend(extracted_layers)
+                source_controllers.append(ctrl_layer.make_portable_asset_path(manual_ctrl_path, project_root))
+                if not layer_zero_mask_guid and mask_zero:
+                    layer_zero_mask_guid = mask_zero
+            else:
+                warnings.append(f"Manual override controller not found for slot '{slot_name}': {manual_ctrl_path.name}")
+        elif replace_merges:
             rep_item = replace_merges[-1]
             rep_path = guid_resolver(rep_item["ctrl_guid"], rep_item["node"].source_doc_path)
             if rep_path:
@@ -1479,17 +1514,21 @@ def extract_avatar_animator_manifest(
             mask_path, mask_guid=effective_mask_guid, project_root=project_root
         )
 
+        slot_enabled_val = norm_enabled.get(slot_name, spec["enabled_by_default"])
         playable_layers_out[slot_name] = {
             "order": slot_order,
             "anim_layer_type": layer_type_id,
-            "enabled_by_default": spec["enabled_by_default"],
+            "enabled_by_default": slot_enabled_val,
+            "manual_override_applied": manual_ctrl_path is not None,
             "optional": spec["optional"],
             "auto_yield_to_gta": spec["auto_yield_to_gta"],
             "yield_contexts": list(spec["yield_contexts"]),
             "blending_mode": spec["blending_mode"],
             "default_weight": spec["default_weight"],
             "default_mask_policy": spec["default_mask_policy"],
-            "uses_sdk_default": is_default_flag and not replace_merges and not append_merges,
+            "uses_sdk_default": (
+                is_default_flag and manual_ctrl_path is None and not replace_merges and not append_merges
+            ),
             "avatar_mask": slot_mask_data,
             "source_controllers": source_controllers,
             "layers": slot_layers,
@@ -1508,6 +1547,10 @@ def extract_avatar_animator_manifest(
             "controller_asset": ctrl_layer.make_portable_asset_path(ctrl_path, project_root),
         }
 
+    manual_menu_path = norm_overrides.get("expressions_menu")
+    if manual_menu_path is not None and not manual_menu_path.is_file():
+        warnings.append(f"Manual override ExpressionsMenu not found: {manual_menu_path.name}")
+        manual_menu_path = None
     menu_builder = menu_layer.MenuGraphBuilder(
         root_node,
         ordered_nodes,
@@ -1517,14 +1560,23 @@ def extract_avatar_animator_manifest(
         project_root,
         icons_output_dir=icons_output_dir,
         warnings=warnings,
+        root_menu_path_override=manual_menu_path,
     )
     menus_payload = menu_builder.build()
 
-    exp_params_path = (
-        guid_resolver(exp_params_guid, root_node.source_doc_path)
-        if exp_params_guid and exp_params_guid != "0" * 32
-        else None
-    )
+    manual_params_path = norm_overrides.get("expression_parameters")
+    if manual_params_path is not None:
+        if manual_params_path.is_file():
+            exp_params_path: Optional[Path] = manual_params_path
+        else:
+            warnings.append(f"Manual override ExpressionParameters not found: {manual_params_path.name}")
+            exp_params_path = None
+    else:
+        exp_params_path = (
+            guid_resolver(exp_params_guid, root_node.source_doc_path)
+            if exp_params_guid and exp_params_guid != "0" * 32
+            else None
+        )
     referenced_names = _collect_referenced_param_names(playable_layers_out, menus_payload, clip_registry)
     parameters_out = _merge_all_parameters(
         all_controller_params,
@@ -1616,6 +1668,8 @@ def write_avatar_animator_manifest(
     icons_output_dir: Optional[Path] = None,
     resolve_icons: bool = False,
     include_inactive_ma: bool = False,
+    layer_overrides: Optional[Dict[str, Any]] = None,
+    layer_enabled: Optional[Dict[str, bool]] = None,
     pretty: bool = False,
 ) -> Dict[str, Any]:
     """Extract and atomically write the per-avatar Animator JSON manifest to `output_path`."""
@@ -1626,6 +1680,8 @@ def write_avatar_animator_manifest(
         icons_output_dir=icons_output_dir,
         resolve_icons=resolve_icons,
         include_inactive_ma=include_inactive_ma,
+        layer_overrides=layer_overrides,
+        layer_enabled=layer_enabled,
     )
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1643,59 +1699,99 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=project_i18n.translate("animator.cli_desc"),
     )
-    parser.add_argument(
-        "--source",
-        required=True,
-        help="Path to the Unity .unity scene or .prefab containing the VRChat avatar.",
-    )
-    parser.add_argument(
-        "--avatar-name",
-        default="",
-        help="Target avatar root GameObject name inside the scene (empty selects the first active VRCAvatarDescriptor).",
-    )
-    parser.add_argument(
-        "--output",
-        required=True,
-        help="Destination path for the generated JSON manifest (e.g. avatar_animator_manifest.json).",
-    )
-    parser.add_argument(
-        "--export-icons-dir",
-        default="",
-        help="Optional directory to export menu icons as <= 256x256 PNG files.",
-    )
-    parser.add_argument(
-        "--include-inactive-ma",
-        action="store_true",
-        help="Also scan Modular Avatar components inside inactive child GameObjects.",
-    )
-    parser.add_argument(
-        "--pretty",
-        action="store_true",
-        help="Write indented human-readable JSON instead of compact runtime JSON.",
-    )
-    parser.add_argument(
-        "--lang",
-        default="",
-        help="Optional UI language override: en, ja, or pt.",
-    )
+    parser.add_argument("--source", required=True, help="Path to the Unity .unity scene or .prefab containing the VRChat avatar.")
+    parser.add_argument("--avatar-name", default="", help="Target avatar root GameObject name inside the scene.")
+    parser.add_argument("--output", default="", help="Destination path for a standalone JSON manifest.")
+    parser.add_argument("--pack-runtime-dir", default="", help="Optional output directory for Phase 2 runtime bundle (lightweight JSON + binary clip pack + YCD plan).")
+    parser.add_argument("--export-icon-atlas", action="store_true", help="Pack radial-menu icons into animator_icons.png when using --pack-runtime-dir.")
+    parser.add_argument("--export-icons-dir", default="", help="Optional directory to export individual menu icons as <= 256x256 PNG files.")
+    parser.add_argument("--include-inactive-ma", action="store_true", help="Also scan Modular Avatar components inside inactive child GameObjects.")
+    parser.add_argument("--fx-controller", default="", help="Manual override path for the FX AnimatorController.")
+    parser.add_argument("--gesture-controller", default="", help="Manual override path for the Gesture AnimatorController.")
+    parser.add_argument("--action-controller", default="", help="Manual override path for the Action AnimatorController.")
+    parser.add_argument("--base-controller", default="", help="Manual override path for the Base (Locomotion) AnimatorController.")
+    parser.add_argument("--additive-controller", default="", help="Manual override path for the Additive AnimatorController.")
+    parser.add_argument("--menu-asset", default="", help="Manual override path for the root VRCExpressionsMenu .asset.")
+    parser.add_argument("--params-asset", default="", help="Manual override path for the VRCExpressionParameters .asset.")
+    parser.add_argument("--enable-base", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable Base (Locomotion) layer (default: off, auto-yields to GTA V).")
+    parser.add_argument("--enable-additive", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable Additive layer (default: on).")
+    parser.add_argument("--enable-fx", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable FX layer (default: on).")
+    parser.add_argument("--enable-gesture", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable Gesture layer (default: on).")
+    parser.add_argument("--enable-action", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable Action layer (default: on).")
+    parser.add_argument("--pretty", action="store_true", help="Write indented human-readable JSON instead of compact runtime JSON.")
+    parser.add_argument("--lang", default="", help="Optional UI language override: en, ja, or pt.")
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """CLI entry point for offline per-avatar VRChat Animator manifest extraction."""
+    """CLI entry point for offline per-avatar VRChat Animator manifest extraction and Phase 2 packing."""
     parser = _build_cli_parser()
     parsed = parser.parse_args(argv)
     if parsed.lang:
         project_i18n.set_active_language(parsed.lang)
+    layer_overrides = {
+        "fx": parsed.fx_controller,
+        "gesture": parsed.gesture_controller,
+        "action": parsed.action_controller,
+        "base": parsed.base_controller,
+        "additive": parsed.additive_controller,
+        "expressions_menu": parsed.menu_asset,
+        "expression_parameters": parsed.params_asset,
+    }
+    layer_enabled = {
+        "base": parsed.enable_base,
+        "additive": parsed.enable_additive,
+        "fx": parsed.enable_fx,
+        "gesture": parsed.enable_gesture,
+        "action": parsed.enable_action,
+    }
     icons_dir = Path(parsed.export_icons_dir) if str(parsed.export_icons_dir or "").strip() else None
-    manifest = write_avatar_animator_manifest(
-        Path(parsed.source),
-        Path(parsed.output),
-        avatar_name=str(parsed.avatar_name or ""),
-        icons_output_dir=icons_dir,
-        include_inactive_ma=bool(parsed.include_inactive_ma),
-        pretty=bool(parsed.pretty),
-    )
+    pack_dir = Path(parsed.pack_runtime_dir) if str(parsed.pack_runtime_dir or "").strip() else None
+
+    if pack_dir is not None:
+        import animator_pack_layer as pack_layer
+
+        src_path = Path(parsed.source)
+        proj_root = _find_project_root(src_path)
+        want_atlas = bool(parsed.export_icon_atlas)
+        extra_suf = ANIMATION_EXTRA_SUFFIXES + (ICON_EXTRA_SUFFIXES if (want_atlas or icons_dir) else ())
+        resolver = base_yaml.make_guid_resolver(src_path, extra_suffixes=extra_suf, include_packages=True)
+        full_manifest = extract_avatar_animator_manifest(
+            src_path,
+            avatar_name=str(parsed.avatar_name or ""),
+            resolve_guid=resolver,
+            icons_output_dir=icons_dir,
+            resolve_icons=want_atlas,
+            include_inactive_ma=bool(parsed.include_inactive_ma),
+            layer_overrides=layer_overrides,
+            layer_enabled=layer_enabled,
+        )
+        bundle = pack_layer.package_animator_runtime_bundle(
+            full_manifest,
+            pack_dir,
+            build_icon_atlas=want_atlas,
+            resolve_guid=resolver,
+            anchor_path=src_path,
+            project_root=proj_root,
+            pretty=bool(parsed.pretty),
+        )
+        manifest = bundle["manifest"]
+        out_label = bundle["manifest_path"]
+    else:
+        if not str(parsed.output or "").strip():
+            raise ValueError("Either --output or --pack-runtime-dir is required.")
+        manifest = write_avatar_animator_manifest(
+            Path(parsed.source),
+            Path(parsed.output),
+            avatar_name=str(parsed.avatar_name or ""),
+            icons_output_dir=icons_dir,
+            include_inactive_ma=bool(parsed.include_inactive_ma),
+            layer_overrides=layer_overrides,
+            layer_enabled=layer_enabled,
+            pretty=bool(parsed.pretty),
+        )
+        out_label = parsed.output
+
     summary = manifest["summary"]
     print(
         project_i18n.translate(
@@ -1705,7 +1801,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             params=summary["parameter_count"],
             menus=summary["menu_page_count"],
             clips=summary["clip_count"],
-            output=parsed.output,
+            output=out_label,
         )
     )
     return 0

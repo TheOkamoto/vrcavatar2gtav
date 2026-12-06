@@ -484,6 +484,9 @@ def run_multi_slot_builds(
     accepts_slot_meta = "slot_index" in exec_params or any(
         param_obj.kind == inspect.Parameter.VAR_KEYWORD for param_obj in exec_params.values()
     )
+    accepts_animator_opts = "animator_options" in exec_params or any(
+        param_obj.kind == inspect.Parameter.VAR_KEYWORD for param_obj in exec_params.values()
+    )
     will_deploy_multi = bool(deploy and repack_and_deploy)
     multi_build_share = 0.82 if will_deploy_multi else 0.98
     total_slots = max(1, len(parsed_slots))
@@ -541,6 +544,10 @@ def run_multi_slot_builds(
             kwargs["slot_index"] = slot_idx
             kwargs["slot_total"] = total_slots
             kwargs["build_share"] = multi_build_share
+        if accepts_animator_opts:
+            slot_anim = slot_item.get("animator_layers") or slot_item.get("animator_options") or merged_defaults.get("animator_options")
+            if slot_anim is not None:
+                kwargs["animator_options"] = slot_anim
         res_manifest = executor(**kwargs)
         results.append(res_manifest)
         built_peds.append(str(res_manifest.get("ped_name") or target_ped))

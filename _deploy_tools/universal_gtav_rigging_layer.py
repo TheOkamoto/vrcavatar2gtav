@@ -270,6 +270,11 @@ _PROGRESS_STAGE_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "Processando expressões e PhysBones...",
         "ja": "ブレンドシェイプと PhysBones を解析中...",
     },
+    "animator_pack": {
+        "en": "Packing VRChat Animator layers & menu bundle...",
+        "pt": "Empacotando camadas do Animator e menu VRChat...",
+        "ja": "VRChat Animator レイヤーとメニューをパッケージ中...",
+    },
     "blender_start": {
         "en": "Starting Blender 4.0.2 + Sollumz...",
         "pt": "Iniciando Blender 4.0.2 + Sollumz...",
@@ -450,6 +455,7 @@ def prepare_universal_npc_build(
     texture_overrides: Optional[Dict[str, str]] = None,
     deploy: bool = True,
     skip_atlas: bool = False,
+    animator_options: Optional[Dict[str, Any]] = None,
     slot_index: int = 0,
     slot_total: int = 1,
     build_share: Optional[float] = None,
@@ -774,6 +780,81 @@ def prepare_universal_npc_build(
         encoding="utf-8",
     )
 
+    animator_runtime_info: Dict[str, Any] = {}
+    anim_opts = animator_options if isinstance(animator_options, dict) else {}
+    raw_anim_overrides = anim_opts.get("layer_overrides") if isinstance(anim_opts.get("layer_overrides"), dict) else {}
+    has_manual_anim_override = any(str(val or "").strip() for val in raw_anim_overrides.values())
+    should_export_animator = bool(anim_opts.get("export")) or has_manual_anim_override
+    if should_export_animator and selected_scene_or_prefab is not None and selected_scene_or_prefab.is_file():
+        emit_slot_progress(
+            0.38,
+            "animator_pack",
+            slot_index=eff_slot_index,
+            slot_total=eff_slot_total,
+            build_share=eff_build_share,
+            ped_name=norm_ped,
+            lang=active_lang,
+        )
+        try:
+            import animator_manifest_layer as anim_manifest_mod
+            import animator_pack_layer as anim_pack_mod
+            import fx_default_layer as anim_yaml_mod
+
+            host_overrides: Dict[str, Path] = {}
+            for ovr_slot, ovr_raw in raw_anim_overrides.items():
+                if str(ovr_raw or "").strip():
+                    host_overrides[str(ovr_slot).strip().lower()] = project_paths.to_host_path(str(ovr_raw).strip())
+            raw_enabled = anim_opts.get("layer_enabled") if isinstance(anim_opts.get("layer_enabled"), dict) else {}
+            anim_extra_sufs = anim_manifest_mod.ANIMATION_EXTRA_SUFFIXES + anim_manifest_mod.ICON_EXTRA_SUFFIXES
+            anim_resolver = anim_yaml_mod.make_guid_resolver(
+                selected_scene_or_prefab,
+                extra_suffixes=anim_extra_sufs,
+                include_packages=True,
+            )
+            full_anim_manifest = anim_manifest_mod.extract_avatar_animator_manifest(
+                selected_scene_or_prefab,
+                avatar_name=effective_avatar_name,
+                resolve_guid=anim_resolver,
+                resolve_icons=True,
+                layer_overrides=host_overrides or None,
+                layer_enabled=raw_enabled or None,
+            )
+            anim_out_dir = package_dir / "animator_runtime"
+            anim_bundle = anim_pack_mod.package_animator_runtime_bundle(
+                full_anim_manifest,
+                anim_out_dir,
+                build_icon_atlas=True,
+                resolve_guid=anim_resolver,
+                anchor_path=selected_scene_or_prefab,
+                project_root=unity_proj_root,
+            )
+            animator_runtime_info = {
+                "bundle_dir": str(anim_out_dir),
+                "manifest_path": str(anim_bundle["manifest_path"]),
+                "clip_pack_path": str(anim_bundle["clip_pack_path"]),
+                "ycd_plan_path": str(anim_bundle["ycd_plan_path"]),
+                "links_path": str(anim_bundle["links_path"]),
+                "icon_atlas_path": str(anim_bundle["icon_atlas_path"]),
+                "manifest_bytes": int(anim_bundle["manifest_bytes"]),
+                "clip_pack_bytes": int(anim_bundle["clip_pack_bytes"]),
+                "ycd_clip_count": int(anim_bundle["ycd_clip_count"]),
+                "icon_atlas_count": int(anim_bundle["icon_atlas_count"]),
+            }
+            print(
+                project_i18n.translate(
+                    "animator.bundle_written",
+                    avatar=effective_avatar_name,
+                    manifest_kb=anim_bundle["manifest_bytes"] / 1024.0,
+                    pack_kb=anim_bundle["clip_pack_bytes"] / 1024.0,
+                    ycd_clips=anim_bundle["ycd_clip_count"],
+                    icons=anim_bundle["icon_atlas_count"],
+                    output=anim_out_dir,
+                ),
+                flush=True,
+            )
+        except Exception as anim_exc:
+            print(f"[Animator] Skipped runtime bundle for '{effective_avatar_name}': {anim_exc}", flush=True)
+
     manifest_data: Dict[str, Any] = {
         "ped_name": norm_ped,
         "ped_format": npc_location["ped_format"],
@@ -813,6 +894,7 @@ def prepare_universal_npc_build(
         "secondary_atlas_size": resolved_secondary_size,
         "deploy": bool(deploy),
         "ma_plan_path": str(ma_plan_path),
+        "animator_runtime": animator_runtime_info,
         "progress": {
             "slot_index": eff_slot_index,
             "slot_total": eff_slot_total,

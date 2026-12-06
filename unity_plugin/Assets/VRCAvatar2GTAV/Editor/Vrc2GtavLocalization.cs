@@ -417,6 +417,74 @@ namespace Vrc2Gtav.Editor
                 "Restore {0} to original GTA V Rockstar files and remove its GTAVPhysBones / GTAVVToon config entries?",
                 "Restaurar {0} para os arquivos originais do GTA V e remover apenas as entradas dele no GTAVPhysBones / GTAVVToon?",
                 "{0} をバニラへ戻し、GTAVPhysBones / GTAVVToon の該当エントリを削除しますか？"
+            },
+
+            ["sec.animator_layers"] = new[]
+            {
+                "Animator Playable Layers & Expressions Menu (VRChat)",
+                "Camadas do Animator (Playable Layers) e Expressions Menu",
+                "VRChat Animator レイヤー・Expressions メニュー"
+            },
+            ["sec.animator_layers_for"] = new[]
+            {
+                "Animator Playable Layers - {0}",
+                "Camadas do Animator - {0}",
+                "Animator レイヤー - {0}"
+            },
+            ["anim.export_toggle"] = new[]
+            {
+                "Export VRChat Animator Layers, Expressions Menu & Parameters",
+                "Exportar Camadas do Animator, Expressions Menu e Parâmetros",
+                "VRChat Animator レイヤー・Expressions メニュー・パラメータを出力"
+            },
+            ["anim.hint_auto_ma"] = new[]
+            {
+                "Leave slots empty to auto-read VRCAvatarDescriptor + Modular Avatar from the scene/prefab, click Import below to populate them, or drag controllers manually to override.",
+                "Deixe vazio para ler automaticamente do VRCAvatarDescriptor + Modular Avatar, clique em Importar abaixo para preencher ou arraste controllers manualmente para sobrescrever.",
+                "空欄のままにするとシーン/Prefab の VRCAvatarDescriptor + Modular Avatar から自動取得します。下のインポートで読み込み、手動上書きも可能です。"
+            },
+            ["anim.btn_import_descriptor"] = new[]
+            {
+                "Import from VRCAvatarDescriptor",
+                "Importar do VRCAvatarDescriptor",
+                "VRCAvatarDescriptor からインポート"
+            },
+            ["anim.btn_clear_overrides"] = new[]
+            {
+                "Clear Manual Slots",
+                "Limpar Manuais",
+                "手動設定をクリア"
+            },
+            ["anim.layer_fx"] = new[] { "FX (Expressions/Toggles)", "FX (Expressões/Toggles)", "FX (表情・トグル)" },
+            ["anim.layer_gesture"] = new[] { "Gesture (Hands)", "Gesture (Mãos)", "Gesture (ハンド)" },
+            ["anim.layer_action"] = new[] { "Action (Emotes)", "Action (Emotes)", "Action (エモート)" },
+            ["anim.layer_base"] = new[] { "Base (Locomotion - Opt)", "Base (Locomoção - Opc)", "Base (移動 - 任意)" },
+            ["anim.layer_additive"] = new[] { "Additive (Idle)", "Additive (Idle)", "Additive (加算Idle)" },
+            ["anim.expressions_menu"] = new[] { "Expressions Menu", "Expressions Menu", "Expressions メニュー" },
+            ["anim.expression_params"] = new[] { "Expression Parameters", "Expression Parameters", "Expression パラメータ" },
+            ["anim.base_yield_note"] = new[]
+            {
+                "Base (Locomotion) is optional and auto-yields whenever GTA V needs native poses (aiming, vehicles, ragdoll, combat, climbing, swimming).",
+                "Base (Locomoção) é opcional e cede automaticamente quando o GTA V precisa das poses nativas (mirar, veículos, ragdoll, combate, escalar, nadar).",
+                "Base（移動）は任意設定です。エイム・車両・ラグドール・戦闘・登攀・水泳など GTA V 純正ポーズが必要な場面では自動で譲ります。"
+            },
+            ["anim.import_no_avatar"] = new[]
+            {
+                "Select a Scene GameObject or Prefab avatar above before importing from VRCAvatarDescriptor.",
+                "Selecione um Avatar da Cena ou Prefab acima antes de importar do VRCAvatarDescriptor.",
+                "先に上の欄でシーン内のアバターまたは Prefab を選択してください。"
+            },
+            ["anim.import_no_descriptor"] = new[]
+            {
+                "No VRCAvatarDescriptor component was found on the selected avatar. You can still assign controllers manually below.",
+                "Nenhum componente VRCAvatarDescriptor foi encontrado no avatar selecionado. Você ainda pode atribuir os controllers manualmente abaixo.",
+                "選択したアバターに VRCAvatarDescriptor が見つかりません。下の各スロットへ手動で割り当てできます。"
+            },
+            ["anim.import_done"] = new[]
+            {
+                "Imported from VRCAvatarDescriptor: {0} layer controller(s), Menu: {1}, Parameters: {2}.",
+                "Importado do VRCAvatarDescriptor: {0} controller(s) de camada, Menu: {1}, Parâmetros: {2}.",
+                "VRCAvatarDescriptor からインポート完了: レイヤー {0} 件、メニュー: {1}、パラメータ: {2}。"
             }
         };
 

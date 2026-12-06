@@ -302,6 +302,180 @@ namespace Vrc2Gtav.Editor
             }
             menu.ShowAsContext();
         }
+
+        /// <summary>Locate VRCAvatarDescriptor on a GameObject without requiring a VRChat SDK compile reference.</summary>
+        private static Component FindVrcAvatarDescriptorComponent(GameObject root)
+        {
+            if (root == null) return null;
+            Component[] direct = root.GetComponents<Component>();
+            for (int i = 0; i < direct.Length; i++)
+            {
+                if (IsVrcAvatarDescriptor(direct[i])) return direct[i];
+            }
+            Component[] nested = root.GetComponentsInChildren<Component>(true);
+            for (int i = 0; i < nested.Length; i++)
+            {
+                if (IsVrcAvatarDescriptor(nested[i])) return nested[i];
+            }
+            return null;
+        }
+
+        private static bool IsVrcAvatarDescriptor(Component comp)
+        {
+            if (comp == null) return false;
+            string typeName = comp.GetType().Name;
+            if (string.Equals(typeName, "VRCAvatarDescriptor", StringComparison.Ordinal)) return true;
+            using (var so = new SerializedObject(comp))
+            {
+                return so.FindProperty("baseAnimationLayers") != null;
+            }
+        }
+
+        public static string ResolveUnityAssetDiskPath(UnityEngine.Object assetObj)
+        {
+            if (assetObj == null) return string.Empty;
+            string relPath = AssetDatabase.GetAssetPath(assetObj);
+            if (string.IsNullOrEmpty(relPath)) return string.Empty;
+            string absPath = ToAbsoluteProjectPath(relPath);
+            return File.Exists(absPath) ? absPath : string.Empty;
+        }
+
+        public static void ClearAnimatorLayerOverrides(Vrc2GtavSlotProfile profile)
+        {
+            if (profile == null) return;
+            profile.FxControllerObj = null;
+            profile.FxControllerPath = string.Empty;
+            profile.GestureControllerObj = null;
+            profile.GestureControllerPath = string.Empty;
+            profile.ActionControllerObj = null;
+            profile.ActionControllerPath = string.Empty;
+            profile.BaseControllerObj = null;
+            profile.BaseControllerPath = string.Empty;
+            profile.AdditiveControllerObj = null;
+            profile.AdditiveControllerPath = string.Empty;
+            profile.ExpressionsMenuObj = null;
+            profile.ExpressionsMenuPath = string.Empty;
+            profile.ExpressionParametersObj = null;
+            profile.ExpressionParametersPath = string.Empty;
+            profile.AnimatorImportStatus = string.Empty;
+        }
+
+        /// <summary>Read Playable Layers, Expressions Menu, and Expression Parameters from VRCAvatarDescriptor.</summary>
+        public static bool ImportAnimatorLayersFromDescriptor(
+            ResolvedAvatarSource avatar,
+            Vrc2GtavSlotProfile profile,
+            UiLanguageMode langMode,
+            out string statusMessage)
+        {
+            statusMessage = string.Empty;
+            if (profile == null) return false;
+            GameObject avatarGo = avatar?.ObjectRef as GameObject;
+            if (avatarGo == null && avatar != null && avatar.Kind == AvatarSourceKind.PrefabAsset && !string.IsNullOrWhiteSpace(avatar.SourcePath))
+            {
+                avatarGo = TryLoadAssetAtDiskPath<GameObject>(avatar.SourcePath);
+            }
+            if (avatarGo == null)
+            {
+                statusMessage = Vrc2GtavLocalization.Get(langMode, "anim.import_no_avatar");
+                profile.AnimatorImportStatus = statusMessage;
+                return false;
+            }
+
+            Component descComp = FindVrcAvatarDescriptorComponent(avatarGo);
+            if (descComp == null)
+            {
+                statusMessage = Vrc2GtavLocalization.Get(langMode, "anim.import_no_descriptor");
+                profile.AnimatorImportStatus = statusMessage;
+                return false;
+            }
+
+            ClearAnimatorLayerOverrides(profile);
+            int importedControllers = 0;
+            bool importedMenu = false;
+            bool importedParams = false;
+
+            using (var so = new SerializedObject(descComp))
+            {
+                SerializedProperty customizeProp = so.FindProperty("customizeAnimationLayers");
+                SerializedProperty baseLayersProp = so.FindProperty("baseAnimationLayers");
+                bool useCustomLayers = customizeProp == null || customizeProp.boolValue;
+                if (useCustomLayers && baseLayersProp != null && baseLayersProp.isArray)
+                {
+                    var foundByType = new Dictionary<int, RuntimeAnimatorController>();
+                    for (int i = 0; i < baseLayersProp.arraySize; i++)
+                    {
+                        SerializedProperty entry = baseLayersProp.GetArrayElementAtIndex(i);
+                        SerializedProperty typeProp = entry.FindPropertyRelative("type");
+                        SerializedProperty isDefaultProp = entry.FindPropertyRelative("isDefault");
+                        SerializedProperty ctrlProp = entry.FindPropertyRelative("animatorController");
+                        if (typeProp == null || ctrlProp == null) continue;
+                        int layerType = typeProp.intValue;
+                        bool isDefault = isDefaultProp != null && isDefaultProp.boolValue;
+                        var ctrlObj = !isDefault ? ctrlProp.objectReferenceValue as RuntimeAnimatorController : null;
+                        foundByType[layerType] = ctrlObj;
+                    }
+                    if (foundByType.TryGetValue(5, out RuntimeAnimatorController fxCtrl) && fxCtrl != null)
+                    {
+                        profile.FxControllerObj = fxCtrl;
+                        profile.FxControllerPath = ResolveUnityAssetDiskPath(fxCtrl);
+                        importedControllers++;
+                    }
+                    if (foundByType.TryGetValue(3, out RuntimeAnimatorController gestCtrl) && gestCtrl != null)
+                    {
+                        profile.GestureControllerObj = gestCtrl;
+                        profile.GestureControllerPath = ResolveUnityAssetDiskPath(gestCtrl);
+                        importedControllers++;
+                    }
+                    if (foundByType.TryGetValue(4, out RuntimeAnimatorController actCtrl) && actCtrl != null)
+                    {
+                        profile.ActionControllerObj = actCtrl;
+                        profile.ActionControllerPath = ResolveUnityAssetDiskPath(actCtrl);
+                        importedControllers++;
+                    }
+                    if (foundByType.TryGetValue(0, out RuntimeAnimatorController baseCtrl) && baseCtrl != null)
+                    {
+                        profile.BaseControllerObj = baseCtrl;
+                        profile.BaseControllerPath = ResolveUnityAssetDiskPath(baseCtrl);
+                        importedControllers++;
+                    }
+                    if (foundByType.TryGetValue(2, out RuntimeAnimatorController addCtrl) && addCtrl != null)
+                    {
+                        profile.AdditiveControllerObj = addCtrl;
+                        profile.AdditiveControllerPath = ResolveUnityAssetDiskPath(addCtrl);
+                        importedControllers++;
+                    }
+                }
+
+                SerializedProperty customExprProp = so.FindProperty("customExpressions");
+                bool useCustomExpr = customExprProp == null || customExprProp.boolValue;
+                if (useCustomExpr)
+                {
+                    SerializedProperty menuProp = so.FindProperty("expressionsMenu");
+                    if (menuProp != null && menuProp.objectReferenceValue != null)
+                    {
+                        profile.ExpressionsMenuObj = menuProp.objectReferenceValue;
+                        profile.ExpressionsMenuPath = ResolveUnityAssetDiskPath(menuProp.objectReferenceValue);
+                        importedMenu = true;
+                    }
+                    SerializedProperty paramsProp = so.FindProperty("expressionParameters");
+                    if (paramsProp != null && paramsProp.objectReferenceValue != null)
+                    {
+                        profile.ExpressionParametersObj = paramsProp.objectReferenceValue;
+                        profile.ExpressionParametersPath = ResolveUnityAssetDiskPath(paramsProp.objectReferenceValue);
+                        importedParams = true;
+                    }
+                }
+            }
+
+            statusMessage = Vrc2GtavLocalization.Format(
+                langMode,
+                "anim.import_done",
+                importedControllers,
+                importedMenu ? "OK" : "-",
+                importedParams ? "OK" : "-");
+            profile.AnimatorImportStatus = statusMessage;
+            return true;
+        }
     }
 
     [Serializable]

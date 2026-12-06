@@ -1296,6 +1296,46 @@ def run_in_blender_build(manifest_path: Path) -> None:
             flush=True,
         )
 
+    # 10. Link Phase 2 Animator manifest targets (m_IsActive & blendShape.*) to exported meshes/morphs
+    anim_runtime = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
+    if anim_runtime.get("manifest_path") and anim_runtime.get("links_path"):
+        try:
+            import animator_pack_layer as anim_pack_mod
+
+            runtime_manifest_path = project_paths.to_host_path(anim_runtime["manifest_path"])
+            runtime_links_path = project_paths.to_host_path(anim_runtime["links_path"])
+            if runtime_manifest_path.is_file():
+                runtime_manifest = json.loads(runtime_manifest_path.read_text(encoding="utf-8"))
+                exported_objects: Dict[str, Dict[str, Any]] = {}
+                exported_blendshapes: Dict[str, Dict[str, int]] = {}
+                primary_drawable = str((manifest.get("export_drawables") or ["uppr_000_u"])[0])
+                for obj_idx, mesh_name_str in enumerate(manifest.get("active_meshes") or ()):
+                    exported_objects[str(mesh_name_str)] = {
+                        "drawable": primary_drawable,
+                        "submesh_index": obj_idx,
+                        "mask_bit": obj_idx,
+                    }
+                for mesh_key, shape_dict in (manifest.get("blendshape_weights") or {}).items():
+                    if isinstance(shape_dict, dict):
+                        exported_blendshapes[str(mesh_key)] = {
+                            str(shape_key): shp_idx
+                            for shp_idx, shape_key in enumerate(sorted(shape_dict.keys()))
+                        }
+                link_warnings: List[str] = []
+                linked_table = anim_pack_mod.link_animator_targets_to_export(
+                    runtime_manifest,
+                    {
+                        "exported_objects": exported_objects,
+                        "exported_blendshapes": exported_blendshapes,
+                    },
+                    warnings=link_warnings,
+                )
+                anim_pack_mod._atomic_write_json(runtime_links_path, linked_table)
+                for link_warn in link_warnings[:20]:
+                    print(f"[Animator Link Warning] {link_warn}", flush=True)
+        except Exception as link_exc:
+            print(f"[Animator] Skipped export target linking: {link_exc}", flush=True)
+
 
 def build_and_deploy_npc_from_source(
     *,
@@ -1325,6 +1365,7 @@ def build_and_deploy_npc_from_source(
     normal_size: int = 0,
     secondary_atlas_size: int = 0,
     texture_overrides: Optional[Dict[str, str]] = None,
+    animator_options: Optional[Dict[str, Any]] = None,
     slot_index: int = 0,
     slot_total: int = 1,
     build_share: Optional[float] = None,
@@ -1359,6 +1400,7 @@ def build_and_deploy_npc_from_source(
         texture_overrides=texture_overrides,
         deploy=deploy,
         skip_atlas=skip_atlas,
+        animator_options=animator_options,
         slot_index=slot_index,
         slot_total=slot_total,
         build_share=eff_build_share,
@@ -1487,6 +1529,19 @@ def _cli_main() -> int:
     parser.add_argument("--secondary-atlas-size", type=int, default=None, help="Atlas size for secondary outfit slots (0 = default)")
     parser.add_argument("--texture-overrides", default=None, help="JSON file mapping material names to replacement texture paths")
     parser.add_argument("--texture-override", action="append", default=[], help="One MATERIAL=TEXTURE replacement; repeat the flag for more")
+    parser.add_argument("--animator-export", action=argparse.BooleanOptionalAction, default=None, help="Extract and pack VRChat Animator layers, binary clips, and Expressions Menu bundle during build")
+    parser.add_argument("--animator-fx-controller", default=None, help="Manual override path for the VRChat FX AnimatorController")
+    parser.add_argument("--animator-gesture-controller", default=None, help="Manual override path for the VRChat Gesture AnimatorController")
+    parser.add_argument("--animator-action-controller", default=None, help="Manual override path for the VRChat Action AnimatorController")
+    parser.add_argument("--animator-base-controller", default=None, help="Manual override path for the VRChat Base (Locomotion) AnimatorController")
+    parser.add_argument("--animator-additive-controller", default=None, help="Manual override path for the VRChat Additive AnimatorController")
+    parser.add_argument("--animator-menu-asset", default=None, help="Manual override path for the VRChat VRCExpressionsMenu .asset")
+    parser.add_argument("--animator-params-asset", default=None, help="Manual override path for the VRChat VRCExpressionParameters .asset")
+    parser.add_argument("--animator-enable-fx", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable the FX playable layer in the exported manifest (default: on)")
+    parser.add_argument("--animator-enable-gesture", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable the Gesture playable layer in the exported manifest (default: on)")
+    parser.add_argument("--animator-enable-action", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable the Action playable layer in the exported manifest (default: on)")
+    parser.add_argument("--animator-enable-base", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable the Base locomotion layer (default: off, auto-yields to GTA V poses)")
+    parser.add_argument("--animator-enable-additive", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable the Additive playable layer in the exported manifest (default: on)")
     parser.add_argument("--slots-json", default=None, help="JSON file/payload defining multiple ped->avatar slots")
     parser.add_argument("--restore-peds", default=None, help="Comma-separated peds to restore to vanilla")
     parser.add_argument("--restore-all", action="store_true", help="Restore all modded peds to Rockstar vanilla")
@@ -1526,6 +1581,38 @@ def _cli_main() -> int:
     resolved_secondary_atlas_size = (
         0 if parsed.secondary_atlas_size is None else int(parsed.secondary_atlas_size)
     )
+
+    resolved_anim_overrides = {
+        slot_key: str(raw_val).strip()
+        for slot_key, raw_val in (
+            ("fx", parsed.animator_fx_controller),
+            ("gesture", parsed.animator_gesture_controller),
+            ("action", parsed.animator_action_controller),
+            ("base", parsed.animator_base_controller),
+            ("additive", parsed.animator_additive_controller),
+            ("expressions_menu", parsed.animator_menu_asset),
+            ("expression_parameters", parsed.animator_params_asset),
+        )
+        if raw_val and str(raw_val).strip()
+    }
+    resolved_anim_enabled = {
+        slot_key: bool(raw_flag)
+        for slot_key, raw_flag in (
+            ("fx", parsed.animator_enable_fx),
+            ("gesture", parsed.animator_enable_gesture),
+            ("action", parsed.animator_enable_action),
+            ("base", parsed.animator_enable_base),
+            ("additive", parsed.animator_enable_additive),
+        )
+        if raw_flag is not None
+    }
+    resolved_animator_options: Optional[Dict[str, Any]] = None
+    if parsed.animator_export is not None or resolved_anim_overrides or resolved_anim_enabled:
+        resolved_animator_options = {
+            "export": bool(parsed.animator_export) if parsed.animator_export is not None else bool(resolved_anim_overrides),
+            "layer_overrides": resolved_anim_overrides,
+            "layer_enabled": resolved_anim_enabled,
+        }
 
     should_deploy = not parsed.no_deploy
     should_repack = should_deploy and (not parsed.no_repack)
@@ -1568,6 +1655,7 @@ def _cli_main() -> int:
             "normal_size": parsed.normal_size,
             "secondary_atlas_size": parsed.secondary_atlas_size,
             "texture_overrides": resolved_tex_overrides or None,
+            "animator_options": resolved_animator_options,
         }
         restore_vanilla_helper.run_multi_slot_builds(
             slots_path if slots_path.is_file() else parsed.slots_json,
@@ -1633,6 +1721,7 @@ def _cli_main() -> int:
             normal_size=resolved_normal_size,
             secondary_atlas_size=resolved_secondary_atlas_size,
             texture_overrides=resolved_tex_overrides or None,
+            animator_options=resolved_animator_options,
             slot_index=idx_ped,
             slot_total=ped_total,
             build_share=cli_build_share,

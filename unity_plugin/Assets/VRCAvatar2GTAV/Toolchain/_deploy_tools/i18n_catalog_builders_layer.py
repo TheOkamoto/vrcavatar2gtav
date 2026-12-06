@@ -198,4 +198,9 @@ BUILDERS_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "[Animator] ソースのシーンまたはプレハブが見つかりません: {source}",
         "pt": "[Animator] Cena ou prefab de origem não existe: {source}",
     },
+    "animator.bundle_written": {
+        "en": "[Animator] Runtime bundle written for '{avatar}': manifest {manifest_kb:.1f} KiB, clips {pack_kb:.1f} KiB, {ycd_clips} YCD/FBX clip(s), {icons} atlas icon(s) -> {output}",
+        "ja": "[Animator] '{avatar}' のランタイムバンドルを出力しました: マニフェスト {manifest_kb:.1f} KiB、クリップ {pack_kb:.1f} KiB、YCD/FBX {ycd_clips} 件、アイコン {icons} 件 -> {output}",
+        "pt": "[Animator] Pacote de runtime gerado para '{avatar}': manifesto {manifest_kb:.1f} KiB, clipes {pack_kb:.1f} KiB, {ycd_clips} clipe(s) YCD/FBX, {icons} ícone(s) no atlas -> {output}",
+    },
 }

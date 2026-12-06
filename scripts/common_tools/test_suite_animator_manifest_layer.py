@@ -1266,11 +1266,238 @@ def _check_yaml_scalar_escape_rules(print_status_result) -> bool:
     )
 
 
+def _check_phase2_binary_pack_links_atlas_and_overrides(print_status_result) -> bool:
+    """Verify Phase 2 runtime bundle: binary clip pack VANI1, YCD plan, export linker, icon atlas, manual overrides & C# UI."""
+    import animator_manifest_layer as manifest_layer
+    import animator_pack_layer as pack_layer
+
+    guids = {
+        "desc_fx": "55555555555555555555555555555501",
+        "manual_fx": "55555555555555555555555555555502",
+        "base_ctrl": "55555555555555555555555555555503",
+        "clip_rich": "55555555555555555555555555555504",
+        "fbx_loco": "55555555555555555555555555555505",
+        "manual_menu": "55555555555555555555555555555506",
+        "manual_params": "55555555555555555555555555555507",
+        "icon_alpha": "55555555555555555555555555555508",
+        "icon_beta": "55555555555555555555555555555509",
+    }
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_anim_p2_") as tmp_dir:
+        proj_root = Path(tmp_dir) / "UnityProj"
+        assets_dir = proj_root / "Assets"
+        pack_dir = Path(tmp_dir) / "bundle_out"
+
+        from PIL import Image
+
+        for fname, guid_hex, color_rgba in (
+            ("icon_a.png", guids["icon_alpha"], (255, 64, 64, 255)),
+            ("icon_b.png", guids["icon_beta"], (64, 180, 255, 255)),
+        ):
+            icon_file = assets_dir / "Icons" / fname
+            icon_file.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGBA", (192, 192), color_rgba).save(icon_file, format="PNG")
+            Path(f"{icon_file}.meta").write_text(f"fileFormatVersion: 2\nguid: {guid_hex}\n", encoding="utf-8")
+
+        _write_asset_with_meta(
+            assets_dir / "Clips" / "RichClip.anim",
+            guids["clip_rich"],
+            _make_sample_anim_yaml(
+                "RichClip",
+                toggle_path="Outfit/Jacket",
+                toggle_val=1.0,
+                shape_mesh="Body",
+                shape_name="WinkLeft",
+                shape_val=100.0,
+                mat_path="Body",
+                mat_prop="_EmissionStrength",
+                mat_val=0.4,
+                muscle_name="Chest Front-Back",
+                param_curve_name="ManualParam",
+                pos_path="PropNode",
+                curved_slopes=True,
+            ),
+        )
+        _write_asset_with_meta(assets_dir / "Clips" / "Walk.fbx", guids["fbx_loco"], "fbx-placeholder")
+
+        desc_ctrl_yaml = (
+            "%YAML 1.1\n--- !u!91 &9100000\nAnimatorController:\n"
+            "  m_Name: DescFX\n  m_AnimatorParameters: []\n  m_AnimatorLayers:\n"
+            "  - serializedVersion: 5\n    m_Name: DescOnly\n    m_StateMachine: {fileID: 1107001}\n    m_DefaultWeight: 1\n"
+            "--- !u!1107 &1107001\nAnimatorStateMachine:\n  m_Name: DescOnly\n  m_ChildStates:\n  - m_State: {fileID: 1102001}\n  m_DefaultState: {fileID: 1102001}\n"
+            "--- !u!1102 &1102001\nAnimatorState:\n  m_Name: DescState\n  m_Motion: {fileID: 0}\n  m_WriteDefaultValues: 1\n"
+        )
+        manual_ctrl_yaml = (
+            "%YAML 1.1\n--- !u!91 &9100000\nAnimatorController:\n"
+            "  m_Name: ManualFX\n  m_AnimatorParameters:\n"
+            "  - {m_Name: ManualParam, m_Type: 1, m_DefaultFloat: 0.25}\n"
+            "  m_AnimatorLayers:\n"
+            "  - serializedVersion: 5\n    m_Name: ManualLayer\n    m_StateMachine: {fileID: 1107001}\n    m_DefaultWeight: 1\n"
+            "--- !u!1107 &1107001\nAnimatorStateMachine:\n  m_Name: ManualLayer\n  m_ChildStates:\n  - m_State: {fileID: 1102001}\n  m_DefaultState: {fileID: 1102001}\n"
+            "--- !u!1102 &1102001\nAnimatorState:\n  m_Name: RichState\n"
+            f"  m_Motion: {{fileID: 7400000, guid: {guids['clip_rich']}, type: 2}}\n"
+            "  m_WriteDefaultValues: 1\n"
+        )
+        base_ctrl_yaml = (
+            "%YAML 1.1\n--- !u!91 &9100000\nAnimatorController:\n"
+            "  m_Name: BaseLoco\n  m_AnimatorParameters: []\n  m_AnimatorLayers:\n"
+            "  - serializedVersion: 5\n    m_Name: BaseLayer\n    m_StateMachine: {fileID: 1107001}\n    m_DefaultWeight: 1\n"
+            "--- !u!1107 &1107001\nAnimatorStateMachine:\n  m_Name: BaseLayer\n  m_ChildStates:\n  - m_State: {fileID: 1102001}\n  m_DefaultState: {fileID: 1102001}\n"
+            "--- !u!1102 &1102001\nAnimatorState:\n  m_Name: WalkState\n"
+            f"  m_Motion: {{fileID: 7400026, guid: {guids['fbx_loco']}, type: 3}}\n"
+            "  m_WriteDefaultValues: 1\n"
+        )
+        _write_asset_with_meta(assets_dir / "DescFX.controller", guids["desc_fx"], desc_ctrl_yaml)
+        manual_ctrl_path = _write_asset_with_meta(assets_dir / "ManualFX.controller", guids["manual_fx"], manual_ctrl_yaml)
+        base_ctrl_path = _write_asset_with_meta(assets_dir / "BaseLoco.controller", guids["base_ctrl"], base_ctrl_yaml)
+        manual_menu_path = _write_asset_with_meta(
+            assets_dir / "ManualMenu.asset",
+            guids["manual_menu"],
+            "%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n"
+            "  m_Name: ManualWheel\n"
+            "  controls:\n"
+            "  - name: JacketToggle\n"
+            "    type: 102\n"
+            "    value: 1\n"
+            f"    icon: {{fileID: 2800000, guid: {guids['icon_alpha']}, type: 3}}\n"
+            "    parameter:\n"
+            "      name: ManualParam\n"
+            "  - name: WinkToggle\n"
+            "    type: 102\n"
+            "    value: 1\n"
+            f"    icon: {{fileID: 2800000, guid: {guids['icon_beta']}, type: 3}}\n"
+            "    parameter:\n"
+            "      name: ManualParam\n",
+        )
+        manual_params_path = _write_asset_with_meta(
+            assets_dir / "ManualParams.asset",
+            guids["manual_params"],
+            "%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n"
+            "  parameters:\n"
+            "  - {name: ManualParam, valueType: 1, saved: 1, defaultValue: 0.75, networkSynced: 1}\n",
+        )
+        scene_path = assets_dir / "Phase2Scene.unity"
+        scene_path.write_text(
+            "%YAML 1.1\n"
+            "--- !u!1 &100\nGameObject:\n  m_Name: PhaseTwoAvatar\n  m_IsActive: 1\n"
+            "--- !u!4 &101\nTransform:\n  m_GameObject: {fileID: 100}\n  m_Father: {fileID: 0}\n  m_Children: []\n"
+            "--- !u!114 &102\nMonoBehaviour:\n  m_GameObject: {fileID: 100}\n  m_Enabled: 1\n"
+            "  customizeAnimationLayers: 1\n  customExpressions: 0\n"
+            "  baseAnimationLayers:\n"
+            f"  - type: 5\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['desc_fx']}, type: 2}}\n    mask: {{fileID: 0}}\n",
+            encoding="utf-8",
+        )
+
+        # Exercise Phase 2 CLI `--pack-runtime-dir` with manual overrides & icon atlas
+        stdout_buf = io.StringIO()
+        with redirect_stdout(stdout_buf):
+            cli_code = manifest_layer.main(
+                [
+                    "--source", str(scene_path),
+                    "--avatar-name", "PhaseTwoAvatar",
+                    "--pack-runtime-dir", str(pack_dir),
+                    "--export-icon-atlas",
+                    "--fx-controller", str(manual_ctrl_path),
+                    "--base-controller", str(base_ctrl_path),
+                    "--menu-asset", str(manual_menu_path),
+                    "--params-asset", str(manual_params_path),
+                    "--enable-base",
+                    "--no-enable-additive",
+                    "--lang", "pt",
+                ]
+            )
+
+        slim_manifest = json.loads((pack_dir / "animator_manifest.json").read_text(encoding="utf-8"))
+        ycd_plan = json.loads((pack_dir / "animator_ycd_plan.json").read_text(encoding="utf-8"))
+        pack_bin = pack_dir / "animator_clips.bin"
+        icon_atlas_png = pack_dir / "animator_icons.png"
+
+        # Verify binary clip pack round-trip for RichClip
+        rich_clip_id = slim_manifest["playable_layers"]["fx"]["layers"][0]["states"][0]["motion"]["clip_id"]
+        slim_clip_meta = slim_manifest["clips"][rich_clip_id]
+        decoded_clip = pack_layer.read_clip_from_binary_pack(pack_bin, rich_clip_id)
+
+        # Verify export linker against slim manifest (both linked and missing targets emit warnings)
+        link_warnings: list = []
+        linked = pack_layer.link_animator_targets_to_export(
+            slim_manifest,
+            {
+                "exported_objects": {
+                    "Jacket": {"drawable": "uppr_000_u", "submesh_index": 2, "mask_bit": 5},
+                },
+                "exported_blendshapes": {
+                    "Body": {"OtherShape": 0},
+                },
+            },
+            warnings=link_warnings,
+        )
+
+        # Verify icon atlas image & menu UV annotations
+        atlas_ok = False
+        if icon_atlas_png.is_file():
+            with Image.open(icon_atlas_png) as atlas_img:
+                atlas_ok = atlas_img.width >= 128 and atlas_img.height >= 128 and atlas_img.mode == "RGBA"
+        root_ctrls = slim_manifest["menus"]["nodes"]["menu_root"]["controls"]
+        params_by_name = {item["name"]: item for item in slim_manifest["parameters"]}
+
+        # Verify Unity Editor C# Animator UI contract (9 files <= 1000 lines, zero compile-time VRChat SDK import)
+        editor_dir = Path(__file__).resolve().parents[2] / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
+        csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
+        resolver_src = (editor_dir / "Vrc2GtavAvatarResolver.cs").read_text(encoding="utf-8") if csharp_files else ""
+        runner_src = (editor_dir / "Vrc2GtavProcessRunner.cs").read_text(encoding="utf-8") if csharp_files else ""
+        builder_src = (editor_dir / "Vrc2GtavCommandBuilder.cs").read_text(encoding="utf-8") if csharp_files else ""
+        csharp_ui_ok = (
+            len(csharp_files) == 9
+            and all(len(csharp_file.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_file in csharp_files)
+            and "ImportAnimatorLayersFromDescriptor" in resolver_src
+            and "using VRC." not in resolver_src
+            and "DrawAnimatorLayersSection" in runner_src
+            and "--animator-fx-controller" in builder_src
+            and "animator_layers" in builder_src
+        )
+
+        checks_ok = (
+            cli_code == 0
+            and slim_manifest["bundle_schema_version"] == 2
+            and slim_manifest["playable_layers"]["fx"]["manual_override_applied"] is True
+            and slim_manifest["playable_layers"]["fx"]["layers"][0]["name"] == "ManualLayer"
+            and slim_manifest["playable_layers"]["base"]["enabled_by_default"] is True
+            and slim_manifest["playable_layers"]["additive"]["enabled_by_default"] is False
+            and params_by_name.get("ManualParam", {}).get("default_value") == 0.75
+            and "object_toggles" not in slim_clip_meta
+            and "humanoid_muscles" not in slim_clip_meta
+            and slim_clip_meta["has_humanoid_muscles"] is True
+            and slim_clip_meta["pack_size"] > 0
+            and decoded_clip is not None
+            and decoded_clip["object_toggles"][0]["path"] == "Outfit/Jacket"
+            and decoded_clip["blendshapes"][0]["shape"] == "WinkLeft"
+            and len(decoded_clip["blendshapes"][0]["keys"][0]) == 4
+            and decoded_clip["material_properties"][0]["property"] == "_EmissionStrength"
+            and decoded_clip["animator_params"][0]["parameter"] == "ManualParam"
+            and len(decoded_clip["transform_curves"][0]["keys"]) == 3
+            and ycd_plan["clip_count"] == 2
+            and ycd_plan["fbx_bake_count"] == 1
+            and linked["summary"]["toggle_linked"] == 1
+            and linked["summary"]["blendshape_missing"] == 1
+            and any("WinkLeft" in warn_txt for warn_txt in link_warnings)
+            and atlas_ok
+            and len(root_ctrls) == 2
+            and "icon_atlas_uv" in root_ctrls[0]
+            and "icon_atlas_uv" in root_ctrls[1]
+            and csharp_ui_ok
+        )
+        return print_status_result(
+            "Phase 2 bundle: VANI1 binary pack round-trip, YCD/FBX plan, export linker warnings, icon atlas, manual overrides & Unity UI",
+            checks_ok,
+            f"ycd={ycd_plan['clip_count']} fbx={ycd_plan['fbx_bake_count']} links={linked['summary']} atlas={atlas_ok} ui={csharp_ui_ok}",
+        )
+
+
 def run_animator_manifest_checks(print_status_result) -> bool:
-    """Run all offline VRChat Animator extractor checks."""
+    """Run all offline VRChat Animator extractor and Phase 2 packager checks."""
     suite_ok = _check_yaml_scalar_escape_rules(print_status_result)
     suite_ok &= _check_descriptor_policies_and_mask(print_status_result)
     suite_ok &= _check_state_machines_blendtrees_override_and_behaviours(print_status_result)
     suite_ok &= _check_modular_avatar_and_menu_pagination(print_status_result)
     suite_ok &= _check_replace_mode_menu_group_and_prefix_remap(print_status_result)
+    suite_ok &= _check_phase2_binary_pack_links_atlas_and_overrides(print_status_result)
     return suite_ok

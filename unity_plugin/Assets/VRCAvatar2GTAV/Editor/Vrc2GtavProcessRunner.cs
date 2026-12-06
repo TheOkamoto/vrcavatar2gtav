@@ -485,5 +485,163 @@ namespace Vrc2Gtav.Editor
                 else EditorGUILayout.TextArea(previewSpec.PreviewCommand, EditorStyles.wordWrappedLabel);
             }
         }
+
+        public static void DrawAnimatorLayersSection(
+            Vrc2GtavSlotProfile profile,
+            ResolvedAvatarSource avatar,
+            UiLanguageMode langMode,
+            GUIStyle wrapMiniLabelStyle,
+            string sectionTitle = null)
+        {
+            if (profile == null) return;
+            string T(string k) => Vrc2GtavLocalization.Get(langMode, k);
+            string title = string.IsNullOrEmpty(sectionTitle) ? T("sec.animator_layers") : sectionTitle;
+
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            profile.AnimatorFoldout = EditorGUILayout.Foldout(profile.AnimatorFoldout, title, true);
+            if (profile.AnimatorFoldout)
+            {
+                profile.ExportAnimatorLayers = EditorGUILayout.ToggleLeft(T("anim.export_toggle"), profile.ExportAnimatorLayers);
+                GUILayout.Label(T("anim.hint_auto_ma"), wrapMiniLabelStyle);
+
+                using (new EditorGUI.DisabledScope(!profile.ExportAnimatorLayers))
+                {
+                    EditorGUILayout.Space(3f);
+                    EditorGUILayout.BeginHorizontal();
+                    if (GUILayout.Button(T("anim.btn_import_descriptor"), GUILayout.Height(24f)))
+                    {
+                        Vrc2GtavAvatarResolver.ImportAnimatorLayersFromDescriptor(avatar, profile, langMode, out _);
+                    }
+                    if (GUILayout.Button(T("anim.btn_clear_overrides"), GUILayout.Width(145f), GUILayout.Height(24f)))
+                    {
+                        Vrc2GtavAvatarResolver.ClearAnimatorLayerOverrides(profile);
+                    }
+                    EditorGUILayout.EndHorizontal();
+
+                    if (!string.IsNullOrEmpty(profile.AnimatorImportStatus))
+                    {
+                        EditorGUILayout.HelpBox(profile.AnimatorImportStatus, MessageType.Info);
+                    }
+
+                    EditorGUILayout.Space(3f);
+                    string browseStart = Vrc2GtavConfigDiscovery.GetDefaultUnityAssetsPath();
+                    DrawControllerLayerRow(
+                        T("anim.layer_fx"), ref profile.EnableFxLayer,
+                        ref profile.FxControllerObj, ref profile.FxControllerPath, browseStart, wrapMiniLabelStyle);
+                    DrawControllerLayerRow(
+                        T("anim.layer_gesture"), ref profile.EnableGestureLayer,
+                        ref profile.GestureControllerObj, ref profile.GestureControllerPath, browseStart, wrapMiniLabelStyle);
+                    DrawControllerLayerRow(
+                        T("anim.layer_action"), ref profile.EnableActionLayer,
+                        ref profile.ActionControllerObj, ref profile.ActionControllerPath, browseStart, wrapMiniLabelStyle);
+                    DrawControllerLayerRow(
+                        T("anim.layer_base"), ref profile.EnableBaseLayer,
+                        ref profile.BaseControllerObj, ref profile.BaseControllerPath, browseStart, wrapMiniLabelStyle);
+                    if (profile.EnableBaseLayer)
+                    {
+                        EditorGUILayout.HelpBox(T("anim.base_yield_note"), MessageType.Info);
+                    }
+                    DrawControllerLayerRow(
+                        T("anim.layer_additive"), ref profile.EnableAdditiveLayer,
+                        ref profile.AdditiveControllerObj, ref profile.AdditiveControllerPath, browseStart, wrapMiniLabelStyle);
+
+                    EditorGUILayout.Space(4f);
+                    DrawAssetOverrideRow(
+                        T("anim.expressions_menu"), ref profile.ExpressionsMenuObj,
+                        ref profile.ExpressionsMenuPath, "asset", browseStart, wrapMiniLabelStyle);
+                    DrawAssetOverrideRow(
+                        T("anim.expression_params"), ref profile.ExpressionParametersObj,
+                        ref profile.ExpressionParametersPath, "asset", browseStart, wrapMiniLabelStyle);
+                }
+            }
+            EditorGUILayout.EndVertical();
+        }
+
+        private static void DrawControllerLayerRow(
+            string label,
+            ref bool enabledFlag,
+            ref RuntimeAnimatorController ctrlObj,
+            ref string diskPath,
+            string browseStart,
+            GUIStyle wrapMiniLabelStyle)
+        {
+            EditorGUILayout.BeginHorizontal();
+            enabledFlag = EditorGUILayout.ToggleLeft(label, enabledFlag, GUILayout.Width(175f));
+            using (new EditorGUI.DisabledScope(!enabledFlag))
+            {
+                RuntimeAnimatorController nextObj = (RuntimeAnimatorController)EditorGUILayout.ObjectField(
+                    ctrlObj, typeof(RuntimeAnimatorController), false, GUILayout.MinWidth(80f));
+                if (nextObj != ctrlObj)
+                {
+                    ctrlObj = nextObj;
+                    diskPath = Vrc2GtavAvatarResolver.ResolveUnityAssetDiskPath(nextObj);
+                }
+                if (GUILayout.Button("...", GUILayout.Width(28f)))
+                {
+                    string picked = EditorUtility.OpenFilePanel(label, browseStart, "controller,overrideController");
+                    if (!string.IsNullOrEmpty(picked))
+                    {
+                        diskPath = System.IO.Path.GetFullPath(picked);
+                        string rel = Vrc2GtavAvatarResolver.ToAssetRelativePath(diskPath);
+                        ctrlObj = !string.IsNullOrEmpty(rel) ? AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>(rel) : null;
+                    }
+                }
+                using (new EditorGUI.DisabledScope(ctrlObj == null && string.IsNullOrEmpty(diskPath)))
+                {
+                    if (GUILayout.Button("X", GUILayout.Width(22f)))
+                    {
+                        ctrlObj = null;
+                        diskPath = string.Empty;
+                    }
+                }
+            }
+            EditorGUILayout.EndHorizontal();
+            if (ctrlObj == null && !string.IsNullOrEmpty(diskPath))
+            {
+                GUILayout.Label("    " + diskPath, wrapMiniLabelStyle);
+            }
+        }
+
+        private static void DrawAssetOverrideRow(
+            string label,
+            ref UnityEngine.Object assetObj,
+            ref string diskPath,
+            string ext,
+            string browseStart,
+            GUIStyle wrapMiniLabelStyle)
+        {
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.LabelField(label, GUILayout.Width(175f));
+            UnityEngine.Object nextObj = EditorGUILayout.ObjectField(
+                assetObj, typeof(ScriptableObject), false, GUILayout.MinWidth(80f));
+            if (nextObj != assetObj)
+            {
+                assetObj = nextObj;
+                diskPath = Vrc2GtavAvatarResolver.ResolveUnityAssetDiskPath(nextObj);
+            }
+            if (GUILayout.Button("...", GUILayout.Width(28f)))
+            {
+                string picked = EditorUtility.OpenFilePanel(label, browseStart, ext);
+                if (!string.IsNullOrEmpty(picked))
+                {
+                    diskPath = System.IO.Path.GetFullPath(picked);
+                    string rel = Vrc2GtavAvatarResolver.ToAssetRelativePath(diskPath);
+                    assetObj = !string.IsNullOrEmpty(rel) ? AssetDatabase.LoadAssetAtPath<ScriptableObject>(rel) : null;
+                }
+            }
+            using (new EditorGUI.DisabledScope(assetObj == null && string.IsNullOrEmpty(diskPath)))
+            {
+                if (GUILayout.Button("X", GUILayout.Width(22f)))
+                {
+                    assetObj = null;
+                    diskPath = string.Empty;
+                }
+            }
+            EditorGUILayout.EndHorizontal();
+            if (assetObj == null && !string.IsNullOrEmpty(diskPath))
+            {
+                GUILayout.Label("    " + diskPath, wrapMiniLabelStyle);
+            }
+        }
     }
 }
