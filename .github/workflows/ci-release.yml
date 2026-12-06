@@ -1,12 +1,14 @@
 name: CI Validation & UnityPackage SemVer Release
 
+# Validation runs on every branch and pull request; the release job below stays on unity-ui only,
+# so feature branches never mint SemVer tags that would collide with the main line.
 on:
   push:
     branches:
-      - unity-ui
+      - "**"
   pull_request:
     branches:
-      - unity-ui
+      - "**"
   workflow_dispatch:
     inputs:
       release_blocker:
