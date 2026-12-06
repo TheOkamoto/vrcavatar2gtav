@@ -43,21 +43,46 @@ _BUILTIN_PARAMS: Dict[str, float] = {
 
 # --------------------------------------------------------------------------------------------- minimal Unity YAML
 
-def _decode_unicode_escapes(raw_text: str) -> str:
-    """Decode Unity YAML \\uXXXX and \\UXXXXXXXX escapes in quoted or unquoted strings."""
-    if "\\u" in raw_text:
-        raw_text = re.sub(
-            r"\\u([0-9a-fA-F]{4})",
-            lambda hex_match: chr(int(hex_match.group(1), 16)),
-            raw_text,
-        )
-    if "\\U" in raw_text:
-        raw_text = re.sub(
-            r"\\U([0-9a-fA-F]{8})",
-            lambda hex_match: chr(int(hex_match.group(1), 16)),
-            raw_text,
-        )
-    return raw_text
+_DOUBLE_QUOTED_ESCAPE_RE = re.compile(
+    r'(?:\\x[0-9a-fA-F]{2})+|\\(\\|"|/|n|r|t|b|f|0|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})'
+)
+_UNESCAPED_QUOTE_RE = re.compile(r'(?<!\\)(?:\\\\)*"')
+_SIMPLE_YAML_ESCAPES: Dict[str, str] = {
+    "\\": "\\",
+    '"': '"',
+    "/": "/",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "b": "\b",
+    "f": "\f",
+    "0": "\0",
+}
+
+
+def _decode_double_quoted_escapes(inner_text: str) -> str:
+    """Decode YAML double-quoted escapes in a single pass so `\\\\` is never re-parsed."""
+    if "\\" not in inner_text:
+        return inner_text
+
+    def _replace_escape(esc_match: re.Match) -> str:
+        full_tok = esc_match.group(0)
+        if full_tok.startswith("\\x"):
+            raw_bytes = bytes(int(hex_byte, 16) for hex_byte in full_tok.split("\\x")[1:])
+            try:
+                return raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return raw_bytes.decode("latin-1")
+        body_tok = esc_match.group(1)
+        if body_tok in _SIMPLE_YAML_ESCAPES:
+            return _SIMPLE_YAML_ESCAPES[body_tok]
+        if body_tok.startswith(("u", "U")):
+            code_point = int(body_tok[1:], 16)
+            if 0 <= code_point <= 0x10FFFF:
+                return chr(code_point)
+        return full_tok
+
+    return _DOUBLE_QUOTED_ESCAPE_RE.sub(_replace_escape, inner_text)
 
 
 def _parse_scalar(raw_text: str) -> Any:
@@ -71,10 +96,10 @@ def _parse_scalar(raw_text: str) -> Any:
         try:
             return inner_text.encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")
         except (UnicodeDecodeError, UnicodeEncodeError):
-            return _decode_unicode_escapes(inner_text)
+            return _decode_double_quoted_escapes(inner_text)
     if len(raw_text) >= 2 and raw_text[0] == raw_text[-1] == "'":
         return raw_text[1:-1].replace("''", "'")
-    return _decode_unicode_escapes(raw_text)
+    return raw_text
 
 
 def _join_wrapped_lines(body_text: str) -> List[str]:
@@ -84,7 +109,8 @@ def _join_wrapped_lines(body_text: str) -> List[str]:
         if joined:
             prev_line = joined[-1]
             open_flow = prev_line.count("{") > prev_line.count("}")
-            open_quote = prev_line.split(":", 1)[-1].strip().startswith('"') and prev_line.count('"') % 2 == 1
+            val_part = prev_line.split(":", 1)[-1].strip()
+            open_quote = val_part.startswith('"') and len(_UNESCAPED_QUOTE_RE.findall(val_part)) % 2 == 1
             if open_flow or open_quote:
                 joined[-1] = prev_line + " " + raw_line.strip()
                 continue

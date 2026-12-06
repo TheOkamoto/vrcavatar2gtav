@@ -255,7 +255,7 @@ def _check_descriptor_policies_and_mask(print_status_result) -> bool:
         scene_path.write_text(
             "%YAML 1.1\n"
             "--- !u!1 &100\nGameObject:\n"
-            "  m_Name: Shinano \\u65AD\\u7F6A Test\n"
+            "  m_Name: \"Shinano \\u65AD\\u7F6A Test\"\n"
             "  m_IsActive: 1\n"
             "--- !u!4 &101\nTransform:\n"
             "  m_GameObject: {fileID: 100}\n"
@@ -1218,9 +1218,58 @@ def _check_replace_mode_menu_group_and_prefix_remap(print_status_result) -> bool
         )
 
 
+def _check_yaml_scalar_escape_rules(print_status_result) -> bool:
+    """Verify fx_default_layer YAML scalar decoding: unquoted stays literal, double-quoted handles mixed escapes & non-BMP."""
+    import fx_default_layer as base_yaml
+
+    unquoted_path = base_yaml._parse_scalar(r"C:\users\u0041\mesh")
+    unquoted_mat = base_yaml._parse_scalar(r"Mat\u65AD\U0001F600")
+    quoted_cjk = base_yaml._parse_scalar('"Shinano \\u65AD\\u7F6A Bunny"')
+    quoted_kanji_mix = base_yaml._parse_scalar('"日本語 \\"quote\\" \\\\slash \\nline\\ttab"')
+    quoted_fallback_mix = base_yaml._parse_scalar('"日本語 \\u65AD \\"quoted\\" \\\\n \\\\u0041 \\t\\\\"')
+    quoted_non_bmp = base_yaml._parse_scalar('"Face \\U0001F600 \\"ok\\" \\\\end"')
+    quoted_utf8_hex = base_yaml._parse_scalar('"\\xE6\\x96\\xAD \\\\xE6"')
+
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_yaml_esc_") as tmp_dir:
+        yaml_file = Path(tmp_dir) / "EscapedNames.unity"
+        yaml_file.write_text(
+            "%YAML 1.1\n"
+            "--- !u!1 &10\nGameObject:\n"
+            '  m_Name: "日本語 5\\" \\u65AD"\n'
+            "  m_IsActive: 1\n"
+            "--- !u!1 &11\nGameObject:\n"
+            "  m_Name: Raw\\u0041Object\n"
+            "  m_IsActive: 1\n",
+            encoding="utf-8",
+        )
+        loaded_docs = base_yaml.load_unity_docs(yaml_file)
+
+    doc_ten = loaded_docs.get("10", ("", {}))[1]
+    doc_eleven = loaded_docs.get("11", ("", {}))[1]
+    expected_non_bmp = f'Face {chr(0x1F600)} "ok" \\end'
+    checks_ok = (
+        unquoted_path == r"C:\users\u0041\mesh"
+        and unquoted_mat == r"Mat\u65AD\U0001F600"
+        and quoted_cjk == "Shinano 断罪 Bunny"
+        and quoted_kanji_mix == '日本語 "quote" \\slash \nline\ttab'
+        and quoted_fallback_mix == '日本語 断 "quoted" \\n \\u0041 \t\\'
+        and quoted_non_bmp == expected_non_bmp
+        and quoted_utf8_hex == "断 \\xE6"
+        and doc_ten.get("m_Name") == '日本語 5" 断'
+        and str(doc_ten.get("m_IsActive")) == "1"
+        and doc_eleven.get("m_Name") == r"Raw\u0041Object"
+    )
+    return print_status_result(
+        "YAML scalar escapes: unquoted stays literal, double-quoted handles JP + \\\", \\\\ order, \\n/\\t & \\U0001F600",
+        checks_ok,
+        f"unquoted={unquoted_path!r} kanji_mix={quoted_fallback_mix!r} non_bmp_ord={ord(quoted_non_bmp[5]) if len(quoted_non_bmp) > 5 else 0:#x}",
+    )
+
+
 def run_animator_manifest_checks(print_status_result) -> bool:
     """Run all offline VRChat Animator extractor checks."""
-    suite_ok = _check_descriptor_policies_and_mask(print_status_result)
+    suite_ok = _check_yaml_scalar_escape_rules(print_status_result)
+    suite_ok &= _check_descriptor_policies_and_mask(print_status_result)
     suite_ok &= _check_state_machines_blendtrees_override_and_behaviours(print_status_result)
     suite_ok &= _check_modular_avatar_and_menu_pagination(print_status_result)
     suite_ok &= _check_replace_mode_menu_group_and_prefix_remap(print_status_result)
