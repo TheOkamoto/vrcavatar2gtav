@@ -942,7 +942,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "blendshape_helper.py", deploy_dir / "blendshape_helper.py"),
         (common_dir / "texture_calibration_helper.py", deploy_dir / "texture_calibration_helper.py"),
         (common_dir / "vtoon_profile_helper.py", deploy_dir / "vtoon_profile_helper.py"),
-        *((common_dir / feat_name, deploy_dir / feat_name) for feat_name in ("vtoon_rimshade.py", "vtoon_backlight.py", "vtoon_reflection.py", "vtoon_matcap2nd.py", "vtoon_feature_mask_lut.py", "vtoon_bump2nd.py", "vtoon_main_layers.py", "vtoon_fur.py", "test_suite_vtoon_features_layer.py", "test_suite_scene_overrides_layer.py", "unity_fbx_fileid_layer.py", "unity_fbx_node_trs_layer.py", "vtoon_slot_variants.py", "vtoon_glitter.py")),
+        *((common_dir / feat_name, deploy_dir / feat_name) for feat_name in ("vtoon_rimshade.py", "vtoon_backlight.py", "vtoon_reflection.py", "vtoon_matcap2nd.py", "vtoon_feature_mask_lut.py", "vtoon_bump2nd.py", "vtoon_main_layers.py", "vtoon_fur.py", "test_suite_vtoon_features_layer.py", "test_suite_scene_overrides_layer.py", "unity_fbx_fileid_layer.py", "unity_fbx_node_trs_layer.py", "vtoon_slot_variants.py", "vtoon_glitter.py", "fx_default_layer.py", "animator_controller_layer.py", "animator_menu_layer.py", "animator_manifest_layer.py", "test_suite_animator_manifest_layer.py")),
         (common_dir / "apply_characters.py", deploy_dir / "apply_characters.py"),
         (common_dir / "repack_and_deploy_everything.py", deploy_dir / "repack_and_deploy_everything.py"),
         (common_dir / "run_mod_manager.py", deploy_dir / "run_mod_manager.py"),

@@ -1,0 +1,1227 @@
+#!/usr/bin/env python3
+"""
+test_suite_animator_manifest_layer.py
+=====================================
+Source-only unit tests for Phase 1 of the VRChat Animator port:
+  - `animator_controller_layer.py`
+  - `animator_menu_layer.py`
+  - `animator_manifest_layer.py`
+  - `fx_default_layer.py` (Unicode escape decoding + extended GUID resolver)
+
+Uses 100% synthetic Unity YAML fixtures inside temporary directories so the
+suite is completely self-contained, portable, and fast.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import struct
+import tempfile
+from contextlib import redirect_stdout
+from pathlib import Path
+from typing import Dict, Tuple
+
+
+def _write_asset_with_meta(asset_path: Path, guid_hex: str, content: str) -> Path:
+    """Write a Unity YAML asset together with its sibling `.meta` file."""
+    asset_path.parent.mkdir(parents=True, exist_ok=True)
+    asset_path.write_text(content, encoding="utf-8")
+    meta_path = Path(f"{asset_path}.meta")
+    meta_path.write_text(
+        f"fileFormatVersion: 2\nguid: {guid_hex.lower()}\n",
+        encoding="utf-8",
+    )
+    return asset_path
+
+
+def _make_sample_anim_yaml(
+    clip_name: str,
+    *,
+    toggle_path: str = "",
+    toggle_val: float = 1.0,
+    shape_mesh: str = "",
+    shape_name: str = "",
+    shape_val: float = 100.0,
+    mat_path: str = "",
+    mat_prop: str = "",
+    mat_val: float = 0.5,
+    mat_swap_guid: str = "",
+    muscle_name: str = "",
+    param_curve_name: str = "",
+    pos_path: str = "",
+    curved_slopes: bool = False,
+) -> str:
+    """Build a synthetic Unity `.anim` (`classID: 74`) document."""
+    float_blocks = []
+    if toggle_path:
+        float_blocks.append(
+            "  - serializedVersion: 2\n"
+            "    curve:\n"
+            "      m_Curve:\n"
+            f"      - {{time: 0, value: {toggle_val}, inSlope: 0, outSlope: 0}}\n"
+            f"      - {{time: 0.5, value: {toggle_val}, inSlope: 0, outSlope: 0}}\n"
+            f"      - {{time: 1.0, value: {toggle_val}, inSlope: 0, outSlope: 0}}\n"
+            "    attribute: m_IsActive\n"
+            f"    path: {toggle_path}\n"
+            "    classID: 1\n"
+        )
+    if shape_name:
+        in_slope = 2.5 if curved_slopes else 0.0
+        out_slope = 2.5 if curved_slopes else 0.0
+        float_blocks.append(
+            "  - serializedVersion: 2\n"
+            "    curve:\n"
+            "      m_Curve:\n"
+            f"      - {{time: 0, value: 0, inSlope: {in_slope}, outSlope: {out_slope}}}\n"
+            f"      - {{time: 1, value: {shape_val}, inSlope: {in_slope}, outSlope: {out_slope}}}\n"
+            f"    attribute: blendShape.{shape_name}\n"
+            f"    path: {shape_mesh}\n"
+            "    classID: 137\n"
+        )
+    if mat_prop:
+        float_blocks.append(
+            "  - serializedVersion: 2\n"
+            "    curve:\n"
+            "      m_Curve:\n"
+            f"      - {{time: 0, value: {mat_val}, inSlope: 0, outSlope: 0}}\n"
+            f"    attribute: material.{mat_prop}\n"
+            f"    path: {mat_path}\n"
+            "    classID: 137\n"
+        )
+    if muscle_name:
+        float_blocks.append(
+            "  - serializedVersion: 2\n"
+            "    curve:\n"
+            "      m_Curve:\n"
+            "      - {time: 0, value: 0.25, inSlope: 0, outSlope: 0}\n"
+            "      - {time: 0.5, value: 0.75, inSlope: 1.0, outSlope: 1.0}\n"
+            f"    attribute: {muscle_name}\n"
+            "    path: \n"
+            "    classID: 95\n"
+        )
+    if param_curve_name:
+        float_blocks.append(
+            "  - serializedVersion: 2\n"
+            "    curve:\n"
+            "      m_Curve:\n"
+            "      - {time: 0, value: 0.8, inSlope: 0, outSlope: 0}\n"
+            f"    attribute: {param_curve_name}\n"
+            "    path: \n"
+            "    classID: 95\n"
+        )
+
+    pptr_section = "  m_PPtrCurves: []\n"
+    if mat_swap_guid:
+        pptr_section = (
+            "  m_PPtrCurves:\n"
+            "  - curve:\n"
+            f"    - time: 0\n"
+            f"      value: {{fileID: 2100000, guid: {mat_swap_guid}, type: 2}}\n"
+            "    attribute: m_Materials.Array.data[0]\n"
+            f"    path: {mat_path or 'Body'}\n"
+            "    classID: 137\n"
+        )
+
+    pos_section = "  m_PositionCurves: []\n"
+    if pos_path:
+        pos_section = (
+            "  m_PositionCurves:\n"
+            "  - curve:\n"
+            "      m_Curve:\n"
+            "      - time: 0\n"
+            "        value: {x: 0, y: 1, z: 0}\n"
+            "      - time: 0.25\n"
+            "        value: {x: 0, y: 1, z: 0}\n"
+            "      - time: 0.5\n"
+            "        value: {x: 0, y: 1, z: 0}\n"
+            "      - time: 1\n"
+            "        value: {x: 0, y: 2, z: 0}\n"
+            f"    path: {pos_path}\n"
+        )
+
+    float_section = "  m_FloatCurves:\n" + "".join(float_blocks) if float_blocks else "  m_FloatCurves: []\n"
+    return (
+        "%YAML 1.1\n"
+        "%TAG !u! tag:unity3d.com,2011:\n"
+        "--- !u!74 &7400000\n"
+        "AnimationClip:\n"
+        f"  m_Name: {clip_name}\n"
+        "  m_SampleRate: 60\n"
+        "  m_CompressedRotationCurves: []\n"
+        f"{pos_section}"
+        "  m_RotationCurves: []\n"
+        "  m_EulerCurves: []\n"
+        "  m_ScaleCurves: []\n"
+        f"{float_section}"
+        f"{pptr_section}"
+        "  m_AnimationClipSettings:\n"
+        "    m_StopTime: 1\n"
+        "    m_LoopTime: 1\n"
+    )
+
+
+def _check_descriptor_policies_and_mask(print_status_result) -> bool:
+    """Verify VRCAvatarDescriptor metadata, duplicate last-wins, layer policies, AvatarMask, and Unicode names."""
+    import animator_manifest_layer as manifest_layer
+
+    guids: Dict[str, str] = {
+        "fx_old": "11111111111111111111111111111101",
+        "fx_new": "11111111111111111111111111111102",
+        "gesture": "11111111111111111111111111111103",
+        "base_ctrl": "11111111111111111111111111111104",
+        "additive": "11111111111111111111111111111105",
+        "action": "11111111111111111111111111111106",
+        "hands_mask": "11111111111111111111111111111107",
+        "clip_on": "11111111111111111111111111111108",
+        "fbx_clip": "11111111111111111111111111111109",
+    }
+    mask_flags = [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0]
+    mask_hex = struct.pack("<13I", *mask_flags).hex()
+    eyelids_hex = struct.pack("<3i", 15, 16, -1).hex()
+
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_anim_desc_") as tmp_dir:
+        proj_root = Path(tmp_dir) / "UnityProj"
+        assets_dir = proj_root / "Assets"
+
+        _write_asset_with_meta(
+            assets_dir / "Clips" / "Smile.anim",
+            guids["clip_on"],
+            _make_sample_anim_yaml("Smile", shape_mesh="Body", shape_name="Smile", shape_val=100.0),
+        )
+        _write_asset_with_meta(
+            assets_dir / "Clips" / "Loco.fbx",
+            guids["fbx_clip"],
+            "synthetic-fbx-placeholder",
+        )
+        _write_asset_with_meta(
+            assets_dir / "Masks" / "HandsOnly.mask",
+            guids["hands_mask"],
+            "%YAML 1.1\n--- !u!319 &31900000\nAvatarMask:\n"
+            "  m_Name: HandsOnly\n"
+            f"  m_Mask: {mask_hex}\n"
+            "  m_Elements:\n"
+            "  - m_Path: Armature/Hips/Spine\n"
+            "    m_Weight: 0\n"
+            "  - m_Path: Armature/Hips/Spine/LeftHand\n"
+            "    m_Weight: 1\n",
+        )
+
+        def _simple_ctrl(ctrl_name: str, clip_guid: str, clip_fid: str = "7400000", clip_type: int = 2, mask_guid: str = "") -> str:
+            mask_ref = f"{{fileID: 31900000, guid: {mask_guid}, type: 2}}" if mask_guid else "{fileID: 0}"
+            return (
+                "%YAML 1.1\n--- !u!91 &9100000\nAnimatorController:\n"
+                f"  m_Name: {ctrl_name}\n"
+                "  m_AnimatorParameters:\n"
+                "  - m_Name: SmileFlag\n"
+                "    m_Type: 4\n"
+                "    m_DefaultBool: 1\n"
+                "  m_AnimatorLayers:\n"
+                "  - serializedVersion: 5\n"
+                f"    m_Name: {ctrl_name}_L0\n"
+                "    m_StateMachine: {fileID: 1107001}\n"
+                f"    m_Mask: {mask_ref}\n"
+                "    m_BlendingMode: 0\n"
+                "    m_SyncedLayerIndex: -1\n"
+                "    m_DefaultWeight: 0\n"
+                "--- !u!1107 &1107001\nAnimatorStateMachine:\n"
+                f"  m_Name: {ctrl_name}_L0\n"
+                "  m_ChildStates:\n"
+                "  - m_State: {fileID: 1102001}\n"
+                "  m_DefaultState: {fileID: 1102001}\n"
+                "--- !u!1102 &1102001\nAnimatorState:\n"
+                f"  m_Name: {ctrl_name}_Idle\n"
+                f"  m_Motion: {{fileID: {clip_fid}, guid: {clip_guid}, type: {clip_type}}}\n"
+                "  m_WriteDefaultValues: 1\n"
+            )
+
+        _write_asset_with_meta(assets_dir / "Ctrl" / "FX_Old.controller", guids["fx_old"], _simple_ctrl("FX_Old", guids["clip_on"]))
+        _write_asset_with_meta(assets_dir / "Ctrl" / "FX_New.controller", guids["fx_new"], _simple_ctrl("FX_New", guids["clip_on"]))
+        _write_asset_with_meta(
+            assets_dir / "Ctrl" / "Gesture.controller",
+            guids["gesture"],
+            _simple_ctrl("Gesture", guids["clip_on"], mask_guid=guids["hands_mask"]),
+        )
+        _write_asset_with_meta(
+            assets_dir / "Ctrl" / "Base.controller",
+            guids["base_ctrl"],
+            _simple_ctrl("Base", guids["fbx_clip"], clip_fid="7400026", clip_type=3),
+        )
+        _write_asset_with_meta(assets_dir / "Ctrl" / "Additive.controller", guids["additive"], _simple_ctrl("Additive", guids["clip_on"]))
+        _write_asset_with_meta(assets_dir / "Ctrl" / "Action.controller", guids["action"], _simple_ctrl("Action", guids["clip_on"]))
+
+        visemes_yaml = "".join(f"  - vrc.v_{idx}\n" for idx in range(15))
+        scene_path = assets_dir / "AvatarScene.unity"
+        scene_path.write_text(
+            "%YAML 1.1\n"
+            "--- !u!1 &100\nGameObject:\n"
+            "  m_Name: Shinano \\u65AD\\u7F6A Test\n"
+            "  m_IsActive: 1\n"
+            "--- !u!4 &101\nTransform:\n"
+            "  m_GameObject: {fileID: 100}\n"
+            "  m_Father: {fileID: 0}\n"
+            "  m_Children:\n"
+            "  - {fileID: 201}\n"
+            "--- !u!1 &200\nGameObject:\n"
+            "  m_Name: Body\n"
+            "  m_IsActive: 1\n"
+            "--- !u!4 &201\nTransform:\n"
+            "  m_GameObject: {fileID: 200}\n"
+            "  m_Father: {fileID: 101}\n"
+            "  m_Children: []\n"
+            "--- !u!137 &202\nSkinnedMeshRenderer:\n"
+            "  m_GameObject: {fileID: 200}\n"
+            "--- !u!114 &102\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 100}\n"
+            "  m_Enabled: 1\n"
+            "  customizeAnimationLayers: 1\n"
+            "  customExpressions: 0\n"
+            "  enableEyeLook: 1\n"
+            "  lipSync: 3\n"
+            "  VisemeSkinnedMesh: {fileID: 202}\n"
+            "  VisemeBlendShapes:\n"
+            f"{visemes_yaml}"
+            "  customEyeLookSettings:\n"
+            "    eyelidType: 2\n"
+            "    eyelidsSkinnedMesh: {fileID: 202}\n"
+            f"    eyelidsBlendshapes: {eyelids_hex}\n"
+            "  baseAnimationLayers:\n"
+            f"  - type: 0\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['base_ctrl']}, type: 2}}\n    mask: {{fileID: 0}}\n"
+            f"  - type: 2\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['additive']}, type: 2}}\n    mask: {{fileID: 0}}\n"
+            f"  - type: 3\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['gesture']}, type: 2}}\n    mask: {{fileID: 0}}\n"
+            f"  - type: 4\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['action']}, type: 2}}\n    mask: {{fileID: 0}}\n"
+            f"  - type: 5\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['fx_old']}, type: 2}}\n    mask: {{fileID: 0}}\n"
+            f"  - type: 5\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['fx_new']}, type: 2}}\n    mask: {{fileID: 0}}\n"
+            "  specialAnimationLayers:\n"
+            "  - type: 6\n    isDefault: 1\n    animatorController: {fileID: 0}\n",
+            encoding="utf-8",
+        )
+
+        manifest = manifest_layer.extract_avatar_animator_manifest(scene_path, avatar_name="Shinano 断罪 Test")
+        slots = manifest["playable_layers"]
+        desc = manifest["descriptor"]
+        gesture_mask = slots["gesture"]["avatar_mask"]
+        base_clip_id = slots["base"]["layers"][0]["states"][0]["motion"]["clip_id"]
+        base_clip = manifest["clips"][base_clip_id]
+
+        checks_ok = (
+            manifest["avatar_name"] == "Shinano 断罪 Test"
+            and manifest["keyframe_format"] == "compact_array_v1"
+            and slots["base"]["enabled_by_default"] is False
+            and slots["base"]["auto_yield_to_gta"] is True
+            and "aiming" in slots["base"]["yield_contexts"]
+            and "vehicle" in slots["base"]["yield_contexts"]
+            and "ragdoll" in slots["base"]["yield_contexts"]
+            and slots["additive"]["enabled_by_default"] is True
+            and slots["additive"]["blending_mode"] == "additive"
+            and slots["gesture"]["enabled_by_default"] is True
+            and slots["action"]["enabled_by_default"] is True
+            and slots["action"]["default_weight"] == 0.0
+            and slots["fx"]["enabled_by_default"] is True
+            and slots["fx"]["source_controllers"] == ["Assets/Ctrl/FX_New.controller"]
+            and slots["fx"]["layers"][0]["default_weight"] == 1.0
+            and gesture_mask is not None
+            and gesture_mask["body_parts"].get("left_fingers") is True
+            and gesture_mask["body_parts"].get("head") is False
+            and len(gesture_mask["transform_elements"]) == 2
+            and base_clip["source_kind"] == "fbx_clip"
+            and desc["eye_look"]["eyelids_mesh"] == "Body"
+            and desc["eye_look"]["eyelids_blendshapes"] == {"blink": 15, "looking_up": 16, "looking_down": -1}
+            and desc["lip_sync"]["style"] == "viseme_blendshape"
+            and len(desc["lip_sync"]["viseme_blendshapes"]) == 15
+        )
+        return print_status_result(
+            "Animator descriptor, layer policies (Base off+yield, Additive on), duplicate FX last-wins, AvatarMask & EyeLook",
+            checks_ok,
+            f"fx_ctrls={slots['fx']['source_controllers']} mask={bool(gesture_mask)} eye={desc['eye_look']['eyelids_blendshapes']}",
+        )
+
+
+def _check_state_machines_blendtrees_override_and_behaviours(print_status_result) -> bool:
+    """Verify OverrideController, sub-state-machines, BlendTrees, WD-Off empty trap, legacy behaviours, and compact clips."""
+    import animator_controller_layer as ctrl_layer
+    import fx_default_layer as base_yaml
+
+    guids = {
+        "base_ctrl": "22222222222222222222222222222201",
+        "override_ctrl": "22222222222222222222222222222202",
+        "clip_orig": "22222222222222222222222222222203",
+        "clip_repl": "22222222222222222222222222222204",
+        "clip_empty": "22222222222222222222222222222205",
+        "mat_alt": "22222222222222222222222222222206",
+    }
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_anim_sm_") as tmp_dir:
+        proj_root = Path(tmp_dir) / "Proj"
+        assets_dir = proj_root / "Assets"
+        _write_asset_with_meta(assets_dir / "Alt.mat", guids["mat_alt"], "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Alt\n")
+        _write_asset_with_meta(
+            assets_dir / "Orig.anim",
+            guids["clip_orig"],
+            _make_sample_anim_yaml("Orig", toggle_path="Coat", toggle_val=0.0),
+        )
+        _write_asset_with_meta(
+            assets_dir / "Replaced.anim",
+            guids["clip_repl"],
+            _make_sample_anim_yaml(
+                "Replaced",
+                toggle_path="Coat",
+                toggle_val=1.0,
+                shape_mesh="Body",
+                shape_name="Happy",
+                shape_val=80.0,
+                mat_path="Body",
+                mat_prop="_MainColor.r",
+                mat_val=0.75,
+                mat_swap_guid=guids["mat_alt"],
+                muscle_name="Left Index 1 Stretched",
+                param_curve_name="DrivenParam",
+                pos_path="Prop",
+                curved_slopes=True,
+            ),
+        )
+        _write_asset_with_meta(
+            assets_dir / "Empty.anim",
+            guids["clip_empty"],
+            _make_sample_anim_yaml("Empty"),
+        )
+        _write_asset_with_meta(
+            assets_dir / "Base.controller",
+            guids["base_ctrl"],
+            "%YAML 1.1\n"
+            "--- !u!91 &9100000\nAnimatorController:\n"
+            "  m_Name: BaseCtrl\n"
+            "  m_AnimatorParameters:\n"
+            "  - {m_Name: DrivenParam, m_Type: 1, m_DefaultFloat: 0.2}\n"
+            "  - {m_Name: ModeIdx, m_Type: 3, m_DefaultInt: 2}\n"
+            "  - {m_Name: ToggleFlag, m_Type: 4, m_DefaultBool: 0}\n"
+            "  - {m_Name: DirectWeight, m_Type: 1, m_DefaultFloat: 1}\n"
+            "  m_AnimatorLayers:\n"
+            "  - serializedVersion: 5\n"
+            "    m_Name: MainLayer\n"
+            "    m_StateMachine: {fileID: 1107001}\n"
+            "    m_Mask: {fileID: 0}\n"
+            "    m_BlendingMode: 0\n"
+            "    m_SyncedLayerIndex: -1\n"
+            "    m_DefaultWeight: 0\n"
+            "  - serializedVersion: 5\n"
+            "    m_Name: DirectTreeLayer\n"
+            "    m_StateMachine: {fileID: 1107010}\n"
+            "    m_Mask: {fileID: 0}\n"
+            "    m_BlendingMode: 0\n"
+            "    m_SyncedLayerIndex: -1\n"
+            "    m_DefaultWeight: 0.6\n"
+            "--- !u!1107 &1107001\nAnimatorStateMachine:\n"
+            "  m_Name: MainLayer\n"
+            "  m_ChildStates:\n"
+            "  - m_State: {fileID: 1102001}\n"
+            "  - m_State: {fileID: 1102002}\n"
+            "  m_ChildStateMachines:\n"
+            "  - m_StateMachine: {fileID: 1107002}\n"
+            "  m_AnyStateTransitions:\n"
+            "  - {fileID: 1101001}\n"
+            "  m_EntryTransitions:\n"
+            "  - {fileID: 1109001}\n"
+            "  m_StateMachineTransitions:\n"
+            "  - first: {fileID: 1107002}\n"
+            "    second:\n"
+            "    - {fileID: 1109002}\n"
+            "  m_DefaultState: {fileID: 1102001}\n"
+            "--- !u!1107 &1107002\nAnimatorStateMachine:\n"
+            "  m_Name: SubGroup\n"
+            "  m_ChildStates:\n"
+            "  - m_State: {fileID: 1102003}\n"
+            "  m_DefaultState: {fileID: 1102003}\n"
+            "--- !u!1102 &1102001\nAnimatorState:\n"
+            "  m_Name: StateActive\n"
+            f"  m_Motion: {{fileID: 7400000, guid: {guids['clip_orig']}, type: 2}}\n"
+            "  m_WriteDefaultValues: 0\n"
+            "  m_TimeParameter: DrivenParam\n"
+            "  m_TimeParameterActive: 1\n"
+            "  m_Transitions:\n"
+            "  - {fileID: 1101002}\n"
+            "  m_StateMachineBehaviours:\n"
+            "  - {fileID: 114001}\n"
+            "  - {fileID: 114002}\n"
+            "  - {fileID: 114003}\n"
+            "  - {fileID: 114004}\n"
+            "--- !u!1102 &1102002\nAnimatorState:\n"
+            "  m_Name: StateEmptyTrap\n"
+            f"  m_Motion: {{fileID: 7400000, guid: {guids['clip_empty']}, type: 2}}\n"
+            "  m_WriteDefaultValues: 0\n"
+            "--- !u!1102 &1102003\nAnimatorState:\n"
+            "  m_Name: SubState\n"
+            "  m_Motion: {fileID: 0}\n"
+            "  m_WriteDefaultValues: 0\n"
+            "--- !u!1101 &1101001\nAnimatorStateTransition:\n"
+            "  m_DstState: {fileID: 1102002}\n"
+            "  m_Conditions:\n"
+            "  - {m_ConditionMode: 1, m_ConditionEvent: ToggleFlag, m_EventTreshold: 0}\n"
+            "  m_HasExitTime: 0\n"
+            "  m_TransitionDuration: 0.15\n"
+            "--- !u!1101 &1101002\nAnimatorStateTransition:\n"
+            "  m_DstStateMachine: {fileID: 1107002}\n"
+            "  m_Conditions:\n"
+            "  - {m_ConditionMode: 6, m_ConditionEvent: ModeIdx, m_EventTreshold: 2}\n"
+            "  m_HasExitTime: 1\n"
+            "  m_ExitTime: 0.9\n"
+            "--- !u!1109 &1109001\nAnimatorTransition:\n"
+            "  m_DstState: {fileID: 1102001}\n"
+            "  m_Conditions:\n"
+            "  - {m_ConditionMode: 3, m_ConditionEvent: DrivenParam, m_EventTreshold: 0.1}\n"
+            "--- !u!1109 &1109002\nAnimatorTransition:\n"
+            "  m_IsExit: 1\n"
+            "  m_Conditions: []\n"
+            "--- !u!114 &114001\nMonoBehaviour:\n"
+            "  m_Enabled: 1\n"
+            "  m_Script: {fileID: -706344726, guid: 67cc4cb7839cd3741b63733d5adf0442, type: 3}\n"
+            "  localOnly: 1\n"
+            "  parameters:\n"
+            "  - {type: 0, name: DrivenParam, value: 1}\n"
+            "  - {type: 3, name: ModeIdx, source: DrivenParam, convertRange: 1, sourceMin: 0, sourceMax: 1, destMin: 0, destMax: 5}\n"
+            "--- !u!114 &114002\nMonoBehaviour:\n"
+            "  m_Enabled: 1\n"
+            "  m_Script: {fileID: 292304312, guid: 661092b4961be7145bfbe56e1e62337b, type: 3}\n"
+            "  trackingEyes: 2\n"
+            "  trackingHead: 1\n"
+            "--- !u!114 &114003\nMonoBehaviour:\n"
+            "  m_Enabled: 1\n"
+            "  m_Script: {fileID: -1936262289, guid: 67cc4cb7839cd3741b63733d5adf0442, type: 3}\n"
+            "  playable: 1\n"
+            "  layer: 1\n"
+            "  goalWeight: 0.75\n"
+            "  blendDuration: 0.2\n"
+            "--- !u!114 &114004\nMonoBehaviour:\n"
+            "  m_Enabled: 1\n"
+            "  m_Script: {fileID: 141706016, guid: 67cc4cb7839cd3741b63733d5adf0442, type: 3}\n"
+            "  enterPoseSpace: 1\n"
+            "--- !u!1107 &1107010\nAnimatorStateMachine:\n"
+            "  m_Name: DirectTreeLayer\n"
+            "  m_ChildStates:\n"
+            "  - m_State: {fileID: 1102010}\n"
+            "  m_DefaultState: {fileID: 1102010}\n"
+            "--- !u!1102 &1102010\nAnimatorState:\n"
+            "  m_Name: DirectBlend\n"
+            "  m_Motion: {fileID: 206001}\n"
+            "  m_WriteDefaultValues: 1\n"
+            "--- !u!206 &206001\nBlendTree:\n"
+            "  m_Name: DirectRoot\n"
+            "  m_BlendType: 4\n"
+            "  m_BlendParameter: DrivenParam\n"
+            "  m_Childs:\n"
+            "  - m_Motion: {fileID: 206002}\n"
+            "    m_DirectBlendParameter: DirectWeight\n"
+            "    m_TimeScale: 1\n"
+            "--- !u!206 &206002\nBlendTree:\n"
+            "  m_Name: Sub2D\n"
+            "  m_BlendType: 2\n"
+            "  m_BlendParameter: DrivenParam\n"
+            "  m_BlendParameterY: DirectWeight\n"
+            "  m_Childs:\n"
+            f"  - m_Motion: {{fileID: 7400000, guid: {guids['clip_orig']}, type: 2}}\n"
+            "    m_Position: {x: 0.5, y: -0.5}\n",
+        )
+        override_path = _write_asset_with_meta(
+            assets_dir / "Custom.overrideController",
+            guids["override_ctrl"],
+            "%YAML 1.1\n"
+            "--- !u!221 &22100000\nAnimatorOverrideController:\n"
+            "  m_Name: CustomOverride\n"
+            f"  m_Controller: {{fileID: 9100000, guid: {guids['base_ctrl']}, type: 2}}\n"
+            "  m_Clips:\n"
+            f"  - m_OriginalClip: {{fileID: 7400000, guid: {guids['clip_orig']}, type: 2}}\n"
+            f"    m_OverrideClip: {{fileID: 7400000, guid: {guids['clip_repl']}, type: 2}}\n",
+        )
+
+        resolver = base_yaml.make_guid_resolver(override_path, extra_suffixes=(".mat.meta",))
+        clip_reg: Dict[str, dict] = {}
+        params, layers, _mask0 = ctrl_layer.extract_controller_layers(
+            override_path,
+            resolver,
+            clip_registry=clip_reg,
+            path_prefix="Outfit",
+            layer_offset=3,
+            target_slot="fx",
+            project_root=proj_root,
+        )
+
+        layer_main = layers[0]
+        layer_direct = layers[1]
+        states_by_name = {state_item["name"]: state_item for state_item in layer_main["states"]}
+        state_active = states_by_name["StateActive"]
+        state_empty = states_by_name["StateEmptyTrap"]
+        state_sub = states_by_name["SubState"]
+        repl_clip = clip_reg[state_active["motion"]["clip_id"]]
+        behavs_by_kind = {behav["kind"]: behav for behav in state_active["behaviours"]}
+        direct_motion = layer_direct["states"][0]["motion"]
+
+        checks_ok = (
+            len(params) == 4
+            and layer_main["index"] == 3
+            and layer_main["default_weight"] == 1.0
+            and layer_direct["index"] == 4
+            and layer_direct["default_weight"] == 0.6
+            and state_active["write_default_values"] is False
+            and state_active["effective_write_defaults"] is False
+            and state_empty["write_default_values"] is False
+            and state_empty["effective_write_defaults"] is True
+            and state_sub["effective_write_defaults"] is True
+            and state_active["time_parameter_active"] is True
+            and state_active["time_parameter"] == "DrivenParam"
+            and len(layer_main["sub_machines"]) == 2
+            and len(layer_main["sub_machines"][layer_main["root_machine_id"]]["state_machine_transitions"]) == 1
+            and repl_clip["name"] == "Replaced"
+            and repl_clip["object_toggles"][0]["path"] == "Outfit/Coat"
+            and len(repl_clip["object_toggles"][0]["keys"]) == 1
+            and repl_clip["blendshapes"][0]["shape"] == "Happy"
+            and len(repl_clip["blendshapes"][0]["keys"][0]) == 4
+            and repl_clip["material_properties"][0]["property"] == "_MainColor.r"
+            and repl_clip["material_swaps"][0]["keys"][0]["asset_path"] == "Assets/Alt.mat"
+            and repl_clip["humanoid_muscles"][0]["muscle"] == "Left Index 1 Stretched"
+            and repl_clip["animator_params"][0]["parameter"] == "DrivenParam"
+            and len(repl_clip["transform_curves"][0]["keys"]) == 3
+            and behavs_by_kind["parameter_driver"]["parameters"][1]["change_type"] == "copy"
+            and behavs_by_kind["tracking_control"]["channels"]["eyes"] == "animation"
+            and behavs_by_kind["animator_layer_control"]["layer_index"] == 4
+            and behavs_by_kind["temporary_pose_space"]["runtime_policy"] == "noop"
+            and direct_motion["blend_type"] == "direct"
+            and direct_motion["children"][0]["motion"]["blend_type"] == "2d_freeform_directional"
+            and ctrl_layer.is_write_defaults_required_layer(layer_direct) is True
+        )
+        return print_status_result(
+            "OverrideController, sub-state-machines, BlendTrees, WD-Off empty trap, legacy behaviours & compact clips",
+            checks_ok,
+            f"clip={repl_clip['name']} behavs={sorted(behavs_by_kind.keys())} keys_collapsed={len(repl_clip['object_toggles'][0]['keys'])}",
+        )
+
+
+def _check_modular_avatar_and_menu_pagination(print_status_result) -> bool:
+    """Verify PrefabInstance overrides, MA Merge Animator/BlendTree/Parameters/Menu, cycle guard, and 8-sector pagination."""
+    import animator_manifest_layer as manifest_layer
+    import animator_menu_layer as menu_layer
+
+    guids = {
+        "fx_base": "33333333333333333333333333333301",
+        "fx_pre": "33333333333333333333333333333302",
+        "fx_post": "33333333333333333333333333333303",
+        "fx_inactive": "33333333333333333333333333333304",
+        "bt_asset": "33333333333333333333333333333305",
+        "clip_base": "33333333333333333333333333333306",
+        "clip_gimmick": "33333333333333333333333333333307",
+        "exp_params": "33333333333333333333333333333308",
+        "menu_root": "33333333333333333333333333333309",
+        "menu_sub": "33333333333333333333333333333310",
+        "menu_orphan": "33333333333333333333333333333311",
+        "menu_addon": "33333333333333333333333333333312",
+        "prefab_active": "33333333333333333333333333333313",
+        "prefab_inactive": "33333333333333333333333333333314",
+        "icon_png": "33333333333333333333333333333315",
+    }
+
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_anim_ma_") as tmp_dir:
+        proj_root = Path(tmp_dir) / "UnityProj"
+        assets_dir = proj_root / "Assets"
+        out_manifest = Path(tmp_dir) / "out" / "manifest.json"
+        out_icons = Path(tmp_dir) / "out" / "icons"
+
+        # Tiny valid 1x1 PNG icon
+        from PIL import Image
+
+        icon_file = assets_dir / "Icons" / "star.png"
+        icon_file.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGBA", (320, 320), (255, 128, 0, 255)).save(icon_file, format="PNG")
+        Path(f"{icon_file}.meta").write_text(f"fileFormatVersion: 2\nguid: {guids['icon_png']}\n", encoding="utf-8")
+
+        _write_asset_with_meta(
+            assets_dir / "Clips" / "BaseClip.anim",
+            guids["clip_base"],
+            _make_sample_anim_yaml("BaseClip", toggle_path="Body", toggle_val=1.0),
+        )
+        _write_asset_with_meta(
+            assets_dir / "Clips" / "Gimmick.anim",
+            guids["clip_gimmick"],
+            _make_sample_anim_yaml("Gimmick", toggle_path="PropMesh", toggle_val=1.0),
+        )
+
+        def _ctrl_yaml(ctrl_name: str, param_name: str, clip_guid: str, write_def: int, layer_ctrl_idx: int = -1) -> str:
+            behav_ref = "  m_StateMachineBehaviours:\n  - {fileID: 114900}\n" if layer_ctrl_idx >= 0 else ""
+            behav_doc = (
+                "--- !u!114 &114900\nMonoBehaviour:\n"
+                "  m_Enabled: 1\n"
+                "  m_Script: {fileID: -1936262289, guid: 67cc4cb7839cd3741b63733d5adf0442, type: 3}\n"
+                "  playable: 1\n"
+                f"  layer: {layer_ctrl_idx}\n"
+                "  goalWeight: 1\n"
+                "  blendDuration: 0\n"
+                if layer_ctrl_idx >= 0
+                else ""
+            )
+            return (
+                "%YAML 1.1\n--- !u!91 &9100000\nAnimatorController:\n"
+                f"  m_Name: {ctrl_name}\n"
+                "  m_AnimatorParameters:\n"
+                f"  - {{m_Name: {param_name}, m_Type: 4, m_DefaultBool: 0}}\n"
+                "  m_AnimatorLayers:\n"
+                "  - serializedVersion: 5\n"
+                f"    m_Name: {ctrl_name}_L0\n"
+                "    m_StateMachine: {fileID: 1107001}\n"
+                "    m_Mask: {fileID: 0}\n"
+                "    m_BlendingMode: 0\n"
+                "    m_SyncedLayerIndex: -1\n"
+                "    m_DefaultWeight: 1\n"
+                "--- !u!1107 &1107001\nAnimatorStateMachine:\n"
+                f"  m_Name: {ctrl_name}_L0\n"
+                "  m_ChildStates:\n"
+                "  - m_State: {fileID: 1102001}\n"
+                "  m_DefaultState: {fileID: 1102001}\n"
+                "--- !u!1102 &1102001\nAnimatorState:\n"
+                f"  m_Name: {ctrl_name}_State\n"
+                f"  m_Motion: {{fileID: 7400000, guid: {clip_guid}, type: 2}}\n"
+                f"  m_WriteDefaultValues: {write_def}\n"
+                f"{behav_ref}"
+                f"{behav_doc}"
+            )
+
+        # Uniform WD-Off base FX controller; pre-merge (priority -5) and post-merge (priority 5) both WD-On with matchAvatarWriteDefaults=1
+        _write_asset_with_meta(assets_dir / "FX_Base.controller", guids["fx_base"], _ctrl_yaml("FX_Base", "BaseParam", guids["clip_base"], 0, layer_ctrl_idx=0))
+        _write_asset_with_meta(assets_dir / "FX_Pre.controller", guids["fx_pre"], _ctrl_yaml("FX_Pre", "PreParam", guids["clip_gimmick"], 1, layer_ctrl_idx=0))
+        _write_asset_with_meta(assets_dir / "FX_Post.controller", guids["fx_post"], _ctrl_yaml("FX_Post", "LocalParam", guids["clip_gimmick"], 1, layer_ctrl_idx=0))
+        _write_asset_with_meta(assets_dir / "FX_Inactive.controller", guids["fx_inactive"], _ctrl_yaml("FX_Inactive", "DeadParam", guids["clip_gimmick"], 1))
+        _write_asset_with_meta(
+            assets_dir / "MergeTree.asset",
+            guids["bt_asset"],
+            "%YAML 1.1\n--- !u!206 &20600000\nBlendTree:\n"
+            "  m_Name: SmoothTree\n"
+            "  m_BlendType: 0\n"
+            "  m_BlendParameter: RadialVal\n"
+            "  m_Childs:\n"
+            f"  - m_Motion: {{fileID: 7400000, guid: {guids['clip_gimmick']}, type: 2}}\n"
+            "    m_Threshold: 0\n",
+        )
+        _write_asset_with_meta(
+            assets_dir / "ExpParams.asset",
+            guids["exp_params"],
+            "%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n"
+            "  parameters:\n"
+            "  - {name: BaseParam, valueType: 2, saved: 1, defaultValue: 1, networkSynced: 1}\n"
+            "  - {name: RadialVal, valueType: 1, saved: 1, defaultValue: 0.5, networkSynced: 1}\n",
+        )
+        # Menu assets: root has 6 controls including Toggle with ORPHAN subMenu, 2-axis, 4-axis, radial, button, sub_menu (with cycle back to root!)
+        _write_asset_with_meta(
+            assets_dir / "OrphanMenu.asset",
+            guids["menu_orphan"],
+            "%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n"
+            "  m_Name: ShouldNeverLoad\n"
+            "  controls:\n"
+            "  - name: GhostItem\n"
+            "    type: 102\n"
+            "    value: 1\n"
+            "    parameter:\n"
+            "      name: GhostParam\n",
+        )
+        _write_asset_with_meta(
+            assets_dir / "SubMenu.asset",
+            guids["menu_sub"],
+            "%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n"
+            "  m_Name: CycleSub\n"
+            "  controls:\n"
+            "  - name: BackCycle\n"
+            "    type: 103\n"
+            f"    subMenu: {{fileID: 11400000, guid: {guids['menu_root']}, type: 2}}\n",
+        )
+        _write_asset_with_meta(
+            assets_dir / "AddonMenu.asset",
+            guids["menu_addon"],
+            "%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n"
+            "  m_Name: AddonMenu\n"
+            "  controls:\n"
+            "  - name: Addon1\n"
+            "    type: 102\n"
+            "    value: 1\n"
+            "    parameter:\n"
+            "      name: LocalParam\n"
+            "  - name: Addon2\n"
+            "    type: 102\n"
+            "    value: 1\n"
+            "    parameter:\n"
+            "      name: InternalFlag\n"
+            "  - name: Addon3\n"
+            "    type: 102\n"
+            "    value: 1\n"
+            "    parameter:\n"
+            "      name: ExtraA\n"
+            "  - name: Addon4\n"
+            "    type: 102\n"
+            "    value: 1\n"
+            "    parameter:\n"
+            "      name: ExtraB\n",
+        )
+        _write_asset_with_meta(
+            assets_dir / "RootMenu.asset",
+            guids["menu_root"],
+            "%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n"
+            "  m_Name: MainWheel\n"
+            "  controls:\n"
+            "  - name: ToggleWithOrphan\n"
+            "    type: 102\n"
+            "    value: 1\n"
+            f"    icon: {{fileID: 2800000, guid: {guids['icon_png']}, type: 3}}\n"
+            "    parameter:\n"
+            "      name: BaseParam\n"
+            f"    subMenu: {{fileID: 11400000, guid: {guids['menu_orphan']}, type: 2}}\n"
+            "    subParameters:\n"
+            "    - name: DroppedSub\n"
+            "  - name: PressBtn\n"
+            "    type: 101\n"
+            "    value: 1\n"
+            "    parameter:\n"
+            "      name: BaseParam\n"
+            "  - name: SubFolder\n"
+            "    type: 103\n"
+            f"    subMenu: {{fileID: 11400000, guid: {guids['menu_sub']}, type: 2}}\n"
+            "  - name: Puppet2D\n"
+            "    type: 201\n"
+            "    parameter:\n"
+            "      name: BaseParam\n"
+            "    subParameters:\n"
+            "    - name: AxisX\n"
+            "    - name: AxisY\n"
+            "    - name: IgnoredThird\n"
+            "    labels:\n"
+            "    - name: Up\n"
+            "    - name: Right\n"
+            "  - name: Puppet4D\n"
+            "    type: 202\n"
+            "    subParameters:\n"
+            "    - name: DirUp\n"
+            "    - name: DirRight\n"
+            "    - name: DirDown\n"
+            "    - name: DirLeft\n"
+            "  - name: RadialCtrl\n"
+            "    type: 203\n"
+            "    subParameters:\n"
+            "    - name: RadialVal\n"
+            "    - name: IgnoredSecond\n",
+        )
+
+        # Active Prefab with MA Parameters (remapTo + internalParameter + isPrefix), MA Merge Animator (post, Relative), MA Menu Installer -> Root, and MA Menu Item (Children)
+        _write_asset_with_meta(
+            assets_dir / "Prefabs" / "GimmickActive.prefab",
+            guids["prefab_active"],
+            "%YAML 1.1\n"
+            "--- !u!1 &500\nGameObject:\n"
+            "  m_Name: GimmickRoot\n"
+            "  m_IsActive: 1\n"
+            "--- !u!4 &501\nTransform:\n"
+            "  m_GameObject: {fileID: 500}\n"
+            "  m_Father: {fileID: 0}\n"
+            "  m_Children:\n"
+            "  - {fileID: 511}\n"
+            "--- !u!114 &502\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 500}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {manifest_layer.MA_PARAMETERS_GUID}, type: 3}}\n"
+            "  parameters:\n"
+            "  - {nameOrPrefix: LocalParam, remapTo: RemappedParam, internalParameter: 0, isPrefix: 0, syncType: 3, saved: 1, defaultValue: 1, hasExplicitDefaultValue: 1}\n"
+            "  - {nameOrPrefix: InternalFlag, remapTo: '', internalParameter: 1, isPrefix: 0, syncType: 3, saved: 0, defaultValue: 0}\n"
+            "  - {nameOrPrefix: TailPB, remapTo: SkirtPB, internalParameter: 0, isPrefix: 1, syncType: 0}\n"
+            "--- !u!114 &503\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 500}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {manifest_layer.MA_MERGE_ANIMATOR_GUID}, type: 3}}\n"
+            "  layerType: 5\n"
+            f"  animator: {{fileID: 9100000, guid: {guids['fx_post']}, type: 2}}\n"
+            "  pathMode: 0\n"
+            "  layerPriority: 5\n"
+            "  mergeAnimatorMode: 0\n"
+            "  matchAvatarWriteDefaults: 1\n"
+            "--- !u!114 &504\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 500}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {menu_layer.MA_MENU_INSTALLER_GUID}, type: 3}}\n"
+            f"  menuToAppend: {{fileID: 11400000, guid: {guids['menu_addon']}, type: 2}}\n"
+            "  installTargetMenu: {fileID: 0}\n"
+            "--- !u!1 &510\nGameObject:\n"
+            "  m_Name: ChildMenuFolder\n"
+            "  m_IsActive: 1\n"
+            "--- !u!4 &511\nTransform:\n"
+            "  m_GameObject: {fileID: 510}\n"
+            "  m_Father: {fileID: 501}\n"
+            "  m_Children:\n"
+            "  - {fileID: 521}\n"
+            "--- !u!114 &512\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 510}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {menu_layer.MA_MENU_INSTALLER_GUID}, type: 3}}\n"
+            f"  installTargetMenu: {{fileID: 11400000, guid: {guids['menu_sub']}, type: 2}}\n"
+            "--- !u!114 &513\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 510}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {menu_layer.MA_MENU_ITEM_GUID}, type: 3}}\n"
+            "  label: AutoFolder\n"
+            "  MenuSource: 1\n"
+            "  Control:\n"
+            "    type: 103\n"
+            "--- !u!1 &520\nGameObject:\n"
+            "  m_Name: AutoChoiceA\n"
+            "  m_IsActive: 1\n"
+            "--- !u!4 &521\nTransform:\n"
+            "  m_GameObject: {fileID: 520}\n"
+            "  m_Father: {fileID: 511}\n"
+            "  m_Children: []\n"
+            "--- !u!114 &522\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 520}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {menu_layer.MA_MENU_ITEM_GUID}, type: 3}}\n"
+            "  label: AutoOpt1\n"
+            "  automaticValue: 1\n"
+            "  isDefault: 0\n"
+            "  isSaved: 1\n"
+            "  isSynced: 1\n"
+            "  Control:\n"
+            "    type: 102\n"
+            "    parameter: {name: ImplicitAuto}\n",
+        )
+
+        # Inactive Prefab (deactivated via m_Modifications m_IsActive: 0 in scene) -> must be ignored!
+        _write_asset_with_meta(
+            assets_dir / "Prefabs" / "GimmickInactive.prefab",
+            guids["prefab_inactive"],
+            "%YAML 1.1\n"
+            "--- !u!1 &600\nGameObject:\n"
+            "  m_Name: DisabledGimmick\n"
+            "  m_IsActive: 1\n"
+            "--- !u!4 &601\nTransform:\n"
+            "  m_GameObject: {fileID: 600}\n"
+            "  m_Father: {fileID: 0}\n"
+            "  m_Children: []\n"
+            "--- !u!114 &602\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 600}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {manifest_layer.MA_MERGE_ANIMATOR_GUID}, type: 3}}\n"
+            "  layerType: 5\n"
+            f"  animator: {{fileID: 9100000, guid: {guids['fx_inactive']}, type: 2}}\n",
+        )
+
+        # Scene with Avatar, negative-priority pre-merge, MA Merge BlendTree, active PrefabInstance, inactive PrefabInstance, and scene child added inside stripped Transform!
+        scene_path = assets_dir / "MA_Test.unity"
+        scene_path.write_text(
+            "%YAML 1.1\n"
+            "--- !u!1 &100\nGameObject:\n"
+            "  m_Name: TestAvatar\n"
+            "  m_IsActive: 1\n"
+            "--- !u!4 &101\nTransform:\n"
+            "  m_GameObject: {fileID: 100}\n"
+            "  m_Father: {fileID: 0}\n"
+            "  m_Children:\n"
+            "  - {fileID: 700}\n"
+            "  - {fileID: 301}\n"
+            "  - {fileID: 701}\n"
+            "--- !u!114 &102\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 100}\n"
+            "  m_Enabled: 1\n"
+            "  customizeAnimationLayers: 1\n"
+            "  customExpressions: 1\n"
+            f"  expressionsMenu: {{fileID: 11400000, guid: {guids['menu_root']}, type: 2}}\n"
+            f"  expressionParameters: {{fileID: 11400000, guid: {guids['exp_params']}, type: 2}}\n"
+            "  baseAnimationLayers:\n"
+            f"  - type: 5\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['fx_base']}, type: 2}}\n    mask: {{fileID: 0}}\n"
+            "--- !u!1 &300\nGameObject:\n"
+            "  m_Name: PreAndTree\n"
+            "  m_IsActive: 1\n"
+            "--- !u!4 &301\nTransform:\n"
+            "  m_GameObject: {fileID: 300}\n"
+            "  m_Father: {fileID: 101}\n"
+            "  m_Children: []\n"
+            "--- !u!114 &302\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 300}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {manifest_layer.MA_MERGE_ANIMATOR_GUID}, type: 3}}\n"
+            "  layerType: 5\n"
+            f"  animator: {{fileID: 9100000, guid: {guids['fx_pre']}, type: 2}}\n"
+            "  pathMode: 1\n"
+            "  layerPriority: -5\n"
+            "  mergeAnimatorMode: 0\n"
+            "  matchAvatarWriteDefaults: 1\n"
+            "--- !u!114 &303\nMonoBehaviour:\n"
+            "  m_GameObject: {fileID: 300}\n"
+            "  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {manifest_layer.MA_MERGE_BLENDTREE_GUID}, type: 3}}\n"
+            f"  BlendTree: {{fileID: 20600000, guid: {guids['bt_asset']}, type: 2}}\n"
+            "  PathMode: 0\n"
+            "--- !u!4 &700 stripped\nTransform:\n"
+            f"  m_CorrespondingSourceObject: {{fileID: 501, guid: {guids['prefab_active']}, type: 3}}\n"
+            "  m_PrefabInstance: {fileID: 800}\n"
+            "--- !u!1001 &800\nPrefabInstance:\n"
+            "  m_Modification:\n"
+            "    m_TransformParent: {fileID: 101}\n"
+            "    m_Modifications: []\n"
+            "    m_RemovedComponents: []\n"
+            "    m_RemovedGameObjects: []\n"
+            f"  m_SourcePrefab: {{fileID: 100100000, guid: {guids['prefab_active']}, type: 3}}\n"
+            "--- !u!4 &701 stripped\nTransform:\n"
+            f"  m_CorrespondingSourceObject: {{fileID: 601, guid: {guids['prefab_inactive']}, type: 3}}\n"
+            "  m_PrefabInstance: {fileID: 801}\n"
+            "--- !u!1001 &801\nPrefabInstance:\n"
+            "  m_Modification:\n"
+            "    m_TransformParent: {fileID: 101}\n"
+            "    m_Modifications:\n"
+            f"    - target: {{fileID: 600, guid: {guids['prefab_inactive']}, type: 3}}\n"
+            "      propertyPath: m_IsActive\n"
+            "      value: 0\n"
+            "      objectReference: {fileID: 0}\n"
+            "    m_RemovedComponents: []\n"
+            "    m_RemovedGameObjects: []\n"
+            f"  m_SourcePrefab: {{fileID: 100100000, guid: {guids['prefab_inactive']}, type: 3}}\n",
+            encoding="utf-8",
+        )
+
+        # Exercise atomic compact writer + icon export + CLI
+        manifest = manifest_layer.write_avatar_animator_manifest(
+            scene_path,
+            out_manifest,
+            avatar_name="TestAvatar",
+            icons_output_dir=out_icons,
+        )
+        raw_json = out_manifest.read_text(encoding="utf-8")
+        effect_layers = manifest["playable_layers"]["fx"]["layers"]
+        menus = manifest["menus"]["nodes"]
+        root_page = menus[manifest["menus"]["root_menu_id"]]
+        params_by_name = {item["name"]: item for item in manifest["parameters"]}
+
+        # Verify CLI invocation with --pretty and --lang pt
+        cli_out = Path(tmp_dir) / "out" / "cli_pretty.json"
+        stdout_buf = io.StringIO()
+        with redirect_stdout(stdout_buf):
+            exit_code = manifest_layer.main(
+                [
+                    "--source",
+                    str(scene_path),
+                    "--avatar-name",
+                    "TestAvatar",
+                    "--output",
+                    str(cli_out),
+                    "--pretty",
+                    "--lang",
+                    "pt",
+                ]
+            )
+
+        # Verify exported icon resized <= 256x256
+        exported_icon_rel = root_page["controls"][0]["icon_exported"]
+        exported_icon_path = out_icons / Path(exported_icon_rel).name if exported_icon_rel else None
+        icon_ok = False
+        if exported_icon_path and exported_icon_path.is_file():
+            with Image.open(exported_icon_path) as check_img:
+                icon_ok = check_img.width <= 256 and check_img.height <= 256
+
+        # Verify menu pagination (6 root + 4 addon = 10 controls -> page 1 has 7 + More, page 2 has 3)
+        more_ctrl = root_page["controls"][-1]
+        page2 = menus.get(more_ctrl["sub_menu_id"], {})
+        max_sectors_used = max(len(page["controls"]) for page in menus.values())
+
+        # Verify remapped & internal parameters inside addon menu controls
+        all_controls = [ctrl for page in menus.values() for ctrl in page["controls"]]
+        addon1 = next((ctrl for ctrl in all_controls if ctrl["name"] == "Addon1"), {})
+        addon2 = next((ctrl for ctrl in all_controls if ctrl["name"] == "Addon2"), {})
+        toggle_ctrl = root_page["controls"][0]
+        puppet2d = next((ctrl for ctrl in all_controls if ctrl["name"] == "Puppet2D"), {})
+        radial_ctrl = next((ctrl for ctrl in all_controls if ctrl["name"] == "RadialCtrl"), {})
+
+        # Verify FX layer order: Pre (-5) -> Base (0) -> Post (+5) -> MergeBlendTree
+        layer_names = [layer["name"] for layer in effect_layers]
+        base_layer_ctrl_idx = effect_layers[1]["states"][0]["behaviours"][0]["layer_index"]
+        post_layer_ctrl_idx = effect_layers[2]["states"][0]["behaviours"][0]["layer_index"]
+        post_clip_id = effect_layers[2]["states"][0]["motion"]["clip_id"]
+        pre_clip_id = effect_layers[0]["states"][0]["motion"]["clip_id"]
+
+        # Verify portability: zero absolute host paths in serialized manifest
+        portable_ok = (
+            str(tmp_dir).replace("\\", "/") not in raw_json.replace("\\", "/")
+            and ":/" not in raw_json
+            and ":\\" not in raw_json
+            and "/mnt/" not in raw_json
+            and "\n" not in raw_json
+        )
+
+        checks_ok = (
+            layer_names == ["FX_Pre_L0", "FX_Base_L0", "FX_Post_L0", "PreAndTree"]
+            and "FX_Inactive_L0" not in layer_names
+            and base_layer_ctrl_idx == 1
+            and post_layer_ctrl_idx == 2
+            and effect_layers[0]["states"][0]["write_default_values"] is False
+            and effect_layers[0]["states"][0]["effective_write_defaults"] is False
+            and effect_layers[2]["states"][0]["write_default_values"] is False
+            and effect_layers[2]["states"][0]["effective_write_defaults"] is False
+            and effect_layers[3]["states"][0]["write_default_values"] is True
+            and manifest["clips"][pre_clip_id]["object_toggles"][0]["path"] == "PropMesh"
+            and manifest["clips"][post_clip_id]["object_toggles"][0]["path"] == "GimmickRoot/PropMesh"
+            and "RemappedParam" in params_by_name
+            and "ImplicitAuto" in params_by_name
+            and "GhostParam" not in params_by_name
+            and "DeadParam" not in params_by_name
+            and addon1.get("parameter") == "RemappedParam"
+            and str(addon2.get("parameter", "")).startswith("InternalFlag$")
+            and toggle_ctrl.get("sub_menu_id") is None
+            and toggle_ctrl.get("sub_parameters") == []
+            and puppet2d.get("sub_parameters") == ["AxisX", "AxisY"]
+            and radial_ctrl.get("sub_parameters") == ["RadialVal"]
+            and len(root_page["controls"]) == 8
+            and more_ctrl.get("is_pagination_more") is True
+            and len(page2.get("controls", [])) == 3
+            and max_sectors_used <= 8
+            and any("Cyclic VRCExpressionsMenu" in warn for warn in manifest["warnings"])
+            and icon_ok
+            and portable_ok
+            and exit_code == 0
+            and cli_out.is_file()
+            and "\n" in cli_out.read_text(encoding="utf-8")
+            and not out_manifest.with_suffix(".json.tmp").exists()
+        )
+        return print_status_result(
+            "Modular Avatar (PrefabInstance, Merge Animator +/-priority, matchWD, BlendTree, Params, Menu 8-sector, CLI)",
+            checks_ok,
+            f"layers={layer_names} max_sectors={max_sectors_used} portable={portable_ok} icon={icon_ok}",
+        )
+
+
+def _check_replace_mode_menu_group_and_prefix_remap(print_status_result) -> bool:
+    """Verify MA Merge Animator Replace mode, MA Menu Group, isPrefix PhysBone remap, and stripped-Transform child."""
+    import animator_manifest_layer as manifest_layer
+    import animator_menu_layer as menu_layer
+
+    guids = {
+        "desc_ctrl": "44444444444444444444444444444401",
+        "repl_ctrl": "44444444444444444444444444444402",
+        "clip_item": "44444444444444444444444444444403",
+        "base_prefab": "44444444444444444444444444444404",
+    }
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_anim_repl_") as tmp_dir:
+        proj_root = Path(tmp_dir) / "UnityProj"
+        assets_dir = proj_root / "Assets"
+        _write_asset_with_meta(
+            assets_dir / "Clips" / "TailWag.anim",
+            guids["clip_item"],
+            _make_sample_anim_yaml("TailWag", toggle_path="Tail", toggle_val=1.0),
+        )
+        _write_asset_with_meta(
+            assets_dir / "DescFX.controller",
+            guids["desc_ctrl"],
+            "%YAML 1.1\n--- !u!91 &9100000\nAnimatorController:\n"
+            "  m_Name: DescFX\n"
+            "  m_AnimatorParameters: []\n"
+            "  m_AnimatorLayers:\n"
+            "  - serializedVersion: 5\n    m_Name: OldDescLayer\n    m_StateMachine: {fileID: 1107001}\n    m_DefaultWeight: 1\n"
+            "--- !u!1107 &1107001\nAnimatorStateMachine:\n  m_Name: OldDescLayer\n  m_ChildStates:\n  - m_State: {fileID: 1102001}\n  m_DefaultState: {fileID: 1102001}\n"
+            "--- !u!1102 &1102001\nAnimatorState:\n  m_Name: OldState\n  m_Motion: {fileID: 0}\n  m_WriteDefaultValues: 1\n",
+        )
+        _write_asset_with_meta(
+            assets_dir / "ReplFX.controller",
+            guids["repl_ctrl"],
+            "%YAML 1.1\n--- !u!91 &9100000\nAnimatorController:\n"
+            "  m_Name: ReplFX\n"
+            "  m_AnimatorParameters:\n"
+            "  - {m_Name: TailPB_IsGrabbed, m_Type: 4, m_DefaultBool: 0}\n"
+            "  m_AnimatorLayers:\n"
+            "  - serializedVersion: 5\n    m_Name: ReplacedLayer\n    m_StateMachine: {fileID: 1107001}\n    m_DefaultWeight: 1\n"
+            "--- !u!1107 &1107001\nAnimatorStateMachine:\n"
+            "  m_Name: ReplacedLayer\n"
+            "  m_ChildStates:\n"
+            "  - m_State: {fileID: 1102001}\n"
+            "  m_AnyStateTransitions:\n"
+            "  - {fileID: 1101001}\n"
+            "  m_DefaultState: {fileID: 1102001}\n"
+            "--- !u!1102 &1102001\nAnimatorState:\n"
+            "  m_Name: WagState\n"
+            f"  m_Motion: {{fileID: 7400000, guid: {guids['clip_item']}, type: 2}}\n"
+            "  m_WriteDefaultValues: 1\n"
+            "--- !u!1101 &1101001\nAnimatorStateTransition:\n"
+            "  m_DstState: {fileID: 1102001}\n"
+            "  m_Conditions:\n"
+            "  - {m_ConditionMode: 1, m_ConditionEvent: TailPB_IsGrabbed, m_EventTreshold: 0}\n",
+        )
+        _write_asset_with_meta(
+            assets_dir / "AvatarBase.prefab",
+            guids["base_prefab"],
+            "%YAML 1.1\n"
+            "--- !u!1 &100\nGameObject:\n  m_Name: PrefabAvatar\n  m_IsActive: 1\n"
+            "--- !u!4 &101\nTransform:\n  m_GameObject: {fileID: 100}\n  m_Father: {fileID: 0}\n  m_Children:\n  - {fileID: 111}\n"
+            "--- !u!114 &102\nMonoBehaviour:\n  m_GameObject: {fileID: 100}\n  m_Enabled: 1\n  customizeAnimationLayers: 1\n  customExpressions: 0\n"
+            "  baseAnimationLayers:\n"
+            f"  - type: 5\n    isDefault: 0\n    animatorController: {{fileID: 9100000, guid: {guids['desc_ctrl']}, type: 2}}\n    mask: {{fileID: 0}}\n"
+            "--- !u!1 &110\nGameObject:\n  m_Name: Armature\n  m_IsActive: 1\n"
+            "--- !u!4 &111\nTransform:\n  m_GameObject: {fileID: 110}\n  m_Father: {fileID: 101}\n  m_Children: []\n",
+        )
+        scene_path = assets_dir / "PrefabRootScene.unity"
+        scene_path.write_text(
+            "%YAML 1.1\n"
+            "--- !u!1001 &800\nPrefabInstance:\n"
+            "  m_Modification:\n"
+            "    m_TransformParent: {fileID: 0}\n"
+            "    m_Modifications:\n"
+            f"    - target: {{fileID: 100, guid: {guids['base_prefab']}, type: 3}}\n"
+            "      propertyPath: m_Name\n"
+            "      value: OverriddenAvatar\n"
+            "      objectReference: {fileID: 0}\n"
+            "    m_RemovedComponents: []\n"
+            "    m_RemovedGameObjects: []\n"
+            f"  m_SourcePrefab: {{fileID: 100100000, guid: {guids['base_prefab']}, type: 3}}\n"
+            "--- !u!4 &711 stripped\nTransform:\n"
+            f"  m_CorrespondingSourceObject: {{fileID: 111, guid: {guids['base_prefab']}, type: 3}}\n"
+            "  m_PrefabInstance: {fileID: 800}\n"
+            "--- !u!1 &900\nGameObject:\n  m_Name: TailAddon\n  m_IsActive: 1\n"
+            "--- !u!4 &901\nTransform:\n  m_GameObject: {fileID: 900}\n  m_Father: {fileID: 711}\n  m_Children:\n  - {fileID: 911}\n"
+            "--- !u!114 &902\nMonoBehaviour:\n  m_GameObject: {fileID: 900}\n  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {manifest_layer.MA_PARAMETERS_GUID}, type: 3}}\n"
+            "  parameters:\n"
+            "  - {nameOrPrefix: TailPB, remapTo: FoxTailPB, internalParameter: 0, isPrefix: 1, syncType: 0}\n"
+            "--- !u!114 &903\nMonoBehaviour:\n  m_GameObject: {fileID: 900}\n  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {manifest_layer.MA_MERGE_ANIMATOR_GUID}, type: 3}}\n"
+            "  layerType: 5\n"
+            f"  animator: {{fileID: 9100000, guid: {guids['repl_ctrl']}, type: 2}}\n"
+            "  pathMode: 0\n"
+            "  mergeAnimatorMode: 1\n"
+            "--- !u!114 &904\nMonoBehaviour:\n  m_GameObject: {fileID: 900}\n  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {menu_layer.MA_MENU_INSTALLER_GUID}, type: 3}}\n"
+            "--- !u!114 &905\nMonoBehaviour:\n  m_GameObject: {fileID: 900}\n  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {menu_layer.MA_MENU_GROUP_GUID}, type: 3}}\n"
+            "--- !u!1 &910\nGameObject:\n  m_Name: TailToggleItem\n  m_IsActive: 1\n"
+            "--- !u!4 &911\nTransform:\n  m_GameObject: {fileID: 910}\n  m_Father: {fileID: 901}\n  m_Children: []\n"
+            "--- !u!114 &912\nMonoBehaviour:\n  m_GameObject: {fileID: 910}\n  m_Enabled: 1\n"
+            f"  m_Script: {{fileID: 11500000, guid: {menu_layer.MA_MENU_ITEM_GUID}, type: 3}}\n"
+            "  label: WagTail\n"
+            "  Control:\n"
+            "    type: 102\n"
+            "    parameter:\n"
+            "      name: TailPB_IsGrabbed\n",
+            encoding="utf-8",
+        )
+
+        manifest = manifest_layer.extract_avatar_animator_manifest(scene_path, avatar_name="OverriddenAvatar")
+        effect_layers = manifest["playable_layers"]["fx"]["layers"]
+        root_ctrls = manifest["menus"]["nodes"]["menu_root"]["controls"]
+        any_cond = effect_layers[0]["any_state_transitions"][0]["conditions"][0]
+        clip_obj = manifest["clips"][effect_layers[0]["states"][0]["motion"]["clip_id"]]
+        checks_ok = (
+            manifest["avatar_name"] == "OverriddenAvatar"
+            and len(effect_layers) == 1
+            and effect_layers[0]["name"] == "ReplacedLayer"
+            and any_cond["parameter"] == "FoxTailPB_IsGrabbed"
+            and clip_obj["object_toggles"][0]["path"] == "Armature/TailAddon/Tail"
+            and len(root_ctrls) == 1
+            and root_ctrls[0]["name"] == "WagTail"
+            and root_ctrls[0]["parameter"] == "FoxTailPB_IsGrabbed"
+        )
+        return print_status_result(
+            "MA Merge Animator Replace, MA Menu Group, isPrefix PhysBone remap & scene child under stripped Transform",
+            checks_ok,
+            f"layers={[layer['name'] for layer in effect_layers]} cond={any_cond['parameter']} path={clip_obj['object_toggles'][0]['path']}",
+        )
+
+
+def run_animator_manifest_checks(print_status_result) -> bool:
+    """Run all offline VRChat Animator extractor checks."""
+    suite_ok = _check_descriptor_policies_and_mask(print_status_result)
+    suite_ok &= _check_state_machines_blendtrees_override_and_behaviours(print_status_result)
+    suite_ok &= _check_modular_avatar_and_menu_pagination(print_status_result)
+    suite_ok &= _check_replace_mode_menu_group_and_prefix_remap(print_status_result)
+    return suite_ok

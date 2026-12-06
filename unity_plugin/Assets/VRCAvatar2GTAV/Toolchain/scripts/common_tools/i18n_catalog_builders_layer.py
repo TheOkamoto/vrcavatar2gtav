@@ -178,4 +178,24 @@ BUILDERS_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "vrc2gtav プロジェクトの自動検証テストスイート",
         "pt": "Suíte de testes automatizados do projeto vrc2gtav",
     },
+    "animator.cli_desc": {
+        "en": "Extract VRChat Animator playable layers, parameters, Modular Avatar merges, and Expressions Menu into a portable JSON manifest",
+        "ja": "VRChat の Playable Layers・パラメータ・Modular Avatar 統合・Expressions Menu をポータブルな JSON マニフェストへ抽出します",
+        "pt": "Extrai Playable Layers, parâmetros, merges do Modular Avatar e Expressions Menu do VRChat para um manifesto JSON portável",
+    },
+    "animator.manifest_written": {
+        "en": "[Animator] Manifest written for '{avatar}': {layers} layers, {params} parameters, {menus} menu pages, {clips} clips -> {output}",
+        "ja": "[Animator] '{avatar}' のマニフェストを出力しました: レイヤー {layers}、パラメータ {params}、メニュー {menus} ページ、クリップ {clips} -> {output}",
+        "pt": "[Animator] Manifesto gerado para '{avatar}': {layers} camadas, {params} parâmetros, {menus} páginas de menu, {clips} clipes -> {output}",
+    },
+    "animator.avatar_not_found": {
+        "en": "[Animator] Avatar '{avatar}' was not found in {source}",
+        "ja": "[Animator] アバター '{avatar}' が {source} 内に見つかりません",
+        "pt": "[Animator] Avatar '{avatar}' não foi encontrado em {source}",
+    },
+    "animator.source_missing": {
+        "en": "[Animator] Source scene or prefab does not exist: {source}",
+        "ja": "[Animator] ソースのシーンまたはプレハブが見つかりません: {source}",
+        "pt": "[Animator] Cena ou prefab de origem não existe: {source}",
+    },
 }

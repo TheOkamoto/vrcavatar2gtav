@@ -43,6 +43,23 @@ _BUILTIN_PARAMS: Dict[str, float] = {
 
 # --------------------------------------------------------------------------------------------- minimal Unity YAML
 
+def _decode_unicode_escapes(raw_text: str) -> str:
+    """Decode Unity YAML \\uXXXX and \\UXXXXXXXX escapes in quoted or unquoted strings."""
+    if "\\u" in raw_text:
+        raw_text = re.sub(
+            r"\\u([0-9a-fA-F]{4})",
+            lambda hex_match: chr(int(hex_match.group(1), 16)),
+            raw_text,
+        )
+    if "\\U" in raw_text:
+        raw_text = re.sub(
+            r"\\U([0-9a-fA-F]{8})",
+            lambda hex_match: chr(int(hex_match.group(1), 16)),
+            raw_text,
+        )
+    return raw_text
+
+
 def _parse_scalar(raw_text: str) -> Any:
     raw_text = raw_text.strip()
     if raw_text.startswith("{") and raw_text.endswith("}"):
@@ -50,13 +67,14 @@ def _parse_scalar(raw_text: str) -> Any:
     if raw_text == "[]":
         return []
     if len(raw_text) >= 2 and raw_text[0] == raw_text[-1] == '"':
+        inner_text = raw_text[1:-1]
         try:
-            return raw_text[1:-1].encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")
+            return inner_text.encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")
         except (UnicodeDecodeError, UnicodeEncodeError):
-            return raw_text[1:-1]
+            return _decode_unicode_escapes(inner_text)
     if len(raw_text) >= 2 and raw_text[0] == raw_text[-1] == "'":
         return raw_text[1:-1].replace("''", "'")
-    return raw_text
+    return _decode_unicode_escapes(raw_text)
 
 
 def _join_wrapped_lines(body_text: str) -> List[str]:
@@ -546,27 +564,39 @@ _GUID_INDEX_CACHE: Dict[str, Dict[str, Path]] = {}
 _INDEXED_SUFFIXES = (".anim.meta", ".controller.meta", ".asset.meta", ".overrideController.meta", ".prefab.meta")
 
 
-def make_guid_resolver(scene_path: Path) -> Callable[[str, Path], Optional[Path]]:
-    """GUID -> path over the animation assets of the scene's `Assets` folder (a few thousand .meta files)."""
+def make_guid_resolver(
+    scene_path: Path,
+    extra_suffixes: Tuple[str, ...] = (),
+    include_packages: bool = False,
+) -> Callable[[str, Path], Optional[Path]]:
+    """GUID -> path over the animation assets of the scene's `Assets` folder (and optionally sibling `Packages`)."""
     import os
 
     assets_dir = next((folder for folder in Path(scene_path).resolve().parents if folder.name.lower() == "assets"), Path(scene_path).parent)
-    cache_key = str(assets_dir).lower()
+    lower_suffixes = tuple(sorted({suf.lower() for suf in (_INDEXED_SUFFIXES + tuple(extra_suffixes))}))
+    cache_key = f"{str(assets_dir).lower()}|{int(bool(include_packages))}|{','.join(lower_suffixes)}"
     if cache_key not in _GUID_INDEX_CACHE:
         guid_map: Dict[str, Path] = {}
-        for dir_path, _dir_names, file_names in os.walk(assets_dir):
-            for file_name in file_names:
-                if not file_name.endswith(_INDEXED_SUFFIXES):
-                    continue
-                meta_path = Path(dir_path) / file_name
-                try:
-                    with open(meta_path, "r", encoding="utf-8", errors="ignore") as meta_handle:
-                        head_text = meta_handle.read(400)
-                except OSError:
-                    continue
-                guid_match = re.search(r"^guid:\s*([0-9a-f]{32})", head_text, re.M)
-                if guid_match:
-                    guid_map[guid_match.group(1)] = meta_path.with_suffix("")
+        scan_roots = [assets_dir]
+        if include_packages:
+            packages_dir = assets_dir.parent / "Packages"
+            if packages_dir.is_dir():
+                scan_roots.append(packages_dir)
+        for scan_root in scan_roots:
+            for dir_path, dir_names, file_names in os.walk(scan_root):
+                dir_names[:] = [folder_name for folder_name in dir_names if folder_name not in (".git", "__pycache__")]
+                for file_name in file_names:
+                    if not file_name.lower().endswith(lower_suffixes):
+                        continue
+                    meta_path = Path(dir_path) / file_name
+                    try:
+                        with open(meta_path, "r", encoding="utf-8", errors="ignore") as meta_handle:
+                            head_text = meta_handle.read(400)
+                    except OSError:
+                        continue
+                    guid_match = re.search(r"^guid:\s*([0-9a-f]{32})", head_text, re.M)
+                    if guid_match:
+                        guid_map[guid_match.group(1)] = meta_path.with_suffix("")
         _GUID_INDEX_CACHE[cache_key] = guid_map
     guid_map = _GUID_INDEX_CACHE[cache_key]
     return lambda guid, _anchor: guid_map.get(str(guid).lower())
