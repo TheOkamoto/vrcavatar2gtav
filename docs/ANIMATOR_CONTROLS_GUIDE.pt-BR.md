@@ -106,3 +106,26 @@ Abra `GTAVAnimatorControls.json` na pasta do GTA V. Estrutura padrão:
 ```
 
 Após salvar o arquivo, pressione **`F10`** dentro do GTA V para aplicar na hora!
+
+## De onde vêm a roda, os toggles e os sons (bake do NDMF)
+
+A roda **não** é reconstruída plugin por plugin. Com *Rodar o NDMF no avatar antes* ligado na janela do Unity (padrão), o exportador passa o avatar pelo NDMF em um clone descartável, igual ao upload do VRChat. Tudo que qualquer plugin NDMF gera (merges do Modular Avatar, props/pastas do lilycalInventory, hooks do VRCFury, ...) é lido como controllers, Expressions Menu e parâmetros comuns (`--animator-ndmf-bake`, `layer_overrides.ndmf_bake`). Um plugin NDMF novo funciona sem código novo. Otimizadores como o Avatar Optimizer são removidos do clone antes, porque renomeariam os caminhos que o export do GTA V usa. Sem NDMF instalado, volta a emulação offline do Modular Avatar.
+
+Bake sem janela para builds em script: `Unity.exe -batchmode -nographics -projectPath <projeto> -executeMethod Vrc2Gtav.Editor.Vrc2GtavNdmfBake.BatchRun -vrc2gtavJobs jobs.json` (arquivo de jobs: `{"jobs":[{"scene","avatar","output"}]}`, UTF-8).
+
+### Sons (`audio/` na pasta de cada perfil)
+
+Todo `AudioSource` que existe no avatar depois do NDMF e todo clipe tocado por um behaviour `VRCAnimatorPlayAudio` são exportados. O Unity decodifica os clipes (ogg, mp3, wav, ...) para WAV PCM 16 bits, o Python copia para `animator_profiles/<ped>/audio/` e lista em `animator_manifest.json` (`audio.sources`, `audio.files`). No jogo, o `GTAVVToon.asi` mixa tudo num mixer embutido (`scripts/vtoon_asi/u2r/u2r_audio_mixer.hpp`, `u2r_animator_audio.hpp`; U2R = Unity to RAGE):
+
+- Um `AudioSource` toca enquanto seu GameObject (e todos os pais) está ativo, o componente está habilitado e não está mudo; curvas de animação `m_IsActive`, `AudioSource.m_Enabled` e `AudioSource.m_Volume` sobrepõem os valores originais, e uma fonte que a animação deixa de controlar volta ao padrão (comportamento de Write Defaults). Fontes em loop continuam rodando com volume 0, como no Unity.
+- `VRCAnimatorPlayAudio`: tocar/parar ao entrar/sair do estado, clipe aleatório ou sequencial, faixa de volume e atraso.
+- Limites: sons 2D no volume original (sem atenuação 3D), sem pitch, e clipes acima de 96 MiB são ignorados com aviso. Exige o bake do NDMF (é ele que leva os dados de áudio).
+- Teste de som: crie um arquivo vazio `U2RAudioTest.flag` ao lado do `GTA5.exe`, carregue um personagem (ou aperte `F10`) e cada clipe do bundle toca uma vez, a cada 2,5 s; o `GTAVVToon.log` registra o dispositivo de áudio, cada clipe e o pico enviado. Sons que o VRChat dispara por contact receivers não têm como disparar no GTA V, então é assim que se ouve. Apague o flag depois.
+
+### Danças e emotes (poses humanoid)
+
+No mesmo bake, o Unity toca no avatar todos os clipes humanoid da camada **Action** e grava os ossos (20 amostras por segundo, `*_poses.u2rp`); assim o jogo mostra o resultado do próprio Unity, e não uma aproximação do sistema de músculos. O `animator_poses.bin` é montado a partir disso. São movidos 21 ossos do corpo (dedos não), e o deslocamento do quadril é escalado para o ped. Sem o bake, só os arquivos `.anim` do projeto são lidos, por um modelo aproximado dos músculos.
+
+O `GTAVVToon.log` registra linhas `[U2R perf]` (framerate e o tempo que o animator gasta por frame), a primeira após 10 s e depois a cada minuto.
+As escolhas "Based Upon" do clipe (original, pés, centro de massa) são mantidas como o autor configurou. A pose é escrita logo depois do último passe de pose do jogo em cada quadro (a linha do log termina com `pose_hook=active`), seguida das cadeias de PhysBones, e por isso o avatar não treme; numa versão do jogo em que esse passe não é reconhecido (`pose_hook=off` durante a dança), os plugins voltam às threads de sincronização. Atualize `GTAVVToon.asi` e `GTAVPhysBones.asi` juntos.
+Para diagnóstico, um arquivo `U2RBurstCapture.flag` na pasta do jogo grava 600 quadros seguidos de uma dança em `U2RBurstCapture.bin`.

@@ -1095,6 +1095,10 @@ def _deploy_animator_bundle(anim_src: Path, anim_dst: Path) -> None:
                 pass
     for anim_item in new_files:
         shutil.copy2(anim_item, anim_dst / anim_item.name)
+    # Avatar sounds live in a subfolder: replace it as a whole so an older avatar's clips never linger
+    shutil.rmtree(anim_dst / "audio", ignore_errors=True)
+    if (anim_src / "audio").is_dir():
+        shutil.copytree(anim_src / "audio", anim_dst / "audio")
 
 
 def sync_gtav_runtime_mods(
@@ -1107,6 +1111,10 @@ def sync_gtav_runtime_mods(
     installed_files: List[str] = []
     if not gtav_root or not gtav_root.is_dir():
         return {"copied": installed_files}
+    # Inside a Unity project the builds (and their animator bundles) live in VRCAvatar2GTAV_Work, not under the Toolchain
+    import error_handler_helper
+
+    npc_work_root = error_handler_helper.resolve_workspace_root(project_root) / "npcs"
 
     for pkg_name in (
         "player_zero",
@@ -1148,7 +1156,7 @@ def sync_gtav_runtime_mods(
 
         anim_src_candidates = (
             pkg_dir / "animator_runtime",
-            project_root / "npcs" / pkg_name / "5_rpf_package" / "animator_runtime",
+            npc_work_root / pkg_name / "5_rpf_package" / "animator_runtime",
         )
         for anim_src in anim_src_candidates:
             if anim_src.is_dir() and (anim_src / "animator_manifest.json").is_file():
@@ -1157,7 +1165,7 @@ def sync_gtav_runtime_mods(
                     installed_files.append("animator_profiles/")
                 break
 
-    npcs_root = project_root / "npcs"
+    npcs_root = npc_work_root
     if npcs_root.is_dir():
         for npc_dir in sorted(npcs_root.iterdir()):
             if not npc_dir.is_dir():

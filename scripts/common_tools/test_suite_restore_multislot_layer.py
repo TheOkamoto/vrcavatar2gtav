@@ -9,7 +9,7 @@ Regression tests for:
 3. Vanilla skeleton tag collision avoidance (406 reserved tags) + scoped INI removal
 4. Incremental `mods/` staging preservation + non-clobbering INI sync + selective
    Restore-to-Vanilla (`restore_vanilla_helper`) + `--slots-json` batch execution
-5. Unity C# Editor constraints (`9` files, `<= 1000` lines each like C++, zero emojis)
+5. Unity C# Editor constraints (`10` files, `<= 1000` lines each like C++, zero emojis)
 """
 
 from __future__ import annotations
@@ -1658,7 +1658,7 @@ def test_restore_and_multislot_regressions() -> bool:
     editor_dir = PROJECT_ROOT_DIR / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
     csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
     csharp_ok = (not csharp_files) or (
-        len(csharp_files) == 9
+        len(csharp_files) == 11
         and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in csharp_files)
     )
 

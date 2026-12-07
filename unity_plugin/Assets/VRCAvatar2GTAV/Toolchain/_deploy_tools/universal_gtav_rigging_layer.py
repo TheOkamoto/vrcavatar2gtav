@@ -25,6 +25,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 _MODULE_DIR = Path(__file__).resolve().parent
 if str(_MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(_MODULE_DIR))
+if str(_MODULE_DIR / "animator") not in sys.path:
+    sys.path.insert(0, str(_MODULE_DIR / "animator"))
 
 
 def _resolve_repo_root() -> Path:

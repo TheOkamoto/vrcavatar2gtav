@@ -47,3 +47,26 @@ The first time GTA V launches with `GTAVVToon.asi`, **`GTAVAnimatorControls.json
 - **Gamepad:** `"SQUARE"` / `"X"`, `"CIRCLE"` / `"B"`, `"CROSS"` / `"A"`, `"TRIANGLE"` / `"Y"`, `"CANCEL"`, `"R2"` / `"RT"`, `"L2"` / `"LT"`, `"R1"` / `"RB"`, `"L1"` / `"LB"`, `"DPAD_UP"`, `"DPAD_DOWN"`, `"DPAD_LEFT"`, `"DPAD_RIGHT"`, or any GTA V control index (`0`–`360`).
 
 Save the JSON file and press **`F10`** in-game to reload immediately.
+
+## Where the wheel, toggles and sounds come from (NDMF bake)
+
+The wheel is **not** rebuilt per plugin. When *Run NDMF on the avatar first* is enabled in the Unity window (default), the exporter runs the avatar through NDMF on a throw-away clone, exactly like the VRChat upload. Everything any NDMF plugin generates (Modular Avatar merges, lilycalInventory props/folders, VRCFury hooks, ...) is then read as plain controllers, Expressions Menu and parameters (`--animator-ndmf-bake`, `layer_overrides.ndmf_bake`). A new NDMF plugin therefore works without new code. Optimisers such as Avatar Optimizer are stripped from the clone first, because they would rename the paths the GTA V export relies on. Without NDMF installed, the old offline Modular Avatar emulation is used.
+
+Headless bake for scripted builds: `Unity.exe -batchmode -nographics -projectPath <project> -executeMethod Vrc2Gtav.Editor.Vrc2GtavNdmfBake.BatchRun -vrc2gtavJobs jobs.json` (jobs file: `{"jobs":[{"scene","avatar","output"}]}`, UTF-8).
+
+### Sounds (`audio/` in each profile folder)
+
+Every `AudioSource` that exists on the avatar after NDMF ran, and every clip played by a `VRCAnimatorPlayAudio` state behaviour, is exported. Unity decodes the clips (ogg, mp3, wav, ...) to 16-bit PCM WAV, the Python side copies them to `animator_profiles/<ped>/audio/` and lists them in `animator_manifest.json` (`audio.sources`, `audio.files`). In game, `GTAVVToon.asi` mixes them in a small built-in mixer (`scripts/vtoon_asi/u2r/u2r_audio_mixer.hpp`, `u2r_animator_audio.hpp`; U2R = Unity to RAGE):
+
+- An `AudioSource` sounds while its GameObject (and every parent) is active, its component is enabled and it is not muted; `m_IsActive`, `AudioSource.m_Enabled` and `AudioSource.m_Volume` animation curves override the authored values, and a source whose animation stops driving it falls back to its default (Write Defaults behaviour). Looping sources keep running at volume 0, like Unity.
+- `VRCAnimatorPlayAudio`: play/stop on state enter/exit, random or sequential clip, volume range and delay.
+- Limits: sounds are 2D at their authored volume (no 3D falloff), no pitch, and clips over 96 MiB are skipped with a warning. Requires the NDMF bake (it is what carries the audio data).
+- Sound check: create an empty `U2RAudioTest.flag` next to `GTA5.exe`, load a character (or press `F10`) and every clip of its bundle plays once, 2.5 s apart; `GTAVVToon.log` records the audio device, each clip and the peak level sent. Sounds that VRChat triggers by contact receivers cannot fire in GTA V, so this is how to hear them. Delete the flag afterwards.
+
+### Dances and emotes (humanoid poses)
+
+During the same bake, Unity plays every humanoid clip of the **Action** layer on the avatar and records the bones (20 samples per second, `*_poses.u2rp`), so the game shows Unity's own result instead of an approximation of the muscle system; `animator_poses.bin` is built from it. The 21 body bones are driven (fingers are not), and hip movement is scaled to the ped. Without the bake, only `.anim` files of the project are read, through an approximate muscle model.
+
+`GTAVVToon.log` reports `[U2R perf]` lines (frame rate and the time the animator takes per frame), first after 10 s and then every minute.
+The clip's "Based Upon" choices (original, feet, center of mass) are kept as authored. The pose is written right after the game's last pose pass of each frame (the log line ends with `pose_hook=active`), followed by the PhysBones chains, so the avatar does not tremble; on a game build where that pass is not recognised (`pose_hook=off` while dancing) the plugins fall back to their sync threads. Update `GTAVVToon.asi` and `GTAVPhysBones.asi` together.
+For diagnostics, a file `U2RBurstCapture.flag` in the game folder records 600 consecutive frames of a dance to `U2RBurstCapture.bin`.

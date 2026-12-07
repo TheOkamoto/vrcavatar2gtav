@@ -26,6 +26,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 _MODULE_DIR = Path(__file__).resolve().parent
 if str(_MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(_MODULE_DIR))
+if str(_MODULE_DIR / "animator") not in sys.path:
+    sys.path.insert(0, str(_MODULE_DIR / "animator"))
 
 
 try:
@@ -1574,6 +1576,7 @@ def _cli_main() -> int:
     parser.add_argument("--animator-additive-controller", default=None, help="Manual override path for the VRChat Additive AnimatorController")
     parser.add_argument("--animator-menu-asset", default=None, help="Manual override path for the VRChat VRCExpressionsMenu .asset")
     parser.add_argument("--animator-params-asset", default=None, help="Manual override path for the VRChat VRCExpressionParameters .asset")
+    parser.add_argument("--animator-ndmf-bake", default=None, help="JSON written by the Unity exporter after running NDMF on the avatar (controllers/menu/parameters of every NDMF plugin)")
     parser.add_argument("--animator-enable-fx", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable the FX playable layer in the exported manifest (default: on)")
     parser.add_argument("--animator-enable-gesture", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable the Gesture playable layer in the exported manifest (default: on)")
     parser.add_argument("--animator-enable-action", action=argparse.BooleanOptionalAction, default=None, help="Enable or disable the Action playable layer in the exported manifest (default: on)")
@@ -1629,6 +1632,7 @@ def _cli_main() -> int:
             ("additive", parsed.animator_additive_controller),
             ("expressions_menu", parsed.animator_menu_asset),
             ("expression_parameters", parsed.animator_params_asset),
+            ("ndmf_bake", parsed.animator_ndmf_bake),
         )
         if raw_val and str(raw_val).strip()
     }

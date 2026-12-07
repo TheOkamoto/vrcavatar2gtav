@@ -23,6 +23,8 @@ PROJECT_ROOT_DIR = (
 )
 sys.path.insert(0, str(PROJECT_ROOT_DIR / "_deploy_tools"))
 sys.path.insert(0, str(CURRENT_SCRIPT_DIR))
+sys.path.insert(0, str(PROJECT_ROOT_DIR / "_deploy_tools" / "animator"))
+sys.path.insert(0, str(CURRENT_SCRIPT_DIR / "animator"))
 
 try:
     import vrc2gtav_i18n as i18n

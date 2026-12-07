@@ -547,6 +547,10 @@ void ScriptMain() {
 // ---------------------------------------------------------------------------
 // DLL Lifecycle Entry Point
 // ---------------------------------------------------------------------------
+extern "C" __declspec(dllexport) void U2RApplyPhysBonesNow() {
+    gtav_physbones::ApplySyncFromHook();
+}
+
 BOOL APIENTRY DllMain(HMODULE hInstance, DWORD reason, LPVOID /*reserved*/) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hInstance);

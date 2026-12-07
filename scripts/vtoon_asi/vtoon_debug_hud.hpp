@@ -17,13 +17,14 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "vtoon_animator_autotest.hpp"
-#include "vtoon_animator_driver.hpp"
-#include "vtoon_animator_runtime.hpp"
+#include "u2r/u2r_animator_autotest.hpp"
+#include "u2r/u2r_animator_driver.hpp"
+#include "u2r/u2r_animator_runtime.hpp"
 #include "vtoon_autotest.hpp"
 #include "vtoon_debug_hud_info.hpp"
 #include "vtoon_native_call.hpp"
-#include "vtoon_radial_menu.hpp"
+#include "u2r/u2r_radial_menu.hpp"
+#include "u2r/u2r_perf_meter.hpp"
 
 namespace gtav_vtoon {
 
@@ -98,6 +99,7 @@ private:
         VToonAnimatorRuntime& animRuntime = VToonAnimatorRuntime::Instance();
         VToonAnimatorDriver& animDriver = VToonAnimatorDriver::Instance();
         VToonRadialMenu& radialMenu = VToonRadialMenu::Instance();
+        U2RPerfMeter perfMeter;
         for (;;) {
             LARGE_INTEGER nowQpc{};
             QueryPerformanceCounter(&nowQpc);
@@ -116,9 +118,11 @@ private:
             const bool animTestActive = animAutoTest.Tick(natives_);
             animRuntime.SetPersistenceEnabled(!animTestActive);
             const float wheelTimeScale = radialMenu.CurrentTimeScale();
+            perfMeter.Begin();
             animRuntime.Tick(natives_, deltaSec * wheelTimeScale);
             animDriver.Tick(natives_, deltaSec * wheelTimeScale, wheelTimeScale);
             radialMenu.Tick(natives_, !animTestActive);
+            perfMeter.End(deltaSec);
             if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud()) { // automated shots without the panel
                 scriptWait_(0);
                 continue;

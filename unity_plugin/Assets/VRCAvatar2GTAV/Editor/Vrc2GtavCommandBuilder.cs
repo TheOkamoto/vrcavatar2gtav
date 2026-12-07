@@ -192,6 +192,8 @@ namespace Vrc2Gtav.Editor
                 "--target-ped", BuildTargetPedCsv(opts)
             };
             AppendProfileExportFlags(args, paths, prof, opts.DeployToMods, langMode, textureOverrides);
+            bool singleWsl = Vrc2GtavConfigDiscovery.DetermineShouldUseWsl(paths, paths.BackendMode);
+            AddOptionalPathFlag(args, "--animator-ndmf-bake", Vrc2GtavNdmfBake.BakeForExport(avatar, prof), singleWsl);
 
             string chosenName = !string.IsNullOrWhiteSpace(prof.AvatarNameOverride)
                 ? prof.AvatarNameOverride.Trim()
@@ -267,6 +269,7 @@ namespace Vrc2Gtav.Editor
             AddJsonPathPair(animOverrides, "additive", ResolveAnimatorPath(prof.AdditiveControllerObj, prof.AdditiveControllerPath), useWsl);
             AddJsonPathPair(animOverrides, "expressions_menu", ResolveAnimatorPath(prof.ExpressionsMenuObj, prof.ExpressionsMenuPath), useWsl);
             AddJsonPathPair(animOverrides, "expression_parameters", ResolveAnimatorPath(prof.ExpressionParametersObj, prof.ExpressionParametersPath), useWsl);
+            AddJsonPathPair(animOverrides, "ndmf_bake", Vrc2GtavNdmfBake.BakeForExport(slot.Avatar, prof), useWsl);
             string animEnabledJson = string.Format(
                 CultureInfo.InvariantCulture,
                 "{{\"fx\": {0}, \"gesture\": {1}, \"action\": {2}, \"base\": {3}, \"additive\": {4}}}",
@@ -573,6 +576,328 @@ namespace Vrc2Gtav.Editor
                 EditorPrefs.SetBool(prefix + "EnableBaseLayer", opts.Shared.EnableBaseLayer);
                 EditorPrefs.SetBool(prefix + "EnableAdditiveLayer", opts.Shared.EnableAdditiveLayer);
             }
+        }
+    }
+
+    /// <summary>JSON handed to the Python exporter: the controllers, menu and parameters of an avatar AFTER NDMF ran on a clone.</summary>
+    [Serializable]
+    internal sealed class Vrc2GtavNdmfBakeInfo
+    {
+        public int schema = 1;
+        public string avatar = string.Empty;
+        public string[] slot_keys = new string[0];
+        public string[] slot_paths = new string[0];
+        public string expressions_menu = string.Empty;
+        public string expression_parameters = string.Empty;
+        public int stripped_optimizer_components;
+        public Vrc2GtavAudioSourceInfo[] audio_sources = new Vrc2GtavAudioSourceInfo[0];
+        public Vrc2GtavAudioFileInfo[] audio_files = new Vrc2GtavAudioFileInfo[0];
+        public string pose_file = string.Empty;   // humanoid clips of the Action layer as Unity played them
+        public string error = string.Empty;
+    }
+
+    /// <summary>
+    /// Runs the avatar through NDMF (the same pass VRChat's upload runs: Modular Avatar, lilycalInventory, VRCFury hooks...) on a
+    /// throw-away clone, so every plugin that generates animator layers, menus or parameters is honoured without re-implementing it.
+    /// Optimisers (Avatar Optimizer) are stripped first: they would merge meshes and rename the paths the GTA export relies on.
+    /// NDMF is reached by reflection, so the exporter still compiles when it is not installed.
+    /// </summary>
+    internal static class Vrc2GtavNdmfBake
+    {
+        private const string ProcessorTypeName = "nadena.dev.ndmf.AvatarProcessor";
+        private const string OptimizerNamespace = "Anatawa12.AvatarOptimizer";
+        // VRCAvatarDescriptor.AnimLayerType as serialised in `baseAnimationLayers[].type`
+        private static readonly KeyValuePair<int, string>[] LayerSlots =
+        {
+            new KeyValuePair<int, string>(0, "base"),
+            new KeyValuePair<int, string>(2, "additive"),
+            new KeyValuePair<int, string>(3, "gesture"),
+            new KeyValuePair<int, string>(4, "action"),
+            new KeyValuePair<int, string>(5, "fx"),
+        };
+
+        public static bool IsAvailable()
+        {
+            return FindProcessMethod() != null;
+        }
+
+        /// <summary>Bakes the exported avatar when the profile asks for it; returns the info JSON path or "" (offline emulation is used then).</summary>
+        public static string BakeForExport(ResolvedAvatarSource avatar, Vrc2GtavSlotProfile prof)
+        {
+            if (prof == null || !prof.ExportAnimatorLayers || !prof.BakeWithNdmf || !IsAvailable()) return string.Empty;
+            GameObject source = avatar != null ? avatar.ObjectRef as GameObject : null;
+            if (source == null) return string.Empty;
+            string dir = Path.Combine(Path.GetDirectoryName(Application.dataPath) ?? string.Empty, "Temp", "Vrc2GtavNdmfBake");
+            string json = Path.Combine(dir, source.name.Replace('/', '_').Replace('\\', '_') + ".json");
+            bool ok;
+            string message;
+            try
+            {
+                EditorUtility.DisplayProgressBar("VRC2GTAV", "NDMF: " + source.name, 0.5f);
+                ok = Bake(source, json, out message);
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+            if (!ok) Debug.LogWarning("[Vrc2Gtav] NDMF bake skipped (" + message + "); using the offline Modular Avatar emulation.");
+            return ok ? json : string.Empty;
+        }
+
+        private static System.Reflection.MethodInfo FindProcessMethod()
+        {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type procType = asm.GetType(ProcessorTypeName, false);
+                if (procType == null) continue;
+                return procType.GetMethod("ProcessAvatar", new[] { typeof(GameObject) });
+            }
+            return null;
+        }
+
+        /// <summary>Bakes `avatar` and writes the info JSON to `jsonPath`; returns true when NDMF produced usable output.</summary>
+        public static bool Bake(GameObject avatar, string jsonPath, out string message)
+        {
+            var info = new Vrc2GtavNdmfBakeInfo { avatar = avatar != null ? avatar.name : string.Empty };
+            message = string.Empty;
+            System.Reflection.MethodInfo process = FindProcessMethod();
+            if (avatar == null) message = "no avatar object";
+            else if (process == null) message = "NDMF is not installed";
+            if (!string.IsNullOrEmpty(message))
+            {
+                info.error = message;
+                WriteInfo(jsonPath, info);
+                return false;
+            }
+
+            GameObject clone = UnityEngine.Object.Instantiate(avatar);
+            clone.name = avatar.name;
+            try
+            {
+                foreach (Component comp in clone.GetComponentsInChildren<Component>(true))
+                {
+                    string ns = comp != null ? comp.GetType().Namespace : null;
+                    if (ns == null || !ns.StartsWith(OptimizerNamespace, StringComparison.Ordinal)) continue;
+                    UnityEngine.Object.DestroyImmediate(comp);
+                    info.stripped_optimizer_components++;
+                }
+                process.Invoke(null, new object[] { clone });
+                AssetDatabase.SaveAssets();
+                string outDir = Path.GetDirectoryName(jsonPath) ?? string.Empty;
+                var poseClips = new List<Vrc2GtavPoseClipRef>();
+                CollectOutputs(clone, info, outDir, poseClips);
+                try
+                {
+                    Vrc2GtavAudioExport.Collect(clone, outDir, out info.audio_sources, out info.audio_files);
+                }
+                catch (Exception audioEx)
+                {
+                    Debug.LogWarning("[Vrc2Gtav] Audio export skipped: " + audioEx.Message);
+                }
+                try  // last: it leaves the clone posed
+                {
+                    info.pose_file = Vrc2GtavPoseExport.Export(clone, poseClips, Path.Combine(outDir, info.avatar + "_poses.u2rp"));
+                }
+                catch (Exception poseEx)
+                {
+                    Debug.LogWarning("[Vrc2Gtav] Pose sampling failed, the muscle approximation is used: " + poseEx);
+                }
+                if (info.slot_keys.Length == 0 && string.IsNullOrEmpty(info.expressions_menu))
+                    message = "NDMF produced no controllers or menu";
+            }
+            catch (Exception ex)
+            {
+                Exception root = ex is System.Reflection.TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
+                message = root.GetType().Name + ": " + root.Message;
+                info.error = message;
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(clone);
+            }
+            WriteInfo(jsonPath, info);
+            return string.IsNullOrEmpty(message);
+        }
+
+        /// <summary>
+        /// NDMF stores what it generates as binary sub-assets of container files the Python side cannot read. Each output is
+        /// therefore re-saved as ONE text file holding the object plus everything generated that it references (the object
+        /// itself is written first); assets that live in the project stay ordinary guid references.
+        /// </summary>
+        private static string ExportAsText(UnityEngine.Object root, string outFile, List<Vrc2GtavPoseClipRef> clipRefs = null)
+        {
+            if (root == null) return string.Empty;
+            // Walk the serialized references (CollectDependencies misses the sub-objects of an AnimatorController).
+            var objects = new List<UnityEngine.Object> { root };
+            var seen = new HashSet<UnityEngine.Object> { root };
+            for (int idx = 0; idx < objects.Count; idx++)
+            {
+                if (objects[idx] is AnimationClip) continue; // curves hold no generated assets and are huge to iterate
+                using (var so = new SerializedObject(objects[idx]))
+                {
+                    SerializedProperty it = so.GetIterator();
+                    while (it.Next(true))
+                    {
+                        if (it.propertyType != SerializedPropertyType.ObjectReference) continue;
+                        UnityEngine.Object dep = it.objectReferenceValue;
+                        if (dep == null || !seen.Add(dep) || dep is GameObject || dep is Component || dep is MonoScript) continue;
+                        string depPath = AssetDatabase.GetAssetPath(dep);
+                        bool generated = string.IsNullOrEmpty(depPath) || depPath.Contains("__Generated") || depPath.Contains("GeneratedAssets");
+                        string typeName = dep.GetType().Name;
+                        if (!generated && clipRefs != null && dep is AnimationClip projectClip
+                            && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(projectClip, out string clipGuid, out long clipId))
+                            clipRefs.Add(new Vrc2GtavPoseClipRef { clip = projectClip, guid = clipGuid, fileId = clipId });
+                        if (!generated || typeName == "SubAssetContainer" || typeName == "GeneratedAssets") continue;
+                        objects.Add(dep);
+                    }
+                }
+            }
+            // The text file numbers its objects in list order: that is how the Python side will name a generated clip
+            for (int idx = 0; clipRefs != null && idx < objects.Count; idx++)
+                if (objects[idx] is AnimationClip generatedClip)
+                    clipRefs.Add(new Vrc2GtavPoseClipRef { clip = generatedClip, guid = string.Empty, fileId = idx + 1 });
+            // Unity refuses to write objects that are already persistent, so every object is cloned in memory and the
+            // references between the clones are re-pointed before the single text file is written.
+            var map = new Dictionary<UnityEngine.Object, UnityEngine.Object>();
+            var clones = new List<UnityEngine.Object>(objects.Count);
+            foreach (UnityEngine.Object original in objects)
+            {
+                UnityEngine.Object copy = UnityEngine.Object.Instantiate(original);
+                copy.name = original.name;
+                map[original] = copy;
+                clones.Add(copy);
+            }
+            try
+            {
+                foreach (UnityEngine.Object copy in clones) RemapReferences(copy, map);
+                Directory.CreateDirectory(Path.GetDirectoryName(outFile) ?? string.Empty);
+                UnityEditorInternal.InternalEditorUtility.SaveToSerializedFileAndForget(clones.ToArray(), outFile, true);
+            }
+            finally
+            {
+                foreach (UnityEngine.Object copy in clones) if (copy != null) UnityEngine.Object.DestroyImmediate(copy);
+            }
+            return File.Exists(outFile) ? outFile : string.Empty;
+        }
+
+        private static void RemapReferences(UnityEngine.Object copy, Dictionary<UnityEngine.Object, UnityEngine.Object> map)
+        {
+            if (copy is AnimationClip) return;
+            using (var so = new SerializedObject(copy))
+            {
+                bool changed = false;
+                SerializedProperty it = so.GetIterator();
+                while (it.Next(true))
+                {
+                    if (it.propertyType != SerializedPropertyType.ObjectReference) continue;
+                    UnityEngine.Object target = it.objectReferenceValue;
+                    if (target == null || !map.TryGetValue(target, out UnityEngine.Object mapped)) continue;
+                    it.objectReferenceValue = mapped;
+                    changed = true;
+                }
+                if (changed) so.ApplyModifiedPropertiesWithoutUndo();
+            }
+        }
+
+        private static void CollectOutputs(GameObject clone, Vrc2GtavNdmfBakeInfo info, string outDir, List<Vrc2GtavPoseClipRef> poseClips)
+        {
+            Component descriptor = null;
+            foreach (Component comp in clone.GetComponentsInChildren<Component>(true))
+            {
+                if (comp == null || comp.GetType().Name != "VRCAvatarDescriptor") continue;
+                descriptor = comp;
+                break;
+            }
+            if (descriptor == null) return;
+            var keys = new List<string>();
+            var paths = new List<string>();
+            using (var so = new SerializedObject(descriptor))
+            {
+                SerializedProperty layers = so.FindProperty("baseAnimationLayers");
+                for (int i = 0; layers != null && layers.isArray && i < layers.arraySize; i++)
+                {
+                    SerializedProperty entry = layers.GetArrayElementAtIndex(i);
+                    SerializedProperty typeProp = entry.FindPropertyRelative("type");
+                    SerializedProperty isDefault = entry.FindPropertyRelative("isDefault");
+                    SerializedProperty ctrlProp = entry.FindPropertyRelative("animatorController");
+                    if (typeProp == null || ctrlProp == null || (isDefault != null && isDefault.boolValue)) continue;
+                    foreach (var slot in LayerSlots)
+                    {
+                        if (slot.Key != typeProp.intValue) continue;
+                        string path = ExportAsText(ctrlProp.objectReferenceValue, Path.Combine(outDir, info.avatar + "_" + slot.Value + ".asset"),
+                            slot.Value == "action" ? poseClips : null);
+                        if (string.IsNullOrEmpty(path)) continue;
+                        keys.Add(slot.Value);
+                        paths.Add(path);
+                    }
+                }
+                SerializedProperty menu = so.FindProperty("expressionsMenu");
+                SerializedProperty prms = so.FindProperty("expressionParameters");
+                if (menu != null) info.expressions_menu = ExportAsText(menu.objectReferenceValue, Path.Combine(outDir, info.avatar + "_menu.asset"));
+                if (prms != null) info.expression_parameters = ExportAsText(prms.objectReferenceValue, Path.Combine(outDir, info.avatar + "_params.asset"));
+            }
+            info.slot_keys = keys.ToArray();
+            info.slot_paths = paths.ToArray();
+        }
+
+        private static void WriteInfo(string jsonPath, Vrc2GtavNdmfBakeInfo info)
+        {
+            string dir = Path.GetDirectoryName(jsonPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(jsonPath, JsonUtility.ToJson(info, true));
+        }
+
+        [Serializable]
+        private sealed class BatchJob
+        {
+            public string scene = string.Empty;
+            public string avatar = string.Empty;
+            public string output = string.Empty;
+        }
+
+        [Serializable]
+        private sealed class BatchJobList
+        {
+            public BatchJob[] jobs = new BatchJob[0];
+        }
+
+        /// <summary>
+        /// Headless entry: -executeMethod Vrc2Gtav.Editor.Vrc2GtavNdmfBake.BatchRun -vrc2gtavJobs jobs.json
+        /// (jobs.json = {"jobs": [{"scene": "Assets/X.unity", "avatar": "Name", "output": "bake.json"}, ...]}; UTF-8, so avatar names may be Japanese).
+        /// </summary>
+        public static void BatchRun()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            int code = 0;
+            try
+            {
+                BatchJobList list = JsonUtility.FromJson<BatchJobList>(File.ReadAllText(ArgValue(args, "-vrc2gtavJobs")));
+                foreach (BatchJob job in list.jobs)
+                {
+                    UnityEditor.SceneManagement.EditorSceneManager.OpenScene(job.scene);
+                    GameObject avatar = null;
+                    foreach (GameObject root in UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects())
+                    {
+                        if (root.name == job.avatar) { avatar = root; break; }
+                    }
+                    bool ok = Bake(avatar, job.output, out string message);
+                    Debug.Log("[Vrc2Gtav] NDMF bake '" + job.avatar + "' " + (ok ? "ok" : "failed: " + message) + " -> " + job.output);
+                    if (!ok) code = 2;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[Vrc2Gtav] NDMF bake crashed: " + ex);
+                code = 1;
+            }
+            EditorApplication.Exit(code);
+        }
+
+        private static string ArgValue(string[] args, string flag)
+        {
+            for (int i = 0; i + 1 < args.Length; i++)
+                if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase)) return args[i + 1];
+            return string.Empty;
         }
     }
 }

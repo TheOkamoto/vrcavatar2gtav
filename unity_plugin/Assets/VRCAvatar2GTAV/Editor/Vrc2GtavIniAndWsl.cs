@@ -401,6 +401,7 @@ namespace Vrc2Gtav.Editor
 
         // VRChat Animator Playable Layers (Phase 2: auto-import from VRCAvatarDescriptor or manual override)
         public bool ExportAnimatorLayers = true;
+        public bool BakeWithNdmf = true;
         public bool EnableFxLayer = true;
         public bool EnableGestureLayer = true;
         public bool EnableActionLayer = true;
@@ -446,6 +447,7 @@ namespace Vrc2Gtav.Editor
             NormalResolutionIdx = src.NormalResolutionIdx;
             SecondaryResolutionIdx = src.SecondaryResolutionIdx;
             ExportAnimatorLayers = src.ExportAnimatorLayers;
+            BakeWithNdmf = src.BakeWithNdmf;
             EnableFxLayer = src.EnableFxLayer;
             EnableGestureLayer = src.EnableGestureLayer;
             EnableActionLayer = src.EnableActionLayer;

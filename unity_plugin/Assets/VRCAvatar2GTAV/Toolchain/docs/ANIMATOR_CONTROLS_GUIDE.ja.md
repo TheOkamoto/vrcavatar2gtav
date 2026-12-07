@@ -46,3 +46,26 @@ GTA V 内の VRChat Animator ランタイムは、**GTA V のウェポンホイ�
 - **コントローラー:** `"SQUARE"` / `"X"`、`"CIRCLE"` / `"B"`、`"CROSS"` / `"A"`、`"TRIANGLE"` / `"Y"`、`"CANCEL"`、`"R2"` / `"RT"`、`"L2"` / `"LT"`、`"R1"` / `"RB"`、`"L1"` / `"LB"`、`"DPAD_UP"` / `"DPAD_DOWN"` / `"DPAD_LEFT"` / `"DPAD_RIGHT"`、または GTA V コントロール ID（`0`–`360`）。
 
 保存後、ゲーム内で **`F10`** を押すと即座に適用されます。
+
+## ホイール・トグル・サウンドの取得元（NDMF ベイク）
+
+ホイールはプラグインごとに再構築しません。Unity ウィンドウの「先にアバターへ NDMF を実行」がオン（既定）のとき、エクスポーターは使い捨てのクローンに対して VRChat のアップロードと同じ NDMF 処理を実行します。あらゆる NDMF プラグイン（Modular Avatar のマージ、lilycalInventory の Prop／フォルダ、VRCFury フックなど）が生成した内容は、通常のコントローラー・Expressions Menu・パラメーターとして読み込まれます（`--animator-ndmf-bake`、`layer_overrides.ndmf_bake`）。新しい NDMF プラグインもコード追加なしで動作します。Avatar Optimizer などの最適化ツールは、GTA V 出力が使うパスを変えてしまうため、先にクローンから除去されます。NDMF が無い場合は従来のオフライン Modular Avatar 処理に切り替わります。
+
+スクリプトビルド用のヘッドレスベイク: `Unity.exe -batchmode -nographics -projectPath <project> -executeMethod Vrc2Gtav.Editor.Vrc2GtavNdmfBake.BatchRun -vrc2gtavJobs jobs.json`（ジョブファイル: `{"jobs":[{"scene","avatar","output"}]}`、UTF-8）。
+
+### サウンド（各プロファイルの `audio/`）
+
+NDMF 実行後にアバター上へ存在するすべての `AudioSource` と、`VRCAnimatorPlayAudio` ステートビヘイビアが再生するすべてのクリップを出力します。Unity が ogg／mp3／wav などをデコードして 16bit PCM WAV にし、Python 側が `animator_profiles/<ped>/audio/` にコピーして `animator_manifest.json`（`audio.sources`、`audio.files`）に記載します。ゲーム内では `GTAVVToon.asi` の内蔵ミキサー（`scripts/vtoon_asi/u2r/u2r_audio_mixer.hpp`、`u2r_animator_audio.hpp`。U2R = Unity to RAGE）が再生します。
+
+- `AudioSource` は、GameObject（と全ての親）がアクティブで、コンポーネントが有効かつミュートされていない間だけ鳴ります。`m_IsActive`、`AudioSource.m_Enabled`、`AudioSource.m_Volume` のアニメーションカーブが元の値を上書きし、アニメーションの制御が外れたソースは既定値に戻ります（Write Defaults の挙動）。ループするソースは Unity と同様に音量 0 でも進行します。
+- `VRCAnimatorPlayAudio`: ステート開始／終了時の再生・停止、ランダム／順番再生、音量範囲、遅延。
+- 制限: サウンドは設定音量の 2D 再生（3D 減衰なし）、ピッチ非対応、96 MiB を超えるクリップは警告付きでスキップされます。NDMF ベイクが必要です（音声データを運ぶのがベイクのため）。
+- サウンドチェック: `GTA5.exe` と同じ場所に空の `U2RAudioTest.flag` を作成し、キャラクターを読み込む（または `F10`）と、バンドル内の各クリップが 2.5 秒間隔で一度ずつ再生されます。`GTAVVToon.log` にオーディオデバイス、各クリップ、出力ピークが記録されます。VRChat が Contact Receiver で鳴らすサウンドは GTA V では発火しないため、この方法で確認します。確認後はフラグを削除してください。
+
+### ダンスとエモート（ヒューマノイドのポーズ）
+
+同じベイク中に、Unity がアバター上で **Action** レイヤーのヒューマノイドクリップをすべて再生し、ボーンを記録します（毎秒 20 サンプル、`*_poses.u2rp`）。ゲームではマッスルの近似ではなく Unity の結果そのものが再生されます。`animator_poses.bin` はこのデータから作られます。動くのは体の 21 ボーンで（指は対象外）、腰の移動量は ped に合わせて調整されます。ベイクがない場合は、プロジェクトの `.anim` だけを近似マッスルモデルで読み込みます。
+
+`GTAVVToon.log` には `[U2R perf]` 行（フレームレートと、アニメーターが 1 フレームに使う時間）が、最初は 10 秒後、以降は 1 分ごとに記録されます。
+クリップの「Based Upon」設定（オリジナル、足、重心）は作者の指定どおりに維持されます。ポーズは各フレームのゲーム側の最後のポーズ処理の直後に書き込まれ（ログ行の末尾が `pose_hook=active`）、続けて PhysBones のチェーンが適用されるため、アバターは震えません。その処理を認識できないゲームのバージョン（ダンス中に `pose_hook=off`）では、プラグインは同期スレッド方式に戻ります。`GTAVVToon.asi` と `GTAVPhysBones.asi` は必ず一緒に更新してください。
+診断用に、ゲームフォルダーに `U2RBurstCapture.flag` を置くと、ダンスの連続 600 フレームが `U2RBurstCapture.bin` に記録されます。

@@ -1,0 +1,844 @@
+#pragma once
+/*
+ * u2r_animator_skeleton.hpp
+ * ===========================
+ * Real-time VRChat Humanoid `.anim` (`VPOS1`) skeletal pose player for GTA V.
+ * Resolves the live ped's `rage::crSkeleton` + `crSkeletonData`, self-calibrates
+ * A-pose -> Unity Humanoid T-pose, smoothly cross-fades pose transitions (0.25s),
+ * and drives the 21 core body bones while explicitly skipping PhysBones/Blink
+ * bones (`GTAVPhysBones.ini`) so `GTAVPhysBones.asi` remains jitter-free.
+ */
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "u2r_animator_bonedump.hpp"
+#include "u2r_animator_pose_pack.hpp"
+#include "u2r_pose_hook.hpp"
+#include "../vtoon_native_call.hpp"
+
+namespace gtav_vtoon {
+
+struct AnimSkelSyncState {
+    bool active = false;
+    uint64_t crSkeleton = 0u;
+    uint64_t skelDataPtr = 0u;
+    uint64_t localMatPtr = 0u;
+    uint64_t objectMatPtr = 0u;
+    uint32_t numBones = 0u;
+    int coreCount = 0;
+    int coreSkelIdx[kAnimCoreBoneCount + 1] = {};
+    AnimMat34 coreLocalMat[kAnimCoreBoneCount + 1] = {};
+    bool hasParentIndices = false;
+    int16_t parentIndices[kAnimMaxSkelBones] = {};
+    uint8_t skipBone[kAnimMaxSkelBones] = {};
+};
+
+inline bool IsAnimCanonicalPtr(uint64_t ptrVal) {
+    return ptrVal > 0x10000ull && ptrVal < 0x00007FFFFFFFFFFFull && ((ptrVal & 0x7ull) == 0u);
+}
+
+inline bool SafeAnimReadU64(uint64_t memAddr, uint64_t& outVal) {
+    if (memAddr <= 0x10000ull || memAddr >= 0x00007FFFFFFFFFFFull) return false;
+    __try {
+        outVal = *reinterpret_cast<const uint64_t*>(memAddr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+inline bool SafeAnimReadU16(uint64_t memAddr, uint16_t& outVal) {
+    if (memAddr <= 0x10000ull || memAddr >= 0x00007FFFFFFFFFFFull) return false;
+    __try {
+        outVal = *reinterpret_cast<const uint16_t*>(memAddr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+inline bool SafeAnimReadI16Array(uint64_t memAddr, int16_t* dstBuf, uint32_t count) {
+    if (memAddr <= 0x10000ull || memAddr >= 0x00007FFFFFFFFFFFull) return false;
+    __try {
+        std::memcpy(dstBuf, reinterpret_cast<const void*>(memAddr), static_cast<size_t>(count) * sizeof(int16_t));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+inline bool SafeAnimReadMat34(uint64_t memAddr, AnimMat34& outMat) {
+    if (memAddr <= 0x10000ull || memAddr >= 0x00007FFFFFFFFFFFull) return false;
+    __try {
+        std::memcpy(&outMat, reinterpret_cast<const void*>(memAddr), sizeof(AnimMat34));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+inline bool IsValidAnimMat34(const AnimMat34& matIn) {
+    for (int idx = 0; idx < 3; ++idx) {
+        if (!std::isfinite(matIn.col0[idx]) || !std::isfinite(matIn.col1[idx]) ||
+            !std::isfinite(matIn.col2[idx]) || !std::isfinite(matIn.col3[idx])) {
+            return false;
+        }
+    }
+    const float len0 = AnimVecLen({matIn.col0[0], matIn.col0[1], matIn.col0[2]});
+    const float len1 = AnimVecLen({matIn.col1[0], matIn.col1[1], matIn.col1[2]});
+    const float len2 = AnimVecLen({matIn.col2[0], matIn.col2[1], matIn.col2[2]});
+    return len0 > 0.7f && len0 < 1.3f && len1 > 0.7f && len1 < 1.3f && len2 > 0.7f && len2 < 1.3f;
+}
+
+inline bool SafeApplyAnimSyncState(const AnimSkelSyncState& syncRef) {
+    if (!syncRef.active || syncRef.coreCount <= 0 || syncRef.numBones == 0u) return false;
+    __try {
+        const uint64_t curData = *reinterpret_cast<const uint64_t*>(syncRef.crSkeleton + 0x00);
+        const uint16_t curCount = *reinterpret_cast<const uint16_t*>(syncRef.crSkeleton + 0x20);
+        const uint64_t curArr1 = *reinterpret_cast<const uint64_t*>(syncRef.crSkeleton + 0x10);
+        const uint64_t curArr2 = *reinterpret_cast<const uint64_t*>(syncRef.crSkeleton + 0x18);
+        if (curData != syncRef.skelDataPtr || curCount != syncRef.numBones) return false;
+        if ((curArr1 != syncRef.localMatPtr && curArr2 != syncRef.localMatPtr) ||
+            (curArr1 != syncRef.objectMatPtr && curArr2 != syncRef.objectMatPtr)) {
+            return false;
+        }
+        AnimMat34* locArr = reinterpret_cast<AnimMat34*>(syncRef.localMatPtr);
+        AnimMat34* objArr = reinterpret_cast<AnimMat34*>(syncRef.objectMatPtr);
+
+        for (int idx = 0; idx < syncRef.coreCount; ++idx) {
+            const int boneIdx = syncRef.coreSkelIdx[idx];
+            if (boneIdx >= 0 && static_cast<uint32_t>(boneIdx) < syncRef.numBones) {
+                locArr[boneIdx] = syncRef.coreLocalMat[idx];
+            }
+        }
+        if (syncRef.hasParentIndices) {
+            const uint32_t limBones = (std::min)(syncRef.numBones, static_cast<uint32_t>(kAnimMaxSkelBones));
+            objArr[0] = locArr[0];
+            for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
+                if (syncRef.skipBone[boneIdx] != 0u) continue;
+                const int16_t parIdx = syncRef.parentIndices[boneIdx];
+                if (parIdx >= 0 && static_cast<uint32_t>(parIdx) < boneIdx) {
+                    objArr[boneIdx] = AnimMulMat34(objArr[parIdx], locArr[boneIdx]);
+                }
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+class VToonAnimatorSkeleton {
+public:
+    static constexpr float kAnimTransitionSec = 0.25f;
+
+    VToonAnimatorSkeleton() {
+        InitializeCriticalSection(&syncLock_);
+        physBoneTags_ = LoadPhysBoneTagsFromIni(ResolvePhysBonesIniPath());
+    }
+
+    ~VToonAnimatorSkeleton() {
+        Shutdown();
+        DeleteCriticalSection(&syncLock_);
+    }
+
+    bool LoadPosePack(const std::string& poseBinPath) {
+        // Same path: keep the previous result. A pack that failed to load must not be re-read from disk every
+        // frame (the driver passes an empty path while the runtime is unloaded, which forgets the path)
+        if (poseBinPath == loadedPosePath_) return posePack_.IsLoaded();
+        loadedPosePath_ = poseBinPath;
+        if (poseBinPath.empty()) {
+            posePack_.Clear();
+            return false;
+        }
+        return posePack_.LoadFile(poseBinPath);
+    }
+
+    bool HasPoseClip(const std::string& clipId) const {
+        return posePack_.HasClip(clipId);
+    }
+
+    bool IsPoseActive() const {
+        return sharedSync_.active;
+    }
+
+    void SetGameTimeScale(float timeScaleVal) {
+        sharedPoseWriter_.PublishTimeScale(timeScaleVal);
+    }
+
+    void ClearActivePose() {
+        EnterCriticalSection(&syncLock_);
+        sharedSync_.active = false;
+        LeaveCriticalSection(&syncLock_);
+        sharedPoseWriter_.Clear();
+        activeClipName_.clear();
+        lastClipId_.clear();
+        hasLastPose_ = false;
+        isFadingOut_ = false;
+        fadeOutElapsed_ = 0.0f;
+        fadeOutDuration_ = 0.0f;
+        transElapsedSec_ = 0.0f;
+        transDurationSec_ = 0.0f;
+    }
+
+    void Shutdown() {
+        ClearActivePose();
+        sharedPoseWriter_.Close();
+        InterlockedExchange(&stopWorker_, 1);
+        if (workerThread_) {
+            WaitForSingleObject(workerThread_, 250);
+            CloseHandle(workerThread_);
+            workerThread_ = nullptr;
+        }
+    }
+
+    bool ApplyPoseFrame(
+        VToonNativeInvoker& natives,
+        int pedHandle,
+        const std::string& clipId,
+        const std::string& clipName,
+        float sampleSec,
+        float blendWeight,
+        float deltaSec,
+        float unityTransDurSec
+    ) {
+        if (!posePack_.IsLoaded() || clipId.empty() || blendWeight <= 0.01f) {
+            ClearActivePose();
+            return false;
+        }
+        if (!EnsurePedSkeletonResolved(natives, pedHandle)) {
+            ClearActivePose();
+            return false;
+        }
+        AnimVec3 unityRootDelta{};
+        AnimQuat unityBoneQuats[kAnimCoreBoneCount];
+        uint32_t boneMask = 0u;
+        if (!posePack_.SampleClip(clipId, sampleSec, unityRootDelta, unityBoneQuats, boneMask)) {
+            ClearActivePose();
+            return false;
+        }
+
+        const float clampedDt = (std::max)(0.0f, (std::min)(0.1f, deltaSec));
+        const float reqTransDur = (std::max)(0.0f, unityTransDurSec);
+        isFadingOut_ = false;
+        fadeOutElapsed_ = 0.0f;
+        if (!hasLastPose_) {
+            fromRootDelta_ = {};
+            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+                fromBoneQuats_[slotIdx] = {0.0f, 0.0f, 0.0f, 1.0f};
+            }
+            transElapsedSec_ = 0.0f;
+            transDurationSec_ = reqTransDur;
+            lastClipId_ = clipId;
+        } else if (clipId != lastClipId_) {
+            fromRootDelta_ = lastRootDelta_;
+            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+                fromBoneQuats_[slotIdx] = lastBoneQuats_[slotIdx];
+            }
+            transElapsedSec_ = 0.0f;
+            transDurationSec_ = reqTransDur;
+            lastClipId_ = clipId;
+        }
+
+        float smoothMix = 1.0f;
+        if (transDurationSec_ > 1e-4f) {
+            transElapsedSec_ = (std::min)(transDurationSec_, transElapsedSec_ + clampedDt);
+            const float rawMix = transElapsedSec_ / transDurationSec_;
+            smoothMix = rawMix * rawMix * (3.0f - 2.0f * rawMix);
+        }
+
+        AnimVec3 blendedRoot = unityRootDelta;
+        AnimQuat blendedQuats[kAnimCoreBoneCount];
+        if (smoothMix < 0.999f) {
+            blendedRoot = AnimVecLerp(fromRootDelta_, unityRootDelta, smoothMix);
+            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+                blendedQuats[slotIdx] = AnimQuatNlerp(fromBoneQuats_[slotIdx], unityBoneQuats[slotIdx], smoothMix);
+            }
+        } else {
+            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+                blendedQuats[slotIdx] = unityBoneQuats[slotIdx];
+            }
+        }
+
+        lastRootDelta_ = blendedRoot;
+        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            lastBoneQuats_[slotIdx] = blendedQuats[slotIdx];
+        }
+        hasLastPose_ = true;
+        dumpClipName_ = clipName;
+        dumpSampleSec_ = sampleSec;
+        dumpWeight_ = blendWeight;
+
+        if (!PushPoseToSkeleton(blendedRoot, blendedQuats, blendWeight)) {
+            return false;
+        }
+        activeClipName_ = clipName;
+        return true;
+    }
+
+    bool TickFadeOut(float deltaSec, float unityFadeOutSec) {
+        if (!hasLastPose_ || resolvedCrSkel_ == 0u || unityFadeOutSec <= 1e-4f) {
+            ClearActivePose();
+            return false;
+        }
+        if (!isFadingOut_) {
+            isFadingOut_ = true;
+            fadeOutElapsed_ = 0.0f;
+            fadeOutDuration_ = unityFadeOutSec;
+            fromRootDelta_ = lastRootDelta_;
+            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+                fromBoneQuats_[slotIdx] = lastBoneQuats_[slotIdx];
+            }
+        }
+        fadeOutElapsed_ += (std::max)(0.0f, (std::min)(0.1f, deltaSec));
+        if (fadeOutElapsed_ >= fadeOutDuration_) {
+            ClearActivePose();
+            return false;
+        }
+        const float rawFade = 1.0f - (fadeOutElapsed_ / fadeOutDuration_);
+        const float smoothWeight = rawFade * rawFade * (3.0f - 2.0f * rawFade);
+        AnimVec3 blendedRoot = AnimVecScale(fromRootDelta_, smoothWeight);
+        AnimQuat blendedQuats[kAnimCoreBoneCount];
+        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            blendedQuats[slotIdx] = AnimQuatNlerp({0.0f, 0.0f, 0.0f, 1.0f}, fromBoneQuats_[slotIdx], smoothWeight);
+            lastBoneQuats_[slotIdx] = blendedQuats[slotIdx];
+        }
+        lastRootDelta_ = blendedRoot;
+        return PushPoseToSkeleton(blendedRoot, blendedQuats, smoothWeight);
+    }
+
+    std::string DescribeActivePose() const {
+        if (!sharedSync_.active || activeClipName_.empty()) return "";
+        return "vrc_pose=" + activeClipName_;
+    }
+
+private:
+    static constexpr uint64_t kNativeGetPedBoneIndex = 0x3F428D08BE5AAE31ull;
+    static constexpr uint64_t kNativeGetEntityCoords = 0x3FEF770D40960D5Aull;
+    static constexpr uint64_t kNativeGetPedBoneCoords = 0x17C07FC640E86B4Eull;
+
+    using GetScriptHandleBaseFn = uint8_t* (*)(int);
+
+    static uint8_t* ResolvePedBaseAddress(int pedHandle) {
+        static GetScriptHandleBaseFn resolveFn = nullptr;
+        static bool triedResolve = false;
+        if (!triedResolve) {
+            triedResolve = true;
+            HMODULE shvMod = GetModuleHandleA("ScriptHookV.dll");
+            if (shvMod) {
+                resolveFn = reinterpret_cast<GetScriptHandleBaseFn>(
+                    GetProcAddress(shvMod, "?getScriptHandleBaseAddress@@YAPEAEH@Z"));
+            }
+        }
+        return resolveFn ? resolveFn(pedHandle) : nullptr;
+    }
+
+    bool PushPoseToSkeleton(
+        const AnimVec3& unityRootDelta,
+        const AnimQuat unityBoneQuats[kAnimCoreBoneCount],
+        float blendWeight
+    ) {
+        AnimMat34 rootObjMat{};
+        if (!SafeAnimReadMat34(resolvedLocalPtr_, rootObjMat) || !IsValidAnimMat34(rootObjMat)) {
+            resolvedPedAddr_ = 0u;
+            ClearActivePose();
+            return false;
+        }
+
+        AnimQuat animAccObj[kAnimCoreBoneCount];
+        AnimQuat targetObjQuat[kAnimCoreBoneCount];
+        AnimMat34 outCoreLocals[kAnimCoreBoneCount + 1];
+        int outCoreIndices[kAnimCoreBoneCount + 1];
+        int outCoreCount = 0;
+
+        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            const int boneIdx = coreSkelIdx_[slotIdx];
+            const int16_t parSlot = posePack_.ParentSlot(slotIdx);
+            AnimQuat gtaDelta = UnityQuatToGtaObj(unityBoneQuats[slotIdx]);
+            if (blendWeight < 0.999f) {
+                gtaDelta = AnimQuatNlerp({0.0f, 0.0f, 0.0f, 1.0f}, gtaDelta, blendWeight);
+            }
+            animAccObj[slotIdx] = (parSlot < 0) ? gtaDelta : AnimQuatMul(animAccObj[parSlot], gtaDelta);
+            const AnimQuat tposeObj = AnimQuatMul(tposeDeltaObj_[slotIdx], restObjQuat_[slotIdx]);
+            const AnimQuat fullTarget = AnimQuatMul(animAccObj[slotIdx], tposeObj);
+            targetObjQuat[slotIdx] = (blendWeight < 0.999f)
+                ? AnimQuatNlerp(restObjQuat_[slotIdx], fullTarget, blendWeight)
+                : fullTarget;
+
+            if (boneIdx < 0 || static_cast<uint32_t>(boneIdx) >= resolvedNumBones_) continue;
+
+            const AnimQuat liveRootQ = AnimQuatFromMat34(rootObjMat);
+            AnimQuat parentTargetObj = liveRootQ;
+            if (parSlot >= 0) {
+                parentTargetObj = targetObjQuat[parSlot];
+                const int actualParentIdx = hasParentIndices_ ? parentIndices_[boneIdx] : -1;
+                if (actualParentIdx >= 0 && actualParentIdx != coreSkelIdx_[parSlot]) {
+                    if (actualParentIdx == spineRootSkelIdx_) {
+                        parentTargetObj = AnimQuatMul(animAccObj[0], spineRootRestObjQuat_);
+                    } else {
+                        const AnimQuat interRestDelta = AnimQuatMul(AnimQuatConj(restObjQuat_[parSlot]), restInterParentObj_[slotIdx]);
+                        parentTargetObj = AnimQuatMul(targetObjQuat[parSlot], interRestDelta);
+                    }
+                }
+            }
+            const AnimQuat localQuat = AnimQuatNorm(AnimQuatMul(AnimQuatConj(parentTargetObj), targetObjQuat[slotIdx]));
+            AnimVec3 localPos = restLocalPos_[slotIdx];
+            if (slotIdx == 0) {
+                const AnimVec3 gtaRootOff = AnimVecAdd(
+                    AnimVecAdd(AnimVecScale(pedRight_, unityRootDelta.posX * blendWeight),
+                               AnimVecScale(pedUp_, unityRootDelta.posY * blendWeight)),
+                    AnimVecScale(pedFwd_, unityRootDelta.posZ * blendWeight));
+                const AnimMat34 invRootM = AnimMatFromQuatPos(AnimQuatConj(liveRootQ), {0.0f, 0.0f, 0.0f});
+                const AnimVec3 locDelta = AnimTransformPoint(invRootM, gtaRootOff);
+                localPos = AnimVecAdd(localPos, locDelta);
+                if (spineRootSkelIdx_ >= 0 && static_cast<uint32_t>(spineRootSkelIdx_) < resolvedNumBones_) {
+                    const AnimQuat srTargetObj = AnimQuatMul(animAccObj[0], spineRootRestObjQuat_);
+                    const AnimQuat srLocalQ = AnimQuatNorm(AnimQuatMul(AnimQuatConj(liveRootQ), srTargetObj));
+                    outCoreIndices[outCoreCount] = spineRootSkelIdx_;
+                    outCoreLocals[outCoreCount] = AnimMatFromQuatPos(srLocalQ, AnimVecAdd(spineRootRestLocalPos_, locDelta));
+                    ++outCoreCount;
+                }
+            }
+            outCoreIndices[outCoreCount] = boneIdx;
+            outCoreLocals[outCoreCount] = AnimMatFromQuatPos(localQuat, localPos);
+            ++outCoreCount;
+        }
+
+        EnsureWorkerStarted();
+        EnterCriticalSection(&syncLock_);
+        sharedSync_.active = (outCoreCount > 0);
+        sharedSync_.crSkeleton = resolvedCrSkel_;
+        sharedSync_.skelDataPtr = resolvedSkelData_;
+        sharedSync_.localMatPtr = resolvedLocalPtr_;
+        sharedSync_.objectMatPtr = resolvedObjectPtr_;
+        sharedSync_.numBones = resolvedNumBones_;
+        sharedSync_.coreCount = outCoreCount;
+        for (int idx = 0; idx < outCoreCount; ++idx) {
+            sharedSync_.coreSkelIdx[idx] = outCoreIndices[idx];
+            sharedSync_.coreLocalMat[idx] = outCoreLocals[idx];
+        }
+        sharedSync_.hasParentIndices = hasParentIndices_;
+        if (hasParentIndices_) {
+            const uint32_t copyCnt = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
+            std::memcpy(sharedSync_.parentIndices, parentIndices_, static_cast<size_t>(copyCnt) * sizeof(int16_t));
+            std::memcpy(sharedSync_.skipBone, skipBone_, static_cast<size_t>(copyCnt));
+        }
+        LeaveCriticalSection(&syncLock_);
+
+        // Build RAGE-free smooth object matrices so GTAVPhysBones.asi never sees idle-vs-dance jitter
+        if (hasParentIndices_ && outCoreCount > 0) {
+            const uint32_t limBones = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
+            AnimMat34 smoothLoc[kAnimMaxSkelBones];
+            AnimMat34 smoothObj[kAnimMaxSkelBones];
+            smoothLoc[0] = rootObjMat;
+            for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
+                smoothLoc[boneIdx] = restAllLocal_[boneIdx];
+            }
+            for (int idx = 0; idx < outCoreCount; ++idx) {
+                const int boneIdx = outCoreIndices[idx];
+                if (boneIdx >= 0 && static_cast<uint32_t>(boneIdx) < limBones) {
+                    smoothLoc[boneIdx] = outCoreLocals[idx];
+                }
+            }
+            smoothObj[0] = smoothLoc[0];
+            for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
+                const int16_t parIdx = parentIndices_[boneIdx];
+                smoothObj[boneIdx] = (parIdx >= 0 && static_cast<uint32_t>(parIdx) < boneIdx)
+                    ? AnimMulMat34(smoothObj[parIdx], smoothLoc[boneIdx])
+                    : smoothLoc[boneIdx];
+            }
+            sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);
+        }
+
+        SafeApplyAnimSyncState(sharedSync_);
+        VToonBoneDump::Instance().Record(
+            resolvedObjectPtr_, resolvedNumBones_, coreSkelIdx_, skipBone_, parentIndices_, hasParentIndices_,
+            dumpClipName_, dumpSampleSec_, dumpWeight_);
+        return true;
+    }
+
+    AnimQuat UnityQuatToGtaObj(const AnimQuat& unityQ) const {
+        const AnimQuat normQ = AnimQuatNorm(unityQ);
+        const float sinHalf = std::sqrt(normQ.quatX * normQ.quatX + normQ.quatY * normQ.quatY + normQ.quatZ * normQ.quatZ);
+        if (sinHalf < 1e-5f) return {0.0f, 0.0f, 0.0f, 1.0f};
+        const float unityAng = 2.0f * std::atan2(sinHalf, normQ.quatW);
+        const float invSin = 1.0f / sinHalf;
+        const AnimVec3 gtaAxis = AnimVecAdd(
+            AnimVecAdd(AnimVecScale(pedRight_, normQ.quatX * invSin), AnimVecScale(pedUp_, normQ.quatY * invSin)),
+            AnimVecScale(pedFwd_, normQ.quatZ * invSin));
+        return AnimQuatAxisAngle(gtaAxis, -unityAng);
+    }
+
+    // Right after the game's last pose pass of the frame (u2r_pose_hook.hpp)
+    static void ApplyFromHook(void* paramPtr) {
+        VToonAnimatorSkeleton* selfInst = reinterpret_cast<VToonAnimatorSkeleton*>(paramPtr);
+        EnterCriticalSection(&selfInst->syncLock_);
+        if (selfInst->sharedSync_.active) SafeApplyAnimSyncState(selfInst->sharedSync_);
+        LeaveCriticalSection(&selfInst->syncLock_);
+    }
+
+    void EnsureWorkerStarted() {
+        U2RPoseHook::Instance().EnsureInstalled(&VToonAnimatorSkeleton::ApplyFromHook, this);
+        if (workerThread_) return;
+        InterlockedExchange(&stopWorker_, 0);
+        workerThread_ = CreateThread(nullptr, 0, &VToonAnimatorSkeleton::WorkerProc, this, 0, nullptr);
+    }
+
+    static DWORD WINAPI WorkerProc(LPVOID paramPtr) {
+        VToonAnimatorSkeleton* selfInst = reinterpret_cast<VToonAnimatorSkeleton*>(paramPtr);
+        AnimSkelSyncState localSnap{};
+        while (InterlockedCompareExchange(&selfInst->stopWorker_, 0, 0) == 0) {
+            EnterCriticalSection(&selfInst->syncLock_);
+            localSnap = selfInst->sharedSync_;
+            LeaveCriticalSection(&selfInst->syncLock_);
+            // fallback for game builds without the hook: racing the game makes the avatar tremble
+            if (localSnap.active && !U2RPoseHook::Instance().Active()) {
+                SafeApplyAnimSyncState(localSnap);
+            }
+            Sleep(1);
+        }
+        return 0;
+    }
+
+    bool ValidateCrSkeletonCandidate(
+        uint64_t pedBase,
+        uint64_t candSkel,
+        int headIdx,
+        const AnimVec3& expEntPos,
+        const AnimVec3& expHeadWorld
+    ) {
+        if (!IsAnimCanonicalPtr(candSkel)) return false;
+        uint16_t numBones16 = 0u;
+        if (!SafeAnimReadU16(candSkel + 0x20, numBones16)) return false;
+        if (numBones16 <= static_cast<uint16_t>(headIdx) || numBones16 > kAnimMaxSkelBones) return false;
+        uint64_t skelData = 0u, entMtxPtr = 0u, arr1Ptr = 0u, arr2Ptr = 0u;
+        if (!SafeAnimReadU64(candSkel + 0x00, skelData) ||
+            !SafeAnimReadU64(candSkel + 0x08, entMtxPtr) ||
+            !SafeAnimReadU64(candSkel + 0x10, arr1Ptr) ||
+            !SafeAnimReadU64(candSkel + 0x18, arr2Ptr)) {
+            return false;
+        }
+        if (!IsAnimCanonicalPtr(skelData) || !IsAnimCanonicalPtr(arr1Ptr) ||
+            !IsAnimCanonicalPtr(arr2Ptr) || arr1Ptr == arr2Ptr) {
+            return false;
+        }
+        AnimMat34 entMat{};
+        if (!IsAnimCanonicalPtr(entMtxPtr) || !SafeAnimReadMat34(entMtxPtr, entMat) || !IsValidAnimMat34(entMat)) {
+            if (!SafeAnimReadMat34(pedBase + 0x60, entMat) || !IsValidAnimMat34(entMat)) return false;
+        }
+        const AnimVec3 entOrig{entMat.col3[0], entMat.col3[1], entMat.col3[2]};
+        if (AnimVecLen(AnimVecSub(entOrig, expEntPos)) > 2.0f) return false;
+
+        auto checkOrder = [&](uint64_t objPtr) -> bool {
+            AnimMat34 headObj{};
+            if (!SafeAnimReadMat34(objPtr + static_cast<uint64_t>(headIdx) * sizeof(AnimMat34), headObj) ||
+                !IsValidAnimMat34(headObj)) {
+                return false;
+            }
+            const AnimVec3 headW = AnimTransformPoint(entMat, {headObj.col3[0], headObj.col3[1], headObj.col3[2]});
+            return AnimVecLen(AnimVecSub(headW, expHeadWorld)) < 0.75f;
+        };
+
+        if (checkOrder(arr2Ptr)) {
+            resolvedCrSkel_ = candSkel;
+            resolvedSkelData_ = skelData;
+            resolvedLocalPtr_ = arr1Ptr;
+            resolvedObjectPtr_ = arr2Ptr;
+            resolvedNumBones_ = numBones16;
+            return true;
+        }
+        if (checkOrder(arr1Ptr)) {
+            resolvedCrSkel_ = candSkel;
+            resolvedSkelData_ = skelData;
+            resolvedLocalPtr_ = arr2Ptr;
+            resolvedObjectPtr_ = arr1Ptr;
+            resolvedNumBones_ = numBones16;
+            return true;
+        }
+        return false;
+    }
+
+    void BuildPhysBoneSkipMask(VToonNativeInvoker& natives, int pedHandle) {
+        std::memset(skipBone_, 0, sizeof(skipBone_));
+        if (physBoneTags_.empty()) {
+            physBoneTags_ = LoadPhysBoneTagsFromIni(ResolvePhysBonesIniPath());
+        }
+        const uint32_t limBones = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
+        for (int boneTag : physBoneTags_) {
+            const int boneIdx = natives.CallInt(kNativeGetPedBoneIndex, pedHandle, boneTag);
+            if (boneIdx > 0 && static_cast<uint32_t>(boneIdx) < limBones) {
+                skipBone_[boneIdx] = 1u;
+            }
+        }
+        // Protect core bones from ever being skipped
+        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            const int coreIdx = coreSkelIdx_[slotIdx];
+            if (coreIdx >= 0 && static_cast<uint32_t>(coreIdx) < limBones) {
+                skipBone_[coreIdx] = 0u;
+            }
+        }
+        if (spineRootSkelIdx_ >= 0 && static_cast<uint32_t>(spineRootSkelIdx_) < limBones) {
+            skipBone_[spineRootSkelIdx_] = 0u;
+        }
+        // Propagate skip flag to all descendants of PhysBones/Blink bones
+        if (hasParentIndices_) {
+            for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
+                const int16_t parIdx = parentIndices_[boneIdx];
+                if (parIdx > 0 && static_cast<uint32_t>(parIdx) < boneIdx && skipBone_[parIdx] != 0u) {
+                    skipBone_[boneIdx] = 1u;
+                }
+            }
+        }
+    }
+
+    void ProbeSkeletonDataAndCalibrate(VToonNativeInvoker& natives, int pedHandle) {
+        hasParentIndices_ = false;
+        uint64_t defTransPtr = 0u;
+        const int headIdx = coreSkelIdx_[6];
+        const int neckIdx = coreSkelIdx_[5];
+        const int leftUpperIdx = coreSkelIdx_[8];
+        const int leftForeIdx = coreSkelIdx_[9];
+        const int rightUpperIdx = coreSkelIdx_[12];
+        const int rightForeIdx = coreSkelIdx_[13];
+
+        AnimMat34 curHeadLoc{}, curForeLoc{};
+        const bool haveRefs = (headIdx >= 0 && leftForeIdx >= 0 &&
+            SafeAnimReadMat34(resolvedLocalPtr_ + static_cast<uint64_t>(headIdx) * sizeof(AnimMat34), curHeadLoc) &&
+            SafeAnimReadMat34(resolvedLocalPtr_ + static_cast<uint64_t>(leftForeIdx) * sizeof(AnimMat34), curForeLoc));
+        const AnimVec3 expHeadPos{curHeadLoc.col3[0], curHeadLoc.col3[1], curHeadLoc.col3[2]};
+        const AnimVec3 expForePos{curForeLoc.col3[0], curForeLoc.col3[1], curForeLoc.col3[2]};
+
+        for (int offByte = 0x08; offByte <= 0x80; offByte += 8) {
+            uint64_t candPtr = 0u;
+            if (!SafeAnimReadU64(resolvedSkelData_ + static_cast<uint64_t>(offByte), candPtr) || !IsAnimCanonicalPtr(candPtr)) {
+                continue;
+            }
+            if (candPtr == resolvedLocalPtr_ || candPtr == resolvedObjectPtr_) continue;
+
+            if (!hasParentIndices_) {
+                int16_t candPar[kAnimMaxSkelBones] = {};
+                if (SafeAnimReadI16Array(candPtr, candPar, resolvedNumBones_) && candPar[0] == -1) {
+                    const bool matchHead = (headIdx >= 0 && neckIdx >= 0 && candPar[headIdx] == neckIdx);
+                    const bool matchLeft = (leftForeIdx >= 0 && leftUpperIdx >= 0 && candPar[leftForeIdx] == leftUpperIdx);
+                    const bool matchRight = (rightForeIdx >= 0 && rightUpperIdx >= 0 && candPar[rightForeIdx] == rightUpperIdx);
+                    if (matchHead && matchLeft && matchRight) {
+                        std::memcpy(parentIndices_, candPar, static_cast<size_t>(resolvedNumBones_) * sizeof(int16_t));
+                        hasParentIndices_ = true;
+                        continue;
+                    }
+                }
+            }
+            if (defTransPtr == 0u && haveRefs) {
+                AnimMat34 matH{}, matF{};
+                if (SafeAnimReadMat34(candPtr + static_cast<uint64_t>(headIdx) * sizeof(AnimMat34), matH) &&
+                    SafeAnimReadMat34(candPtr + static_cast<uint64_t>(leftForeIdx) * sizeof(AnimMat34), matF) &&
+                    IsValidAnimMat34(matH) && IsValidAnimMat34(matF)) {
+                    const AnimVec3 posH{matH.col3[0], matH.col3[1], matH.col3[2]};
+                    const AnimVec3 posF{matF.col3[0], matF.col3[1], matF.col3[2]};
+                    if (AnimVecLen(AnimVecSub(posH, expHeadPos)) < 0.02f &&
+                        AnimVecLen(AnimVecSub(posF, expForePos)) < 0.02f) {
+                        defTransPtr = candPtr;
+                    }
+                }
+            }
+        }
+
+        BuildPhysBoneSkipMask(natives, pedHandle);
+
+        const uint64_t restSourcePtr = (defTransPtr != 0u) ? defTransPtr : resolvedLocalPtr_;
+        std::vector<AnimMat34> allRestLoc(resolvedNumBones_);
+        std::vector<AnimMat34> allRestObj(resolvedNumBones_);
+        for (uint32_t boneIdx = 0u; boneIdx < resolvedNumBones_; ++boneIdx) {
+            const uint64_t srcPtr = (boneIdx == 0u) ? resolvedLocalPtr_ : restSourcePtr;
+            if (!SafeAnimReadMat34(srcPtr + static_cast<uint64_t>(boneIdx) * sizeof(AnimMat34), allRestLoc[boneIdx])) {
+                allRestLoc[boneIdx] = AnimMat34{};
+            }
+            if (boneIdx < static_cast<uint32_t>(kAnimMaxSkelBones)) {
+                restAllLocal_[boneIdx] = allRestLoc[boneIdx];
+            }
+            if (boneIdx == 0u || !hasParentIndices_) {
+                allRestObj[boneIdx] = allRestLoc[boneIdx];
+            } else {
+                const int16_t parIdx = parentIndices_[boneIdx];
+                allRestObj[boneIdx] = (parIdx >= 0 && static_cast<uint32_t>(parIdx) < boneIdx)
+                    ? AnimMulMat34(allRestObj[parIdx], allRestLoc[boneIdx])
+                    : allRestLoc[boneIdx];
+            }
+        }
+        if (spineRootSkelIdx_ >= 0 && static_cast<uint32_t>(spineRootSkelIdx_) < resolvedNumBones_) {
+            const AnimMat34& srLoc = allRestLoc[spineRootSkelIdx_];
+            spineRootRestLocalPos_ = {srLoc.col3[0], srLoc.col3[1], srLoc.col3[2]};
+            spineRootRestObjQuat_ = AnimQuatFromMat34(allRestObj[spineRootSkelIdx_]);
+        } else {
+            spineRootRestLocalPos_ = {};
+            spineRootRestObjQuat_ = {0.0f, 0.0f, 0.0f, 1.0f};
+        }
+        if (!hasParentIndices_) {
+            for (uint32_t boneIdx = 0u; boneIdx < resolvedNumBones_; ++boneIdx) {
+                SafeAnimReadMat34(resolvedObjectPtr_ + static_cast<uint64_t>(boneIdx) * sizeof(AnimMat34), allRestObj[boneIdx]);
+            }
+        }
+
+        AnimVec3 restObjPos[kAnimCoreBoneCount];
+        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            const int boneIdx = coreSkelIdx_[slotIdx];
+            if (boneIdx >= 0 && static_cast<uint32_t>(boneIdx) < resolvedNumBones_) {
+                restLocalPos_[slotIdx] = {allRestLoc[boneIdx].col3[0], allRestLoc[boneIdx].col3[1], allRestLoc[boneIdx].col3[2]};
+                restObjQuat_[slotIdx] = AnimQuatFromMat34(allRestObj[boneIdx]);
+                restObjPos[slotIdx] = {allRestObj[boneIdx].col3[0], allRestObj[boneIdx].col3[1], allRestObj[boneIdx].col3[2]};
+                restInterParentObj_[slotIdx] = (hasParentIndices_ && parentIndices_[boneIdx] >= 0)
+                    ? AnimQuatFromMat34(allRestObj[parentIndices_[boneIdx]])
+                    : AnimQuat{0.0f, 0.0f, 0.0f, 1.0f};
+            } else {
+                restLocalPos_[slotIdx] = {};
+                restObjQuat_[slotIdx] = {0.0f, 0.0f, 0.0f, 1.0f};
+                restObjPos[slotIdx] = {};
+                restInterParentObj_[slotIdx] = {0.0f, 0.0f, 0.0f, 1.0f};
+            }
+            tposeDeltaObj_[slotIdx] = {0.0f, 0.0f, 0.0f, 1.0f};
+        }
+
+        pedUp_ = AnimVecNorm(AnimVecSub(restObjPos[6], restObjPos[0]));
+        pedLeft_ = AnimVecNorm(AnimVecSub(restObjPos[8], restObjPos[12]));
+        pedRight_ = AnimVecScale(pedLeft_, -1.0f);
+        pedFwd_ = AnimVecNorm(AnimVecCross(pedLeft_, pedUp_));
+
+        auto calibrateLimb = [&](int boneSlot, int childSlot, const AnimVec3& tposeDir) {
+            if (coreSkelIdx_[boneSlot] >= 0 && coreSkelIdx_[childSlot] >= 0) {
+                const AnimVec3 restDir = AnimVecSub(restObjPos[childSlot], restObjPos[boneSlot]);
+                if (AnimVecLen(restDir) > 0.03f) {
+                    tposeDeltaObj_[boneSlot] = AnimQuatFromTo(restDir, tposeDir);
+                }
+            }
+        };
+        const AnimVec3 pedDown = AnimVecScale(pedUp_, -1.0f);
+        calibrateLimb(8, 9, pedLeft_);
+        calibrateLimb(9, 10, pedLeft_);
+        tposeDeltaObj_[10] = tposeDeltaObj_[9];
+        calibrateLimb(12, 13, pedRight_);
+        calibrateLimb(13, 14, pedRight_);
+        tposeDeltaObj_[14] = tposeDeltaObj_[13];
+        calibrateLimb(15, 16, pedDown);
+        calibrateLimb(16, 17, pedDown);
+        calibrateLimb(18, 19, pedDown);
+        calibrateLimb(19, 20, pedDown);
+    }
+
+    bool EnsurePedSkeletonResolved(VToonNativeInvoker& natives, int pedHandle) {
+        uint8_t* pedPtr = ResolvePedBaseAddress(pedHandle);
+        if (!pedPtr) return false;
+        const uint64_t pedBase = reinterpret_cast<uint64_t>(pedPtr);
+        if (pedBase == resolvedPedAddr_ && resolvedCrSkel_ != 0u) {
+            uint64_t curData = 0u;
+            uint16_t curCount = 0u;
+            if (SafeAnimReadU64(resolvedCrSkel_, curData) && SafeAnimReadU16(resolvedCrSkel_ + 0x20, curCount) &&
+                curData == resolvedSkelData_ && curCount == resolvedNumBones_) {
+                return true;
+            }
+        }
+        resolvedPedAddr_ = 0u;
+        resolvedCrSkel_ = 0u;
+
+        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            coreSkelIdx_[slotIdx] = natives.CallInt(kNativeGetPedBoneIndex, pedHandle, static_cast<int>(posePack_.BoneTag(slotIdx)));
+        }
+        spineRootSkelIdx_ = natives.CallInt(kNativeGetPedBoneIndex, pedHandle, 57597);
+        const int headIdx = coreSkelIdx_[6];
+        if (headIdx < 0) return false;
+
+        const VToonNativeVec3 entRaw = natives.CallVec3(kNativeGetEntityCoords, pedHandle, true);
+        const VToonNativeVec3 headRaw = natives.CallVec3(kNativeGetPedBoneCoords, pedHandle, 31086, 0.0f, 0.0f, 0.0f);
+        const AnimVec3 expEnt{entRaw.posX, entRaw.posY, entRaw.posZ};
+        const AnimVec3 expHead{headRaw.posX, headRaw.posY, headRaw.posZ};
+
+        static const int kHop1List[] = {0x50, 0x30, 0x178, 0x180, 0x48, 0x20, 0x28, 0x38, 0x40, 0x170, 0x188, 0x190};
+        for (int off1 : kHop1List) {
+            uint64_t ptr1 = 0u;
+            if (!SafeAnimReadU64(pedBase + static_cast<uint64_t>(off1), ptr1) || !IsAnimCanonicalPtr(ptr1)) continue;
+            if (ValidateCrSkeletonCandidate(pedBase, ptr1, headIdx, expEnt, expHead)) {
+                resolvedPedAddr_ = pedBase;
+                ProbeSkeletonDataAndCalibrate(natives, pedHandle);
+                return true;
+            }
+            for (int off2 = 0x00; off2 <= 0x1C0; off2 += 8) {
+                uint64_t ptr2 = 0u;
+                if (!SafeAnimReadU64(ptr1 + static_cast<uint64_t>(off2), ptr2) || !IsAnimCanonicalPtr(ptr2)) continue;
+                if (ValidateCrSkeletonCandidate(pedBase, ptr2, headIdx, expEnt, expHead)) {
+                    resolvedPedAddr_ = pedBase;
+                    ProbeSkeletonDataAndCalibrate(natives, pedHandle);
+                    return true;
+                }
+                if (off2 <= 0x90) {
+                    for (int off3 = 0x00; off3 <= 0x80; off3 += 8) {
+                        uint64_t ptr3 = 0u;
+                        if (!SafeAnimReadU64(ptr2 + static_cast<uint64_t>(off3), ptr3) || !IsAnimCanonicalPtr(ptr3)) continue;
+                        if (ValidateCrSkeletonCandidate(pedBase, ptr3, headIdx, expEnt, expHead)) {
+                            resolvedPedAddr_ = pedBase;
+                            ProbeSkeletonDataAndCalibrate(natives, pedHandle);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    VposClipPackReader posePack_;
+    VToonAnimPoseSharedWriter sharedPoseWriter_;
+    std::string loadedPosePath_;
+    std::string activeClipName_;
+    std::vector<int> physBoneTags_;
+    CRITICAL_SECTION syncLock_{};
+    AnimSkelSyncState sharedSync_{};
+    HANDLE workerThread_ = nullptr;
+    volatile LONG stopWorker_ = 0;
+
+    uint64_t resolvedPedAddr_ = 0u;
+    uint64_t resolvedCrSkel_ = 0u;
+    uint64_t resolvedSkelData_ = 0u;
+    uint64_t resolvedLocalPtr_ = 0u;
+    uint64_t resolvedObjectPtr_ = 0u;
+    uint32_t resolvedNumBones_ = 0u;
+    int coreSkelIdx_[kAnimCoreBoneCount] = {};
+    int spineRootSkelIdx_ = -1;
+    AnimVec3 spineRootRestLocalPos_{};
+    AnimQuat spineRootRestObjQuat_{};
+    bool hasParentIndices_ = false;
+    int16_t parentIndices_[kAnimMaxSkelBones] = {};
+    uint8_t skipBone_[kAnimMaxSkelBones] = {};
+    AnimMat34 restAllLocal_[kAnimMaxSkelBones] = {};
+
+    std::string dumpClipName_;
+    float dumpSampleSec_ = 0.0f;
+    float dumpWeight_ = 0.0f;
+    bool hasLastPose_ = false;
+    bool isFadingOut_ = false;
+    float fadeOutElapsed_ = 0.0f;
+    float fadeOutDuration_ = 0.0f;
+    float transElapsedSec_ = 0.0f;
+    float transDurationSec_ = 0.0f;
+    std::string lastClipId_;
+    AnimVec3 fromRootDelta_{};
+    AnimQuat fromBoneQuats_[kAnimCoreBoneCount] = {};
+    AnimVec3 lastRootDelta_{};
+    AnimQuat lastBoneQuats_[kAnimCoreBoneCount] = {};
+
+    AnimVec3 restLocalPos_[kAnimCoreBoneCount] = {};
+    AnimQuat restObjQuat_[kAnimCoreBoneCount] = {};
+    AnimQuat restInterParentObj_[kAnimCoreBoneCount] = {};
+    AnimQuat tposeDeltaObj_[kAnimCoreBoneCount] = {};
+    AnimVec3 pedLeft_{1.0f, 0.0f, 0.0f};
+    AnimVec3 pedRight_{-1.0f, 0.0f, 0.0f};
+    AnimVec3 pedUp_{0.0f, 0.0f, 1.0f};
+    AnimVec3 pedFwd_{0.0f, -1.0f, 0.0f};
+};
+
+}  // namespace gtav_vtoon

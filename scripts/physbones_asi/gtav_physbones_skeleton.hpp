@@ -297,10 +297,30 @@ inline bool SafeApplySyncSnapshot(const SyncSnapshot& snap) {
     }
 }
 
+/** Last time GTAVVToon.asi applied the chains from its post-pose hook. */
+inline volatile LONG64 g_lastHookApplyMs = 0;
+
+/** Called by GTAVVToon.asi on the game's main thread, right after the body pose of the frame. */
+inline void ApplySyncFromHook() {
+    static SyncSnapshotList hookCopy{};
+    EnterCriticalSection(&g_syncLock);
+    hookCopy = g_syncStateList;
+    LeaveCriticalSection(&g_syncLock);
+    for (int slot_idx = 0; slot_idx < hookCopy.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
+        if (hookCopy.slots[slot_idx].active) SafeApplySyncSnapshot(hookCopy.slots[slot_idx]);
+    }
+    InterlockedExchange64(&g_lastHookApplyMs, static_cast<LONG64>(GetTickCount64()));
+}
+
 /** Sub-frame sync worker running alongside the ScriptHookV fiber loop. */
 inline DWORD WINAPI SyncThreadProc(LPVOID /*param*/) {
     static SyncSnapshotList localCopy{};
     while (InterlockedCompareExchange(&g_stopSyncThread, 0, 0) == 0) {
+        // the hook writes at the right moment of the frame; writing from here as well would race the game again
+        if (static_cast<LONG64>(GetTickCount64()) - InterlockedCompareExchange64(&g_lastHookApplyMs, 0, 0) < 100) {
+            Sleep(1);
+            continue;
+        }
         EnterCriticalSection(&g_syncLock);
         localCopy = g_syncStateList;
         LeaveCriticalSection(&g_syncLock);

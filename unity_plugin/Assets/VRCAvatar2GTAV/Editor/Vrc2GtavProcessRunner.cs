@@ -503,6 +503,8 @@ namespace Vrc2Gtav.Editor
             {
                 profile.ExportAnimatorLayers = EditorGUILayout.ToggleLeft(T("anim.export_toggle"), profile.ExportAnimatorLayers);
                 GUILayout.Label(T("anim.hint_auto_ma"), wrapMiniLabelStyle);
+                profile.BakeWithNdmf = EditorGUILayout.ToggleLeft(T("anim.ndmf_toggle"), profile.BakeWithNdmf);
+                GUILayout.Label(T("anim.ndmf_hint"), wrapMiniLabelStyle);
 
                 using (new EditorGUI.DisabledScope(!profile.ExportAnimatorLayers))
                 {
