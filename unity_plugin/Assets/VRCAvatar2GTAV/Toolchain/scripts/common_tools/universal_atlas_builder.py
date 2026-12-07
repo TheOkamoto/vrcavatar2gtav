@@ -1317,13 +1317,23 @@ def build_universal_avatar_atlas(
             slot_fields = vtoon_profile_helper.build_vtoon_slot_from_mat(parsed_mat, slot_type=slot_id, albedo_color_already_baked=True)
             # lilToon Glitter cells are tiled over the material UV: rescale to this region of the atlas (vtoon_glitter.py)
             vtoon_profile_helper.vtoon_glitter.glitter_tiling_to_atlas(slot_fields, reg_data["u_scale"], reg_data["v_scale"])
-            if reg_mat_path:
+            glitter_mask_info = (
+                vtoon_profile_helper.vtoon_glitter.glitter_mask_fields_from_mat(
+                    parsed_mat,
+                    lambda tex_guid: hair_bake_layer.resolve_unity_guid(
+                        tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor
+                    ),
+                )
+                if reg_mat_path
+                else {}
+            )
+            if reg_mat_path and not glitter_mask_info:
                 vtoon_profile_helper.vtoon_glitter.glitter_color_tex_scale(slot_fields, parsed_mat, lambda tex_guid: hair_bake_layer.resolve_unity_guid(
                     tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor))
             region_records.append({
                 "reg_name": reg_name, "reg_data": reg_data, "reg_mat_path": reg_mat_path, "parsed_mat": parsed_mat, "matcap_tex": own_matcap_tex,
                 "slot_type": slot_id, "rim_mask": rim_mask, "rim_mask_second": rim_mask_second, "shadow_mask": preset_shadow_mask,
-                "blend_mask": resolved_blend_mask, "second_mask": active_second_mask,
+                "blend_mask": resolved_blend_mask, "second_mask": active_second_mask, "glitter_mask_info": glitter_mask_info,
                 "area": float(reg_data["u_scale"]) * float(reg_data["v_scale"]),
                 "fields": slot_fields,
             })
@@ -1356,6 +1366,8 @@ def build_universal_avatar_atlas(
                 resolve_mat_tex = lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor)
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_matcap2nd.matcap2nd_mask_fields_from_mat(parsed_mat, resolve_mat_tex))
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_reflection.reflection_mask_fields_from_mat(parsed_mat, resolve_mat_tex))
+                if rec_item.get("glitter_mask_info"):
+                    lut_regions[-1].update(rec_item["glitter_mask_info"])
                 # Tiled lilToon Normal Map 2nd, sampled by the G-buffer shader (vtoon_bump2nd.py)
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_bump2nd.bump2nd_fields_from_mat(parsed_mat, resolve_mat_tex))
                 # lilToon Fur: fins grown by the G-buffer geometry shader (vtoon_fur.py)

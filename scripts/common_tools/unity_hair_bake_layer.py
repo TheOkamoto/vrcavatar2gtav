@@ -114,6 +114,7 @@ HAIR_KEYWORD_TOKENS = (
 )
 
 _GUID_CACHE_BY_ROOT: Dict[str, Dict[str, Path]] = {}
+_GUID_CACHE_COMPLETE_BY_ROOT: Dict[str, bool] = {}
 
 _META_GUID_PATTERN = re.compile(r"guid:\s*([0-9a-f]{32})", re.IGNORECASE)
 _FILE_ID_HEADER_PATTERN = re.compile(r"^(\d+)\s+&(-?\d+)(?:\s+(stripped))?")
@@ -190,6 +191,7 @@ def clear_guid_cache() -> None:
     import tempfile
 
     _GUID_CACHE_BY_ROOT.clear()
+    _GUID_CACHE_COMPLETE_BY_ROOT.clear()
     try:
         temp_dir = Path(tempfile.gettempdir())
         for cache_file in temp_dir.glob("vrc2gtav_guid_cache_*.json"):
@@ -320,6 +322,7 @@ def _index_meta_tree(root_dir: Path, max_files: int = 80000, use_disk_cache: boo
         if disk_cached is not None:
             with _GUID_CACHE_LOCK:
                 _GUID_CACHE_BY_ROOT[cache_key] = disk_cached
+                _GUID_CACHE_COMPLETE_BY_ROOT[cache_key] = True
             return disk_cached
 
     meta_paths: List[str] = []
@@ -369,6 +372,7 @@ def _index_meta_tree(root_dir: Path, max_files: int = 80000, use_disk_cache: boo
 
     with _GUID_CACHE_LOCK:
         _GUID_CACHE_BY_ROOT[cache_key] = guid_map
+        _GUID_CACHE_COMPLETE_BY_ROOT[cache_key] = not was_truncated
     if use_disk_cache and guid_map and not was_truncated:
         _save_disk_guid_cache(root_dir, guid_map, truncated=was_truncated)
     return guid_map

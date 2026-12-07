@@ -635,18 +635,21 @@ def make_guid_resolver(
                 scan_roots.append(packages_dir)
 
         hair_bake_cache: Dict[str, Dict[str, Path]] = {}
+        hair_bake_complete: Dict[str, bool] = {}
         try:
             import unity_hair_bake_layer as hair_bake_mod
 
             hair_bake_cache = getattr(hair_bake_mod, "_GUID_CACHE_BY_ROOT", {}) or {}
+            hair_bake_complete = getattr(hair_bake_mod, "_GUID_CACHE_COMPLETE_BY_ROOT", {}) or {}
         except Exception:
             hair_bake_cache = {}
+            hair_bake_complete = {}
 
         uncached_roots: List[Path] = []
         for scan_root in scan_roots:
             resolved_root_key = str(scan_root.resolve())
             shared_map = hair_bake_cache.get(resolved_root_key)
-            if shared_map:
+            if shared_map and hair_bake_complete.get(resolved_root_key, False):
                 asset_suffixes = tuple(suf[:-5] for suf in lower_suffixes if suf.endswith(".meta"))
                 for guid_val, asset_path in shared_map.items():
                     if str(asset_path).lower().endswith(asset_suffixes):

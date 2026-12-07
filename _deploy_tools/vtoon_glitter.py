@@ -84,3 +84,13 @@ def glitter_color_tex_scale(slot_fields: dict, parsed_mat: dict | None, resolve_
     tex_linear = numpy_mod.power(tex_arr[..., :3], 2.2) * tex_arr[..., 3:4]
     mean_rgb = tex_linear.reshape(-1, 3).mean(axis=0)
     slot_fields["glitter_color"] = tuple(float(color_rgba[chan_idx]) * float(mean_rgb[chan_idx]) for chan_idx in range(3)) + (float(color_rgba[3]),)
+
+
+def glitter_mask_fields_from_mat(parsed_mat: dict | None, resolve_tex) -> dict:
+    """Per-pixel _GlitterColorTex LUT strip key (vtoon_feature_mask_lut.py strip 2) when glitter is enabled."""
+    floats = (parsed_mat or {}).get("floats", {})
+    if floats.get("_UseGlitter", 0.0) < 0.5 or floats.get("_GlitterUVMode", 0.0) >= 0.5:
+        return {}
+    tex_guid = (parsed_mat or {}).get("tex_guids", {}).get("_GlitterColorTex")
+    tex_path = resolve_tex(tex_guid) if tex_guid else None
+    return {"mask_glitter": str(tex_path)} if tex_path and Path(tex_path).is_file() else {}

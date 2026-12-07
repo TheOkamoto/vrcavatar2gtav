@@ -53,6 +53,7 @@ struct PhysBoneChain {
 
     // Runtime Verlet state in GTA world coordinates
     bool initialized = false;
+    float stepAccum = 0.0f;
     Vec3 prevEntWorldPos{};
     Vec3 prevRootWorldPos{};
     Vec3 smoothedRootVel{};

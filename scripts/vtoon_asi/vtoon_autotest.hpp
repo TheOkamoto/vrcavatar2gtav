@@ -29,11 +29,9 @@
 #include <string>
 #include <vector>
 
-#include "vtoon_animator_runtime.hpp"
 #include "vtoon_debug_hud_info.hpp"
 #include "vtoon_frame_capture.hpp"
 #include "vtoon_native_call.hpp"
-#include "vtoon_radial_menu.hpp"
 
 namespace gtav_vtoon {
 
@@ -66,7 +64,6 @@ public:
     }
 
     bool ShowHud() const { return showHud_; }
-    bool IsActive() const { return testStage_ != kStageIdle && testStage_ != kStageDone; }
 
     // Advances the test by one script frame; true while the test owns the camera
     bool Tick(VToonNativeInvoker& natives, const VToonDebugHudInfo& hudInfo) {
@@ -104,10 +101,6 @@ private:
         float camFov = 0.0f;
         float teleportPos[4] = {};
         bool hasTeleport = false;
-        std::string setParamExpr;
-        bool openWheel = false;
-        bool closeWheel = false;
-        int selectSector = -2;
     };
 
     // Native hashes, all checked against the table another ScriptHookV mod calls on this game build
@@ -190,10 +183,6 @@ private:
         shotSpec.camDistance = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("distance"), Wide("0")).c_str(), nullptr);
         shotSpec.camFov = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("fov"), Wide("0")).c_str(), nullptr);
         shotSpec.hasTeleport = ParseTeleport(ReadText(iniPath, secName.c_str(), Wide("teleport"), Wide("")), shotSpec.teleportPos);
-        shotSpec.setParamExpr = Narrow(ReadText(iniPath, secName.c_str(), Wide("set_param"), Wide("")));
-        shotSpec.openWheel = IniInt(iniPath, secName.c_str(), Wide("open_wheel"), 0) != 0;
-        shotSpec.closeWheel = IniInt(iniPath, secName.c_str(), Wide("close_wheel"), 0) != 0;
-        shotSpec.selectSector = IniInt(iniPath, secName.c_str(), Wide("select_sector"), -2);
         return shotSpec;
     }
 
@@ -338,29 +327,8 @@ private:
         natives.Call(kPointCamAtCoord, camHandle_, aimPos.posX, aimPos.posY, aimPos.posZ);
         natives.Call(kSetCamActive, camHandle_, true);
         natives.Call(kRenderScriptCams, true, false, 0, true, false);
-        ApplyAnimatorShotActions(natives, shotSpec);
         waitUntilMs_ = nowMs + settleMs_;
         testStage_ = kStageSettle;
-    }
-
-    static void ApplyAnimatorShotActions(VToonNativeInvoker& natives, const ShotSpec& shotSpec) {
-        if (!shotSpec.setParamExpr.empty()) {
-            const size_t eqPos = shotSpec.setParamExpr.find('=');
-            if (eqPos != std::string::npos && eqPos > 0u) {
-                const std::string prmName = shotSpec.setParamExpr.substr(0, eqPos);
-                const float prmVal = static_cast<float>(std::atof(shotSpec.setParamExpr.c_str() + eqPos + 1));
-                VToonAnimatorRuntime::Instance().SetParameter(prmName, prmVal);
-            }
-        }
-        if (shotSpec.openWheel) {
-            VToonRadialMenu::Instance().AutotestOpenWheel(natives);
-        }
-        if (shotSpec.selectSector >= -1 && shotSpec.selectSector < 8) {
-            VToonRadialMenu::Instance().AutotestSelectSector(natives, shotSpec.selectSector);
-        }
-        if (shotSpec.closeWheel) {
-            VToonRadialMenu::Instance().AutotestCloseWheel(natives);
-        }
     }
 
     void TickSettle(VToonNativeInvoker& natives, uint64_t nowMs) {
@@ -371,9 +339,7 @@ private:
         char headingText[96] = {};
         std::snprintf(headingText, sizeof(headingText), " (heading at camera %.1f, at shot %.1f)", frameHeading_, shotHeading);
         lastFile_ = fileName;
-        lastNote_ = std::string(headingText) + " | " +
-            VToonAnimatorRuntime::Instance().DescribeStateSummary() + " | " +
-            VToonRadialMenu::Instance().DescribeWheelState();
+        lastNote_ = headingText;
         VToonFrameCapture::Instance().Request(outDir_ + Wide("\\") + std::wstring(lastFile_.begin(), lastFile_.end()));
         waitUntilMs_ = nowMs + 6000;
         testStage_ = kStageCapture;
@@ -390,7 +356,6 @@ private:
     }
 
     void TickFinish(VToonNativeInvoker& natives) {
-        VToonRadialMenu::Instance().AutotestCloseWheel(natives);
         const int pedHandle = natives.CallInt(kPlayerPedId);
         natives.Call(kRenderScriptCams, false, false, 0, true, false);
         if (camHandle_ != 0) natives.Call(kDestroyCam, camHandle_, false);

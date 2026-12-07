@@ -287,47 +287,57 @@ private:
         SetBkMode(memDc, TRANSPARENT);
 
         const std::wstring fontFace = Utf8ToWide("Segoe UI");
-        HFONT titleFont = CreateFontW(30, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        HFONT titleFont = CreateFontW(38, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                       DEFAULT_PITCH | FF_SWISS, fontFace.c_str());
-        HFONT sectorFont = CreateFontW(22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        HFONT subFont = CreateFontW(34, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                                    DEFAULT_PITCH | FF_SWISS, fontFace.c_str());
+        HFONT sectorFont = CreateFontW(42, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                        DEFAULT_PITCH | FF_SWISS, fontFace.c_str());
-        HFONT hintFont = CreateFontW(20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        HFONT hintFont = CreateFontW(32, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                      DEFAULT_PITCH | FF_SWISS, fontFace.c_str());
 
-        auto drawLabelBox = [&](HFONT useFont, const std::string& utf8Text, int ctrX, int ctrY, int boxW, int boxH, COLORREF rgbCol) {
+        auto drawLabelBox = [&](HFONT useFont, const std::string& utf8Text, int ctrX, int ctrY, int boxW, int boxH, COLORREF rgbCol, bool allowWrap) {
             const std::wstring wideTxt = Utf8ToWide(utf8Text);
             if (wideTxt.empty()) return;
             SelectObject(memDc, useFont);
-            RECT shadowRect{ctrX - boxW / 2 + 2, ctrY - boxH / 2 + 2, ctrX + boxW / 2 + 2, ctrY + boxH / 2 + 2};
-            SetTextColor(memDc, RGB(12, 18, 14));
-            DrawTextW(memDc, wideTxt.c_str(), -1, &shadowRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            const UINT drawFlags = DT_CENTER | DT_NOPREFIX | (allowWrap ? DT_WORDBREAK : (DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS));
+            for (int offX = -2; offX <= 2; offX += 2) {
+                for (int offY = -2; offY <= 2; offY += 2) {
+                    if (offX == 0 && offY == 0) continue;
+                    RECT outRect{ctrX - boxW / 2 + offX, ctrY - boxH / 2 + offY, ctrX + boxW / 2 + offX, ctrY + boxH / 2 + offY};
+                    SetTextColor(memDc, RGB(8, 14, 10));
+                    DrawTextW(memDc, wideTxt.c_str(), -1, &outRect, drawFlags);
+                }
+            }
             RECT mainRect{ctrX - boxW / 2, ctrY - boxH / 2, ctrX + boxW / 2, ctrY + boxH / 2};
             SetTextColor(memDc, rgbCol);
-            DrawTextW(memDc, wideTxt.c_str(), -1, &mainRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            DrawTextW(memDc, wideTxt.c_str(), -1, &mainRect, drawFlags);
         };
 
         const int halfDim = kTexDim / 2;
-        drawLabelBox(titleFont, snapData.centerTitle, halfDim, halfDim - 18, 220, 40, RGB(165, 255, 190));
-        drawLabelBox(sectorFont, snapData.centerSubtitle, halfDim, halfDim + 22, 200, 34,
-                     snapData.hoveredSector < 0 ? RGB(105, 255, 150) : RGB(225, 235, 228));
+        drawLabelBox(titleFont, snapData.centerTitle, halfDim, halfDim - 24, 224, 48, RGB(175, 255, 198), false);
+        drawLabelBox(subFont, snapData.centerSubtitle, halfDim, halfDim + 26, 204, 44,
+                     snapData.hoveredSector < 0 ? RGB(110, 255, 155) : RGB(232, 242, 235), false);
 
         if (snapData.wheelMode == RadialWheelMode::MenuWheelMode) {
-            const float labelRingPx = 248.0f;
+            // Mapped onto [-kTextSpan, +kTextSpan] where outerRad = 0.46 -> ~420px in 1024px texture
+            const float labelRingPx = 304.0f;
             for (int secIdx = 0; secIdx < 8; ++secIdx) {
                 const RadialSectorSnap& secInfo = snapData.sectors[secIdx];
                 if (!secInfo.isPresent) continue;
                 const float angRad = (static_cast<float>(secIdx) * 45.0f) * (kPiVal / 180.0f);
                 const int lblX = halfDim + static_cast<int>(std::sin(angRad) * labelRingPx);
-                const int lblY = halfDim - static_cast<int>(std::cos(angRad) * labelRingPx) + (secInfo.hasIcon ? 42 : 0);
+                const int lblY = halfDim - static_cast<int>(std::cos(angRad) * labelRingPx) + (secInfo.hasIcon ? 62 : -20);
                 const bool isHot = (secIdx == snapData.hoveredSector);
-                const COLORREF textCol = isHot ? RGB(255, 255, 255) : (secInfo.isToggleOn ? RGB(120, 255, 165) : RGB(230, 240, 232));
-                drawLabelBox(sectorFont, secInfo.labelText, lblX, lblY, 178, 34, textCol);
+                const COLORREF textCol = isHot ? RGB(255, 255, 255) : (secInfo.isToggleOn ? RGB(125, 255, 170) : RGB(238, 246, 240));
+                drawLabelBox(sectorFont, secInfo.labelText, lblX, lblY, 248, 88, textCol, true);
             }
         }
-        drawLabelBox(hintFont, snapData.footerHint, halfDim, kTexDim - 32, kTexDim - 24, 34, RGB(200, 242, 212));
+        drawLabelBox(hintFont, "F7/M4: Wheel  |  Click/R2: OK  |  RMB/B: Back", halfDim, kTexDim - 32, kTexDim - 16, 48, RGB(210, 248, 220), false);
 
         // Convert GDI premultiplied BGR0 (with black=0 transparent background) -> crisp RGBA8
         std::vector<uint8_t> rgbaBuf(static_cast<size_t>(kTexDim) * kTexDim * 4u, 0u);
@@ -346,6 +356,7 @@ private:
         }
 
         if (titleFont) DeleteObject(titleFont);
+        if (subFont) DeleteObject(subFont);
         if (sectorFont) DeleteObject(sectorFont);
         if (hintFont) DeleteObject(hintFont);
         SelectObject(memDc, oldBmp);
@@ -394,6 +405,8 @@ private:
 
     static void PushRingArc(
         std::vector<RadialOverlayVert>& outVerts,
+        float centerNdcX,
+        float centerNdcY,
         float aspectRatio,
         float innerRad,
         float outerRad,
@@ -407,16 +420,15 @@ private:
             if (outVerts.size() + 6u > kMaxOverlayVerts) return;
             const float angA = (startDeg + stepDeg * static_cast<float>(segIdx)) * (kPiVal / 180.0f);
             const float angB = (startDeg + stepDeg * static_cast<float>(segIdx + 1)) * (kPiVal / 180.0f);
-            // Screen NDC: +X right, +Y up (negate sin so 0 deg top = +Y)
             const float dirAx = std::sin(angA) / aspectRatio;
             const float dirAy = std::cos(angA);
             const float dirBx = std::sin(angB) / aspectRatio;
             const float dirBy = std::cos(angB);
 
-            RadialOverlayVert inA{dirAx * innerRad, dirAy * innerRad, 0.0f, 0.0f, colR, colG, colB, colA};
-            RadialOverlayVert outA{dirAx * outerRad, dirAy * outerRad, 0.0f, 0.0f, colR, colG, colB, colA};
-            RadialOverlayVert inB{dirBx * innerRad, dirBy * innerRad, 0.0f, 0.0f, colR, colG, colB, colA};
-            RadialOverlayVert outB{dirBx * outerRad, dirBy * outerRad, 0.0f, 0.0f, colR, colG, colB, colA};
+            RadialOverlayVert inA{centerNdcX + dirAx * innerRad, centerNdcY + dirAy * innerRad, 0.0f, 0.0f, colR, colG, colB, colA};
+            RadialOverlayVert outA{centerNdcX + dirAx * outerRad, centerNdcY + dirAy * outerRad, 0.0f, 0.0f, colR, colG, colB, colA};
+            RadialOverlayVert inB{centerNdcX + dirBx * innerRad, centerNdcY + dirBy * innerRad, 0.0f, 0.0f, colR, colG, colB, colA};
+            RadialOverlayVert outB{centerNdcX + dirBx * outerRad, centerNdcY + dirBy * outerRad, 0.0f, 0.0f, colR, colG, colB, colA};
             outVerts.push_back(inA);
             outVerts.push_back(outA);
             outVerts.push_back(inB);
@@ -514,8 +526,14 @@ private:
             PushQuad(geomVerts, -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.06f, 0.24f, 0.11f, tintAlp);
         }
 
-        const float innerRad = 0.24f;
-        const float outerRad = 0.72f;
+        // Compact VRChat-style bottom-left placement (leaves center/right 65% clear for the avatar!)
+        const float wheelCtrX = -0.58f;
+        const float wheelCtrY = -0.34f;
+        const float innerRad = 0.155f;
+        const float outerRad = 0.46f;
+        const float textSpanY = 0.56f;
+        const float textSpanX = textSpanY / aspectRatio;
+
         if (snapData.wheelMode == RadialWheelMode::MenuWheelMode) {
             for (int secIdx = 0; secIdx < 8; ++secIdx) {
                 const float startDeg = static_cast<float>(secIdx) * 45.0f - 21.0f;
@@ -523,42 +541,41 @@ private:
                 const bool isHot = (secIdx == snapData.hoveredSector);
                 const RadialSectorSnap& secInfo = snapData.sectors[secIdx];
                 if (isHot) {
-                    PushRingArc(geomVerts, aspectRatio, innerRad, outerRad, startDeg, endDeg, 10, 0.14f, 0.72f, 0.34f, 0.78f);
-                    PushRingArc(geomVerts, aspectRatio, outerRad, outerRad + 0.025f, startDeg, endDeg, 10, 0.35f, 1.0f, 0.55f, 0.95f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, startDeg, endDeg, 10, 0.14f, 0.72f, 0.34f, 0.80f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, outerRad, outerRad + 0.018f, startDeg, endDeg, 10, 0.35f, 1.0f, 0.55f, 0.96f);
                 } else if (secInfo.isPresent) {
-                    PushRingArc(geomVerts, aspectRatio, innerRad, outerRad, startDeg, endDeg, 10, 0.05f, 0.08f, 0.07f, 0.74f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, startDeg, endDeg, 10, 0.05f, 0.08f, 0.07f, 0.78f);
                 } else {
-                    PushRingArc(geomVerts, aspectRatio, innerRad, outerRad, startDeg, endDeg, 10, 0.03f, 0.05f, 0.04f, 0.44f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, startDeg, endDeg, 10, 0.03f, 0.05f, 0.04f, 0.46f);
                 }
                 if (secInfo.isToggleOn) {
-                    PushRingArc(geomVerts, aspectRatio, innerRad - 0.015f, innerRad + 0.020f, startDeg, endDeg, 8, 0.25f, 0.96f, 0.58f, 0.95f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad - 0.010f, innerRad + 0.014f, startDeg, endDeg, 8, 0.25f, 0.96f, 0.58f, 0.96f);
                 }
             }
             // Center Back/Close hub
             const bool hubHot = (snapData.hoveredSector < 0);
-            PushRingArc(geomVerts, aspectRatio, 0.0f, innerRad - 0.02f, 0.0f, 360.0f, 28,
-                        hubHot ? 0.11f : 0.04f, hubHot ? 0.36f : 0.07f, hubHot ? 0.19f : 0.06f, 0.84f);
-            PushRingArc(geomVerts, aspectRatio, innerRad - 0.026f, innerRad - 0.014f, 0.0f, 360.0f, 28,
-                        0.28f, 0.88f, 0.46f, hubHot ? 0.95f : 0.50f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, 0.0f, innerRad - 0.014f, 0.0f, 360.0f, 28,
+                        hubHot ? 0.11f : 0.04f, hubHot ? 0.36f : 0.07f, hubHot ? 0.19f : 0.06f, 0.86f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad - 0.019f, innerRad - 0.009f, 0.0f, 360.0f, 28,
+                        0.28f, 0.88f, 0.46f, hubHot ? 0.96f : 0.55f);
         } else if (snapData.wheelMode == RadialWheelMode::RadialPuppetMode) {
-            PushRingArc(geomVerts, aspectRatio, innerRad, outerRad, 0.0f, 360.0f, 48, 0.04f, 0.08f, 0.06f, 0.76f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, 0.0f, 360.0f, 48, 0.04f, 0.08f, 0.06f, 0.78f);
             const float fillDeg = (std::max)(2.0f, snapData.puppetValue * 360.0f);
-            PushRingArc(geomVerts, aspectRatio, innerRad + 0.02f, outerRad - 0.02f, 0.0f, fillDeg, 48, 0.18f, 0.84f, 0.40f, 0.86f);
-            PushRingArc(geomVerts, aspectRatio, 0.0f, innerRad - 0.01f, 0.0f, 360.0f, 28, 0.04f, 0.07f, 0.06f, 0.88f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad + 0.014f, outerRad - 0.014f, 0.0f, fillDeg, 48, 0.18f, 0.84f, 0.40f, 0.88f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, 0.0f, innerRad - 0.008f, 0.0f, 360.0f, 28, 0.04f, 0.07f, 0.06f, 0.88f);
         } else {
-            // 2D / 4D Puppet disc
-            PushRingArc(geomVerts, aspectRatio, 0.0f, outerRad, 0.0f, 360.0f, 48, 0.04f, 0.08f, 0.06f, 0.78f);
-            PushRingArc(geomVerts, aspectRatio, outerRad - 0.015f, outerRad + 0.01f, 0.0f, 360.0f, 48, 0.28f, 0.90f, 0.48f, 0.88f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, 0.0f, outerRad, 0.0f, 360.0f, 48, 0.04f, 0.08f, 0.06f, 0.80f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, outerRad - 0.012f, outerRad + 0.008f, 0.0f, 360.0f, 48, 0.28f, 0.90f, 0.48f, 0.90f);
         }
 
         // Draw a sleek pointer reticle only in puppet modes or when deflected past the center hub
         const float curMag = std::sqrt(snapData.cursorNormX * snapData.cursorNormX + snapData.cursorNormY * snapData.cursorNormY);
         if (snapData.wheelMode != RadialWheelMode::MenuWheelMode || curMag >= 0.24f) {
-            const float ptrScale = (snapData.wheelMode == RadialWheelMode::MenuWheelMode) ? 0.26f : 0.56f;
-            const float dotX = (snapData.cursorNormX * ptrScale) / aspectRatio;
-            const float dotY = -snapData.cursorNormY * ptrScale;
-            const float dotRadX = 0.011f / aspectRatio;
-            const float dotRadY = 0.011f;
+            const float ptrScale = (snapData.wheelMode == RadialWheelMode::MenuWheelMode) ? 0.17f : 0.36f;
+            const float dotX = wheelCtrX + (snapData.cursorNormX * ptrScale) / aspectRatio;
+            const float dotY = wheelCtrY - snapData.cursorNormY * ptrScale;
+            const float dotRadX = 0.010f / aspectRatio;
+            const float dotRadY = 0.010f;
             PushQuad(geomVerts, dotX - dotRadX, dotY - dotRadY, dotX + dotRadX, dotY + dotRadY,
                      0.0f, 0.0f, 1.0f, 1.0f, 0.55f, 1.0f, 0.70f, 0.95f);
         }
@@ -569,15 +586,15 @@ private:
         if (iconSrv_ && snapData.wheelMode == RadialWheelMode::MenuWheelMode) {
             std::vector<RadialOverlayVert> iconVerts;
             iconVerts.reserve(48u);
-            const float iconRingRad = 0.47f;
-            const float halfIconH = 0.082f;
+            const float iconRingRad = 0.312f;
+            const float halfIconH = 0.044f;
             const float halfIconW = halfIconH / aspectRatio;
             for (int secIdx = 0; secIdx < 8; ++secIdx) {
                 const RadialSectorSnap& secInfo = snapData.sectors[secIdx];
                 if (!secInfo.isPresent || !secInfo.hasIcon) continue;
                 const float angRad = (static_cast<float>(secIdx) * 45.0f) * (kPiVal / 180.0f);
-                const float iconCx = (std::sin(angRad) * iconRingRad) / aspectRatio;
-                const float iconCy = std::cos(angRad) * iconRingRad + 0.032f;
+                const float iconCx = wheelCtrX + (std::sin(angRad) * iconRingRad) / aspectRatio;
+                const float iconCy = wheelCtrY + std::cos(angRad) * iconRingRad + 0.044f;
                 PushQuad(
                     iconVerts,
                     iconCx - halfIconW, iconCy - halfIconH, iconCx + halfIconW, iconCy + halfIconH,
@@ -588,12 +605,12 @@ private:
             FlushBatch(immCtx, iconVerts, true);
         }
 
-        // Pass 3: Crisp UTF-8 GDI Label Texture on top of wheel & icons
+        // Pass 3: Crisp Large UTF-8 GDI Label Texture mapped tightly over the bottom-left wheel
         if (textSrv_) {
             immCtx->PSSetShaderResources(0, 1, &textSrv_);
             std::vector<RadialOverlayVert> textVerts;
-            const float halfSquareX = 1.0f / aspectRatio;
-            PushQuad(textVerts, -halfSquareX, -1.0f, halfSquareX, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+            PushQuad(textVerts, wheelCtrX - textSpanX, wheelCtrY - textSpanY, wheelCtrX + textSpanX, wheelCtrY + textSpanY,
+                     0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
             FlushBatch(immCtx, textVerts, true);
         }
 

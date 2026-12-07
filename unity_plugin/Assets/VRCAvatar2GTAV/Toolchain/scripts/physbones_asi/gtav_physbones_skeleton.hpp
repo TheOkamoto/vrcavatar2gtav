@@ -22,6 +22,83 @@ inline SyncSnapshotList g_syncStateList{};
 inline HANDLE g_syncThread = nullptr;
 inline volatile LONG g_stopSyncThread = 0;
 
+static constexpr uint32_t kVrcAnimPoseMagic = 0x56504F53u;
+static constexpr uint32_t kVrcAnimMaxBones = 512u;
+
+struct VrcAnimPoseSharedView {
+    uint32_t magicVal;
+    volatile LONG seqLock;
+    uint32_t activeFlag;
+    uint32_t numBones;
+    uint64_t crSkeleton;
+    float gameTimeScale;
+    uint32_t padAlign;
+    uint8_t isBodyBone[kVrcAnimMaxBones];
+    Mat34V objMats[kVrcAnimMaxBones];
+};
+
+inline const VrcAnimPoseSharedView* GetVrcAnimPoseSharedView() {
+    static const VrcAnimPoseSharedView* s_viewPtr = nullptr;
+    static uint64_t s_lastProbeMs = 0ull;
+    if (!s_viewPtr) {
+        const uint64_t nowMs = GetTickCount64();
+        if (nowMs - s_lastProbeMs < 500ull) return nullptr;
+        s_lastProbeMs = nowMs;
+        char mapName[80]{};
+        std::snprintf(mapName, sizeof(mapName), "Local\\VRC2GTAV_AnimPoseShared_%lu", GetCurrentProcessId());
+        HANDLE mapHandle = OpenFileMappingA(FILE_MAP_READ, FALSE, mapName);
+        if (!mapHandle) return nullptr;
+        const void* mappedPtr = MapViewOfFile(mapHandle, FILE_MAP_READ, 0u, 0u, sizeof(VrcAnimPoseSharedView));
+        CloseHandle(mapHandle);
+        if (!mappedPtr) return nullptr;
+        s_viewPtr = reinterpret_cast<const VrcAnimPoseSharedView*>(mappedPtr);
+    }
+    return s_viewPtr;
+}
+
+inline float GetVrcAnimGameTimeScale() {
+    const VrcAnimPoseSharedView* viewPtr = GetVrcAnimPoseSharedView();
+    if (!viewPtr) return 1.0f;
+    __try {
+        if (viewPtr->magicVal != kVrcAnimPoseMagic) return 1.0f;
+        const float scaleVal = viewPtr->gameTimeScale;
+        if (std::isfinite(scaleVal) && scaleVal >= 0.05f && scaleVal <= 2.0f) return scaleVal;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 1.0f;
+    }
+    return 1.0f;
+}
+
+inline volatile LONG g_vrcAnimBridgeHitCount = 0;
+
+inline bool TryReadVrcAnimParentObj(uint64_t crSkeleton, int parentIdx, Mat34V& outMat) {
+    if (crSkeleton == 0u || parentIdx < 0 || static_cast<uint32_t>(parentIdx) >= kVrcAnimMaxBones) return false;
+    const VrcAnimPoseSharedView* viewPtr = GetVrcAnimPoseSharedView();
+    if (!viewPtr) return false;
+    __try {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            const LONG seqBefore = viewPtr->seqLock;
+            MemoryBarrier();
+            if ((seqBefore & 1) != 0) continue;
+            if (viewPtr->magicVal != kVrcAnimPoseMagic || viewPtr->activeFlag == 0u) return false;
+            if (viewPtr->crSkeleton != crSkeleton) return false;
+            if (static_cast<uint32_t>(parentIdx) >= viewPtr->numBones) return false;
+            if (viewPtr->isBodyBone[parentIdx] == 0u) return false;
+            Mat34V candMat = viewPtr->objMats[parentIdx];
+            MemoryBarrier();
+            const LONG seqAfter = viewPtr->seqLock;
+            if (seqBefore == seqAfter) {
+                outMat = candMat;
+                InterlockedIncrement(&g_vrcAnimBridgeHitCount);
+                return true;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // Per-Pointer SEH Memory Guards & Matrix Writes
 // ---------------------------------------------------------------------------
@@ -207,7 +284,12 @@ inline bool SafeApplySyncSnapshot(const SyncSnapshot& snap) {
                 }
             }
             locMats[boneIdx] = snap.localMat[idx];
-            objMats[boneIdx] = MulMat34(objMats[parentIdx], snap.localMat[idx]);
+            Mat34V parentObjMtx{};
+            if (TryReadVrcAnimParentObj(snap.crSkeleton, parentIdx, parentObjMtx)) {
+                objMats[boneIdx] = MulMat34(parentObjMtx, snap.localMat[idx]);
+            } else {
+                objMats[boneIdx] = MulMat34(objMats[parentIdx], snap.localMat[idx]);
+            }
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {

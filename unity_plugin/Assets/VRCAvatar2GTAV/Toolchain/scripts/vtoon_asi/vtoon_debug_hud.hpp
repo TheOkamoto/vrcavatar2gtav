@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "vtoon_animator_autotest.hpp"
+#include "vtoon_animator_driver.hpp"
 #include "vtoon_animator_runtime.hpp"
 #include "vtoon_autotest.hpp"
 #include "vtoon_debug_hud_info.hpp"
@@ -46,6 +48,7 @@ public:
         VToonAnimatorRuntime::Instance().Initialize(ownModule);
         VToonRadialMenu::Instance().Initialize(ownModule);
         VToonAutoTest::Instance().Load(ownModule);
+        VToonAnimatorAutoTest::Instance().Load(ownModule);
         scriptRegister_(ownModule, &ScriptMain);
         registered_ = true;
         return true;
@@ -85,14 +88,21 @@ private:
         bool iniShow = false;
         bool hudVisible = false;
         bool prevKeyDown = false;
-        uint64_t lastTickMs = GetTickCount64();
+        LARGE_INTEGER qpcFreq{};
+        LARGE_INTEGER lastQpc{};
+        QueryPerformanceFrequency(&qpcFreq);
+        QueryPerformanceCounter(&lastQpc);
+        const double invQpcFreq = (qpcFreq.QuadPart > 0) ? (1.0 / static_cast<double>(qpcFreq.QuadPart)) : (1.0 / 1000.0);
         VToonAutoTest& autoTest = VToonAutoTest::Instance();
+        VToonAnimatorAutoTest& animAutoTest = VToonAnimatorAutoTest::Instance();
         VToonAnimatorRuntime& animRuntime = VToonAnimatorRuntime::Instance();
+        VToonAnimatorDriver& animDriver = VToonAnimatorDriver::Instance();
         VToonRadialMenu& radialMenu = VToonRadialMenu::Instance();
         for (;;) {
-            const uint64_t nowTickMs = GetTickCount64();
-            const float deltaSec = static_cast<float>(nowTickMs - lastTickMs) * 0.001f;
-            lastTickMs = nowTickMs;
+            LARGE_INTEGER nowQpc{};
+            QueryPerformanceCounter(&nowQpc);
+            const float deltaSec = static_cast<float>(static_cast<double>(nowQpc.QuadPart - lastQpc.QuadPart) * invQpcFreq);
+            lastQpc = nowQpc;
             const VToonDebugHudInfo hudInfo = infoSource_();
             VToonCameraLens::FovDeg().store(natives_.CallFloat(kFinalCamFov), std::memory_order_relaxed);
             VToonCameraLens::NearClip().store(natives_.CallFloat(kFinalCamNearClip), std::memory_order_relaxed);
@@ -103,9 +113,17 @@ private:
             const bool keyDown = (GetAsyncKeyState(kToggleKey) & 0x8000) != 0;
             if (keyDown && !prevKeyDown) hudVisible = !hudVisible;
             prevKeyDown = keyDown;
-            animRuntime.Tick(natives_, deltaSec);
-            radialMenu.Tick(natives_, !autoTest.IsActive());
+            const bool animTestActive = animAutoTest.Tick(natives_);
+            animRuntime.SetPersistenceEnabled(!animTestActive);
+            const float wheelTimeScale = radialMenu.IsOpen() ? 0.18f : 1.0f;
+            animRuntime.Tick(natives_, deltaSec * wheelTimeScale);
+            animDriver.Tick(natives_, deltaSec * wheelTimeScale, wheelTimeScale);
+            radialMenu.Tick(natives_, !animTestActive);
             if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud()) { // automated shots without the panel
+                scriptWait_(0);
+                continue;
+            }
+            if (animTestActive) {
                 scriptWait_(0);
                 continue;
             }

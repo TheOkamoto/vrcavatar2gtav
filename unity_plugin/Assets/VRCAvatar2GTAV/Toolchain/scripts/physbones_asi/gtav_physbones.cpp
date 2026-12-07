@@ -370,6 +370,12 @@ void ScriptMain() {
             resetAllChains = true;
             delta_time = 1.0f / 60.0f;
         }
+        delta_time *= GetVrcAnimGameTimeScale();
+        static bool s_loggedBridge = false;
+        if (!s_loggedBridge && InterlockedCompareExchange(&g_vrcAnimBridgeHitCount, 0, 0) > 0) {
+            s_loggedBridge = true;
+            WriteLog("[INFO] VToon smooth anim pose bridge active (60Hz fixed-step PhysBones)");
+        }
 
         int candHandles[kMaxTrackedPeds]{};
         uint8_t* candAddrs[kMaxTrackedPeds]{};

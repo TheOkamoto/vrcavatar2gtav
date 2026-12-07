@@ -22,156 +22,11 @@
 #include <vector>
 
 #include "vtoon_animator_json.hpp"
+#include "vtoon_animator_persist.hpp"
+#include "vtoon_animator_types.hpp"
 #include "vtoon_native_call.hpp"
 
 namespace gtav_vtoon {
-
-struct AnimMenuLabel {
-    std::string labelName;
-    float iconUv[4] = {};
-    bool hasIconUv = false;
-};
-
-struct AnimMenuControl {
-    std::string ctrlName;
-    std::string ctrlType;  // button | toggle | sub_menu | two_axis_puppet | four_axis_puppet | radial_puppet
-    int typeId = 101;
-    std::string paramName;
-    float paramValue = 1.0f;
-    std::vector<std::string> subParams;
-    std::vector<AnimMenuLabel> labels;
-    std::string subMenuId;
-    float iconUv[4] = {};
-    bool hasIconUv = false;
-    bool isMorePage = false;
-};
-
-struct AnimMenuPage {
-    std::string pageId;
-    std::string pageTitle;
-    std::vector<AnimMenuControl> controls;
-};
-
-struct AnimCondition {
-    int modeId = 1;  // 1=If, 2=IfNot, 3=Greater, 4=Less, 6=Equals, 7=NotEqual
-    std::string paramName;
-    float thresholdVal = 0.0f;
-};
-
-struct AnimTransition {
-    std::string dstStateId;
-    std::string dstMachineId;
-    bool isExit = false;
-    bool isMute = false;
-    bool hasExitTime = false;
-    float exitTime = 0.75f;
-    float durationSec = 0.0f;
-    bool canToSelf = true;
-    std::vector<AnimCondition> conds;
-};
-
-struct AnimDriverOp {
-    std::string opKind;  // set | add | random | copy
-    std::string paramName;
-    std::string sourceName;
-    float valAmt = 0.0f;
-    float minVal = 0.0f;
-    float maxVal = 1.0f;
-    float chanceVal = 1.0f;
-    bool convertRange = false;
-    float srcMin = 0.0f;
-    float srcMax = 1.0f;
-    float dstMin = 0.0f;
-    float dstMax = 1.0f;
-};
-
-struct AnimBehaviour {
-    std::string kindName;  // parameter_driver | playable_layer_control | animator_layer_control
-    std::string targetSlot;
-    int targetLayerIdx = 0;
-    float goalWeight = 1.0f;
-    float blendDurSec = 0.0f;
-    std::vector<AnimDriverOp> driverOps;
-};
-
-struct AnimMotionNode {
-    bool isBlendTree = false;
-    std::string clipId;
-    int blendTypeId = 0;  // 0=1D, 1=2DSimple, 2=2DFreeformDir, 3=2DFreeformCart, 4=Direct
-    std::string blendParamX;
-    std::string blendParamY;
-    struct ChildEntry {
-        std::vector<AnimMotionNode> motionBox;
-        float thresholdVal = 0.0f;
-        float posX = 0.0f;
-        float posY = 0.0f;
-        std::string directParam;
-    };
-    std::vector<ChildEntry> children;
-};
-
-struct AnimStateNode {
-    std::string stateId;
-    std::string stateName;
-    bool effectiveWriteDefaults = true;
-    float stateSpeed = 1.0f;
-    std::string speedParam;
-    bool speedParamActive = false;
-    std::string timeParam;
-    bool timeParamActive = false;
-    bool hasMotion = false;
-    AnimMotionNode motionNode;
-    std::vector<AnimTransition> transitions;
-    std::vector<AnimBehaviour> behaviours;
-};
-
-struct AnimLayerNode {
-    std::string slotName;
-    int layerIndex = 0;
-    std::string layerName;
-    float defaultWeight = 1.0f;
-    float runtimeWeight = 1.0f;
-    bool isAdditive = false;
-    std::string defaultStateId;
-    std::vector<AnimTransition> entryTransitions;
-    std::vector<AnimTransition> anyTransitions;
-    std::vector<AnimStateNode> states;
-    std::unordered_map<std::string, size_t> stateIndexById;
-    std::unordered_map<std::string, std::string> machineDefaultState;
-    int curStateIdx = -1;
-    float stateTimeSec = 0.0f;
-    int prevStateIdx = -1;
-    float blendRemainSec = 0.0f;
-    float blendTotalSec = 0.0f;
-};
-
-struct AnimClipMeta {
-    std::string clipName;
-    float clipLength = 0.0f;
-    bool loopTime = false;
-    uint64_t packOffset = 0ull;
-    uint32_t packSize = 0u;
-};
-
-struct AnimParamState {
-    std::string paramType = "float";  // bool | int | float
-    float curVal = 0.0f;
-    float defaultVal = 0.0f;
-};
-
-struct AnimToggleLink {
-    std::string avatarPath;
-    std::string drawableName;
-    int submeshIdx = -1;
-    int maskBit = -1;
-    bool isActive = true;
-};
-
-struct AnimButtonPulse {
-    std::string paramName;
-    float prevVal = 0.0f;
-    uint64_t releaseAtMs = 0ull;
-};
 
 class VToonAnimatorRuntime {
 public:
@@ -242,32 +97,35 @@ public:
 
     void SetBaseLayerEnabled(bool enableFlag) {
         std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
-        baseLayerUserEnabled_ = enableFlag;
+        if (baseLayerUserEnabled_ != enableFlag) {
+            baseLayerUserEnabled_ = enableFlag;
+            MarkPersistDirtyLocked();
+        }
     }
 
-    bool IsLoaded() const {
+    void SetPersistenceEnabled(bool enableFlag) {
         std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
-        return loaded_;
+        persistEnabled_ = enableFlag;
     }
 
-    std::string GetAvatarName() const {
+    bool IsLoaded() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return loaded_; }
+    std::string GetAvatarName() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return avatarName_; }
+    std::string GetActivePedName() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return activePedName_; }
+    std::string GetIconAtlasPath() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return iconAtlasPath_; }
+    std::string GetPosePackPath() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return posePackPath_; }
+    std::string GetRootMenuId() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return rootMenuId_; }
+    bool GetActiveActionPose(std::string& outId, std::string& outName, float& outSec, float& outWgt, float& outTransDur) const {
         std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
-        return avatarName_;
+        if (activeActionClipId_.empty() || activeActionWeight_ <= 1e-4f) return false;
+        outId = activeActionClipId_; outName = activeActionClipName_; outSec = activeActionTimeSec_;
+        outWgt = activeActionWeight_; outTransDur = activeActionTransDur_;
+        return true;
     }
-
-    std::string GetActivePedName() const {
+    float GetActionFadeOutDuration() const {
         std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
-        return activePedName_;
-    }
-
-    std::string GetIconAtlasPath() const {
-        std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
-        return iconAtlasPath_;
-    }
-
-    std::string GetRootMenuId() const {
-        std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
-        return rootMenuId_;
+        auto rampIter = slotRamps_.find("action");
+        if (rampIter != slotRamps_.end() && rampIter->second.durSec > 1e-4f) return rampIter->second.durSec;
+        return lastActionTransDur_;
     }
 
     bool CopyMenuPage(const std::string& pageId, AnimMenuPage& outPage) const {
@@ -298,6 +156,7 @@ public:
             else if (foundIter->second.paramType == "int") foundIter->second.curVal = std::round(newVal);
             else foundIter->second.curVal = newVal;
         }
+        MarkPersistDirtyLocked();
     }
 
     bool ToggleParameter(const std::string& paramName, float onValue) {
@@ -307,6 +166,7 @@ public:
         const float targetVal = (std::fabs(onValue) > 1e-4f) ? onValue : 1.0f;
         const bool isCurrentlyOn = std::fabs(paramRef.curVal - targetVal) < 0.05f;
         paramRef.curVal = isCurrentlyOn ? 0.0f : targetVal;
+        MarkPersistDirtyLocked();
         return !isCurrentlyOn;
     }
 
@@ -347,6 +207,7 @@ public:
         FeedGtaBuiltinsLocked(natives, pedHandle);
         const float clampedDt = (deltaSec > 0.0f && deltaSec < 0.25f) ? deltaSec : (1.0f / 60.0f);
         EvaluateAllLayersLocked(clampedDt);
+        FlushPersistIfDueLocked(nowMs);
     }
 
     std::string DescribeStateSummary() const {
@@ -413,6 +274,7 @@ private:
         clipsMeta_.clear();
         layers_.clear();
         slotWeights_.clear();
+        slotRamps_.clear();
         evaluatedToggles_.clear();
         evaluatedBlendshapes_.clear();
         evaluatedMatProps_.clear();
@@ -467,7 +329,9 @@ private:
         transOut.isMute = transJson.Bool("mute", false);
         transOut.hasExitTime = transJson.Bool("has_exit_time", false);
         transOut.exitTime = transJson.Flt("exit_time", 0.75f);
+        transOut.hasFixedDuration = transJson.Bool("has_fixed_duration", true);
         transOut.durationSec = transJson.Flt("transition_duration", 0.0f);
+        transOut.transitionOffset = transJson.Flt("transition_offset", 0.0f);
         transOut.canToSelf = transJson.Bool("can_transition_to_self", true);
         const JsonValue* condsArr = transJson.Find("conditions");
         if (condsArr && condsArr->kind == JsonKind::ArrayVal) {
@@ -487,8 +351,8 @@ private:
         for (const JsonValue& behavItem : behavArr->arrVal) {
             AnimBehaviour behavObj;
             behavObj.kindName = behavItem.Str("kind");
-            behavObj.targetSlot = behavItem.Str("playable");
-            behavObj.targetLayerIdx = behavItem.Int("layer", 0);
+            behavObj.targetSlot = behavItem.Str("target_playable", behavItem.Str("playable"));
+            behavObj.targetLayerIdx = behavItem.Int("layer_index", behavItem.Int("layer", 0));
             behavObj.goalWeight = behavItem.Flt("goal_weight", 1.0f);
             behavObj.blendDurSec = behavItem.Flt("blend_duration", 0.0f);
             const JsonValue* opsArr = behavItem.Find("parameters");
@@ -520,6 +384,7 @@ private:
         if (!ParseJsonFile(bundleDir + "animator_manifest.json", manifestRoot)) return false;
 
         activeModelHash_ = modelHash;
+        activeBundleDir_ = bundleDir;
         activePedName_ = pedName;
         avatarName_ = manifestRoot.Str("avatar_name", pedName);
 
@@ -527,9 +392,9 @@ private:
         clipPack_.Open(clipsBinPath);
 
         const std::string iconsPng = bundleDir + "animator_icons.png";
-        if (GetFileAttributesA(iconsPng.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            iconAtlasPath_ = iconsPng;
-        }
+        if (GetFileAttributesA(iconsPng.c_str()) != INVALID_FILE_ATTRIBUTES) iconAtlasPath_ = iconsPng;
+        const std::string posesBin = bundleDir + "animator_poses.bin";
+        if (GetFileAttributesA(posesBin.c_str()) != INVALID_FILE_ATTRIBUTES) posePackPath_ = posesBin;
 
         // 1. Parameters
         const JsonValue* paramsJson = manifestRoot.Find("parameters");
@@ -551,6 +416,7 @@ private:
                 clipMeta.clipName = clipPair.second.Str("name", clipPair.first);
                 clipMeta.clipLength = clipPair.second.Flt("length", 0.0f);
                 clipMeta.loopTime = clipPair.second.Bool("loop_time", false);
+                clipMeta.hasMuscles = clipPair.second.Bool("has_humanoid_muscles", false);
                 clipMeta.packOffset = static_cast<uint64_t>(clipPair.second.Num("pack_offset", 0.0));
                 clipMeta.packSize = static_cast<uint32_t>(clipPair.second.Num("pack_size", 0.0));
                 clipsMeta_[clipPair.first] = std::move(clipMeta);
@@ -687,6 +553,16 @@ private:
             }
         }
 
+        // Restore persisted user Expression Menu / BlendShape / animation parameters before initial evaluation
+        std::unordered_map<std::string, float> restoredParams;
+        if (persistEnabled_ && LoadAnimatorPersistFile(bundleDir, baseLayerUserEnabled_, restoredParams)) {
+            for (const auto& savedPair : restoredParams) {
+                auto foundIter = params_.find(savedPair.first);
+                if (foundIter != params_.end()) foundIter->second.curVal = savedPair.second;
+            }
+        }
+        persistDirty_ = false;
+
         // Run initial state-enter behaviours & initial evaluation
         for (AnimLayerNode& layerRef : layers_) {
             if (layerRef.curStateIdx >= 0 && static_cast<size_t>(layerRef.curStateIdx) < layerRef.states.size()) {
@@ -695,6 +571,27 @@ private:
         }
         loaded_ = true;
         return true;
+    }
+
+    void MarkPersistDirtyLocked() {
+        if (!persistEnabled_ || !loaded_) return;
+        persistDirty_ = true;
+        persistDirtyAtMs_ = GetTickCount64();
+    }
+
+    void FlushPersistIfDueLocked(uint64_t nowMs) {
+        if (!persistEnabled_ || !persistDirty_ || activeBundleDir_.empty()) return;
+        if (nowMs < persistDirtyAtMs_ + 500ull) return;
+        persistDirty_ = false;
+        std::unordered_map<std::string, float> nonDefParams;
+        for (const auto& paramPair : params_) {
+            if (std::fabs(paramPair.second.curVal - paramPair.second.defaultVal) > 1e-3f) {
+                nonDefParams[paramPair.first] = paramPair.second.curVal;
+            }
+        }
+        SaveAnimatorPersistFile(
+            activeBundleDir_, avatarName_, activePedName_, baseLayerUserEnabled_,
+            nonDefParams, evaluatedBlendshapes_, evaluatedToggles_);
     }
 
     void FeedGtaBuiltinsLocked(VToonNativeInvoker& natives, int pedHandle) {
@@ -793,7 +690,10 @@ private:
                 }
             } else if (behavRef.kindName == "playable_layer_control" && !behavRef.targetSlot.empty()) {
                 if (behavRef.targetSlot != "base" || !baseAutoYielded_) {
-                    slotWeights_[behavRef.targetSlot] = behavRef.goalWeight;
+                    AnimWeightRamp& rampRef = slotRamps_[behavRef.targetSlot];
+                    if (slotWeights_.count(behavRef.targetSlot)) rampRef.curWgt = slotWeights_[behavRef.targetSlot];
+                    rampRef.SetTarget(behavRef.goalWeight, behavRef.blendDurSec);
+                    slotWeights_[behavRef.targetSlot] = rampRef.curWgt;
                 }
             } else if (behavRef.kindName == "animator_layer_control") {
                 for (AnimLayerNode& otherLayer : layers_) {
@@ -883,15 +783,31 @@ private:
         }
     }
 
+    float GetStateClipLengthLocked(const AnimStateNode& stateRef) const {
+        if (!stateRef.hasMotion || stateRef.motionNode.isBlendTree || stateRef.motionNode.clipId.empty()) return 1.0f;
+        auto metaIter = clipsMeta_.find(stateRef.motionNode.clipId);
+        if (metaIter != clipsMeta_.end() && metaIter->second.clipLength > 1e-4f) return metaIter->second.clipLength;
+        return 1.0f;
+    }
+
     void EvaluateAllLayersLocked(float deltaSec) {
         evaluatedToggles_.clear();
         evaluatedBlendshapes_.clear();
         evaluatedMatProps_.clear();
+        activeActionClipId_.clear();
+        activeActionClipName_.clear();
+        activeActionTimeSec_ = 0.0f;
+        activeActionWeight_ = 0.0f;
+        activeActionTransDur_ = 0.0f;
+
+        for (auto& rampPair : slotRamps_) {
+            if (rampPair.first == "base" && baseAutoYielded_) continue;
+            rampPair.second.Advance(deltaSec);
+            slotWeights_[rampPair.first] = rampPair.second.curWgt;
+        }
 
         for (AnimLayerNode& layerRef : layers_) {
-            const float slotWgt = slotWeights_.count(layerRef.slotName) ? slotWeights_[layerRef.slotName] : 1.0f;
-            const float effWeight = slotWgt * layerRef.runtimeWeight;
-            if (effWeight <= 1e-4f || layerRef.states.empty()) continue;
+            if (layerRef.states.empty() || layerRef.runtimeWeight <= 1e-4f) continue;
 
             if (layerRef.curStateIdx < 0 || static_cast<size_t>(layerRef.curStateIdx) >= layerRef.states.size()) {
                 layerRef.curStateIdx = 0;
@@ -907,24 +823,29 @@ private:
             for (int hopCount = 0; hopCount < 4; ++hopCount) {
                 int nextIdx = -1;
                 float transDur = 0.0f;
+                float transOffset = 0.0f;
+                const AnimStateNode& activeSt = layerRef.states[layerRef.curStateIdx];
+                const float curClipLen = GetStateClipLengthLocked(activeSt);
+                const float normTime = layerRef.stateTimeSec / curClipLen;
                 for (const AnimTransition& anyTrans : layerRef.anyTransitions) {
                     if (anyTrans.isMute || !CheckConditionsLocked(anyTrans.conds)) continue;
                     const int candIdx = ResolveTransitionTargetLocked(layerRef, anyTrans);
                     if (candIdx < 0 || (!anyTrans.canToSelf && candIdx == layerRef.curStateIdx)) continue;
                     nextIdx = candIdx;
-                    transDur = anyTrans.durationSec;
+                    transDur = anyTrans.hasFixedDuration ? anyTrans.durationSec : (anyTrans.durationSec * curClipLen);
+                    transOffset = anyTrans.transitionOffset;
                     break;
                 }
                 if (nextIdx < 0) {
-                    const AnimStateNode& activeSt = layerRef.states[layerRef.curStateIdx];
                     for (const AnimTransition& stTrans : activeSt.transitions) {
                         if (stTrans.isMute) continue;
-                        if (stTrans.hasExitTime && layerRef.stateTimeSec < stTrans.exitTime) continue;
+                        if (stTrans.hasExitTime && normTime < stTrans.exitTime) continue;
                         if (!CheckConditionsLocked(stTrans.conds)) continue;
                         const int candIdx = ResolveTransitionTargetLocked(layerRef, stTrans);
                         if (candIdx >= 0) {
                             nextIdx = candIdx;
-                            transDur = stTrans.durationSec;
+                            transDur = stTrans.hasFixedDuration ? stTrans.durationSec : (stTrans.durationSec * curClipLen);
+                            transOffset = stTrans.transitionOffset;
                             break;
                         }
                     }
@@ -932,11 +853,17 @@ private:
                 if (nextIdx < 0 || nextIdx == layerRef.curStateIdx) break;
                 layerRef.prevStateIdx = layerRef.curStateIdx;
                 layerRef.curStateIdx = nextIdx;
-                layerRef.stateTimeSec = 0.0f;
-                layerRef.blendTotalSec = transDur;
-                layerRef.blendRemainSec = transDur;
+                const float dstClipLen = GetStateClipLengthLocked(layerRef.states[layerRef.curStateIdx]);
+                layerRef.stateTimeSec = transOffset * dstClipLen;
+                layerRef.blendTotalSec = (std::max)(0.0f, transDur);
+                layerRef.blendRemainSec = layerRef.blendTotalSec;
+                if (layerRef.slotName == "action") lastActionTransDur_ = layerRef.blendTotalSec;
                 RunStateBehavioursLocked(layerRef.states[layerRef.curStateIdx]);
             }
+
+            const float slotWgt = slotWeights_.count(layerRef.slotName) ? slotWeights_[layerRef.slotName] : 1.0f;
+            const float effWeight = slotWgt * layerRef.runtimeWeight;
+            if (effWeight <= 1e-4f) continue;
 
             const AnimStateNode& evalState = layerRef.states[layerRef.curStateIdx];
             if (!evalState.hasMotion) continue;
@@ -947,9 +874,6 @@ private:
                 auto metaIter = clipsMeta_.find(clipPair.first);
                 if (metaIter == clipsMeta_.end()) continue;
                 const AnimClipMeta& clipMeta = metaIter->second;
-                const VaniClipData* clipData = clipPack_.GetClip(clipMeta.packOffset, clipMeta.packSize);
-                if (!clipData) continue;
-
                 float sampleSec = layerRef.stateTimeSec;
                 if (evalState.timeParamActive && !evalState.timeParam.empty()) {
                     const float normTime = (std::max)(0.0f, (std::min)(1.0f, ReadParamLocked(evalState.timeParam)));
@@ -958,6 +882,15 @@ private:
                     sampleSec = clipMeta.loopTime ? std::fmod((std::max)(0.0f, sampleSec), clipMeta.clipLength)
                                                   : (std::min)(sampleSec, clipMeta.clipLength);
                 }
+                if (layerRef.slotName == "action" && clipMeta.hasMuscles && clipPair.second > 0.05f) {
+                    activeActionClipId_ = clipPair.first;
+                    activeActionClipName_ = clipMeta.clipName;
+                    activeActionTimeSec_ = sampleSec;
+                    activeActionWeight_ = effWeight;
+                    activeActionTransDur_ = layerRef.blendTotalSec;
+                }
+                const VaniClipData* clipData = clipPack_.GetClip(clipMeta.packOffset, clipMeta.packSize);
+                if (!clipData) continue;
 
                 for (const VaniFloatCurve& curveRef : clipData->floatCurves) {
                     const float curveVal = EvaluateVaniFloatCurve(curveRef, sampleSec);
@@ -988,9 +921,20 @@ private:
     bool loaded_ = false;
     bool baseLayerUserEnabled_ = false;
     bool baseAutoYielded_ = true;
+    bool persistEnabled_ = true;
+    bool persistDirty_ = false;
+    uint64_t persistDirtyAtMs_ = 0ull;
+    std::string activeBundleDir_;
     std::string avatarName_;
     std::string activePedName_;
     std::string iconAtlasPath_;
+    std::string posePackPath_;
+    std::string activeActionClipId_;
+    std::string activeActionClipName_;
+    float activeActionTimeSec_ = 0.0f;
+    float activeActionWeight_ = 0.0f;
+    float activeActionTransDur_ = 0.0f;
+    float lastActionTransDur_ = 0.0f;
     std::string rootMenuId_;
     VaniClipPackReader clipPack_;
     std::unordered_map<std::string, AnimParamState> params_;
@@ -998,6 +942,7 @@ private:
     std::unordered_map<std::string, AnimClipMeta> clipsMeta_;
     std::vector<AnimLayerNode> layers_;
     std::unordered_map<std::string, float> slotWeights_;
+    std::unordered_map<std::string, AnimWeightRamp> slotRamps_;
     std::unordered_map<std::string, bool> evaluatedToggles_;
     std::unordered_map<std::string, float> evaluatedBlendshapes_;
     std::unordered_map<std::string, float> evaluatedMatProps_;

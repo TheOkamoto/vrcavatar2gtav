@@ -110,11 +110,24 @@ def _glitter_checks(print_status_result) -> bool:
         mask_img.save(mask_path)
         masked_fields = vtoon_glitter.glitter_fields_from_mat({**glitter_mat, "tex_guids": {"_GlitterColorTex": "mask_guid"}})
         vtoon_glitter.glitter_color_tex_scale(masked_fields, {"tex_guids": {"_GlitterColorTex": "mask_guid"}}, lambda tex_guid: mask_path)
+        import vtoon_feature_mask_lut
+        glitter_mask_info = vtoon_glitter.glitter_mask_fields_from_mat(
+            {**glitter_mat, "tex_guids": {"_GlitterColorTex": "mask_guid"}}, lambda tex_guid: mask_path
+        )
+        lut3_img = vtoon_feature_mask_lut.attach_feature_mask_half(
+            Image.new("RGBA", (64, 64), (0, 255, 128, 0)),
+            [{"u0": 0.0, "v0": 0.0, "u1": 1.0, "v1": 1.0, **glitter_mask_info}],
+        )
+        strip3_ok = (
+            lut3_img.size == (192, 64)
+            and lut3_img.getpixel((128 + 8, 8)) == (255, 255, 255, 255)
+            and lut3_img.getpixel((128 + 48, 48)) == (0, 0, 0, 255)
+        )
     masked_ok = abs(masked_fields["glitter_color"][0] - 0.25 * 2.0 ** 2.2) < 1e-3 and masked_fields["glitter_color"][3] == 1.0
     return print_status_result(
-        "lilToon Glitter: HDR colour, params, cell tiling rescaled to the atlas region, off / UV1 materials identical, colour texture average",
-        glitter_ok and masked_ok,
-        f"tiling={glitter_fields['glitter_tiling']} color={glitter_fields['glitter_color']} masked={masked_fields['glitter_color']}",
+        "lilToon Glitter: HDR colour, params, cell tiling rescaled to the atlas region, off / UV1 materials identical, colour texture average + 3-strip per-pixel mask",
+        glitter_ok and masked_ok and strip3_ok,
+        f"tiling={glitter_fields['glitter_tiling']} color={glitter_fields['glitter_color']} masked={masked_fields['glitter_color']} strip3={strip3_ok}",
     )
 
 

@@ -58,6 +58,7 @@ inline void ComputeChainMatrices(
     Vec3 prevRelRoot = VecSub(chain.prevRootWorldPos, chain.prevEntWorldPos);
     Vec3 curRelRoot = VecSub(posePos[0], entWorldPos);
     Vec3 relRootDelta = VecSub(curRelRoot, prevRelRoot);
+    constexpr float kFixedPhysDt = 1.0f / 60.0f;
     if (!chain.initialized || VecLen(rootStepDelta) > 12.0f || VecLen(relRootDelta) > 0.85f) {
         chain.worldPos.assign(posePos, posePos + node_count);
         chain.prevWorldPos.assign(posePos, posePos + node_count);
@@ -65,111 +66,121 @@ inline void ComputeChainMatrices(
         chain.prevEntWorldPos = entWorldPos;
         chain.prevRootWorldPos = posePos[0];
         chain.smoothedRootVel = {0.0f, 0.0f, 0.0f};
+        chain.stepAccum = 0.0f;
         chain.initialized = true;
     } else {
-        float clampedDt = (deltaTime < 1e-4f)
-                              ? 1e-4f
+        float clampedDt = (deltaTime < 0.0f)
+                              ? 0.0f
                               : (deltaTime > g_cfg.maxDeltaTime ? g_cfg.maxDeltaTime : deltaTime);
-        float invDt = 1.0f / clampedDt;
-        Vec3 instRootVel = VecScale(rootStepDelta, invDt);
-
-        // Separate steady locomotion/fall velocity (~0.18s EMA) from clamped step-bob impulses
-        float emaAlpha = clampedDt / 0.18f;
-        if (emaAlpha > 1.0f) emaAlpha = 1.0f;
-        chain.smoothedRootVel = VecAdd(
-            VecScale(chain.smoothedRootVel, 1.0f - emaAlpha),
-            VecScale(instRootVel, emaAlpha));
-        Vec3 steadyShift = VecScale(chain.smoothedRootVel, clampedDt);
-        Vec3 oscRootDelta = ClampVecLen(VecSub(rootStepDelta, steadyShift), 0.06f);
-        chain.prevEntWorldPos = entWorldPos;
-        chain.prevRootWorldPos = posePos[0];
+        chain.stepAccum += clampedDt;
+        if (chain.stepAccum > 3.0f * kFixedPhysDt) chain.stepAccum = 3.0f * kFixedPhysDt;
 
         float immobileScale =
             (chain.immobile < 0.0f) ? 0.0f : (chain.immobile > 1.0f ? 1.0f : chain.immobile);
-        Vec3 immobileShift = VecAdd(steadyShift, VecScale(oscRootDelta, immobileScale));
-
-        float rateScale = clampedDt * 60.0f;
         float springClamped =
             (chain.spring < 0.0f) ? 0.0f : (chain.spring > 1.0f ? 1.0f : chain.spring);
-        float velBase = 0.88f + 0.05f * springClamped;
-        float velRetention = std::pow(velBase, rateScale);
-
-        float pullCompl = 1.0f - chain.pull;
-        if (pullCompl < 0.0f) pullCompl = 0.0f;
-        if (pullCompl > 1.0f) pullCompl = 1.0f;
-        float pullFactor = 1.0f - std::pow(pullCompl, rateScale);
-
+        float velRetention = 0.88f + 0.05f * springClamped;
+        float pullClamped =
+            (chain.pull < 0.0f) ? 0.0f : (chain.pull > 1.0f ? 1.0f : chain.pull);
         float impulseGain = (g_cfg.velocityScale > 1.0f) ? (g_cfg.velocityScale - 1.0f) : 0.0f;
-
-        chain.worldPos[0] = posePos[0];
-        chain.prevWorldPos[0] = posePos[0];
-        chain.prevPosePos[0] = posePos[0];
-
-        // Stage 1: Sub-damped Verlet prediction + steady-locomotion shift + head-bob impulse
         float gravFalloffClamped = (chain.gravityFalloff < 0.0f)
                                        ? 0.0f
                                        : (chain.gravityFalloff > 1.0f ? 1.0f : chain.gravityFalloff);
         float effGravity = chain.gravity * (1.0f - gravFalloffClamped);
-        for (size_t idx = 1; idx < node_count; ++idx) {
-            Vec3 nodeOscDelta =
-                ClampVecLen(VecSub(VecSub(posePos[idx], chain.prevPosePos[idx]), steadyShift), 0.06f);
-            chain.prevPosePos[idx] = posePos[idx];
 
-            Vec3 shiftedPrev = VecAdd(chain.prevWorldPos[idx], immobileShift);
-            Vec3 shiftedCurr = VecAdd(chain.worldPos[idx], immobileShift);
-            Vec3 vel = VecScale(VecSub(shiftedCurr, shiftedPrev), velRetention);
-            Vec3 oscKick = VecScale(nodeOscDelta, -impulseGain * (1.0f - immobileScale));
-            Vec3 grav{0.0f, 0.0f, -9.81f * effGravity * clampedDt * clampedDt};
+        // Fixed 60 Hz VRChat PhysBones timestep: identical speed & amplitude at 30/60/144/240 FPS
+        while (chain.stepAccum >= kFixedPhysDt) {
+            chain.stepAccum -= kFixedPhysDt;
+            Vec3 stepRootDelta = VecSub(posePos[0], chain.prevRootWorldPos);
+            Vec3 instRootVel = VecScale(stepRootDelta, 60.0f);
+            float emaAlpha = kFixedPhysDt / 0.18f;
+            chain.smoothedRootVel = VecAdd(
+                VecScale(chain.smoothedRootVel, 1.0f - emaAlpha),
+                VecScale(instRootVel, emaAlpha));
+            Vec3 steadyShift = VecScale(chain.smoothedRootVel, kFixedPhysDt);
+            Vec3 oscRootDelta = ClampVecLen(VecSub(stepRootDelta, steadyShift), 0.06f);
+            chain.prevEntWorldPos = entWorldPos;
+            chain.prevRootWorldPos = posePos[0];
 
-            chain.prevWorldPos[idx] = shiftedCurr;
-            Vec3 pred = VecAdd(VecAdd(VecAdd(shiftedCurr, vel), oscKick), grav);
-            Vec3 pullDelta = VecScale(VecSub(posePos[idx], pred), pullFactor);
-            chain.worldPos[idx] = VecAdd(pred, pullDelta);
+            Vec3 immobileShift = VecAdd(steadyShift, VecScale(oscRootDelta, immobileScale));
+            chain.worldPos[0] = posePos[0];
+            chain.prevWorldPos[0] = posePos[0];
+            chain.prevPosePos[0] = posePos[0];
+
+            for (size_t idx = 1; idx < node_count; ++idx) {
+                Vec3 nodeOscDelta =
+                    ClampVecLen(VecSub(VecSub(posePos[idx], chain.prevPosePos[idx]), steadyShift), 0.06f);
+                chain.prevPosePos[idx] = posePos[idx];
+
+                Vec3 shiftedPrev = VecAdd(chain.prevWorldPos[idx], immobileShift);
+                Vec3 shiftedCurr = VecAdd(chain.worldPos[idx], immobileShift);
+                Vec3 vel = VecScale(VecSub(shiftedCurr, shiftedPrev), velRetention);
+                Vec3 oscKick = VecScale(nodeOscDelta, -impulseGain * (1.0f - immobileScale));
+                Vec3 grav{0.0f, 0.0f, -9.81f * effGravity * kFixedPhysDt * kFixedPhysDt};
+
+                chain.prevWorldPos[idx] = shiftedCurr;
+                Vec3 pred = VecAdd(VecAdd(VecAdd(shiftedCurr, vel), oscKick), grav);
+                Vec3 pullDelta = VecScale(VecSub(posePos[idx], pred), pullClamped);
+                chain.worldPos[idx] = VecAdd(pred, pullDelta);
+            }
+
+            // Stage 2: Angle cone limit constraints + Advanced stiffness + segment length clamp at 60 Hz
+            Quat stepRotOut[kMaxBonesPerChain]{};
+            for (size_t idx = 0; idx + 1 < node_count; ++idx) {
+                Vec3 nodePos = chain.worldPos[idx];
+                Vec3 childPos = chain.worldPos[idx + 1];
+                Vec3 curDir = VecNorm(VecSub(childPos, nodePos));
+
+                Quat expParentRot = (idx == 0) ? parentWorldRot : stepRotOut[idx - 1];
+                Quat restNodeRot = QuatNorm(QuatMul(expParentRot, chain.bones[idx].localRot));
+                Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx + 1].localPos));
+
+                if (chain.integrationType == 1 && chain.stiffness > 0.001f) {
+                    float stiffClamped =
+                        (chain.stiffness < 0.0f) ? 0.0f : (chain.stiffness > 1.0f ? 1.0f : chain.stiffness);
+                    float stiffFactor = stiffClamped * 0.35f;
+                    curDir = VecNorm(
+                        VecAdd(VecScale(curDir, 1.0f - stiffFactor), VecScale(restSegDir, stiffFactor)));
+                }
+
+                if (chain.limitType > 0) {
+                    Vec3 limRef = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx].limitAxisLocal));
+                    float cosAng = VecDot(curDir, limRef);
+                    if (cosAng > 1.0f) cosAng = 1.0f;
+                    if (cosAng < -1.0f) cosAng = -1.0f;
+                    float curAng = std::acos(cosAng);
+                    float maxAng = chain.bones[idx].maxAngleDeg * (kPi / 180.0f);
+                    if (curAng > maxAng && maxAng >= 0.0f) {
+                        Vec3 tang = VecSub(curDir, VecScale(limRef, cosAng));
+                        if (VecLen(tang) > 1e-6f) {
+                            Vec3 tangUnit = VecNorm(tang);
+                            curDir = VecNorm(VecAdd(
+                                VecScale(limRef, std::cos(maxAng)),
+                                VecScale(tangUnit, std::sin(maxAng))));
+                        }
+                    }
+                }
+
+                chain.worldPos[idx + 1] = VecAdd(nodePos, VecScale(curDir, chain.segLengths[idx]));
+                Quat aimDelta = QuatFromTwoVectors(restSegDir, curDir);
+                stepRotOut[idx] = QuatNorm(QuatMul(aimDelta, restNodeRot));
+            }
         }
     }
 
-    // Stage 2: Angle cone limit constraints + Advanced stiffness + segment length clamp
+    // Build smooth render-frame bone transforms glued to live parentWorldMtx (zero 60Hz stutter at 144+ FPS)
+    Vec3 renderPos[kMaxBonesPerChain]{};
+    const Vec3 rootDrift = VecSub(posePos[0], chain.worldPos[0]);
+    for (size_t idx = 0; idx < node_count; ++idx) {
+        renderPos[idx] = VecAdd(chain.worldPos[idx], rootDrift);
+    }
     Quat worldRotOut[kMaxBonesPerChain]{};
     for (size_t idx = 0; idx + 1 < node_count; ++idx) {
-        Vec3 nodePos = chain.worldPos[idx];
-        Vec3 childPos = chain.worldPos[idx + 1];
-        Vec3 curDir = VecNorm(VecSub(childPos, nodePos));
-
+        Vec3 curDir = VecNorm(VecSub(renderPos[idx + 1], renderPos[idx]));
         Quat expParentRot = (idx == 0) ? parentWorldRot : worldRotOut[idx - 1];
         Quat restNodeRot = QuatNorm(QuatMul(expParentRot, chain.bones[idx].localRot));
         Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx + 1].localPos));
-
-        // VRChat Advanced PhysBones (integrationType == 1): stiffness resists bending from rest
-        if (chain.integrationType == 1 && chain.stiffness > 0.001f) {
-            float dtClamped = (deltaTime < 1e-4f)
-                                  ? 1e-4f
-                                  : (deltaTime > g_cfg.maxDeltaTime ? g_cfg.maxDeltaTime : deltaTime);
-            float stiffClamped =
-                (chain.stiffness < 0.0f) ? 0.0f : (chain.stiffness > 1.0f ? 1.0f : chain.stiffness);
-            float stiffFactor = 1.0f - std::pow(1.0f - stiffClamped * 0.35f, dtClamped * 60.0f);
-            curDir = VecNorm(
-                VecAdd(VecScale(curDir, 1.0f - stiffFactor), VecScale(restSegDir, stiffFactor)));
-        }
-
-        if (chain.limitType > 0) {
-            Vec3 limRef = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx].limitAxisLocal));
-            float cosAng = VecDot(curDir, limRef);
-            if (cosAng > 1.0f) cosAng = 1.0f;
-            if (cosAng < -1.0f) cosAng = -1.0f;
-            float curAng = std::acos(cosAng);
-            float maxAng = chain.bones[idx].maxAngleDeg * (kPi / 180.0f);
-            if (curAng > maxAng && maxAng >= 0.0f) {
-                Vec3 tang = VecSub(curDir, VecScale(limRef, cosAng));
-                if (VecLen(tang) > 1e-6f) {
-                    Vec3 tangUnit = VecNorm(tang);
-                    curDir = VecNorm(VecAdd(
-                        VecScale(limRef, std::cos(maxAng)),
-                        VecScale(tangUnit, std::sin(maxAng))));
-                }
-            }
-        }
-
-        chain.worldPos[idx + 1] = VecAdd(nodePos, VecScale(curDir, chain.segLengths[idx]));
+        renderPos[idx + 1] = VecAdd(renderPos[idx], VecScale(curDir, chain.segLengths[idx]));
         Quat aimDelta = QuatFromTwoVectors(restSegDir, curDir);
         worldRotOut[idx] = QuatNorm(QuatMul(aimDelta, restNodeRot));
     }
@@ -184,7 +195,7 @@ inline void ComputeChainMatrices(
         outLocalQuats[idx] = locRot;
         outLocalMatrices[idx] = QuatTransToMat34(locRot, chain.bones[idx].localPos);
 
-        Vec3 objPos = QuatRotateVec(entWorldRotInv, VecSub(chain.worldPos[idx], entWorldPos));
+        Vec3 objPos = QuatRotateVec(entWorldRotInv, VecSub(renderPos[idx], entWorldPos));
         Quat objRot = QuatNorm(QuatMul(entWorldRotInv, worldRotOut[idx]));
         outObjectMatrices[idx] = QuatTransToMat34(objRot, objPos);
     }
@@ -341,11 +352,16 @@ inline void UpdatePedChainsAndBuildSync(
             static_cast<uint32_t>(chain_ref.parentSkelIndex) >= slot.skel.numBones) {
             continue;
         }
-        if (!SafeReadMat34(
+        const bool haveAnimParent = TryReadVrcAnimParentObj(
+            reinterpret_cast<uint64_t>(slot.skel.crSkeleton), chain_ref.parentSkelIndex, parentObjMtx);
+        if (!haveAnimParent &&
+            !SafeReadMat34(
                 reinterpret_cast<uint64_t>(slot.skel.objectMatrices) +
                     static_cast<uint64_t>(chain_ref.parentSkelIndex) * sizeof(Mat34V),
-                parentObjMtx) ||
-            !IsValidMat34(parentObjMtx)) {
+                parentObjMtx)) {
+            continue;
+        }
+        if (!IsValidMat34(parentObjMtx)) {
             continue;
         }
 
@@ -428,11 +444,16 @@ inline void UpdatePedChainsAndBuildSync(
                 }
             }
             if (!foundPrev) {
-                if (!SafeReadMat34(
+                const bool haveAnimBlinkParent = TryReadVrcAnimParentObj(
+                    reinterpret_cast<uint64_t>(slot.skel.crSkeleton), bone_node.parentSkelIndex, parentObjMtx);
+                if (!haveAnimBlinkParent &&
+                    !SafeReadMat34(
                         reinterpret_cast<uint64_t>(slot.skel.objectMatrices) +
                             static_cast<uint64_t>(bone_node.parentSkelIndex) * sizeof(Mat34V),
-                        parentObjMtx) ||
-                    !IsValidMat34(parentObjMtx)) {
+                        parentObjMtx)) {
+                    continue;
+                }
+                if (!IsValidMat34(parentObjMtx)) {
                     continue;
                 }
             }

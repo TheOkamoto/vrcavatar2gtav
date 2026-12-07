@@ -144,13 +144,14 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
 
     float4 lutMask = float4(0.0, 1.0, 0.5, 0.0);
     float4 featureMask = float4(1.0, 1.0, 1.0, 1.0);
+    float4 glitterMask = float4(1.0, 1.0, 1.0, 1.0);
     if (charParams.z > 0.5) {
-        lutMask = SampleVToonLut(maskSample.zw, featureMask);
+        lutMask = SampleVToonLut(maskSample.zw, featureMask, glitterMask);
     }
     float4 shadowMap = (charParams.z > 1.5) ? vtoonShadowTex.SampleLevel(vtoonLinearSamp, maskSample.zw, 0) : float4(1.0, 1.0, 1.0, 1.0);
     int slotIdx = clamp((int)round(lutMask.r * 15.0), 0, 15);
     VToonMaterialData matSlot = activeMaterials[slotIdx];
-    ApplyVToonFeatureMask(matSlot, featureMask);
+    ApplyVToonFeatureMask(matSlot, featureMask, glitterMask);
     bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
     float evalNormZ = isHairSlot ? lerp(worldNormal.z, max(worldNormal.z, 0.20), 0.80) : worldNormal.z;
     float3 evalNormal = isHairSlot ? normalize(float3(worldNormal.xy, evalNormZ)) : worldNormal;

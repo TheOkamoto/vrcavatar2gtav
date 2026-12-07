@@ -754,6 +754,26 @@ def package_animator_runtime_bundle(
     ycd_file = out_root / "animator_ycd_plan.json"
     _atomic_write_json(ycd_file, ycd_plan, pretty=pretty)
 
+    # 2b. Pack live Unity Humanoid skeletal pose frames (`VPOS1`) for direct in-game Action/Gesture playback
+    pose_info: Dict[str, Any] = {
+        "pose_pack_path": "",
+        "pose_pack_file": "",
+        "pose_pack_format": "VPOS1",
+        "pose_clip_count": 0,
+        "pose_pack_bytes": 0,
+    }
+    if project_root is not None and ycd_plan.get("clip_count", 0) > 0:
+        try:
+            import animator_pose_layer as pose_pack_mod
+
+            pose_info = pose_pack_mod.build_humanoid_pose_pack(
+                ycd_plan,
+                Path(project_root),
+                out_root / "animator_poses.bin",
+            )
+        except Exception as pose_exc:
+            bundle_warnings.append(f"Skipped humanoid pose pack generation: {pose_exc}")
+
     # 3. Link FX toggles & blendshapes against exported targets (emitting warnings for missing ones)
     link_table = link_animator_targets_to_export(full_manifest, export_targets, warnings=bundle_warnings)
     links_file = out_root / "animator_links.json"
@@ -827,6 +847,10 @@ def package_animator_runtime_bundle(
         "clip_pack_file": pack_file.name,
         "clip_pack_format": "VANI1",
         "clip_pack_bytes": pack_bytes,
+        "pose_pack_file": pose_info["pose_pack_file"],
+        "pose_pack_format": pose_info["pose_pack_format"],
+        "pose_clip_count": pose_info["pose_clip_count"],
+        "pose_pack_bytes": pose_info["pose_pack_bytes"],
         "ycd_plan_file": ycd_file.name,
         "links_file": links_file.name,
         "icon_atlas_file": atlas_info["atlas_file"],
@@ -842,6 +866,9 @@ def package_animator_runtime_bundle(
         "manifest_bytes": manifest_bytes,
         "clip_pack_path": str(pack_file),
         "clip_pack_bytes": pack_bytes,
+        "pose_pack_path": pose_info["pose_pack_path"],
+        "pose_clip_count": pose_info["pose_clip_count"],
+        "pose_pack_bytes": pose_info["pose_pack_bytes"],
         "ycd_plan_path": str(ycd_file),
         "ycd_clip_count": ycd_plan["clip_count"],
         "links_path": str(links_file),

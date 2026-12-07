@@ -368,7 +368,8 @@ float3 EvaluateLilToonSurface(
             : lutMaskSample.b * matSlot.matcapColor.w;
         float mcGain = (matSlot.flagsMisc.x > 5.5) ? 0.48
                      : (isSkinSlot ? 0.95 : (isFaceSlot ? 0.45 : (isHairSlot ? 0.55 : 0.90)));
-        outColor += mcSample * matSlot.matcapColor.rgb * lightColor * (mcMask * mcGain);
+        float3 mcTint = lerp(float3(1.0, 1.0, 1.0), tintedAlbedo, saturate(matSlot.backlightExtra.z));
+        outColor += mcSample * matSlot.matcapColor.rgb * mcTint * lightColor * (mcMask * mcGain);
     }
     // lilToon MatCap 2nd (vtoon_matcap2nd_hlsl.hpp)
     outColor = ApplyLilMatCap2nd(outColor, tintedAlbedo, worldNorm, camRightVec, camUpVec, lightColor, step1, matcapTex, linearSamp,
@@ -589,13 +590,14 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
 
     float4 lutMask = float4(0.333, 1.0, 0.6, 0.0);
     float4 featureMask = float4(1.0, 1.0, 1.0, 1.0);
+    float4 glitterMask = float4(1.0, 1.0, 1.0, 1.0);
     if (charParams.z > 0.5) {
-        lutMask = SampleVToonLut(inputData.texCoord0, featureMask);
+        lutMask = SampleVToonLut(inputData.texCoord0, featureMask, glitterMask);
     }
     float4 shadowMap = (charParams.z > 1.5) ? vtoonShadowTex.SampleLevel(vtoonLinearSamp, inputData.texCoord0, 0) : float4(1.0, 1.0, 1.0, 1.0);
     int slotIdx = clamp((int)round(lutMask.r * 15.0), 0, 15);
     VToonMaterialData matSlot = activeMaterials[slotIdx];
-    ApplyVToonFeatureMask(matSlot, featureMask);
+    ApplyVToonFeatureMask(matSlot, featureMask, glitterMask);
     bool isHairSlot = (matSlot.flagsMisc.x > 3.5 && matSlot.flagsMisc.x < 5.5);
     // Hair is drawn in its own pass with depth writes (lilToon hair keeps ZWrite on in Unity), the rest after it
     if (zwritePass.x > 0.5 && ((zwritePass.x < 1.5) != isHairSlot)) {
