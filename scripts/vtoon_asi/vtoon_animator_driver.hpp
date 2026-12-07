@@ -44,6 +44,7 @@ public:
         VToonAnimatorRuntime& animRuntime = VToonAnimatorRuntime::Instance();
         if (!animRuntime.IsLoaded()) {
             StopAllAnimations(natives, 0);
+            skeletonDriver_.LoadPosePack("");  // forget the pose pack so a reload (F10) or another ped re-reads it
             return;
         }
         const int pedHandle = natives.CallInt(kNativePlayerPedId);

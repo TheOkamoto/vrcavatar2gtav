@@ -468,6 +468,9 @@ private:
                 return false;
             }
             if (keyMode == 0u || keyMode == 1u) {
+                // A truncated or corrupt pack must fail the clip, not allocate gigabytes for a bogus key count
+                const size_t keyBytes = (keyMode == 1u) ? 4u * sizeof(float) : 2u * sizeof(float);
+                if (static_cast<size_t>(keyCount) > (rawBuf.size() - readOff) / keyBytes) return false;
                 VaniFloatCurve curveItem;
                 curveItem.chanKind = chanKind;
                 curveItem.primaryName = PoolStr(primId);

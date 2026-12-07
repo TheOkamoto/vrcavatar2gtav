@@ -115,7 +115,7 @@ private:
             prevKeyDown = keyDown;
             const bool animTestActive = animAutoTest.Tick(natives_);
             animRuntime.SetPersistenceEnabled(!animTestActive);
-            const float wheelTimeScale = radialMenu.IsOpen() ? 0.18f : 1.0f;
+            const float wheelTimeScale = radialMenu.CurrentTimeScale();
             animRuntime.Tick(natives_, deltaSec * wheelTimeScale);
             animDriver.Tick(natives_, deltaSec * wheelTimeScale, wheelTimeScale);
             radialMenu.Tick(natives_, !animTestActive);

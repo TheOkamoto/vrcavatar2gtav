@@ -103,6 +103,9 @@ public:
 
     bool IsOpen() const { return wheelMode_ != RadialWheelMode::ClosedMode; }
 
+    // Game clock scale the wheel applies while open (the animator and PhysBones follow the same scale)
+    float CurrentTimeScale() const { return IsOpen() ? bindings_.slowMotionScale : 1.0f; }
+
     RadialRenderSnapshot GetRenderSnapshot() const {
         std::lock_guard<std::mutex> lockGuard(snapMutex_);
         return renderSnap_;
@@ -146,8 +149,11 @@ public:
     }
 
     // Main per-frame ScriptHookV tick: polls controls, drives wheel & slow-mo, renders labels
-    void Tick(VToonNativeInvoker& natives, bool allowUserInput) {
+    void Tick(VToonNativeInvoker& natives, bool allowUserInputRequested) {
         if (!natives.IsBound()) return;
+        // GetAsyncKeyState sees the whole desktop: ignore the keyboard and mouse while another window has the
+        // focus (alt-tabbed with the mouse side button or Enter pressed in a browser must not drive the wheel)
+        const bool allowUserInput = allowUserInputRequested && IsGameWindowForeground();
         const bool toggleDown = allowUserInput && AnyVkPressed(bindings_.toggleKeys);
         const bool holdDown = allowUserInput && AnyVkPressed(bindings_.holdKeys);
         const bool confirmDown = allowUserInput && AnyVkPressed(bindings_.confirmKeys);
@@ -394,6 +400,14 @@ private:
         bindings_.stickSensitivity = (std::max)(0.02f, (std::min)(0.5f, cfgRoot.Flt("stick_sensitivity", 0.075f)));
 
         VToonAnimatorRuntime::Instance().SetBaseLayerEnabled(bindings_.enableBaseLayer);
+    }
+
+    static bool IsGameWindowForeground() {
+        const HWND frontWindow = GetForegroundWindow();
+        if (!frontWindow) return false;
+        DWORD frontPid = 0u;
+        GetWindowThreadProcessId(frontWindow, &frontPid);
+        return frontPid == GetCurrentProcessId();
     }
 
     static bool AnyVkPressed(const std::vector<int>& keyList) {

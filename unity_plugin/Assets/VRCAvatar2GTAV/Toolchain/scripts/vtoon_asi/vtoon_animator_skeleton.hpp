@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "vtoon_animator_bonedump.hpp"
 #include "vtoon_animator_pose_pack.hpp"
 #include "vtoon_native_call.hpp"
 
@@ -148,7 +149,9 @@ public:
     }
 
     bool LoadPosePack(const std::string& poseBinPath) {
-        if (poseBinPath == loadedPosePath_ && posePack_.IsLoaded()) return true;
+        // Same path: keep the previous result. A pack that failed to load must not be re-read from disk every
+        // frame (the driver passes an empty path while the runtime is unloaded, which forgets the path)
+        if (poseBinPath == loadedPosePath_) return posePack_.IsLoaded();
         loadedPosePath_ = poseBinPath;
         if (poseBinPath.empty()) {
             posePack_.Clear();
@@ -268,6 +271,9 @@ public:
             lastBoneQuats_[slotIdx] = blendedQuats[slotIdx];
         }
         hasLastPose_ = true;
+        dumpClipName_ = clipName;
+        dumpSampleSec_ = sampleSec;
+        dumpWeight_ = blendWeight;
 
         if (!PushPoseToSkeleton(blendedRoot, blendedQuats, blendWeight)) {
             return false;
@@ -451,6 +457,9 @@ private:
         }
 
         SafeApplyAnimSyncState(sharedSync_);
+        VToonBoneDump::Instance().Record(
+            resolvedObjectPtr_, resolvedNumBones_, coreSkelIdx_, skipBone_, parentIndices_, hasParentIndices_,
+            dumpClipName_, dumpSampleSec_, dumpWeight_);
         return true;
     }
 
@@ -796,6 +805,9 @@ private:
     uint8_t skipBone_[kAnimMaxSkelBones] = {};
     AnimMat34 restAllLocal_[kAnimMaxSkelBones] = {};
 
+    std::string dumpClipName_;
+    float dumpSampleSec_ = 0.0f;
+    float dumpWeight_ = 0.0f;
     bool hasLastPose_ = false;
     bool isFadingOut_ = false;
     float fadeOutElapsed_ = 0.0f;

@@ -1070,6 +1070,33 @@ def download_and_install_asi_loader(
     return dest_dll
 
 
+ANIMATOR_BUNDLE_FILES = (
+    "animator_manifest.json",
+    "animator_clips.bin",
+    "animator_poses.bin",
+    "animator_links.json",
+    "animator_ycd_plan.json",
+    "animator_icons.png",
+)
+
+
+def _deploy_animator_bundle(anim_src: Path, anim_dst: Path) -> None:
+    """Copy one avatar's runtime bundle and drop the files of an older build that this one no longer has
+    (a stale pose pack or icon atlas would otherwise be loaded for the new avatar)."""
+    anim_dst.mkdir(parents=True, exist_ok=True)
+    new_files = [item for item in anim_src.iterdir() if item.is_file()]
+    new_names = {item.name for item in new_files}
+    for bundle_name in ANIMATOR_BUNDLE_FILES:
+        stale_path = anim_dst / bundle_name
+        if bundle_name not in new_names and stale_path.is_file():
+            try:
+                stale_path.unlink()
+            except OSError:
+                pass
+    for anim_item in new_files:
+        shutil.copy2(anim_item, anim_dst / anim_item.name)
+
+
 def sync_gtav_runtime_mods(
     project_root: Path,
     gtav_root: Path,
@@ -1125,11 +1152,7 @@ def sync_gtav_runtime_mods(
         )
         for anim_src in anim_src_candidates:
             if anim_src.is_dir() and (anim_src / "animator_manifest.json").is_file():
-                anim_dst = gtav_root / "animator_profiles" / pkg_name
-                anim_dst.mkdir(parents=True, exist_ok=True)
-                for anim_item in anim_src.iterdir():
-                    if anim_item.is_file():
-                        shutil.copy2(anim_item, anim_dst / anim_item.name)
+                _deploy_animator_bundle(anim_src, gtav_root / "animator_profiles" / pkg_name)
                 if "animator_profiles/" not in installed_files:
                     installed_files.append("animator_profiles/")
                 break
@@ -1141,11 +1164,7 @@ def sync_gtav_runtime_mods(
                 continue
             npc_anim_src = npc_dir / "5_rpf_package" / "animator_runtime"
             if npc_anim_src.is_dir() and (npc_anim_src / "animator_manifest.json").is_file():
-                npc_anim_dst = gtav_root / "animator_profiles" / npc_dir.name
-                npc_anim_dst.mkdir(parents=True, exist_ok=True)
-                for anim_item in npc_anim_src.iterdir():
-                    if anim_item.is_file():
-                        shutil.copy2(anim_item, npc_anim_dst / anim_item.name)
+                _deploy_animator_bundle(npc_anim_src, gtav_root / "animator_profiles" / npc_dir.name)
                 if "animator_profiles/" not in installed_files:
                     installed_files.append("animator_profiles/")
 

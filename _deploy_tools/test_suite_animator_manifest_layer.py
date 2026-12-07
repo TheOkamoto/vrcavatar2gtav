@@ -1492,6 +1492,38 @@ def _check_phase2_binary_pack_links_atlas_and_overrides(print_status_result) -> 
         )
 
 
+def _check_runtime_reads_manifest_parameters(print_status_result) -> bool:
+    """The C++ runtime must read the parameter list shape the exporter writes (a mismatch silently dropped every
+    default, type and built-in feed, because the runtime only knew an object keyed by name)."""
+    import animator_manifest_layer as anim_manifest
+
+    exported = anim_manifest._merge_all_parameters([], None, [], {}, {"Grounded", "VelocityMagnitude"})
+    shape_ok = (
+        isinstance(exported, list)
+        and len(exported) > 0
+        and all({"name", "type", "default_value", "saved"} <= set(item) for item in exported)
+    )
+    runtime_path = Path(__file__).resolve().parents[2] / "scripts" / "vtoon_asi" / "vtoon_animator_runtime.hpp"
+    runtime_src = runtime_path.read_text(encoding="utf-8") if runtime_path.is_file() else ""
+    persist_path = runtime_path.with_name("vtoon_animator_persist.hpp")
+    persist_src = persist_path.read_text(encoding="utf-8") if persist_path.is_file() else ""
+    loader_start = runtime_src.find('manifestRoot.Find("parameters")')
+    loader_src = runtime_src[loader_start:loader_start + 1400] if loader_start >= 0 else ""
+    reader_ok = (
+        "JsonKind::ArrayVal" in loader_src
+        and '"default_value"' in loader_src
+        and 'Str("name")' in loader_src
+        and '"saved"' in loader_src
+        and "savedFlag" in runtime_src
+        and "expectedAvatarName" in persist_src
+    )
+    return print_status_result(
+        "Animator runtime reads the exported parameter list (name/type/default_value/saved), persists only saved ones",
+        shape_ok and reader_ok,
+        f"params={len(exported)} shape={shape_ok} reader={reader_ok}",
+    )
+
+
 def run_animator_manifest_checks(print_status_result) -> bool:
     """Run all offline VRChat Animator extractor and Phase 2 packager checks."""
     suite_ok = _check_yaml_scalar_escape_rules(print_status_result)
@@ -1500,4 +1532,5 @@ def run_animator_manifest_checks(print_status_result) -> bool:
     suite_ok &= _check_modular_avatar_and_menu_pagination(print_status_result)
     suite_ok &= _check_replace_mode_menu_group_and_prefix_remap(print_status_result)
     suite_ok &= _check_phase2_binary_pack_links_atlas_and_overrides(print_status_result)
+    suite_ok &= _check_runtime_reads_manifest_parameters(print_status_result)
     return suite_ok

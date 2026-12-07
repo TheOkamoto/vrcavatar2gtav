@@ -54,6 +54,7 @@ inline std::string EscapeAnimJsonString(const std::string& rawText) {
 
 inline bool LoadAnimatorPersistFile(
     const std::string& bundleDir,
+    const std::string& expectedAvatarName,
     bool& outBaseLayerEnabled,
     std::unordered_map<std::string, float>& outSavedParams
 ) {
@@ -62,6 +63,9 @@ inline bool LoadAnimatorPersistFile(
     JsonValue rootVal;
     if (!ParseJsonFile(bundleDir + "animator_state.json", rootVal)) return false;
     if (rootVal.kind != JsonKind::ObjectVal) return false;
+    // A state saved for another avatar (the ped slot was rebuilt with a different avatar) must not leak in
+    const std::string savedAvatar = rootVal.Str("avatar_name");
+    if (!savedAvatar.empty() && savedAvatar != expectedAvatarName) return false;
     outBaseLayerEnabled = rootVal.Bool("base_layer_enabled", outBaseLayerEnabled);
     const JsonValue* paramsObj = rootVal.Find("parameters");
     if (paramsObj && paramsObj->kind == JsonKind::ObjectVal) {

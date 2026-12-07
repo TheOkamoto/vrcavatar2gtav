@@ -71,8 +71,15 @@ public:
 
     void ReloadActiveProfile() {
         ScanAvailableProfiles();
-        const uint32_t curHash = activeModelHash_;
-        activeModelHash_ = 0u;
+        uint32_t curHash = 0u;
+        {
+            // F10 runs on the present thread: take the same lock the script-thread Tick uses, and forget a
+            // previous failure so a bundle deployed (or fixed) after the first attempt is retried
+            std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
+            curHash = activeModelHash_;
+            activeModelHash_ = 0u;
+            lastFailedHash_ = 0u;
+        }
         if (curHash != 0u) EnsureLoadedForModel(curHash);
     }
 
@@ -264,10 +271,18 @@ private:
     }
 
     void UnloadLocked() {
+        if (loaded_ && persistDirty_) FlushPersistIfDueLocked(~0ull);  // do not lose a change made just before a ped swap
         loaded_ = false;
+        persistDirty_ = false;
         avatarName_.clear();
         activePedName_.clear();
+        activeBundleDir_.clear();
         iconAtlasPath_.clear();
+        posePackPath_.clear();
+        activeActionClipId_.clear();
+        activeActionClipName_.clear();
+        activeActionWeight_ = 0.0f;
+        lastActionTransDur_ = 0.0f;
         rootMenuId_.clear();
         params_.clear();
         menuPages_.clear();
@@ -397,15 +412,22 @@ private:
         if (GetFileAttributesA(posesBin.c_str()) != INVALID_FILE_ATTRIBUTES) posePackPath_ = posesBin;
 
         // 1. Parameters
+        // The Python exporter writes a list of {name, type, default_value, saved, ...}; an object keyed by
+        // parameter name ({type, default}) is still accepted
         const JsonValue* paramsJson = manifestRoot.Find("parameters");
-        if (paramsJson && paramsJson->kind == JsonKind::ObjectVal) {
-            for (const auto& paramPair : paramsJson->objVal) {
-                AnimParamState paramObj;
-                paramObj.paramType = paramPair.second.Str("type", "float");
-                paramObj.defaultVal = paramPair.second.Flt("default", 0.0f);
-                paramObj.curVal = paramObj.defaultVal;
-                params_[paramPair.first] = std::move(paramObj);
-            }
+        auto addParameter = [&](const std::string& paramName, const JsonValue& paramJson) {
+            if (paramName.empty()) return;
+            AnimParamState paramObj;
+            paramObj.paramType = paramJson.Str("type", "float");
+            paramObj.defaultVal = paramJson.Flt("default_value", paramJson.Flt("default", 0.0f));
+            paramObj.curVal = paramObj.defaultVal;
+            paramObj.savedFlag = paramJson.Bool("saved", false);
+            params_[paramName] = std::move(paramObj);
+        };
+        if (paramsJson && paramsJson->kind == JsonKind::ArrayVal) {
+            for (const JsonValue& paramItem : paramsJson->arrVal) addParameter(paramItem.Str("name"), paramItem);
+        } else if (paramsJson && paramsJson->kind == JsonKind::ObjectVal) {
+            for (const auto& paramPair : paramsJson->objVal) addParameter(paramPair.first, paramPair.second);
         }
 
         // 2. Clips metadata
@@ -555,10 +577,10 @@ private:
 
         // Restore persisted user Expression Menu / BlendShape / animation parameters before initial evaluation
         std::unordered_map<std::string, float> restoredParams;
-        if (persistEnabled_ && LoadAnimatorPersistFile(bundleDir, baseLayerUserEnabled_, restoredParams)) {
+        if (persistEnabled_ && LoadAnimatorPersistFile(bundleDir, avatarName_, baseLayerUserEnabled_, restoredParams)) {
             for (const auto& savedPair : restoredParams) {
                 auto foundIter = params_.find(savedPair.first);
-                if (foundIter != params_.end()) foundIter->second.curVal = savedPair.second;
+                if (foundIter != params_.end() && foundIter->second.savedFlag) foundIter->second.curVal = savedPair.second;
             }
         }
         persistDirty_ = false;
@@ -585,7 +607,8 @@ private:
         persistDirty_ = false;
         std::unordered_map<std::string, float> nonDefParams;
         for (const auto& paramPair : params_) {
-            if (std::fabs(paramPair.second.curVal - paramPair.second.defaultVal) > 1e-3f) {
+            // Only "Saved" parameters persist, like in VRChat: an emote or button value must not replay at launch
+            if (paramPair.second.savedFlag && std::fabs(paramPair.second.curVal - paramPair.second.defaultVal) > 1e-3f) {
                 nonDefParams[paramPair.first] = paramPair.second.curVal;
             }
         }
