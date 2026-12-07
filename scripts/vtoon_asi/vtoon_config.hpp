@@ -367,6 +367,7 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "rim_color") ParseVec4Field(valStr, curMatPtr->rimColor, 3);
             else if (keyStr == "rim_border") curMatPtr->rimColor[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "matcap_color") ParseVec4Field(valStr, curMatPtr->matcapColor, 4);
+            else if (keyStr == "matcap_main_strength") curMatPtr->backlightExtra[2] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_strength") curMatPtr->tuningA[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_2nd_border") curMatPtr->tuningA[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_2nd_blur") curMatPtr->tuningA[2] = std::strtof(valStr.c_str(), nullptr);

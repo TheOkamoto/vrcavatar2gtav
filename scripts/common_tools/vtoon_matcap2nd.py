@@ -9,7 +9,7 @@ The shading lives in scripts/vtoon_asi/vtoon_matcap2nd_hlsl.hpp.
 
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 GRID_TILES = 4
 TILE_PX = 128
@@ -59,25 +59,31 @@ def attach_matcap2nd_grid(primary_img: Image.Image, slot_textures: dict, slot_ma
     Sets `matcap2nd_tile` for `slot_textures` (MatCap 2nd) and `matcap_tile` for `main_textures` (main MatCap); the
     MatCap 2nd tiles go first, and a texture that no longer fits the 16 tiles leaves its slot at -1.
     """
-    tile_by_path: dict[Path, int] = {}
+    tile_by_key: dict[tuple[Path, float], int] = {}
     grid_img = Image.new("RGB", (TILE_PX * GRID_TILES, TILE_PX * GRID_TILES), (0, 0, 0))
     for tex_by_slot, tile_key in ((slot_textures, "matcap2nd_tile"), (main_textures or {}, "matcap_tile")):
         for slot_id, tex_path in sorted(tex_by_slot.items()):
             if tex_path is None or slot_id not in slot_materials:
                 continue
-            if tex_path not in tile_by_path:
-                if len(tile_by_path) >= GRID_TILES * GRID_TILES:
+            lod_val = float(slot_materials[slot_id].get("matcap_lod", 0.0)) if tile_key == "matcap_tile" else 0.0
+            cache_key = (tex_path, round(max(0.0, lod_val), 1))
+            if cache_key not in tile_by_key:
+                if len(tile_by_key) >= GRID_TILES * GRID_TILES:
                     continue
                 try:
                     tex_rgba = Image.open(tex_path).convert("RGBA")
                 except OSError:
                     continue
                 tile_rgb = Image.alpha_composite(Image.new("RGBA", tex_rgba.size, (0, 0, 0, 255)), tex_rgba).convert("RGB")
-                tile_idx = len(tile_by_path)
-                grid_img.paste(tile_rgb.resize((TILE_PX, TILE_PX), Image.Resampling.LANCZOS), ((tile_idx % GRID_TILES) * TILE_PX, (tile_idx // GRID_TILES) * TILE_PX))
-                tile_by_path[tex_path] = tile_idx
-            slot_materials[slot_id][tile_key] = float(tile_by_path[tex_path])
-    if not tile_by_path:
+                resized_tile = tile_rgb.resize((TILE_PX, TILE_PX), Image.Resampling.LANCZOS)
+                if cache_key[1] > 0.5:
+                    blur_rad = min(16.0, 0.75 * (2.0 ** (cache_key[1] * 0.5)))
+                    resized_tile = resized_tile.filter(ImageFilter.GaussianBlur(radius=blur_rad))
+                tile_idx = len(tile_by_key)
+                grid_img.paste(resized_tile, ((tile_idx % GRID_TILES) * TILE_PX, (tile_idx // GRID_TILES) * TILE_PX))
+                tile_by_key[cache_key] = tile_idx
+            slot_materials[slot_id][tile_key] = float(tile_by_key[cache_key])
+    if not tile_by_key:
         return primary_img
     primary_rgb = primary_img.convert("RGB").resize((TILE_PX * GRID_TILES, TILE_PX * GRID_TILES), Image.Resampling.LANCZOS)
     wide_img = Image.new("RGB", (primary_rgb.width * 2, primary_rgb.height), (0, 0, 0))

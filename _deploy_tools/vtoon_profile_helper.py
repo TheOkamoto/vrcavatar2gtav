@@ -410,6 +410,8 @@ def build_vtoon_slot_from_mat(
         ),
         "use_rim": use_rim_default,
         "use_matcap": use_matcap_default,
+        "matcap_main_strength": float(floats.get("_MatCapMainStrength", 0.0)),
+        "matcap_lod": float(floats.get("_MatCapLod", 0.0)),
         "specular_intensity": spec_val,
         "anisotropy": float(gloss_info.get("anisotropy", 0.0)),
         "slot_type": float(slot_type),
