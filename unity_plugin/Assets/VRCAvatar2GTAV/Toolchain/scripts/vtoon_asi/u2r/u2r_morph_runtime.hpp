@@ -9,6 +9,8 @@
  *      (an immutable buffer is created as a default one so it can be rewritten);
  *   3. at the frame boundary, when the animator's weights change, the positions are rewritten. Every pass that draws
  *      the buffer (colour, depth, shadows) sees the same shape. Normals keep their built values.
+ * Records named "@object/path" are objects switched by the animator (`m_IsActive` toggles).
+ * Accessories with a loop of their own come after the shapes: u2r_loop_motion.hpp, rewritten every frame.
  */
 
 #include <d3d11.h>
@@ -27,6 +29,46 @@
 #include <unordered_map>
 #include <vector>
 
+#include "u2r_loop_motion.hpp"
+
+#include <limits>
+
+static constexpr const char* kU2RTogglePrefix = "@";
+
+inline std::string U2RToggleKey(const std::string& objectPath) {
+    return std::string(kU2RTogglePrefix) + objectPath;
+}
+
+inline bool U2RIsToggle(const std::string& shapeName) {
+    return !shapeName.empty() && shapeName[0] == '@';
+}
+
+template <typename Values>
+inline void U2RWriteToggle(Values& layer, const std::string& objectPath, float curveVal, float clipWeight) {
+    auto& object = layer[U2RToggleKey(objectPath)];
+    object.sum += curveVal * 100.0f * clipWeight;
+    object.cover += clipWeight;
+}
+
+inline float U2RToggleFactor(float weight) {
+    return weight < 50.0f ? 1.0f : 0.0f;
+}
+
+template <typename ShapeSet, typename FactorVec>
+inline std::vector<char> U2RHiddenVertices(const ShapeSet& set, const FactorVec& factors) {
+    std::vector<char> hidden(set.vertexCount, 0);
+    for (size_t index = 0; index < set.shapes.size(); ++index) {
+        if (factors[index] == 0.0f || !U2RIsToggle(set.shapes[index].name)) continue;
+        for (uint32_t vertexId : set.shapes[index].ids) {
+            if (vertexId < hidden.size()) hidden[vertexId] = 1;
+        }
+    }
+    return hidden;
+}
+
+inline float U2RHiddenCoord() {
+    return std::numeric_limits<float>::quiet_NaN();
+}
 
 namespace gtav_vtoon {
 
@@ -82,6 +124,7 @@ struct U2RMorphSet {
     uint32_t vertexCount = 0;
     std::unordered_map<uint64_t, uint32_t> vertexByPos;
     std::vector<U2RMorphShape> shapes;
+    std::vector<U2RLoopTrack> loops;
 };
 
 // Grid of 0.01 mm packed in 63 bits; `step` addresses a neighbouring cell
@@ -121,6 +164,7 @@ inline bool ParseU2RMorphFile(const std::string& bytes, U2RMorphSet& out) {
     std::vector<float> positions(static_cast<size_t>(out.vertexCount) * 3u);
     if (!read(positions.data(), positions.size() * 4u)) return false;
     std::vector<char> moves(out.vertexCount, 0);
+    std::vector<char> toggled(out.vertexCount, 0);  // belongs to an object that can be switched off
     out.shapes.resize(shapeCount);
     for (U2RMorphShape& shape : out.shapes) {
         uint16_t nameLen = 0u;
@@ -134,16 +178,21 @@ inline bool ParseU2RMorphFile(const std::string& bytes, U2RMorphSet& out) {
         if (!read(shape.ids.data(), entries * 4u) || !read(shape.offsets.data(), shape.offsets.size() * 4u)) return false;
         for (uint32_t vertexId : shape.ids) {
             if (vertexId >= out.vertexCount) return false;
-            moves[vertexId] = 1;
+            (U2RIsToggle(shape.name) ? toggled : moves)[vertexId] = 1;
         }
     }
-    // Coinciding vertices (double-sided copies, layers): the one that some shape moves wins
+    if (!ParseU2RLoopTracks(bytes, cursor, out.vertexCount, out.loops)) return false;
+    for (const U2RLoopTrack& track : out.loops) {
+        for (uint32_t vertexId : track.ids) moves[vertexId] = 1;
+    }
+    // Coinciding vertices (double-sided copies, layers): the one that some shape moves wins, else the one never hidden
     out.vertexByPos.reserve(out.vertexCount * 2u);
     for (uint32_t vertexId = 0; vertexId < out.vertexCount; ++vertexId) {
         const uint64_t key = U2RMorphPosKey(&positions[static_cast<size_t>(vertexId) * 3u]);
         auto found = out.vertexByPos.find(key);
         if (found == out.vertexByPos.end()) out.vertexByPos.emplace(key, vertexId);
-        else if (!moves[found->second] && moves[vertexId]) found->second = vertexId;
+        else if (moves[found->second]) continue;
+        else if (moves[vertexId] || (toggled[found->second] && !toggled[vertexId])) found->second = vertexId;
     }
     return true;
 }
@@ -170,16 +219,17 @@ public:
         }
         D3D11_BUFFER_DESC writable = *desc;
         if (writable.Usage == D3D11_USAGE_IMMUTABLE) writable.Usage = D3D11_USAGE_DEFAULT;
-        // Born with the built weights, before the animator is up
+        // Items that load switched off are born hidden, before the animator is up
         tracked.applied = Factors(*tracked.set, U2RShapeValues());
         std::vector<unsigned char> born = tracked.original;
-        Compose(tracked, Offsets(*tracked.set, tracked.applied), born);
+        Compose(tracked, Offsets(*tracked.set, tracked.applied), U2RHiddenVertices(*tracked.set, tracked.applied), born);
         D3D11_SUBRESOURCE_DATA start = *initial;
         start.pSysMem = born.data();
         const HRESULT result = original(device, &writable, &start, outBuffer);
         if (FAILED(result) || !*outBuffer) return result;
         (*outBuffer)->AddRef();  // released in Apply once the game has dropped its own references
         tracked.buffer = *outBuffer;
+        FindLoopStretch(tracked);
         tracked.dynamic = writable.Usage == D3D11_USAGE_DYNAMIC;
         std::lock_guard<std::mutex> lockGuard(mutex_);
         buffers_.push_back(std::move(tracked));
@@ -211,6 +261,8 @@ public:
         std::lock_guard<std::mutex> lockGuard(mutex_);
         const U2RMorphSet* summed = nullptr;
         std::vector<float> factors, moved;
+        std::vector<char> hidden;
+        const double seconds = static_cast<double>(GetTickCount64()) / 1000.0;
         for (size_t index = 0; index < buffers_.size();) {
             Tracked& tracked = buffers_[index];
             tracked.buffer->AddRef();
@@ -227,10 +279,18 @@ public:
                 moved.clear();
             }
             const bool changed = Changed(tracked.applied, factors);
-            if (!changed) continue;
-            if (moved.empty()) moved = Offsets(*summed, factors);
-            Upload(context, tracked, moved);
-            tracked.applied = factors;
+            const bool looping = tracked.loopEnd > tracked.loopBegin;
+            if (!changed && !looping) continue;
+            if (moved.empty()) {
+                moved = Offsets(*summed, factors);
+                hidden = U2RHiddenVertices(*summed, factors);
+            }
+            if (changed || tracked.dynamic) {
+                Upload(context, tracked, moved, hidden, seconds);
+                tracked.applied = factors;
+            } else {
+                UploadLoopStretch(context, tracked, moved, hidden, seconds);
+            }
         }
     }
 
@@ -243,6 +303,8 @@ private:
         std::vector<unsigned char> original;
         std::vector<int32_t> vertexIds;
         std::vector<float> applied;  // weight offset from the built shape, per shape
+        size_t loopBegin = 0u, loopEnd = 0u;  // buffer vertices that some looping part moves
+        std::vector<U2RLoopBinding> loops;
     };
 
     void LoadAll(const std::string& profilesRoot) {
@@ -300,7 +362,7 @@ private:
         return false;
     }
 
-    // Per shape: weight offset from the built shape
+    // Per shape: weight offset from the built shape; per toggle object: 1 while switched off
     static std::vector<float> Factors(const U2RMorphSet& set, const U2RShapeValues& values) {
         std::vector<float> factors(set.shapes.size(), 0.0f);
         for (size_t index = 0; index < set.shapes.size(); ++index) {
@@ -308,7 +370,8 @@ private:
             const auto found = values.find(shape.name);
             float weight = shape.defaultWeight;
             if (found != values.end()) weight = found->second.sum + shape.defaultWeight * (1.0f - (std::min)(1.0f, found->second.cover));
-            factors[index] = (weight - shape.defaultWeight) / 100.0f;
+            if (U2RIsToggle(shape.name)) factors[index] = U2RToggleFactor(weight);
+            else factors[index] = (weight - shape.defaultWeight) / 100.0f;
         }
         return factors;
     }
@@ -325,7 +388,7 @@ private:
         std::vector<float> moved(static_cast<size_t>(set.vertexCount) * 3u, 0.0f);
         for (size_t index = 0; index < set.shapes.size(); ++index) {
             const U2RMorphShape& shape = set.shapes[index];
-            if (factors[index] == 0.0f) continue;
+            if (factors[index] == 0.0f || U2RIsToggle(shape.name)) continue;
             for (size_t entry = 0; entry < shape.ids.size(); ++entry) {
                 for (size_t axis = 0; axis < 3u; ++axis) {
                     moved[shape.ids[entry] * 3u + axis] += factors[index] * shape.offsets[entry * 3u + axis];
@@ -335,23 +398,67 @@ private:
         return moved;
     }
 
-    static void Compose(const Tracked& tracked, const std::vector<float>& moved, std::vector<unsigned char>& bytes) {
-        for (size_t vertex = 0u; vertex < bytes.size() / tracked.stride; ++vertex) {
+    // `bytes` holds the built vertices from `first` on
+    static void Compose(const Tracked& tracked, const std::vector<float>& moved, const std::vector<char>& hidden,
+                        std::vector<unsigned char>& bytes, size_t first = 0u) {
+        const float gone = U2RHiddenCoord();
+        for (size_t vertex = first; vertex < first + bytes.size() / tracked.stride; ++vertex) {
             const int32_t vertexId = tracked.vertexIds[vertex];
             if (vertexId < 0) continue;
-            unsigned char* place = bytes.data() + vertex * tracked.stride;
+            unsigned char* place = bytes.data() + (vertex - first) * tracked.stride;
             float xyz[3];
             std::memcpy(xyz, place, sizeof(xyz));
             for (size_t axis = 0; axis < 3u; ++axis) {
-                xyz[axis] += moved[static_cast<size_t>(vertexId) * 3u + axis];
+                xyz[axis] = hidden[static_cast<size_t>(vertexId)] ? gone : xyz[axis] + moved[static_cast<size_t>(vertexId) * 3u + axis];
             }
             std::memcpy(place, xyz, sizeof(xyz));
         }
     }
 
-    void Upload(ID3D11DeviceContext* context, const Tracked& tracked, const std::vector<float>& moved) {
+    static void FindLoopStretch(Tracked& tracked) {
+        tracked.loops = U2RBindLoops(tracked.set->loops, tracked.vertexIds, tracked.set->vertexCount);
+        if (tracked.loops.empty()) return;
+        tracked.loopBegin = tracked.vertexIds.size();
+        for (const U2RLoopBinding& bound : tracked.loops) {
+            tracked.loopBegin = (std::min)(tracked.loopBegin, static_cast<size_t>(bound.vertex));
+            tracked.loopEnd = (std::max)(tracked.loopEnd, static_cast<size_t>(bound.vertex) + 1u);
+        }
+    }
+
+    // Applies every looping part to the buffer vertices of `bytes` (which starts at vertex `first`)
+    void ComposeLoops(const Tracked& tracked, const std::vector<char>& hidden, double seconds,
+                      std::vector<unsigned char>& bytes, size_t first) {
+        if (tracked.loops.empty()) return;
+        poses_.resize(tracked.set->loops.size() * 7u);
+        for (size_t track = 0; track < tracked.set->loops.size(); ++track) {
+            U2RLoopPose(tracked.set->loops[track], seconds, &poses_[track * 7u]);
+        }
+        for (const U2RLoopBinding& bound : tracked.loops) {
+            if (hidden[static_cast<size_t>(tracked.vertexIds[bound.vertex])]) continue;
+            unsigned char* place = bytes.data() + (bound.vertex - first) * tracked.stride;
+            float xyz[3];
+            std::memcpy(xyz, place, sizeof(xyz));
+            U2RLoopMovePoint(&poses_[bound.track * 7u], bound.weight, xyz);
+            std::memcpy(place, xyz, sizeof(xyz));
+        }
+    }
+
+    void UploadLoopStretch(ID3D11DeviceContext* context, const Tracked& tracked, const std::vector<float>& moved,
+                           const std::vector<char>& hidden, double seconds) {
+        const size_t begin = tracked.loopBegin * tracked.stride, end = tracked.loopEnd * tracked.stride;
+        scratch_.assign(tracked.original.begin() + static_cast<std::ptrdiff_t>(begin),
+                        tracked.original.begin() + static_cast<std::ptrdiff_t>(end));
+        Compose(tracked, moved, hidden, scratch_, tracked.loopBegin);
+        ComposeLoops(tracked, hidden, seconds, scratch_, tracked.loopBegin);
+        const D3D11_BOX range = {static_cast<UINT>(begin), 0u, 0u, static_cast<UINT>(end), 1u, 1u};
+        context->UpdateSubresource(tracked.buffer, 0u, &range, scratch_.data(), 0u, 0u);
+    }
+
+    void Upload(ID3D11DeviceContext* context, const Tracked& tracked, const std::vector<float>& moved,
+                const std::vector<char>& hidden, double seconds) {
         scratch_ = tracked.original;
-        Compose(tracked, moved, scratch_);
+        Compose(tracked, moved, hidden, scratch_);
+        ComposeLoops(tracked, hidden, seconds, scratch_, 0u);
         if (!tracked.dynamic) {
             context->UpdateSubresource(tracked.buffer, 0u, nullptr, scratch_.data(), 0u, 0u);
             return;
@@ -368,6 +475,7 @@ private:
     std::mutex mutex_;
     std::vector<Tracked> buffers_;
     std::vector<unsigned char> scratch_;
+    std::vector<float> poses_;  // current move of each looping part
     std::string lastStatus_;
     int reports_ = 0;
 };

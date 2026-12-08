@@ -117,13 +117,19 @@ public:
         std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
         if (baseLayerUserEnabled_ != enableFlag) {
             baseLayerUserEnabled_ = enableFlag;
-            MarkPersistDirtyLocked();
+            MarkPersistDirtyLocked(true);
         }
     }
 
     void SetPersistenceEnabled(bool enableFlag) {
         std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
         persistEnabled_ = enableFlag;
+    }
+
+    void FlushPersistenceNow() {
+        std::unique_lock<std::mutex> lockGuard(runtimeMutex_, std::try_to_lock);
+        if (!lockGuard.owns_lock()) return;
+        if (loaded_ && persistDirty_) FlushPersistIfDueLocked(~0ull);
     }
 
     bool IsLoaded() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return loaded_; }
@@ -187,10 +193,12 @@ public:
         if (paramName.empty()) return false;
         std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
         AnimParamState& paramRef = params_[paramName];
-        const float targetVal = (std::fabs(onValue) > 1e-4f) ? onValue : 1.0f;
+        float targetVal = (std::fabs(onValue) > 1e-4f) ? onValue : 1.0f;
+        if (paramRef.paramType == "bool") targetVal = 1.0f;
+        else if (paramRef.paramType == "int") targetVal = std::round(targetVal);
         const bool isCurrentlyOn = std::fabs(paramRef.curVal - targetVal) < 0.05f;
         paramRef.curVal = isCurrentlyOn ? 0.0f : targetVal;
-        MarkPersistDirtyLocked();
+        MarkPersistDirtyLocked(true);
         return !isCurrentlyOn;
     }
 
@@ -502,7 +510,7 @@ private:
             }
         }
 
-        // Restore persisted user Expression Menu / BlendShape / animation parameters before initial evaluation
+        // Restore persisted user Expression Menu / BlendShape / animation parameters BEFORE resolving Entry states
         std::unordered_map<std::string, float> restoredParams;
         if (persistEnabled_ && LoadAnimatorPersistFile(bundleDir, avatarName_, baseLayerUserEnabled_, restoredParams)) {
             for (const auto& savedPair : restoredParams) {
@@ -512,20 +520,27 @@ private:
         }
         persistDirty_ = false;
 
-        // Run initial state-enter behaviours & initial evaluation
+        // Resolve Entry transitions (with restored saved parameters) & run initial state-enter behaviours
         for (AnimLayerNode& layerRef : layers_) {
+            if (!layerRef.states.empty()) {
+                const int entryIdx = ResolveEntryLocked(layerRef, std::string(), 0);
+                if (entryIdx >= 0 && static_cast<size_t>(entryIdx) < layerRef.states.size()) {
+                    layerRef.curStateIdx = entryIdx;
+                }
+            }
             if (layerRef.curStateIdx >= 0 && static_cast<size_t>(layerRef.curStateIdx) < layerRef.states.size()) {
-                RunStateBehavioursLocked(layerRef.states[layerRef.curStateIdx]);
+                RunStateBehavioursLocked(layerRef.states[layerRef.curStateIdx], false);
             }
         }
         loaded_ = true;
         return true;
     }
 
-    void MarkPersistDirtyLocked() {
+    void MarkPersistDirtyLocked(bool flushImmediately = false) {
         if (!persistEnabled_ || !loaded_) return;
         persistDirty_ = true;
         persistDirtyAtMs_ = GetTickCount64();
+        if (flushImmediately) FlushPersistIfDueLocked(~0ull);
     }
 
     void FlushPersistIfDueLocked(uint64_t nowMs) {
@@ -541,7 +556,7 @@ private:
         }
         std::unordered_map<std::string, float> shapeSums;
         for (const auto& shapePair : evaluatedBlendshapes_) {
-            shapeSums[shapePair.first] = shapePair.second.sum;
+            if (!U2RIsToggle(shapePair.first)) shapeSums[shapePair.first] = shapePair.second.sum;
         }
         SaveAnimatorPersistFile(
             activeBundleDir_, avatarName_, activePedName_, baseLayerUserEnabled_,
@@ -638,13 +653,15 @@ private:
         return -1;
     }
 
-    void RunStateBehavioursLocked(const AnimStateNode& stateRef) {
+    void RunStateBehavioursLocked(const AnimStateNode& stateRef, bool trackPersist = false) {
         audio_.OnStateEnter(stateRef.behaviours);
         for (const AnimBehaviour& behavRef : stateRef.behaviours) {
             if (behavRef.kindName == "parameter_driver") {
+                bool savedChanged = false;
                 for (const AnimDriverOp& opRef : behavRef.driverOps) {
                     if (opRef.paramName.empty()) continue;
                     AnimParamState& dstParam = params_[opRef.paramName];
+                    const float prevVal = dstParam.curVal;
                     if (opRef.opKind == "set") {
                         dstParam.curVal = opRef.valAmt;
                     } else if (opRef.opKind == "add") {
@@ -668,7 +685,9 @@ private:
                     }
                     // an int cannot hold a fraction: "Equals" conditions would never match it
                     if (dstParam.paramType == "int") dstParam.curVal = std::trunc(dstParam.curVal);
+                    if (dstParam.savedFlag && std::fabs(dstParam.curVal - prevVal) > 1e-4f) savedChanged = true;
                 }
+                if (trackPersist && savedChanged) MarkPersistDirtyLocked(true);
             } else if (behavRef.kindName == "playable_layer_control" && !behavRef.targetSlot.empty()) {
                 if (behavRef.targetSlot != "base" || !baseAutoYielded_) {
                     AnimWeightRamp& rampRef = slotRamps_[behavRef.targetSlot];
@@ -846,7 +865,7 @@ private:
                 layerRef.blendTotalSec = (std::max)(0.0f, transDur);
                 layerRef.blendRemainSec = layerRef.blendTotalSec;
                 if (layerRef.slotName == "action") lastActionTransDur_ = layerRef.blendTotalSec;
-                RunStateBehavioursLocked(layerRef.states[layerRef.curStateIdx]);
+                RunStateBehavioursLocked(layerRef.states[layerRef.curStateIdx], true);
             }
 
             const float slotWgt = slotWeights_.count(layerRef.slotName) ? slotWeights_[layerRef.slotName] : 1.0f;
@@ -885,6 +904,7 @@ private:
                     const float curveVal = EvaluateVaniFloatCurve(curveRef, sampleSec);
                     if (curveRef.chanKind == kVaniChanObjectToggle) {
                         evaluatedToggles_[curveRef.primaryName] = (curveVal >= 0.5f);
+                        U2RWriteToggle(layerShapes, curveRef.primaryName, curveVal, clipPair.second);
                     } else if (curveRef.chanKind == kVaniChanBlendshape) {
                         U2RShapeValue& shape = layerShapes[U2RShapeKey(curveRef.primaryName, curveRef.secondaryName)];
                         shape.sum += curveVal * clipPair.second;

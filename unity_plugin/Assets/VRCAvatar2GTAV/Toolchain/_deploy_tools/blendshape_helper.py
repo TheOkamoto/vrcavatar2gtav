@@ -1044,6 +1044,7 @@ def collect_shape_deleted_vertex_rules(
     *,
     manual_shrink_min_weight: float = 0.5,
     manual_shrink_threshold: float = 0.00002,
+    allow_manual_shrink: bool = True,
 ) -> Dict[str, Set[int]]:
     """
     Identify vertices marked for polygon deletion by either Modular Avatar `ShapeChanger`
@@ -1073,7 +1074,7 @@ def collect_shape_deleted_vertex_rules(
                 if (key_block.data[idx].co - basis.data[idx].co).length > thr:
                     any_verts.add(idx)
 
-    if is_body_or_face_skin_mesh(base_low):
+    if allow_manual_shrink and is_body_or_face_skin_mesh(base_low):
         for key_block in kblocks[1:]:
             if not is_manual_shrink_shape_key(key_block.name) or float(key_block.value) <= manual_shrink_min_weight:
                 continue

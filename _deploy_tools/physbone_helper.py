@@ -443,6 +443,8 @@ def pack_physbone_chains_to_gtav_budget(
             stem_tok = root_tok
         if rec_item.get("stiff_stub"):
             stem_tok = f"{stem_tok} base"
+        if rec_item.get("menu_hidden"):
+            stem_tok = f"{stem_tok} alt"  # never share a group with the visible namesake
         group_key = (f"{stem_tok}{side_suf}", rec_item["parent_bone"])
         grouped.setdefault(group_key, []).append(rec_item)
 
@@ -508,6 +510,7 @@ def pack_physbone_chains_to_gtav_budget(
             "rep_spokes": rep_spokes,
             "score_info": score_info,
             "seg_slots": 2,
+            "menu_hidden": bool(rep_rec.get("menu_hidden")),
         }
         raw_entries.append(entry_rec)
         pair_lookup.setdefault((base_stem.lower(), mirrored_parent_key(parent_bone_name)), []).append(entry_rec)
@@ -541,6 +544,8 @@ def pack_physbone_chains_to_gtav_budget(
     discarded_entries: List[Tuple[Dict[str, Any], str]] = []
     allocated_bones = 0
     cursor_idx = 0
+    hidden_entries = [item_entry for item_entry in sorted_entries if item_entry["menu_hidden"]]
+    sorted_entries = [item_entry for item_entry in sorted_entries if not item_entry["menu_hidden"]]
     total_entries = len(sorted_entries)
     while cursor_idx < total_entries:
         cur_entry = sorted_entries[cursor_idx]
@@ -609,6 +614,13 @@ def pack_physbone_chains_to_gtav_budget(
                     item_rec["seg_slots"] = max_tier_slots
                 slack_bones -= extra_needed
 
+    for hidden_entry in hidden_entries:
+        if slack_bones >= 2 and (not discarded_entries or hidden_entry["score_info"]["tier"] <= 5):
+            hidden_entry["seg_slots"] = 2
+            kept_units.append([hidden_entry])
+            slack_bones -= 2
+        else:
+            discarded_entries.append((hidden_entry, "rage_budget_overflow"))
     kept_flat = [item_rec for unit_items in kept_units for item_rec in unit_items]
     used_tags: Set[int] = set(PARENT_BONE_TAGS.values()) | set(VANILLA_RESERVED_BONE_TAGS)
     chains_out = {}
@@ -651,6 +663,7 @@ def pack_physbone_chains_to_gtav_budget(
             used_tags.add(compute_gtav_bone_tag(bone_name))
             custom_bones_out.append(bone_name)
 
+        entry_rec["gtav_bones"] = candidate_bones
         chain_key = group_stem.lower()
         while chain_key in chains_out:
             chain_key = f"{group_stem.lower()}_{grp_idx}"
@@ -714,6 +727,26 @@ def pack_physbone_chains_to_gtav_budget(
         rec_list = disc_entry["rec_list"]
         rep_rec = disc_entry["rep_rec"]
         rep_spokes = disc_entry["rep_spokes"]
+        borrowed: Dict[str, str] = {}
+        donors = [item for item in kept_flat if item["parent_bone"] == parent_bone_name and not item.get("menu_hidden")]
+        if disc_entry.get("menu_hidden") and donors:
+            donor = max(donors, key=lambda item: len(item["rep_spokes"]))
+            donor_bones = donor["rep_spokes"]
+            donor_last = max(1, len(donor_bones) - 1)
+            for rec_item in rec_list:
+                spokes = list(rec_item.get("spoke_bones") or [rec_item["root_bone"]])
+                spokes_last = max(1, len(spokes) - 1)
+                for pos_idx, bone_name in enumerate(spokes):
+                    src_donor = donor_bones[round(pos_idx * donor_last / spokes_last)]
+                    borrowed[str(bone_name).strip().lower()] = bone_map_out.get(str(src_donor).strip().lower(), parent_bone_name)
+                tail_donor = bone_map_out.get(str(donor_bones[-1]).strip().lower(), parent_bone_name)
+                head_donor = bone_map_out.get(str(donor_bones[0]).strip().lower(), parent_bone_name)
+                for child_bone in rec_item.get("all_descendants") or ():
+                    borrowed.setdefault(str(child_bone).strip().lower(), tail_donor)
+                for side_bone, anchor_bone in (rec_item.get("side_bones") or {}).items():
+                    borrowed[side_bone] = borrowed.get(anchor_bone, head_donor)
+        for bone_low, donor_bone in borrowed.items():
+            bone_map_out.setdefault(bone_low, donor_bone)
         for rec_item in rec_list:
             bone_names_to_anchor = list(rec_item.get("spoke_bones") or [rec_item["root_bone"]]) + list(
                 rec_item.get("all_descendants") or ()
@@ -727,7 +760,7 @@ def pack_physbone_chains_to_gtav_budget(
                 "chain_key": disc_entry["group_stem"].lower(),
                 "root_bone": str(rep_rec.get("root_bone") or rep_spokes[0]),
                 "parent_bone": parent_bone_name,
-                "fallback_bone": parent_bone_name,
+                "fallback_bone": next(iter(borrowed.values()), parent_bone_name),
                 "tier": int(score_info["tier"]),
                 "tier_key": str(score_info["tier_key"]),
                 "priority": int(score_info["priority"]),

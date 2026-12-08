@@ -19,6 +19,8 @@ import struct
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 import zlib
 
+import u2r_morph_export
+
 try:
     from physbone_presets_layer import (
         resolve_parent_bone_from_unity_chain,
@@ -276,7 +278,8 @@ def extract_unity_scene_physbones(
             if game_object_ref:
                 game_object_entry = scene_doc["gos"].get(game_object_ref[0])
                 if game_object_entry:
-                    if game_object_entry.get("active") is False or game_object_entry.get("tag") == "EditorOnly":
+                    switched_off = game_object_entry.get("active") is False and str(game_object_entry.get("name", "")).strip().lower() not in woken_lower
+                    if switched_off or game_object_entry.get("tag") == "EditorOnly":
                         return False
             father_ref = transform_entry.get("father")
             cur_id = father_ref[0] if father_ref else ""
@@ -350,6 +353,7 @@ def extract_unity_scene_physbones(
     else:
         ma_plan = {}
 
+    woken_lower = u2r_morph_export.woken_names(ma_plan)
     if isinstance(ma_plan, dict) and ma_plan.get("loaded"):
         for dis_mesh in ma_plan.get("disabled_meshes", ()):
             low_mesh = str(dis_mesh).strip().lower()
@@ -496,6 +500,8 @@ def extract_unity_scene_physbones(
                         child_active = mod_item.get("value") != "0"
                     elif mod_item.get("path") == "m_TagString":
                         child_tag = mod_item.get("value", "")
+                child_name = next((mod_item.get("value", "") for mod_item in scan_mods_by_target.get(cgo_id, ()) if mod_item.get("path") == "m_Name"), cgo.get("name", ""))
+                child_active = child_active or str(child_name).strip().lower() in woken_lower
                 if not child_active or child_tag == "EditorOnly":
                     chain_active = False
                     break
@@ -609,6 +615,7 @@ def extract_unity_scene_physbones(
 
         return {
             "root_bone": root_name,
+            "menu_hidden": any(str(name).strip().lower() in woken_lower for name in (root_name, *ancestors)),
             "spoke_bones": list(spoke_bones),
             "ancestor_bones": list(ancestors),
             "all_descendants": list(all_desc),
@@ -825,6 +832,8 @@ def extract_unity_scene_physbones(
                     root_active = mod_item.get("value") != "0"
                 elif mod_item.get("path") == "m_TagString":
                     root_tag = mod_item.get("value", "")
+            root_name = next((mod_item.get("value", "") for mod_item in mods_by_target.get(rgo_id, []) if mod_item.get("path") == "m_Name"), rgo.get("name", ""))
+            root_active = root_active or str(root_name).strip().lower() in woken_lower
             if not root_active or root_tag == "EditorOnly" or rgo_id in prefab_removed_game_object_file_ids:
                 continue
 
@@ -855,6 +864,8 @@ def extract_unity_scene_physbones(
                         child_active = mod_item.get("value") != "0"
                     elif mod_item.get("path") == "m_TagString":
                         child_tag = mod_item.get("value", "")
+                child_name = next((mod_item.get("value", "") for mod_item in mods_by_target.get(cgo_id, []) if mod_item.get("path") == "m_Name"), cgo.get("name", ""))
+                child_active = child_active or str(child_name).strip().lower() in woken_lower
                 if not child_active or child_tag == "EditorOnly":
                     return False
                 cur_point = point_entry.get("father", ("0",))[0]

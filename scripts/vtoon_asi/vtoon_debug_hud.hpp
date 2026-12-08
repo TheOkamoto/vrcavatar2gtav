@@ -56,6 +56,7 @@ public:
     }
 
     void Unregister() {
+        VToonAnimatorRuntime::Instance().FlushPersistenceNow();
         VToonRadialMenu::Instance().ForceShutdownCleanup(natives_);
         if (registered_ && scriptUnregister_) scriptUnregister_(ownModule_);
         registered_ = false;

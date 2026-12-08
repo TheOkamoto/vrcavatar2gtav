@@ -353,11 +353,19 @@ private:
         natives.Call(kRenderScriptCams, true, false, 0, true, false);
 
         if (!shotSpec.setParamExpr.empty()) {
-            const size_t eqPos = shotSpec.setParamExpr.find('=');
-            if (eqPos != std::string::npos && eqPos > 0u) {
-                const std::string prmName = shotSpec.setParamExpr.substr(0, eqPos);
-                const float prmVal = static_cast<float>(std::atof(shotSpec.setParamExpr.c_str() + eqPos + 1));
-                VToonAnimatorRuntime::Instance().SetParameter(prmName, prmVal);
+            size_t exprStart = 0u;
+            while (exprStart < shotSpec.setParamExpr.size()) {
+                const size_t exprComma = shotSpec.setParamExpr.find(',', exprStart);
+                const std::string itemExpr = shotSpec.setParamExpr.substr(
+                    exprStart, (exprComma == std::string::npos) ? std::string::npos : (exprComma - exprStart));
+                const size_t eqPos = itemExpr.find('=');
+                if (eqPos != std::string::npos && eqPos > 0u) {
+                    const std::string prmName = itemExpr.substr(0, eqPos);
+                    const float prmVal = static_cast<float>(std::atof(itemExpr.c_str() + eqPos + 1));
+                    VToonAnimatorRuntime::Instance().SetParameter(prmName, prmVal);
+                }
+                if (exprComma == std::string::npos) break;
+                exprStart = exprComma + 1u;
             }
         }
         if (shotSpec.openWheel) VToonRadialMenu::Instance().AutotestOpenWheel(natives);

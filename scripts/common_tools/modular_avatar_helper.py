@@ -25,6 +25,8 @@ if str(COMMON_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(COMMON_TOOLS_DIR))
 
 import error_handler_helper as err_helper
+import u2r_loop_motion
+import u2r_morph_export
 
 try:
     import unity_scene_helper
@@ -78,8 +80,10 @@ except ImportError:
 
 def build_modular_avatar_bake_plan(
     scene_or_prefab_path: Union[str, Path],
+    toggle_items: Optional[Sequence[Dict[str, Any]]] = None,
     avatar_name: Optional[str] = None,
     *,
+    loop_items: Optional[Sequence[Dict[str, Any]]] = None,
     assets_root: Optional[Union[str, Path]] = None,
     character_hints: Sequence[str] = (),
     resolve_materials: bool = False,
@@ -210,13 +214,17 @@ def build_modular_avatar_bake_plan(
             return transform_id in subtree_trs if transform_id else False
         return False
 
-    # Collect active child PrefabInstances (dresses, hairs, accessories attached inside avatar)
+    # A switched off instance is only walked when an animated toggle item that loads hidden may live in it
+    keep_hidden = any(item["hidden"] for item in toggle_items or ())
+    hidden_names: Set[str] = set()
+
+    # Collect child PrefabInstances (dresses, hairs, accessories attached inside avatar)
     child_pis: List[Tuple[str, Dict[str, Any]]] = []
     if target_prefab_instance is not None and target_prefab_instance in prefab_instances:
         child_pis.append((target_prefab_instance, prefab_instances[target_prefab_instance]))
     else:
         for prefab_instance_file_id, prefab_instance_info in prefab_instances.items():
-            if not prefab_instance_info.get("active", True):
+            if not (prefab_instance_info.get("active", True) or keep_hidden):
                 continue
             parent_transform = prefab_instance_info.get("parent_tr", "0")
             if src_path.suffix.lower() == ".prefab" or parent_transform in subtree_trs:
@@ -468,7 +476,10 @@ def build_modular_avatar_bake_plan(
         collect_base_scales: bool = False,
         owner_tag: str = "",
         inherited_attach_bone: str = "",
+        hidden_only: bool = False,
     ) -> Dict[str, Dict[str, Any]]:
+        if hidden_only:  # a switched off instance contributes its hidden toggle items and nothing else
+            doc_data = dict(doc_data, object_toggles=[], replace_objects=[], shape_changers=[], blendshape_syncs=[], scale_adjusters=[])
         # Instance m_IsActive / EditorOnly / removed-object overrides also hide everything below them (ancestor walk)
         inst_active_map = (renderer_overrides or {}).get("active") or {}
         if inst_active_map:
@@ -528,6 +539,15 @@ def build_modular_avatar_bake_plan(
 
         override_active_map = (renderer_overrides or {}).get("active") or {}
         override_enabled_map = (renderer_overrides or {}).get("enabled") or {}
+        toggle_matches = u2r_morph_export.match_bake_renderers(
+            toggle_items or (), doc_data,
+            lambda guids: _collect_guid_paths_for_ma(guids, doc_path, resolved_assets, name_hints=list(hint_tokens), budget_sec=90.0, include_materials=False),
+        )
+        loop_matches = u2r_morph_export.match_bake_renderers(
+            loop_items or (), doc_data,
+            lambda guids: _collect_guid_paths_for_ma(guids, doc_path, resolved_assets, name_hints=list(hint_tokens), budget_sec=90.0, include_materials=False),
+        )
+        kept_hidden: Set[str] = set()
         eff_rend_mats: Dict[str, List[str]] = {}
         for game_object_file_id, rend_info in doc_renderers.items():
             if filter_subtree and not _is_game_object_in_avatar_subtree(game_object_file_id):
@@ -541,10 +561,13 @@ def build_modular_avatar_bake_plan(
                 and override_active_map.get(game_object_file_id, True)
                 and override_enabled_map.get(comp_fid, True)
             )
-            if not is_act:
-                if game_object_name:
-                    disabled_meshes.add(game_object_name)
-                continue
+            toggle_item = toggle_matches.get(game_object_file_id)
+            if hidden_only or not is_act:
+                if toggle_item is None or not toggle_item["hidden"]:
+                    if game_object_name and not hidden_only:
+                        disabled_meshes.add(game_object_name)
+                    continue
+                kept_hidden.add(game_object_file_id)
             if game_object_name:
                 active_meshes.append(game_object_name)
                 local_mesh_names.append(game_object_name)
@@ -682,6 +705,14 @@ def build_modular_avatar_bake_plan(
                 inst_buckets[bucket_key]["mesh_copies"][copy_name] = source_name
             bucket_meshes = inst_buckets[bucket_key]["mesh_names"]
             bucket_mats = inst_buckets[bucket_key]["mesh_materials"]
+            if game_object_file_id in toggle_matches:
+                for mesh_name in rend_names:
+                    inst_buckets[bucket_key].setdefault("mesh_toggles", {})[mesh_name] = toggle_matches[game_object_file_id]
+                    if game_object_file_id in kept_hidden:
+                        hidden_names.add(mesh_name.lower())
+            if game_object_file_id in loop_matches:
+                for mesh_name in rend_names:
+                    inst_buckets[bucket_key].setdefault("mesh_loops", {})[mesh_name] = loop_matches[game_object_file_id]
             for mesh_name in rend_names:
                 if mesh_name and mesh_name not in bucket_meshes:
                     bucket_meshes.append(mesh_name)
@@ -767,7 +798,8 @@ def build_modular_avatar_bake_plan(
                 continue
             if filter_subtree and not _is_game_object_in_avatar_subtree(merge_comp["go_fid"]):
                 continue
-            if not _is_game_object_active_in_doc(doc_data, merge_comp["go_fid"], stop_transform=doc_stop_transform):
+            if (hidden_only or not _is_game_object_active_in_doc(doc_data, merge_comp["go_fid"], stop_transform=doc_stop_transform)) \
+                    and not u2r_morph_export.carries_hidden_toggle(doc_data, merge_comp["go_fid"], kept_hidden):
                 continue
             src_name = root_override_name or str(doc_gos.get(merge_comp["go_fid"], {}).get("name", "") or "").strip()
             armature_merges.append(
@@ -790,7 +822,8 @@ def build_modular_avatar_bake_plan(
                 continue
             if filter_subtree and not _is_game_object_in_avatar_subtree(proxy_comp["go_fid"]):
                 continue
-            if not _is_game_object_active_in_doc(doc_data, proxy_comp["go_fid"], stop_transform=doc_stop_transform):
+            if (hidden_only or not _is_game_object_active_in_doc(doc_data, proxy_comp["go_fid"], stop_transform=doc_stop_transform)) \
+                    and not u2r_morph_export.carries_hidden_toggle(doc_data, proxy_comp["go_fid"], kept_hidden):
                 continue
             src_name = str(doc_gos.get(proxy_comp["go_fid"], {}).get("name", "") or "").strip()
             bone_ref_id = int(proxy_comp.get("bone_reference", -1))
@@ -848,6 +881,7 @@ def build_modular_avatar_bake_plan(
                     raw_mods,
                     f"scene_{prefab_instance_file_id}",
                     _resolve_attach_bone_from_transform(scene_transform_map, parent_transform_id),
+                    not prefab_instance_info.get("active", True),
                 )
             )
 
@@ -857,7 +891,7 @@ def build_modular_avatar_bake_plan(
         "necklace", "choker", "collar", "wing", "horn", "tail", "accessory", "prop",
     )
     while prefab_queue:
-        cur_prefab, cur_label, cur_base_world, cur_overrides, cur_rend_overrides, cur_pool_mods, visit_tag, cur_attach_bone = prefab_queue.popleft()
+        cur_prefab, cur_label, cur_base_world, cur_overrides, cur_rend_overrides, cur_pool_mods, visit_tag, cur_attach_bone, cur_off = prefab_queue.popleft()
         resolved_pref = cur_prefab.resolve()
         visit_key = (resolved_pref, visit_tag)
         label_match = any(tok in cur_label.lower() or tok in cur_prefab.stem.lower() for tok in outfit_keywords)
@@ -865,6 +899,8 @@ def build_modular_avatar_bake_plan(
             continue
         if resolved_pref.suffix.lower() in (".fbx", ".dae", ".obj"):
             visited_prefabs.add(visit_key)
+            if cur_off:  # a switched off bare model has no renderer list to match against
+                continue
             has_parent_attach = any(item.get("_owner_tag") and visit_tag.startswith(item["_owner_tag"]) for item in armature_merges + bone_proxies)
             model_payload = blendshape_unity_yaml_layer.collect_model_prefab_instance_payload(
                 cur_prefab, cur_pool_mods, cur_prefab,
@@ -893,12 +929,12 @@ def build_modular_avatar_bake_plan(
         prefab_transform_map = _ingest_doc_ma_components(
             pref_doc, cur_prefab, filter_subtree=False, is_outfit_prefab=is_outfit, root_override_name=cur_label,
             base_world=cur_base_world, transform_overrides=cur_overrides, renderer_overrides=cur_rend_overrides, owner_tag=visit_tag,
-            inherited_attach_bone=cur_attach_bone,
+            inherited_attach_bone=cur_attach_bone, hidden_only=cur_off,
         )
         nested_guids = {
             nested_prefab_instance.get("source_guid", "")
             for nested_prefab_instance in pref_doc["prefab_instances"].values()
-            if nested_prefab_instance.get("active", True) and nested_prefab_instance.get("source_guid")
+            if (nested_prefab_instance.get("active", True) or keep_hidden) and nested_prefab_instance.get("source_guid")
         }
         nested_resolved = _collect_guid_paths_for_ma(
             nested_guids, cur_prefab, resolved_assets, name_hints=list(hint_tokens) + [resolved_avatar_name, cur_label, cur_prefab.stem],
@@ -911,7 +947,7 @@ def build_modular_avatar_bake_plan(
             if mod_item.get("property", "").endswith((".targetObject", ".referencePath"))
         ]
         for nested_fid, nested_prefab_instance in pref_doc["prefab_instances"].items():
-            if not nested_prefab_instance.get("active", True):
+            if not (nested_prefab_instance.get("active", True) or keep_hidden):
                 continue
             nested_path = nested_resolved.get(nested_prefab_instance.get("source_guid", ""))
             if nested_path and nested_path.is_file():
@@ -933,12 +969,14 @@ def build_modular_avatar_bake_plan(
                 prefab_queue.append((
                     nested_path, nested_prefab_instance.get("name", "") or nested_path.stem, nested_world,
                     nested_overrides, nested_rend_overrides, nested_pool_mods, f"{visit_tag}_{nested_fid}", nested_attach,
+                    cur_off or not nested_prefab_instance.get("active", True),
                 ))
 
     for attach_item in armature_merges + bone_proxies:
         attach_item.pop("_owner_tag", None)
     active_low = {name.lower() for name in active_meshes}
     disabled_meshes = explicit_disabled | {name for name in disabled_meshes if name.lower() not in active_low}
+    disabled_meshes = {name for name in disabled_meshes if name.lower() not in hidden_names}  # kept, born hidden
     return {
         "loaded": True,
         "scene_path": str(src_path),
@@ -1604,6 +1642,7 @@ def apply_modular_avatar_plan_in_blender(
             if scene_fit:
                 active_logger.info(f"[MA] Base avatar scene scale {scene_fit[0]:.4f} -> mapping outfit/hair scene poses onto the base FBX rest.", always=True)
 
+        primary_meshes = [obj for obj in bpy_mod.data.objects if obj.type == "MESH"]
         for inst_idx, inst_spec in enumerate(bake_plan.get("fbx_instances", ())):
             fbx_file = Path(str(inst_spec.get("fbx_path", "") or ""))
             if not fbx_file.is_file():
@@ -1611,6 +1650,8 @@ def apply_modular_avatar_plan_in_blender(
             resolved_str = str(fbx_file.resolve())
             if resolved_str in skip_paths:
                 stamp_unity_mats_on_blender_objects(list(bpy_mod.data.objects), inst_spec.get("mesh_materials"))
+                u2r_morph_export.tag_toggle_objects(bpy_mod, primary_meshes, inst_spec, keep_all=True)
+                u2r_loop_motion.tag_loop_objects(primary_meshes, inst_spec)
                 continue
             covered_fbx_paths.add(resolved_str)
             before_names = {obj.name for obj in bpy_mod.data.objects}
@@ -1634,6 +1675,8 @@ def apply_modular_avatar_plan_in_blender(
             )
             if mesh_copies:
                 _add_mesh_copies(bpy_mod, newly_imported, mesh_copies, allowed_names)
+            u2r_morph_export.tag_toggle_objects(bpy_mod, newly_imported, inst_spec)
+            u2r_loop_motion.tag_loop_objects(newly_imported, inst_spec)
             stamp_unity_mats_on_blender_objects(
                 newly_imported, inst_spec.get("mesh_materials") or bake_plan.get("mesh_materials")
             )

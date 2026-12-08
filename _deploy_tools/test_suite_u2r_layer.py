@@ -132,6 +132,147 @@ class _FakeObject(dict):
         self.data = None
 
 
+def _object_toggle_checks(print_status_result) -> bool:
+    import json
+
+    import modular_avatar_helper
+    import u2r_morph_export
+
+    avatar = (
+        "%YAML 1.1\n--- !u!1 &100\nGameObject:\n  m_Component:\n  - component: {fileID: 101}\n  m_Name: Avatar\n"
+        "  m_IsActive: 1\n--- !u!4 &101\nTransform:\n  m_GameObject: {fileID: 100}\n"
+        "  m_Children:\n  - {fileID: 201}\n  - {fileID: 301}\n  - {fileID: 401}\n  m_Father: {fileID: 0}\n"
+        + _renderer_object(2, "Backpack", 1, 101) + _renderer_object(3, "Watch", 0, 101) + _renderer_object(4, "Spare", 0, 101)
+    )
+    bake = {"toggle_items": [
+        {"renderer": "Props/Backpack", "orig_name": "Backpack", "mesh": "Backpack", "fbx": "Assets/Items.fbx", "visible": True,
+         "toggles": [{"path": "Props", "hidden": False}, {"path": "Props/Backpack", "hidden": False}]},
+        {"renderer": "Waist/Watch", "orig_name": "Watch", "mesh": "Watch", "fbx": "Assets/Items.fbx", "visible": False,
+         "toggles": [{"path": "Waist/Watch", "hidden": True}]},
+    ]}
+    with tempfile.TemporaryDirectory() as tmp_text:
+        assets = Path(tmp_text) / "Assets"
+        assets.mkdir()
+        (assets / "Items.fbx").write_bytes(b"")
+        (assets / "Items.fbx.meta").write_text(f"fileFormatVersion: 2\nguid: {_MESH_GUID}\n", encoding="utf-8")
+        (assets / "Avatar.prefab").write_text(avatar, encoding="utf-8")
+        (Path(tmp_text) / "bake.json").write_text(json.dumps(bake), encoding="utf-8")
+        items = u2r_morph_export.load_toggle_items(Path(tmp_text) / "bake.json")
+        plain = modular_avatar_helper.build_modular_avatar_bake_plan(assets / "Avatar.prefab", assets_root=assets)
+        toggled = modular_avatar_helper.build_modular_avatar_bake_plan(assets / "Avatar.prefab", assets_root=assets, toggle_items=items)
+    tagged = {name: record["hidden"] for spec in toggled["fbx_instances"] for name, record in (spec.get("mesh_toggles") or {}).items()}
+    plan_ok = (
+        "Watch" in plain["disabled_meshes"] and "Watch" not in plain["active_meshes"]
+        and "Watch" in toggled["active_meshes"] and "Watch" not in toggled["disabled_meshes"]
+        and "Spare" in toggled["disabled_meshes"] and "Spare" not in toggled["active_meshes"]
+        and tagged == {"Backpack": False, "Watch": True}
+    )
+
+    removed = []
+    fake_bpy = type("Bpy", (), {})()
+    fake_bpy.data = type("Data", (), {})()
+    fake_bpy.data.objects = type("Objects", (), {"remove": lambda self, obj, do_unlink=True: removed.append(obj.name)})()
+    hidden_spec = {"mesh_names": ["Watch"], "mesh_toggles": {"Watch": items[1]}}
+    imported = [_FakeObject("Watch.001"), _FakeObject("Stray")]
+    u2r_morph_export.tag_toggle_objects(fake_bpy, imported, hidden_spec)
+    primary = [_FakeObject("Watch"), _FakeObject("Body")]
+    u2r_morph_export.tag_toggle_objects(fake_bpy, primary, hidden_spec, keep_all=True)
+    tags_ok = (
+        removed == ["Stray"] and [obj.name for obj in imported] == ["Watch.001"] and len(primary) == 2
+        and u2r_morph_export.loads_hidden(imported[0]) and u2r_morph_export.loads_hidden(primary[0])
+        and not u2r_morph_export.loads_hidden(primary[1])
+    )
+
+    twin = dict(items[0], renderer="Other/Backpack", toggles=[{"path": "Other/Backpack", "hidden": False}])
+    namesake_ok = (
+        u2r_morph_export.match_bake_item([items[0], twin], "Backpack", ["Other"], "ITEMS") is twin
+        and u2r_morph_export.match_bake_item([items[0], twin], "Backpack", ["Props"], "Items") is items[0]
+    )
+    header = COMMON_TOOLS_DIR.parent / "vtoon_asi" / "u2r" / "u2r_morph_runtime.hpp"
+    prefix_ok = not header.is_file() or f'"{u2r_morph_export.TOGGLE_PREFIX}"' in header.read_text(encoding="utf-8")
+    import blendshape_helper
+
+    class _FakePoint:
+        def __init__(self, coords):
+            self.co = type("Coord", (), {"values": coords, "__sub__": lambda self_coord, other_coord: type("Delta", (), {"length": abs(self_coord.values[0] - other_coord.values[0])})()})()
+
+    shrink_mesh = type("BodyObj", (), {
+        "name": "Body_base",
+        "data": type("MeshData", (), {
+            "vertices": [0, 1],
+            "shape_keys": type("ShapeKeys", (), {
+                "key_blocks": [
+                    type("Basis", (), {"name": "Basis", "value": 0.0, "data": [_FakePoint((0.0,)), _FakePoint((0.0,))]}),
+                    type("Shrink", (), {"name": "Shrink_Chest1", "value": 1.0, "data": [_FakePoint((0.1,)), _FakePoint((0.0,))]}),
+                ]
+            })(),
+        })(),
+    })()
+    culled_static = blendshape_helper.collect_shape_deleted_vertex_rules(shrink_mesh, None, allow_manual_shrink=True)
+    kept_toggled = blendshape_helper.collect_shape_deleted_vertex_rules(shrink_mesh, None, allow_manual_shrink=False)
+    shrink_guard_ok = (culled_static["all_verts"] == {0}) and (not kept_toggled["all_verts"])
+    return print_status_result(
+        "Object toggles: hidden props export cleanly without body restrictions; nothing unmentioned comes with them",
+        plan_ok and tags_ok and namesake_ok and prefix_ok and shrink_guard_ok,
+        f"plan={plan_ok} tagged={tagged} active={toggled['active_meshes']} disabled={toggled['disabled_meshes']} "
+        f"tags={tags_ok} removed={removed} namesake={namesake_ok} prefix={prefix_ok} shrink_guard={shrink_guard_ok}",
+    )
+
+
+def _hidden_physbone_checks(print_status_result) -> bool:
+    import physbone_helper
+
+    def _chain(name: str, hidden: bool) -> dict:
+        bones = [f"{name}_{step}" for step in range(3)]
+        return {"root_bone": bones[0], "spoke_bones": bones, "all_descendants": [], "parent_bone": "SKEL_Head",
+                "menu_hidden": hidden}
+
+    visible = [_chain(f"hair{index}.back", False) for index in range(4)]
+    alone = physbone_helper.pack_physbone_chains_to_gtav_budget(visible, max_custom_bones=8)
+    mixed = physbone_helper.pack_physbone_chains_to_gtav_budget(visible + [_chain("braid.back", True)], max_custom_bones=8)
+    borrowed = mixed["bone_mapping"].get("braid.back_2", "")
+    return print_status_result(
+        "PhysBones of a hidden menu item never take a visible chain's bones; without room it swings with one",
+        mixed["custom_bones"] == alone["custom_bones"] and borrowed in mixed["custom_bones"]
+        and all(mixed["bone_mapping"][key] == value for key, value in alone["bone_mapping"].items()),
+        f"alone={alone['custom_bones']} mixed={mixed['custom_bones']} borrowed={borrowed!r}",
+    )
+
+
+def _loop_motion_checks(print_status_result) -> bool:
+    import math
+
+    from pathlib import Path
+
+    import u2r_loop_motion
+
+    # a quarter turn about Unity's up axis, around the accessory's own centre (0, 2, 0)
+    half = math.sin(math.pi / 4.0)
+    sample = [0.0, half, 0.0, half, 0.0, 0.0, 0.0]
+    scale, offset = 2.0, [0.5, 0.0, -1.0]
+    move = u2r_loop_motion.to_game_move(sample, scale, offset)
+    # point 0.1 to the avatar's right (-x in the ped): it must turn towards the back (+y) and keep its height
+    centre = [offset[0], offset[1], offset[2] + scale * 2.0]
+    turned = u2r_loop_motion.rotate(move[:4], [centre[0] - 0.1, centre[1], centre[2]])
+    result = [turned[axis] + move[4 + axis] for axis in range(3)]
+    blob = u2r_loop_motion.encode_tracks([{"period": 6.0, "samples": move, "ids": [3], "weights": [0.5]}])
+    passed = (
+        all(abs(result[axis] - expected) < 1e-5 for axis, expected in enumerate((centre[0], centre[1] + 0.1, centre[2])))
+        and u2r_loop_motion.to_game_axes((1.0, 2.0, 3.0)) == [-1.0, -3.0, 2.0]
+        and blob[:4] == b"LOOP" and struct.unpack_from("<IfI", blob, 4) == (1, 6.0, 1)
+        and len(blob) == 4 + 4 + 8 + 28 + 4 + 4 + 4
+    )
+    asi = Path(__file__).resolve().parent.parent / "vtoon_asi" / "u2r"
+    runtime = (asi / "u2r_morph_runtime.hpp").read_text(encoding="utf-8")
+    binding = (asi / "u2r_loop_motion.hpp").read_text(encoding="utf-8")
+    # a buffer repeats vertex ids along seams: every copy is bound, never one slot per id
+    copies = "U2RBindLoops" in runtime and "next[static_cast<size_t>(vertex)]" in binding
+    return (
+        print_status_result("Looping accessories: Unity moves reach game space around the same centre", passed, f"result={result}")
+        & print_status_result("Looping accessories: every seam copy of a vertex moves in the game", copies)
+    )
+
+
 def _boneless_skin_checks(print_status_result) -> bool:
     import tempfile
     from pathlib import Path
@@ -238,6 +379,9 @@ def run_u2r_checks(print_status_result) -> bool:
     return (
         _wrapped_string_checks(print_status_result)
         & _binary_layout_checks(print_status_result)
+        & _object_toggle_checks(print_status_result)
+        & _hidden_physbone_checks(print_status_result)
+        & _loop_motion_checks(print_status_result)
         & _boneless_skin_checks(print_status_result)
         & _comma_bone_name_checks(print_status_result)
         & _loose_vertex_checks(print_status_result)

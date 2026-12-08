@@ -603,6 +603,8 @@ namespace Vrc2Gtav.Editor
         public Vrc2GtavAudioSourceInfo[] audio_sources = new Vrc2GtavAudioSourceInfo[0];
         public Vrc2GtavAudioFileInfo[] audio_files = new Vrc2GtavAudioFileInfo[0];
         public string pose_file = string.Empty;   // humanoid clips of the Action layer as Unity played them
+        public Vrc2GtavLoopObjectInfo[] loop_items = new Vrc2GtavLoopObjectInfo[0];
+        public Vrc2GtavToggleObjectInfo[] toggle_items = new Vrc2GtavToggleObjectInfo[0];
         public string error = string.Empty;
     }
 
@@ -692,11 +694,13 @@ namespace Vrc2Gtav.Editor
                     UnityEngine.Object.DestroyImmediate(comp);
                     info.stripped_optimizer_components++;
                 }
+                var renderSnapshot = Vrc2GtavLoopMotion.SnapshotRenderers(clone);
                 process.Invoke(null, new object[] { clone });
                 AssetDatabase.SaveAssets();
                 string outDir = Path.GetDirectoryName(jsonPath) ?? string.Empty;
                 var poseClips = new List<Vrc2GtavPoseClipRef>();
                 CollectOutputs(clone, info, outDir, poseClips);
+                Vrc2GtavLoopMotion.CollectAnimatedObjects(clone, renderSnapshot, out info.loop_items, out info.toggle_items);
                 try
                 {
                     Vrc2GtavAudioExport.Collect(clone, outDir, out info.audio_sources, out info.audio_files);

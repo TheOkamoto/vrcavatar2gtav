@@ -1456,7 +1456,7 @@ def _check_phase2_binary_pack_links_atlas_and_overrides(print_status_result) -> 
         runner_src = (editor_dir / "Vrc2GtavProcessRunner.cs").read_text(encoding="utf-8") if csharp_files else ""
         builder_src = (editor_dir / "Vrc2GtavCommandBuilder.cs").read_text(encoding="utf-8") if csharp_files else ""
         csharp_ui_ok = (
-            len(csharp_files) == 12
+            len(csharp_files) == 13
             and all(len(csharp_file.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_file in csharp_files)
             and "ImportAnimatorLayersFromDescriptor" in resolver_src
             and "using VRC." not in resolver_src
@@ -1517,8 +1517,12 @@ def _check_runtime_reads_manifest_parameters(print_status_result) -> bool:
     runtime_src = runtime_path.read_text(encoding="utf-8") if runtime_path.is_file() else ""
     persist_path = runtime_path.with_name("u2r_animator_persist.hpp")
     persist_src = persist_path.read_text(encoding="utf-8") if persist_path.is_file() else ""
+    menu_src = (runtime_path.with_name("u2r_radial_menu.hpp")).read_text(encoding="utf-8")
+    hud_src = (runtime_path.parent.parent / "vtoon_debug_hud.hpp").read_text(encoding="utf-8")
     loader_start = runtime_src.find('manifestRoot.Find("parameters")')
     loader_src = runtime_src[loader_start:loader_start + 1400] if loader_start >= 0 else ""
+    load_idx = runtime_src.find("LoadAnimatorPersistFile(")
+    entry_idx = runtime_src.find("ResolveEntryLocked(layerRef")
     reader_ok = (
         "JsonKind::ArrayVal" in loader_src
         and '"default_value"' in loader_src
@@ -1526,6 +1530,12 @@ def _check_runtime_reads_manifest_parameters(print_status_result) -> bool:
         and '"saved"' in loader_src
         and "savedFlag" in runtime_src
         and "expectedAvatarName" in persist_src
+        and "FlushPersistenceNow" in runtime_src
+        and "FlushPersistenceNow" in menu_src
+        and "FlushPersistenceNow" in hud_src
+        and "MarkPersistDirtyLocked(true)" in runtime_src
+        and load_idx >= 0
+        and entry_idx > load_idx
     )
     return print_status_result(
         "Animator runtime reads the exported parameter list (name/type/default_value/saved), persists only saved ones",

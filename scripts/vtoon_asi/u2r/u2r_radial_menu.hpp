@@ -481,6 +481,7 @@ private:
         openedViaHold_ = false;
         hoveredSector_ = -1;
         pageStack_.clear();
+        VToonAnimatorRuntime::Instance().FlushPersistenceNow();
         natives.Call(kNativeSetTimeScale, 1.0f);
         natives.Call(kNativeClearTimecycle);
         PlayUiSound(natives, "BACK");
@@ -624,6 +625,7 @@ private:
         if (!activePuppet_.paramName.empty()) {
             VToonAnimatorRuntime::Instance().SetParameter(activePuppet_.paramName, 0.0f);
         }
+        VToonAnimatorRuntime::Instance().FlushPersistenceNow();
         wheelMode_ = RadialWheelMode::MenuWheelMode;
         PlayUiSound(natives, "BACK");
     }

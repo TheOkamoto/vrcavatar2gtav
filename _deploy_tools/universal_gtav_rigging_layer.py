@@ -475,6 +475,8 @@ def prepare_universal_npc_build(
     import npc_registry_helper
     import physbone_helper
     import u2r_dynamic_bone_check
+    import u2r_loop_motion
+    import u2r_morph_export
     import u2r_parallel_build
     import universal_atlas_builder
     import vrc2gtav_i18n as project_i18n
@@ -524,8 +526,12 @@ def prepare_universal_npc_build(
 
     ma_plan: Dict[str, Any] = {"loaded": False}
     if selected_scene_or_prefab is not None and selected_scene_or_prefab.is_file():
+        ndmf_bake = str(((animator_options or {}).get("layer_overrides") or {}).get("ndmf_bake", "") or "").strip()
+        bake_host_path = project_paths.to_host_path(ndmf_bake) if ndmf_bake else None
         ma_plan = modular_avatar_helper.build_modular_avatar_bake_plan(
             selected_scene_or_prefab,
+            toggle_items=u2r_morph_export.load_toggle_items(bake_host_path) if bake_host_path else [],
+            loop_items=u2r_loop_motion.load_loop_items(bake_host_path) if bake_host_path else [],
             avatar_name=effective_avatar_name,
             assets_root=assets_root,
             character_hints=hints,

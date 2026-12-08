@@ -341,12 +341,43 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 flush=True,
             )
 
+    import u2r_morph_export  # menu items that load hidden are exported but must not count for height
+
+    anim_info = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
+    anim_manifest_file = str(anim_info.get("manifest_path") or "")
+    anim_shapes = u2r_morph_export.load_animated_shapes(project_paths.to_host_path(anim_manifest_file)) if anim_manifest_file else {}
+    has_toggle_items = any(bool(obj_item.get(u2r_morph_export.TOGGLE_PROP)) for obj_item in active_meshes)
+    if has_toggle_items:
+        reset_shrink = 0
+        for skin_obj in active_meshes:
+            if not blendshape_helper.is_body_or_face_skin_mesh(skin_obj):
+                continue
+            skin_keys = getattr(skin_obj.data, "shape_keys", None)
+            if not skin_keys:
+                continue
+            animated_for_mesh = {name.lower() for name in (anim_shapes.get(_strip_object_base_name(skin_obj.name).lower()) or ())}
+            for key_block in skin_keys.key_blocks[1:]:
+                if (
+                    blendshape_helper.is_manual_shrink_shape_key(key_block.name)
+                    and key_block.name.lower() not in animated_for_mesh
+                    and float(key_block.value) > 0.001
+                ):
+                    key_block.value = 0.0
+                    reset_shrink += 1
+        if reset_shrink:
+            bpy.context.view_layer.update()
+            print(
+                f"[Body] Preserved skin under toggleable clothing: reset {reset_shrink} Shrink key(s) and skipped Shrink face cull.",
+                flush=True,
+            )
+
     _pose_avatar_arms_to_gtav_apose(
         bpy, mathutils, src_armature, target_drop_deg=float(yft_metrics["arm_drop_deg"])
     )
     leg_turn_deg = _pose_avatar_legs_to_gtav_stance(bpy, mathutils, src_armature, yft_metrics.get("leg_splay_deg"))
+
     scale_factor, z_offset = _compute_universal_scale_and_offset(
-        bpy, src_armature, active_meshes, yft_metrics
+        bpy, src_armature, [obj for obj in active_meshes if not u2r_morph_export.loads_hidden(obj)], yft_metrics
     )
     print(
         f"[Scale] Computed scale={scale_factor:.4f}, z_offset={z_offset:.4f} "
@@ -442,13 +473,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
         return blender_mat
 
     import u2r_loose_verts
-    import u2r_morph_export  # GTA ped drawables have no morph targets: animated BlendShapes ship beside the animator
 
-    anim_info = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
-    anim_manifest_file = str(anim_info.get("manifest_path") or "")
-    morph_capture = u2r_morph_export.U2RMorphCapture(
-        bpy, u2r_morph_export.load_animated_shapes(project_paths.to_host_path(anim_manifest_file)) if anim_manifest_file else {}
-    )
+    morph_capture = u2r_morph_export.U2RMorphCapture(bpy, anim_shapes)
 
     for src_obj in active_meshes:
         eval_obj = src_obj.evaluated_get(depsgraph_eval)
@@ -508,7 +534,9 @@ def run_in_blender_build(manifest_path: Path) -> None:
             del_faces_set.update(
                 face_elem for face_elem in bmesh_data.faces if face_elem.material_index in strip_indices
             )
-        del_rules = blendshape_helper.collect_shape_deleted_vertex_rules(src_obj, ma_plan)
+        del_rules = blendshape_helper.collect_shape_deleted_vertex_rules(
+            src_obj, ma_plan, allow_manual_shrink=not has_toggle_items
+        )
         any_del_verts = del_rules["any_verts"]
         all_del_verts = del_rules["all_verts"]
         shape_culled_count = 0
@@ -556,6 +584,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         morph_capture.capture(src_obj, new_mesh, kept_orig_indices, scale_factor)
 
         new_obj = bpy.data.objects.new(f"proc_{src_obj.name}", new_mesh)
+        u2r_morph_export.carry_tag(src_obj, new_obj)
         bpy.context.collection.objects.link(new_obj)
         if is_face_source:
             blender_hair_helper.mark_face_source_polygons(new_mesh)
@@ -954,7 +983,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
             flush=True,
         )
     # After the chest conform: it lifts every torso garment to the same clearance over the skin
-    mesh_objs = [proc_obj for proc_obj in processed_objs if getattr(proc_obj, "type", None) == "MESH" and getattr(proc_obj, "data", None) is not None]
+    mesh_objs = [proc_obj for proc_obj in processed_objs if getattr(proc_obj, "type", None) == "MESH" and getattr(proc_obj, "data", None) is not None
+                 and not u2r_morph_export.loads_hidden(proc_obj)]
     fitted_garment_helper.separate_fitted_layers(
         bpy, mesh_objs, blendshape_helper.is_body_or_face_skin_mesh, _unity_layer_queue, tight_names=skin_tight_names,
     )
@@ -1311,7 +1341,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
     if anim_info.get("bundle_dir"):
         morph_stats = morph_capture.write([joined_mesh_obj], project_paths.to_host_path(anim_info["bundle_dir"]))
-        print(f"[Morph] {morph_stats['shapes']} animated BlendShape(s) over "
+        print(f"[Morph] {morph_stats['shapes']} animated BlendShape(s) and {morph_stats['toggles']} item switch(es), {morph_stats['loops']} looping part(s) over "
               f"{morph_stats['vertices']} vertices for the game.", flush=True)
 
     # 8. Patch .yft skeleton with PyMateria
