@@ -119,8 +119,9 @@ private:
             animRuntime.SetPersistenceEnabled(!animTestActive);
             const float wheelTimeScale = radialMenu.CurrentTimeScale();
             perfMeter.Begin();
-            animRuntime.Tick(natives_, deltaSec * wheelTimeScale);
-            animDriver.Tick(natives_, deltaSec * wheelTimeScale, wheelTimeScale);
+            // VRChat's Expression Menu does not slow the avatar: only GTA's own world follows the wheel's slow motion
+            animRuntime.Tick(natives_, deltaSec);
+            animDriver.Tick(natives_, deltaSec, wheelTimeScale);
             radialMenu.Tick(natives_, !animTestActive);
             perfMeter.End(deltaSec);
             if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud()) { // automated shots without the panel

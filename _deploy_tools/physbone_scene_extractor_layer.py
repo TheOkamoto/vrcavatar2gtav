@@ -610,6 +610,7 @@ def extract_unity_scene_physbones(
         return {
             "root_bone": root_name,
             "spoke_bones": list(spoke_bones),
+            "ancestor_bones": list(ancestors),
             "all_descendants": list(all_desc),
             "parent_bone": parent_name,
             "parent_bone_tag": parent_tag,

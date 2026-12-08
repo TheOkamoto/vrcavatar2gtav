@@ -5,10 +5,11 @@
  * Real-time VRChat Humanoid `.anim` (`VPOS1`) skeletal pose player for GTA V.
  * Resolves the live ped's `rage::crSkeleton` + `crSkeletonData`, self-calibrates
  * A-pose -> Unity Humanoid T-pose, smoothly cross-fades pose transitions (0.25s),
- * and drives the 21 core body bones while explicitly skipping PhysBones/Blink
+ * and drives the body, fingers, arm rolls and toes while explicitly skipping PhysBones/Blink
  * bones (`GTAVPhysBones.ini`) so `GTAVPhysBones.asi` remains jitter-free.
  */
 
+#include <mutex>
 #include <windows.h>
 
 #include <algorithm>
@@ -18,27 +19,13 @@
 #include <string>
 #include <vector>
 
+#include "u2r_animator_apply.hpp"
 #include "u2r_animator_bonedump.hpp"
 #include "u2r_animator_pose_pack.hpp"
 #include "u2r_pose_hook.hpp"
 #include "../vtoon_native_call.hpp"
 
 namespace gtav_vtoon {
-
-struct AnimSkelSyncState {
-    bool active = false;
-    uint64_t crSkeleton = 0u;
-    uint64_t skelDataPtr = 0u;
-    uint64_t localMatPtr = 0u;
-    uint64_t objectMatPtr = 0u;
-    uint32_t numBones = 0u;
-    int coreCount = 0;
-    int coreSkelIdx[kAnimCoreBoneCount + 1] = {};
-    AnimMat34 coreLocalMat[kAnimCoreBoneCount + 1] = {};
-    bool hasParentIndices = false;
-    int16_t parentIndices[kAnimMaxSkelBones] = {};
-    uint8_t skipBone[kAnimMaxSkelBones] = {};
-};
 
 inline bool IsAnimCanonicalPtr(uint64_t ptrVal) {
     return ptrVal > 0x10000ull && ptrVal < 0x00007FFFFFFFFFFFull && ((ptrVal & 0x7ull) == 0u);
@@ -97,44 +84,6 @@ inline bool IsValidAnimMat34(const AnimMat34& matIn) {
     return len0 > 0.7f && len0 < 1.3f && len1 > 0.7f && len1 < 1.3f && len2 > 0.7f && len2 < 1.3f;
 }
 
-inline bool SafeApplyAnimSyncState(const AnimSkelSyncState& syncRef) {
-    if (!syncRef.active || syncRef.coreCount <= 0 || syncRef.numBones == 0u) return false;
-    __try {
-        const uint64_t curData = *reinterpret_cast<const uint64_t*>(syncRef.crSkeleton + 0x00);
-        const uint16_t curCount = *reinterpret_cast<const uint16_t*>(syncRef.crSkeleton + 0x20);
-        const uint64_t curArr1 = *reinterpret_cast<const uint64_t*>(syncRef.crSkeleton + 0x10);
-        const uint64_t curArr2 = *reinterpret_cast<const uint64_t*>(syncRef.crSkeleton + 0x18);
-        if (curData != syncRef.skelDataPtr || curCount != syncRef.numBones) return false;
-        if ((curArr1 != syncRef.localMatPtr && curArr2 != syncRef.localMatPtr) ||
-            (curArr1 != syncRef.objectMatPtr && curArr2 != syncRef.objectMatPtr)) {
-            return false;
-        }
-        AnimMat34* locArr = reinterpret_cast<AnimMat34*>(syncRef.localMatPtr);
-        AnimMat34* objArr = reinterpret_cast<AnimMat34*>(syncRef.objectMatPtr);
-
-        for (int idx = 0; idx < syncRef.coreCount; ++idx) {
-            const int boneIdx = syncRef.coreSkelIdx[idx];
-            if (boneIdx >= 0 && static_cast<uint32_t>(boneIdx) < syncRef.numBones) {
-                locArr[boneIdx] = syncRef.coreLocalMat[idx];
-            }
-        }
-        if (syncRef.hasParentIndices) {
-            const uint32_t limBones = (std::min)(syncRef.numBones, static_cast<uint32_t>(kAnimMaxSkelBones));
-            objArr[0] = locArr[0];
-            for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
-                if (syncRef.skipBone[boneIdx] != 0u) continue;
-                const int16_t parIdx = syncRef.parentIndices[boneIdx];
-                if (parIdx >= 0 && static_cast<uint32_t>(parIdx) < boneIdx) {
-                    objArr[boneIdx] = AnimMulMat34(objArr[parIdx], locArr[boneIdx]);
-                }
-            }
-        }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
 class VToonAnimatorSkeleton {
 public:
     static constexpr float kAnimTransitionSec = 0.25f;
@@ -169,6 +118,12 @@ public:
         return sharedSync_.active;
     }
 
+    // Installed from the first frame, not only once a pose plays: GTAVPhysBones.asi writes its chains from the
+    // same hook, and without it the chains flicker while they race the game
+    void EnsurePoseHook() {
+        U2RPoseHook::Instance().EnsureInstalled(&VToonAnimatorSkeleton::ApplyFromHook, this);
+    }
+
     void SetGameTimeScale(float timeScaleVal) {
         sharedPoseWriter_.PublishTimeScale(timeScaleVal);
     }
@@ -176,6 +131,7 @@ public:
     void ClearActivePose() {
         EnterCriticalSection(&syncLock_);
         sharedSync_.active = false;
+        gameCache_.Reset();
         LeaveCriticalSection(&syncLock_);
         sharedPoseWriter_.Clear();
         activeClipName_.clear();
@@ -186,6 +142,10 @@ public:
         fadeOutDuration_ = 0.0f;
         transElapsedSec_ = 0.0f;
         transDurationSec_ = 0.0f;
+        entryFrom_ = 0.0f;
+        entryElapsed_ = 0.0f;
+        entryDuration_ = 0.0f;
+        lastWeight_ = 0.0f;
     }
 
     void Shutdown() {
@@ -218,7 +178,7 @@ public:
             return false;
         }
         AnimVec3 unityRootDelta{};
-        AnimQuat unityBoneQuats[kAnimCoreBoneCount];
+        AnimQuat unityBoneQuats[kAnimPoseSlotCount];
         uint32_t boneMask = 0u;
         if (!posePack_.SampleClip(clipId, sampleSec, unityRootDelta, unityBoneQuats, boneMask)) {
             ClearActivePose();
@@ -227,25 +187,34 @@ public:
 
         const float clampedDt = (std::max)(0.0f, (std::min)(0.1f, deltaSec));
         const float reqTransDur = (std::max)(0.0f, unityTransDurSec);
+        // coming from the game's pose (or back from a fade out) the weight ramps up; between clips the poses cross-fade
+        if (!hasLastPose_ || isFadingOut_) {
+            entryFrom_ = hasLastPose_ ? lastWeight_ : 0.0f;
+            entryElapsed_ = 0.0f;
+            entryDuration_ = reqTransDur;
+        }
         isFadingOut_ = false;
         fadeOutElapsed_ = 0.0f;
         if (!hasLastPose_) {
-            fromRootDelta_ = {};
-            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
-                fromBoneQuats_[slotIdx] = {0.0f, 0.0f, 0.0f, 1.0f};
-            }
             transElapsedSec_ = 0.0f;
-            transDurationSec_ = reqTransDur;
+            transDurationSec_ = 0.0f;
             lastClipId_ = clipId;
         } else if (clipId != lastClipId_) {
             fromRootDelta_ = lastRootDelta_;
-            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
                 fromBoneQuats_[slotIdx] = lastBoneQuats_[slotIdx];
             }
             transElapsedSec_ = 0.0f;
             transDurationSec_ = reqTransDur;
             lastClipId_ = clipId;
         }
+        float entryMix = 1.0f;
+        if (entryDuration_ > 1e-4f) {
+            entryElapsed_ = (std::min)(entryDuration_, entryElapsed_ + clampedDt);
+            const float rawEntry = entryElapsed_ / entryDuration_;
+            entryMix = rawEntry * rawEntry * (3.0f - 2.0f * rawEntry);
+        }
+        lastWeight_ = entryFrom_ + (blendWeight - entryFrom_) * entryMix;
 
         float smoothMix = 1.0f;
         if (transDurationSec_ > 1e-4f) {
@@ -255,28 +224,27 @@ public:
         }
 
         AnimVec3 blendedRoot = unityRootDelta;
-        AnimQuat blendedQuats[kAnimCoreBoneCount];
+        AnimQuat blendedQuats[kAnimPoseSlotCount];
         if (smoothMix < 0.999f) {
             blendedRoot = AnimVecLerp(fromRootDelta_, unityRootDelta, smoothMix);
-            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
                 blendedQuats[slotIdx] = AnimQuatNlerp(fromBoneQuats_[slotIdx], unityBoneQuats[slotIdx], smoothMix);
             }
         } else {
-            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
                 blendedQuats[slotIdx] = unityBoneQuats[slotIdx];
             }
         }
 
         lastRootDelta_ = blendedRoot;
-        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+        for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
             lastBoneQuats_[slotIdx] = blendedQuats[slotIdx];
         }
         hasLastPose_ = true;
         dumpClipName_ = clipName;
         dumpSampleSec_ = sampleSec;
-        dumpWeight_ = blendWeight;
 
-        if (!PushPoseToSkeleton(blendedRoot, blendedQuats, blendWeight)) {
+        if (!PushPoseToSkeleton(blendedRoot, blendedQuats, lastWeight_)) {
             return false;
         }
         activeClipName_ = clipName;
@@ -292,10 +260,7 @@ public:
             isFadingOut_ = true;
             fadeOutElapsed_ = 0.0f;
             fadeOutDuration_ = unityFadeOutSec;
-            fromRootDelta_ = lastRootDelta_;
-            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
-                fromBoneQuats_[slotIdx] = lastBoneQuats_[slotIdx];
-            }
+            fadeOutFrom_ = lastWeight_;  // the Animator may have taken the weight most of the way down already
         }
         fadeOutElapsed_ += (std::max)(0.0f, (std::min)(0.1f, deltaSec));
         if (fadeOutElapsed_ >= fadeOutDuration_) {
@@ -303,15 +268,8 @@ public:
             return false;
         }
         const float rawFade = 1.0f - (fadeOutElapsed_ / fadeOutDuration_);
-        const float smoothWeight = rawFade * rawFade * (3.0f - 2.0f * rawFade);
-        AnimVec3 blendedRoot = AnimVecScale(fromRootDelta_, smoothWeight);
-        AnimQuat blendedQuats[kAnimCoreBoneCount];
-        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
-            blendedQuats[slotIdx] = AnimQuatNlerp({0.0f, 0.0f, 0.0f, 1.0f}, fromBoneQuats_[slotIdx], smoothWeight);
-            lastBoneQuats_[slotIdx] = blendedQuats[slotIdx];
-        }
-        lastRootDelta_ = blendedRoot;
-        return PushPoseToSkeleton(blendedRoot, blendedQuats, smoothWeight);
+        lastWeight_ = fadeOutFrom_ * rawFade * rawFade * (3.0f - 2.0f * rawFade);
+        return PushPoseToSkeleton(lastRootDelta_, lastBoneQuats_, lastWeight_);
     }
 
     std::string DescribeActivePose() const {
@@ -342,8 +300,8 @@ private:
 
     bool PushPoseToSkeleton(
         const AnimVec3& unityRootDelta,
-        const AnimQuat unityBoneQuats[kAnimCoreBoneCount],
-        float blendWeight
+        const AnimQuat unityBoneQuats[kAnimPoseSlotCount],
+        float poseWeight
     ) {
         AnimMat34 rootObjMat{};
         if (!SafeAnimReadMat34(resolvedLocalPtr_, rootObjMat) || !IsValidAnimMat34(rootObjMat)) {
@@ -352,25 +310,26 @@ private:
             return false;
         }
 
-        AnimQuat animAccObj[kAnimCoreBoneCount];
-        AnimQuat targetObjQuat[kAnimCoreBoneCount];
-        AnimMat34 outCoreLocals[kAnimCoreBoneCount + 1];
-        int outCoreIndices[kAnimCoreBoneCount + 1];
+        AnimQuat animAccObj[kAnimPoseSlotCount];
+        AnimQuat targetObjQuat[kAnimPoseSlotCount];
+        AnimMat34 outCoreLocals[kU2RMaxPoseEntries];
+        int outCoreIndices[kU2RMaxPoseEntries];
+        AnimQuat slotLocalQuat[kAnimPoseSlotCount] = {};
         int outCoreCount = 0;
+        int anchorCount = 0;
+        int anchorEntry[2] = {};
+        AnimVec3 anchorBase[2] = {};
+        AnimQuat anchorTurn[2] = {};
+        AnimVec3 anchorTravel{};
 
-        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+        for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
             const int boneIdx = coreSkelIdx_[slotIdx];
             const int16_t parSlot = posePack_.ParentSlot(slotIdx);
-            AnimQuat gtaDelta = UnityQuatToGtaObj(unityBoneQuats[slotIdx]);
-            if (blendWeight < 0.999f) {
-                gtaDelta = AnimQuatNlerp({0.0f, 0.0f, 0.0f, 1.0f}, gtaDelta, blendWeight);
-            }
+            // a slot the clip does not animate is identity here: the bone follows its parent as in the bind pose
+            const AnimQuat gtaDelta = UnityQuatToGtaObj(unityBoneQuats[slotIdx]);
             animAccObj[slotIdx] = (parSlot < 0) ? gtaDelta : AnimQuatMul(animAccObj[parSlot], gtaDelta);
             const AnimQuat tposeObj = AnimQuatMul(tposeDeltaObj_[slotIdx], restObjQuat_[slotIdx]);
-            const AnimQuat fullTarget = AnimQuatMul(animAccObj[slotIdx], tposeObj);
-            targetObjQuat[slotIdx] = (blendWeight < 0.999f)
-                ? AnimQuatNlerp(restObjQuat_[slotIdx], fullTarget, blendWeight)
-                : fullTarget;
+            targetObjQuat[slotIdx] = AnimQuatMul(animAccObj[slotIdx], tposeObj);
 
             if (boneIdx < 0 || static_cast<uint32_t>(boneIdx) >= resolvedNumBones_) continue;
 
@@ -389,31 +348,45 @@ private:
                 }
             }
             const AnimQuat localQuat = AnimQuatNorm(AnimQuatMul(AnimQuatConj(parentTargetObj), targetObjQuat[slotIdx]));
+            slotLocalQuat[slotIdx] = localQuat;
             AnimVec3 localPos = restLocalPos_[slotIdx];
             if (slotIdx == 0) {
-                const AnimVec3 gtaRootOff = AnimVecAdd(
-                    AnimVecAdd(AnimVecScale(pedRight_, unityRootDelta.posX * blendWeight),
-                               AnimVecScale(pedUp_, unityRootDelta.posY * blendWeight)),
-                    AnimVecScale(pedFwd_, unityRootDelta.posZ * blendWeight));
-                const AnimMat34 invRootM = AnimMatFromQuatPos(AnimQuatConj(liveRootQ), {0.0f, 0.0f, 0.0f});
-                const AnimVec3 locDelta = AnimTransformPoint(invRootM, gtaRootOff);
-                localPos = AnimVecAdd(localPos, locDelta);
+                // where the body stands: applied to the root bone (u2r_animator_apply.hpp), not to the hips
+                anchorTravel = AnimVecScale(AnimVecAdd(
+                    AnimVecAdd(AnimVecScale(pedRight_, unityRootDelta.posX), AnimVecScale(pedUp_, unityRootDelta.posY)),
+                    AnimVecScale(pedFwd_, unityRootDelta.posZ)), hipsHeight_);
                 if (spineRootSkelIdx_ >= 0 && static_cast<uint32_t>(spineRootSkelIdx_) < resolvedNumBones_) {
                     const AnimQuat srTargetObj = AnimQuatMul(animAccObj[0], spineRootRestObjQuat_);
                     const AnimQuat srLocalQ = AnimQuatNorm(AnimQuatMul(AnimQuatConj(liveRootQ), srTargetObj));
+                    anchorEntry[anchorCount] = outCoreCount;
+                    anchorBase[anchorCount] = spineRootRestLocalPos_;
+                    anchorTurn[anchorCount++] = srTargetObj;
                     outCoreIndices[outCoreCount] = spineRootSkelIdx_;
-                    outCoreLocals[outCoreCount] = AnimMatFromQuatPos(srLocalQ, AnimVecAdd(spineRootRestLocalPos_, locDelta));
+                    outCoreLocals[outCoreCount] = AnimMatFromQuatPos(srLocalQ, spineRootRestLocalPos_);
                     ++outCoreCount;
                 }
+                anchorEntry[anchorCount] = outCoreCount;
+                anchorBase[anchorCount] = restLocalPos_[0];
+                anchorTurn[anchorCount++] = targetObjQuat[0];
             }
             outCoreIndices[outCoreCount] = boneIdx;
             outCoreLocals[outCoreCount] = AnimMatFromQuatPos(localQuat, localPos);
             ++outCoreCount;
         }
+        AppendHeldBones(slotLocalQuat, outCoreIndices, outCoreLocals, outCoreCount);
 
         EnsureWorkerStarted();
         EnterCriticalSection(&syncLock_);
         sharedSync_.active = (outCoreCount > 0);
+        sharedSync_.anchorCount = anchorCount;
+        for (int idx = 0; idx < anchorCount; ++idx) {
+            sharedSync_.anchorEntry[idx] = anchorEntry[idx];
+            sharedSync_.anchorBase[idx] = anchorBase[idx];
+            sharedSync_.anchorTurn[idx] = anchorTurn[idx];
+        }
+        sharedSync_.anchorTravel = anchorTravel;
+        sharedSync_.poseWeight = poseWeight;
+        sharedSync_.anchorRootRest = rootRestObjMat_;
         sharedSync_.crSkeleton = resolvedCrSkel_;
         sharedSync_.skelDataPtr = resolvedSkelData_;
         sharedSync_.localMatPtr = resolvedLocalPtr_;
@@ -430,21 +403,21 @@ private:
             std::memcpy(sharedSync_.parentIndices, parentIndices_, static_cast<size_t>(copyCnt) * sizeof(int16_t));
             std::memcpy(sharedSync_.skipBone, skipBone_, static_cast<size_t>(copyCnt));
         }
-        LeaveCriticalSection(&syncLock_);
+        SafeApplyAnimSyncState(sharedSync_, gameCache_);
 
         // Build RAGE-free smooth object matrices so GTAVPhysBones.asi never sees idle-vs-dance jitter
         if (hasParentIndices_ && outCoreCount > 0) {
             const uint32_t limBones = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
             AnimMat34 smoothLoc[kAnimMaxSkelBones];
             AnimMat34 smoothObj[kAnimMaxSkelBones];
-            smoothLoc[0] = rootObjMat;
+            smoothLoc[0] = gameCache_.rootHeld ? gameCache_.rootWritten : rootObjMat;
             for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
                 smoothLoc[boneIdx] = restAllLocal_[boneIdx];
             }
             for (int idx = 0; idx < outCoreCount; ++idx) {
                 const int boneIdx = outCoreIndices[idx];
                 if (boneIdx >= 0 && static_cast<uint32_t>(boneIdx) < limBones) {
-                    smoothLoc[boneIdx] = outCoreLocals[idx];
+                    smoothLoc[boneIdx] = gameCache_.boneIdx[idx] == boneIdx ? gameCache_.written[idx] : outCoreLocals[idx];
                 }
             }
             smoothObj[0] = smoothLoc[0];
@@ -456,12 +429,34 @@ private:
             }
             sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);
         }
+        LeaveCriticalSection(&syncLock_);
 
-        SafeApplyAnimSyncState(sharedSync_);
+        dumpWeight_ = poseWeight;
         VToonBoneDump::Instance().Record(
             resolvedObjectPtr_, resolvedNumBones_, coreSkelIdx_, skipBone_, parentIndices_, hasParentIndices_,
-            dumpClipName_, dumpSampleSec_, dumpWeight_);
+            dumpClipName_, dumpSampleSec_, dumpWeight_, resolvedCrSkel_);
         return true;
+    }
+
+    // Arm roll bones take half the twist of the next joint; toes stay as in the bind pose (no clip data)
+    void AppendHeldBones(const AnimQuat slotLocalQuat[kAnimPoseSlotCount], int* outIndices, AnimMat34* outLocals,
+                         int& outCount) const {
+        static constexpr int kSourceSlot[kU2RHeldBoneCount] = {9, 13, 10, 14, -1, -1};
+        for (int held = 0; held < kU2RHeldBoneCount; ++held) {
+            const int boneIdx = heldSkelIdx_[held];
+            if (boneIdx <= 0 || static_cast<uint32_t>(boneIdx) >= resolvedNumBones_) continue;
+            AnimMat34 target = restAllLocal_[boneIdx];
+            const int slotIdx = kSourceSlot[held];
+            const int sourceBone = slotIdx >= 0 ? coreSkelIdx_[slotIdx] : -1;
+            if (sourceBone > 0 && static_cast<uint32_t>(sourceBone) < resolvedNumBones_) {
+                const AnimQuat rollQuat = U2RRollLocalQuat(slotLocalQuat[slotIdx], AnimQuatFromMat34(restAllLocal_[sourceBone]),
+                    restLocalPos_[slotIdx], AnimQuatFromMat34(target), 0.5f);
+                target = AnimMatFromQuatPos(rollQuat, {target.col3[0], target.col3[1], target.col3[2]});
+            }
+            outIndices[outCount] = boneIdx;
+            outLocals[outCount] = target;
+            ++outCount;
+        }
     }
 
     AnimQuat UnityQuatToGtaObj(const AnimQuat& unityQ) const {
@@ -480,12 +475,14 @@ private:
     static void ApplyFromHook(void* paramPtr) {
         VToonAnimatorSkeleton* selfInst = reinterpret_cast<VToonAnimatorSkeleton*>(paramPtr);
         EnterCriticalSection(&selfInst->syncLock_);
-        if (selfInst->sharedSync_.active) SafeApplyAnimSyncState(selfInst->sharedSync_);
+        if (selfInst->sharedSync_.active) {
+            SafeApplyAnimSyncState(selfInst->sharedSync_, selfInst->gameCache_);
+        }
         LeaveCriticalSection(&selfInst->syncLock_);
     }
 
     void EnsureWorkerStarted() {
-        U2RPoseHook::Instance().EnsureInstalled(&VToonAnimatorSkeleton::ApplyFromHook, this);
+        EnsurePoseHook();
         if (workerThread_) return;
         InterlockedExchange(&stopWorker_, 0);
         workerThread_ = CreateThread(nullptr, 0, &VToonAnimatorSkeleton::WorkerProc, this, 0, nullptr);
@@ -493,14 +490,14 @@ private:
 
     static DWORD WINAPI WorkerProc(LPVOID paramPtr) {
         VToonAnimatorSkeleton* selfInst = reinterpret_cast<VToonAnimatorSkeleton*>(paramPtr);
-        AnimSkelSyncState localSnap{};
         while (InterlockedCompareExchange(&selfInst->stopWorker_, 0, 0) == 0) {
-            EnterCriticalSection(&selfInst->syncLock_);
-            localSnap = selfInst->sharedSync_;
-            LeaveCriticalSection(&selfInst->syncLock_);
             // fallback for game builds without the hook: racing the game makes the avatar tremble
-            if (localSnap.active && !U2RPoseHook::Instance().Active()) {
-                SafeApplyAnimSyncState(localSnap);
+            if (!U2RPoseHook::Instance().Active()) {
+                EnterCriticalSection(&selfInst->syncLock_);
+                if (selfInst->sharedSync_.active) {
+                    SafeApplyAnimSyncState(selfInst->sharedSync_, selfInst->gameCache_);
+                }
+                LeaveCriticalSection(&selfInst->syncLock_);
             }
             Sleep(1);
         }
@@ -577,8 +574,8 @@ private:
                 skipBone_[boneIdx] = 1u;
             }
         }
-        // Protect core bones from ever being skipped
-        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+        // Protect body and finger bones from ever being skipped
+        for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
             const int coreIdx = coreSkelIdx_[slotIdx];
             if (coreIdx >= 0 && static_cast<uint32_t>(coreIdx) < limBones) {
                 skipBone_[coreIdx] = 0u;
@@ -586,6 +583,9 @@ private:
         }
         if (spineRootSkelIdx_ >= 0 && static_cast<uint32_t>(spineRootSkelIdx_) < limBones) {
             skipBone_[spineRootSkelIdx_] = 0u;
+        }
+        for (const int heldIdx : heldSkelIdx_) {
+            if (heldIdx > 0 && static_cast<uint32_t>(heldIdx) < limBones) skipBone_[heldIdx] = 0u;
         }
         // Propagate skip flag to all descendants of PhysBones/Blink bones
         if (hasParentIndices_) {
@@ -656,9 +656,17 @@ private:
         std::vector<AnimMat34> allRestLoc(resolvedNumBones_);
         std::vector<AnimMat34> allRestObj(resolvedNumBones_);
         for (uint32_t boneIdx = 0u; boneIdx < resolvedNumBones_; ++boneIdx) {
-            const uint64_t srcPtr = (boneIdx == 0u) ? resolvedLocalPtr_ : restSourcePtr;
-            if (!SafeAnimReadMat34(srcPtr + static_cast<uint64_t>(boneIdx) * sizeof(AnimMat34), allRestLoc[boneIdx])) {
+            if (!SafeAnimReadMat34(restSourcePtr + static_cast<uint64_t>(boneIdx) * sizeof(AnimMat34), allRestLoc[boneIdx])) {
                 allRestLoc[boneIdx] = AnimMat34{};
+            }
+            if (boneIdx == 0u) {
+                // The root's live pose is wherever the game's idle left it: calibrating from that turned and shifted every
+                // avatar pose by a different amount on each run. The game's clips move the root around no rotation (its
+                // default transform carries a half turn the live skeleton does not use) at the default position
+                AnimMat34 liveRoot{};
+                SafeAnimReadMat34(resolvedLocalPtr_, liveRoot);
+                const AnimMat34& restRoot = IsValidAnimMat34(allRestLoc[0]) ? allRestLoc[0] : liveRoot;
+                allRestLoc[0] = AnimMatFromQuatPos({0.0f, 0.0f, 0.0f, 1.0f}, {restRoot.col3[0], restRoot.col3[1], restRoot.col3[2]});
             }
             if (boneIdx < static_cast<uint32_t>(kAnimMaxSkelBones)) {
                 restAllLocal_[boneIdx] = allRestLoc[boneIdx];
@@ -672,6 +680,7 @@ private:
                     : allRestLoc[boneIdx];
             }
         }
+        rootRestObjMat_ = allRestObj[0];
         if (spineRootSkelIdx_ >= 0 && static_cast<uint32_t>(spineRootSkelIdx_) < resolvedNumBones_) {
             const AnimMat34& srLoc = allRestLoc[spineRootSkelIdx_];
             spineRootRestLocalPos_ = {srLoc.col3[0], srLoc.col3[1], srLoc.col3[2]};
@@ -686,8 +695,8 @@ private:
             }
         }
 
-        AnimVec3 restObjPos[kAnimCoreBoneCount];
-        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+        AnimVec3 restObjPos[kAnimPoseSlotCount];
+        for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
             const int boneIdx = coreSkelIdx_[slotIdx];
             if (boneIdx >= 0 && static_cast<uint32_t>(boneIdx) < resolvedNumBones_) {
                 restLocalPos_[slotIdx] = {allRestLoc[boneIdx].col3[0], allRestLoc[boneIdx].col3[1], allRestLoc[boneIdx].col3[2]};
@@ -709,6 +718,10 @@ private:
         pedLeft_ = AnimVecNorm(AnimVecSub(restObjPos[8], restObjPos[12]));
         pedRight_ = AnimVecScale(pedLeft_, -1.0f);
         pedFwd_ = AnimVecNorm(AnimVecCross(pedLeft_, pedUp_));
+        // pose packs give the hips travel as a share of the hips height; the ankle stands about 8 cm above the floor
+        const AnimVec3 ankleToHips = AnimVecSub(restObjPos[0], restObjPos[17]);
+        const float legSpan = ankleToHips.posX * pedUp_.posX + ankleToHips.posY * pedUp_.posY + ankleToHips.posZ * pedUp_.posZ;
+        hipsHeight_ = (std::max)(0.3f, (std::min)(1.5f, legSpan + 0.08f));
 
         auto calibrateLimb = [&](int boneSlot, int childSlot, const AnimVec3& tposeDir) {
             if (coreSkelIdx_[boneSlot] >= 0 && coreSkelIdx_[childSlot] >= 0) {
@@ -729,6 +742,10 @@ private:
         calibrateLimb(16, 17, pedDown);
         calibrateLimb(18, 19, pedDown);
         calibrateLimb(19, 20, pedDown);
+        // the converter turns the whole arm to the A-pose in one piece, so each finger undoes it like its hand does
+        for (int slotIdx = kAnimCoreBoneCount; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
+            tposeDeltaObj_[slotIdx] = tposeDeltaObj_[(slotIdx < kAnimCoreBoneCount + 15) ? 10 : 14];
+        }
     }
 
     bool EnsurePedSkeletonResolved(VToonNativeInvoker& natives, int pedHandle) {
@@ -746,10 +763,16 @@ private:
         resolvedPedAddr_ = 0u;
         resolvedCrSkel_ = 0u;
 
-        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
-            coreSkelIdx_[slotIdx] = natives.CallInt(kNativeGetPedBoneIndex, pedHandle, static_cast<int>(posePack_.BoneTag(slotIdx)));
+        for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
+            const int boneTag = static_cast<int>(posePack_.BoneTag(slotIdx));
+            coreSkelIdx_[slotIdx] = (boneTag != 0) ? natives.CallInt(kNativeGetPedBoneIndex, pedHandle, boneTag) : -1;
         }
         spineRootSkelIdx_ = natives.CallInt(kNativeGetPedBoneIndex, pedHandle, 57597);
+        // arm rolls, forearm rolls (left, right) and toes, in the order of AppendHeldBones
+        static constexpr int kHeldTags[kU2RHeldBoneCount] = {5232, 37119, 61007, 43810, 2108, 20781};
+        for (int held = 0; held < kU2RHeldBoneCount; ++held) {
+            heldSkelIdx_[held] = natives.CallInt(kNativeGetPedBoneIndex, pedHandle, kHeldTags[held]);
+        }
         const int headIdx = coreSkelIdx_[6];
         if (headIdx < 0) return false;
 
@@ -798,6 +821,7 @@ private:
     std::vector<int> physBoneTags_;
     CRITICAL_SECTION syncLock_{};
     AnimSkelSyncState sharedSync_{};
+    U2RGamePoseCache gameCache_;
     HANDLE workerThread_ = nullptr;
     volatile LONG stopWorker_ = 0;
 
@@ -807,10 +831,12 @@ private:
     uint64_t resolvedLocalPtr_ = 0u;
     uint64_t resolvedObjectPtr_ = 0u;
     uint32_t resolvedNumBones_ = 0u;
-    int coreSkelIdx_[kAnimCoreBoneCount] = {};
+    int coreSkelIdx_[kAnimPoseSlotCount] = {};
     int spineRootSkelIdx_ = -1;
+    int heldSkelIdx_[kU2RHeldBoneCount] = {};
     AnimVec3 spineRootRestLocalPos_{};
     AnimQuat spineRootRestObjQuat_{};
+    AnimMat34 rootRestObjMat_{};
     bool hasParentIndices_ = false;
     int16_t parentIndices_[kAnimMaxSkelBones] = {};
     uint8_t skipBone_[kAnimMaxSkelBones] = {};
@@ -827,18 +853,24 @@ private:
     float transDurationSec_ = 0.0f;
     std::string lastClipId_;
     AnimVec3 fromRootDelta_{};
-    AnimQuat fromBoneQuats_[kAnimCoreBoneCount] = {};
+    AnimQuat fromBoneQuats_[kAnimPoseSlotCount] = {};
     AnimVec3 lastRootDelta_{};
-    AnimQuat lastBoneQuats_[kAnimCoreBoneCount] = {};
+    AnimQuat lastBoneQuats_[kAnimPoseSlotCount] = {};
+    float entryFrom_ = 0.0f;
+    float entryElapsed_ = 0.0f;
+    float entryDuration_ = 0.0f;
+    float lastWeight_ = 0.0f;
+    float fadeOutFrom_ = 0.0f;
 
-    AnimVec3 restLocalPos_[kAnimCoreBoneCount] = {};
-    AnimQuat restObjQuat_[kAnimCoreBoneCount] = {};
-    AnimQuat restInterParentObj_[kAnimCoreBoneCount] = {};
-    AnimQuat tposeDeltaObj_[kAnimCoreBoneCount] = {};
+    AnimVec3 restLocalPos_[kAnimPoseSlotCount] = {};
+    AnimQuat restObjQuat_[kAnimPoseSlotCount] = {};
+    AnimQuat restInterParentObj_[kAnimPoseSlotCount] = {};
+    AnimQuat tposeDeltaObj_[kAnimPoseSlotCount] = {};
     AnimVec3 pedLeft_{1.0f, 0.0f, 0.0f};
     AnimVec3 pedRight_{-1.0f, 0.0f, 0.0f};
     AnimVec3 pedUp_{0.0f, 0.0f, 1.0f};
     AnimVec3 pedFwd_{0.0f, -1.0f, 0.0f};
+    float hipsHeight_ = 1.0f;
 };
 
 }  // namespace gtav_vtoon

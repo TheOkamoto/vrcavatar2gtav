@@ -40,8 +40,10 @@ public:
     }
 
     void Tick(VToonNativeInvoker& natives, float deltaSec = 0.016f, float gameTimeScale = 1.0f) {
-        skeletonDriver_.SetGameTimeScale(gameTimeScale);
+        // while a VRChat pose drives the body it runs in real time, so its PhysBones must too
+        skeletonDriver_.SetGameTimeScale(isPlayingVrcPose_ ? 1.0f : gameTimeScale);
         if (!natives.IsBound()) return;
+        skeletonDriver_.EnsurePoseHook();
         VToonAnimatorRuntime& animRuntime = VToonAnimatorRuntime::Instance();
         if (!animRuntime.IsLoaded()) {
             StopAllAnimations(natives, 0);

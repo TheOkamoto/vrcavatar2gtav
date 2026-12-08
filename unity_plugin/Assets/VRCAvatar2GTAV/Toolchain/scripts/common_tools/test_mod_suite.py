@@ -11,6 +11,7 @@ Aggregates all automated validation suites from:
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import Any, List
@@ -1626,6 +1627,8 @@ def run_full_validation_suite() -> bool:
 
 def main() -> int:
     """CLI entry point for running the automated validation suite."""
+    # the checks build throwaway Unity projects: they must not read or fill the user's real read cache
+    os.environ.setdefault("U2R_CACHE_DIR", "0")
     resolve_startup_language()
     arg_parser = argparse.ArgumentParser(description=i18n.translate("tests.cli_desc"))
     arg_parser.add_argument(

@@ -43,7 +43,9 @@ struct alignas(16) AnimMat34 {
     float col3[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 };
 
-static constexpr int kAnimCoreBoneCount = 21;
+static constexpr int kAnimCoreBoneCount = 21;  // body slots
+// body slots, then 30 finger joints (per hand: thumb to little, three joints each) for clips that animate fingers
+static constexpr int kAnimPoseSlotCount = kAnimCoreBoneCount + 30;
 static constexpr int kAnimMaxSkelBones = 512;
 static constexpr uint32_t kAnimSharedPoseMagic = 0x56504F53u;
 
@@ -143,6 +145,7 @@ struct VposClipEntry {
     uint32_t flags = 0u;
     uint32_t boneMask = 0u;
     float rootBaseY = 1.0f;
+    uint32_t slotCount = 0u;  // rotations per frame: body only, or body and fingers
 };
 
 inline uint64_t ComputeFnv1a64(const std::string& textVal) {
@@ -404,7 +407,9 @@ public:
         std::memcpy(&verNum, rawData_.data() + 4u, 4u);
         std::memcpy(&clipCnt, rawData_.data() + 8u, 4u);
         std::memcpy(&boneCnt, rawData_.data() + 12u, 4u);
-        if (verNum != 1u || boneCnt != static_cast<uint32_t>(kAnimCoreBoneCount)) {
+        // packs built before the fingers carry the body slots only
+        if (verNum != 1u || (boneCnt != static_cast<uint32_t>(kAnimCoreBoneCount) &&
+                             boneCnt != static_cast<uint32_t>(kAnimPoseSlotCount))) {
             Clear();
             return false;
         }
@@ -414,11 +419,13 @@ public:
             Clear();
             return false;
         }
-        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+        for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
             uint16_t tagVal = 0u;
             int16_t parVal = -1;
-            std::memcpy(&tagVal, rawData_.data() + boneOff + static_cast<size_t>(slotIdx) * 4u, 2u);
-            std::memcpy(&parVal, rawData_.data() + boneOff + static_cast<size_t>(slotIdx) * 4u + 2u, 2u);
+            if (static_cast<uint32_t>(slotIdx) < boneCnt) {
+                std::memcpy(&tagVal, rawData_.data() + boneOff + static_cast<size_t>(slotIdx) * 4u, 2u);
+                std::memcpy(&parVal, rawData_.data() + boneOff + static_cast<size_t>(slotIdx) * 4u + 2u, 2u);
+            }
             boneTags_[slotIdx] = tagVal;
             parentSlots_[slotIdx] = parVal;
         }
@@ -433,8 +440,10 @@ public:
             std::memcpy(&entVal.flags, entPtr + 24u, 4u);
             std::memcpy(&entVal.boneMask, entPtr + 28u, 4u);
             std::memcpy(&entVal.rootBaseY, entPtr + 32u, 4u);
-            const size_t frameStride = 12u + static_cast<size_t>(kAnimCoreBoneCount) * 8u;
-            if (entVal.frameCount > 0u &&
+            std::memcpy(&entVal.slotCount, entPtr + 36u, 4u);
+            if (entVal.slotCount == 0u) entVal.slotCount = static_cast<uint32_t>(kAnimCoreBoneCount);
+            const size_t frameStride = 12u + static_cast<size_t>(entVal.slotCount) * 8u;
+            if (entVal.frameCount > 0u && entVal.slotCount <= boneCnt &&
                 static_cast<size_t>(entVal.dataOffset) + static_cast<size_t>(entVal.frameCount) * frameStride <= rawData_.size()) {
                 clipsByHash_[entVal.clipHash] = entVal;
             }
@@ -463,14 +472,16 @@ public:
         const std::string& clipId,
         float timeSec,
         AnimVec3& outRootDelta,
-        AnimQuat outBoneQuats[kAnimCoreBoneCount],
+        AnimQuat outBoneQuats[kAnimPoseSlotCount],
         uint32_t& outBoneMask
     ) const {
         auto foundIter = clipsByHash_.find(ComputeFnv1a64(clipId));
         if (foundIter == clipsByHash_.end()) return false;
         const VposClipEntry& entVal = foundIter->second;
-        outBoneMask = entVal.boneMask;
-        static constexpr size_t kFrameStride = 12u + static_cast<size_t>(kAnimCoreBoneCount) * 8u;
+        const int clipSlots = (std::min)(static_cast<int>(entVal.slotCount), kAnimPoseSlotCount);
+        // finger bits (21-30) only count when the frames really carry the finger joints
+        outBoneMask = (clipSlots == kAnimPoseSlotCount) ? entVal.boneMask : (entVal.boneMask & ((1u << kAnimCoreBoneCount) - 1u));
+        const size_t frameStride = 12u + static_cast<size_t>(clipSlots) * 8u;
 
         float evalTime = (std::max)(0.0f, timeSec);
         if (entVal.durationSec > 1e-4f) {
@@ -490,8 +501,8 @@ public:
         const uint32_t idxB = (std::min)(entVal.frameCount - 1u, idxA + 1u);
         const float fracVal = (std::max)(0.0f, (std::min)(1.0f, exactFrame - static_cast<float>(idxA)));
 
-        const uint8_t* ptrA = rawData_.data() + entVal.dataOffset + static_cast<size_t>(idxA) * kFrameStride;
-        const uint8_t* ptrB = rawData_.data() + entVal.dataOffset + static_cast<size_t>(idxB) * kFrameStride;
+        const uint8_t* ptrA = rawData_.data() + entVal.dataOffset + static_cast<size_t>(idxA) * frameStride;
+        const uint8_t* ptrB = rawData_.data() + entVal.dataOffset + static_cast<size_t>(idxB) * frameStride;
         float posA[3] = {}, posB[3] = {};
         std::memcpy(posA, ptrA, 12u);
         std::memcpy(posB, ptrB, 12u);
@@ -500,7 +511,10 @@ public:
         outRootDelta.posZ = posA[2] + (posB[2] - posA[2]) * fracVal;
 
         const float invScale = 1.0f / 32767.0f;
-        for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+        for (int slotIdx = clipSlots; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
+            outBoneQuats[slotIdx] = {0.0f, 0.0f, 0.0f, 1.0f};
+        }
+        for (int slotIdx = 0; slotIdx < clipSlots; ++slotIdx) {
             int16_t rawA[4] = {}, rawB[4] = {};
             std::memcpy(rawA, ptrA + 12u + static_cast<size_t>(slotIdx) * 8u, 8u);
             std::memcpy(rawB, ptrB + 12u + static_cast<size_t>(slotIdx) * 8u, 8u);
@@ -514,8 +528,8 @@ public:
 private:
     std::vector<uint8_t> rawData_;
     std::unordered_map<uint64_t, VposClipEntry> clipsByHash_;
-    uint16_t boneTags_[kAnimCoreBoneCount] = {};
-    int16_t parentSlots_[kAnimCoreBoneCount] = {};
+    uint16_t boneTags_[kAnimPoseSlotCount] = {};
+    int16_t parentSlots_[kAnimPoseSlotCount] = {};
     bool loaded_ = false;
 };
 

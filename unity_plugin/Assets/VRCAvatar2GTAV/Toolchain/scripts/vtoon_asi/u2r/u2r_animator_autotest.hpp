@@ -10,6 +10,8 @@
  * Unlike VToon's static lookdev autotest, this runner does NOT freeze the ped
  * or call `TaskStandStill` / `ClearTasksNow` on animation shots (`freeze_ped=0`),
  * so emotes, dances, and poses play freely across frames and are captured live.
+ * Locomotion shots: `place=x,y,z,heading` moves the ped to open ground, `move=walk|run|sprint|stop`
+ * drives it and `follow=1` keeps the camera attached while it moves.
  */
 
 #include <windows.h>
@@ -63,6 +65,8 @@ public:
             natives.Call(kDisplayHud, false);
             natives.Call(kDisplayRadar, false);
             natives.Call(kHideHudComponent, 10);
+            natives.Call(kSetMaxWanted, 0);  // test spots include restricted areas: no police
+            natives.Call(kPoliceIgnore, natives.CallInt(kPlayerId), true);
         }
         switch (testStage_) {
             case kStageWaitWorld: TickWaitWorld(natives, nowMs); break;
@@ -95,6 +99,10 @@ private:
         bool closeWheel = false;
         int selectSector = -2;
         std::string selectPath;
+        std::string moveGait;
+        std::string placeSpec;
+        bool followCam = false;
+        float aimHeight = 0.0f;  // raises or lowers what the camera looks at (negative: feet)
     };
 
     static constexpr uint64_t kPlayerId = 0x4F8644AF03D0E0D6ull;
@@ -127,6 +135,14 @@ private:
     static constexpr uint64_t kDisplayHud = 0xA6294919E56FF02Aull;
     static constexpr uint64_t kDisplayRadar = 0xA0EBB943C300E693ull;
     static constexpr uint64_t kHideHudComponent = 0x6806C51AD12B83B8ull;
+    static constexpr uint64_t kPoliceIgnore = 0x32C62AA929C2DA6Aull;
+    static constexpr uint64_t kRequestCollision = 0x07503F7948F491A7ull;
+    static constexpr uint64_t kSetEntityCoords = 0x239A3351AC1DA385ull;
+    static constexpr uint64_t kSetEntityHeading = 0x8E2530AA8ADA980Eull;
+    static constexpr uint64_t kGoStraightToCoord = 0xD76B57B44F1E6F8Bull;
+    static constexpr uint64_t kClearTasks = 0xE1EF3C1216AFF2CDull;
+    static constexpr uint64_t kAttachCamToEntity = 0xFEDB7D269E8C60E3ull;
+    static constexpr uint64_t kPointCamAtEntity = 0x5640BFF86B16E8DCull;
     static constexpr int kHeadBoneId = 31086;
 
     static std::wstring Wide(const char* asciiText) {
@@ -186,6 +202,10 @@ private:
         shotSpec.closeWheel = IniInt(iniPath, secName.c_str(), Wide("close_wheel"), 0) != 0;
         shotSpec.selectSector = IniInt(iniPath, secName.c_str(), Wide("select_sector"), -2);
         shotSpec.selectPath = Narrow(ReadText(iniPath, secName.c_str(), Wide("select_path"), Wide("")));
+        shotSpec.moveGait = Narrow(ReadText(iniPath, secName.c_str(), Wide("move"), Wide("")));
+        shotSpec.placeSpec = Narrow(ReadText(iniPath, secName.c_str(), Wide("place"), Wide("")));
+        shotSpec.followCam = IniInt(iniPath, secName.c_str(), Wide("follow"), 0) != 0;
+        shotSpec.aimHeight = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("height"), Wide("0")).c_str(), nullptr);
         return shotSpec;
     }
 
@@ -258,11 +278,12 @@ private:
         if (shotSpec.resetPose) {
             natives.Call(kClearTasksNow, pedHandle);
         }
+        PlacePed(natives, pedHandle, shotSpec.placeSpec);
 
         // Keep camera framed cleanly on the ped using initial hallway heading so animations that turn the ped never clip the camera through walls
         VToonNativeVec3 aimPos = shotSpec.bodyFrame ? natives.CallVec3(kGetEntityCoords, pedHandle, true)
                                                      : natives.CallVec3(kGetPedBoneCoords, pedHandle, kHeadBoneId, 0.0f, 0.0f, 0.0f);
-        aimPos.posZ += shotSpec.bodyFrame ? 0.05f : 0.02f;
+        aimPos.posZ += (shotSpec.bodyFrame ? 0.05f : 0.02f) + shotSpec.aimHeight;
         if (!hasBaseHeading_) {
             baseHeadingDeg_ = natives.CallFloat(kGetEntityHeading, pedHandle);
             hasBaseHeading_ = true;
@@ -280,6 +301,11 @@ private:
                                      aimPos.posY + dirY * camDist, aimPos.posZ + (shotSpec.bodyFrame ? 0.14f : 0.0f), 0.0f, 0.0f,
                                      0.0f, camFov, true, 2);
         natives.Call(kPointCamAtCoord, camHandle_, aimPos.posX, aimPos.posY, aimPos.posZ);
+        if (shotSpec.followCam) {
+            natives.Call(kAttachCamToEntity, camHandle_, pedHandle, std::sin(aziRad) * camDist, std::cos(aziRad) * camDist, 0.19f + shotSpec.aimHeight, true);
+            natives.Call(kPointCamAtEntity, camHandle_, pedHandle, 0.0f, 0.0f, 0.05f + shotSpec.aimHeight, true);
+        }
+        MovePed(natives, pedHandle, shotSpec.moveGait);
         natives.Call(kSetCamActive, camHandle_, true);
         natives.Call(kRenderScriptCams, true, false, 0, true, false);
 
@@ -314,6 +340,27 @@ private:
         const uint64_t shotWait = (shotSpec.waitMs > 0) ? static_cast<uint64_t>(shotSpec.waitMs) : settleMs_;
         waitUntilMs_ = nowMs + shotWait;
         testStage_ = kStageSettle;
+    }
+
+    void PlacePed(VToonNativeInvoker& natives, int pedHandle, const std::string& placeSpec) {
+        float posX = 0.0f, posY = 0.0f, posZ = 0.0f, heading = 0.0f;
+        if (std::sscanf(placeSpec.c_str(), "%f,%f,%f,%f", &posX, &posY, &posZ, &heading) != 4) return;
+        natives.Call(kRequestCollision, posX, posY, posZ);
+        natives.Call(kSetEntityCoords, pedHandle, posX, posY, posZ, false, false, false);
+        natives.Call(kSetEntityHeading, pedHandle, heading);
+        baseHeadingDeg_ = heading;
+        hasBaseHeading_ = true;
+    }
+
+    // Walks the ped straight ahead of the base heading; the speeds are the game's own gait blend values
+    void MovePed(VToonNativeInvoker& natives, int pedHandle, const std::string& gaitName) {
+        if (gaitName == "stop") natives.Call(kClearTasks, pedHandle);
+        const float gait = gaitName == "walk" ? 1.0f : gaitName == "run" ? 2.0f : gaitName == "sprint" ? 3.0f : 0.0f;
+        if (gait <= 0.0f) return;
+        const VToonNativeVec3 fromPos = natives.CallVec3(kGetEntityCoords, pedHandle, true);
+        const float headRad = baseHeadingDeg_ * 0.0174533f;
+        natives.Call(kGoStraightToCoord, pedHandle, fromPos.posX - std::sin(headRad) * 150.0f,
+                     fromPos.posY + std::cos(headRad) * 150.0f, fromPos.posZ, gait, -1, baseHeadingDeg_, 0.5f);
     }
 
     void TickSettle(VToonNativeInvoker& natives, uint64_t nowMs) {

@@ -93,9 +93,11 @@ PHYSBONE_PRIORITY_TIERS: Tuple[Dict[str, Any], ...] = (
         "key": "essential_anatomy_breasts",
         "priority": 94,
         "essential": True,
-        "label": "Tier 1 - Core Anatomy Soft-Body (breasts / chest)",
+        "label": "Tier 1 - Core Anatomy Soft-Body (breasts / chest / butt)",
         "keywords": (
             "breast", "oppai", "bust", "mune", "boob", "marshmallow", "chest",
+            # the butt carries the bounce of a dance: rigid, the hips look stuck
+            "butt", "oshiri",
         ),
         "bigrams": (),
     },
@@ -177,7 +179,7 @@ PHYSBONE_PRIORITY_TIERS: Tuple[Dict[str, Any], ...] = (
         "label": "Tier 6 - Micro Soft-Body & Jewelry (cheeks, thighs, belly, earrings, necklaces)",
         "keywords": (
             "earring", "earpiece", "pierce", "piercing", "eyelash", "matsuge",
-            "cheek", "hoho", "hoppe", "thigh", "hip", "butt", "oshiri",
+            "cheek", "hoho", "hoppe", "thigh", "hip",
             "belly", "stomach", "tongue", "shita", "necklace", "pendant",
             "bell", "feather", "antenna",
         ),

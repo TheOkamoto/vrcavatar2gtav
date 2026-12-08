@@ -826,6 +826,11 @@ def package_animator_runtime_bundle(
             "pack_offset": pack_offset,
             "pack_size": pack_size,
             "has_humanoid_muscles": muscle_count > 0,
+            # finger-only clips (hand layers) must not take over the body pose in the runtime
+            "has_body_muscles": any(
+                not str(curve.get("muscle", "")).startswith(("LeftHand.", "RightHand."))
+                for curve in clip_rec.get("humanoid_muscles", ())
+            ),
             "fbx_bake_required": source_kind == "fbx_clip",
             "material_swaps": copy.deepcopy(clip_rec.get("material_swaps", [])),
             "curve_counts": {

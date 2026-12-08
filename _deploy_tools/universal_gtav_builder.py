@@ -46,6 +46,7 @@ try:
     _find_humanoid_bone,
     _compute_target_yft_pose_metrics,
     _pose_avatar_arms_to_gtav_apose,
+    _pose_avatar_legs_to_gtav_stance,
     _compute_universal_scale_and_offset,
     _strip_object_base_name,
     _resolve_universal_target_bone,
@@ -70,6 +71,7 @@ except ImportError:
     _find_humanoid_bone,
     _compute_target_yft_pose_metrics,
     _pose_avatar_arms_to_gtav_apose,
+    _pose_avatar_legs_to_gtav_stance,
     _compute_universal_scale_and_offset,
     _strip_object_base_name,
     _resolve_universal_target_bone,
@@ -342,12 +344,13 @@ def run_in_blender_build(manifest_path: Path) -> None:
     _pose_avatar_arms_to_gtav_apose(
         bpy, mathutils, src_armature, target_drop_deg=float(yft_metrics["arm_drop_deg"])
     )
+    leg_turn_deg = _pose_avatar_legs_to_gtav_stance(bpy, mathutils, src_armature, yft_metrics.get("leg_splay_deg"))
     scale_factor, z_offset = _compute_universal_scale_and_offset(
         bpy, src_armature, active_meshes, yft_metrics
     )
     print(
         f"[Scale] Computed scale={scale_factor:.4f}, z_offset={z_offset:.4f} "
-        f"(ground={yft_metrics['ground_z']:.4f}, head={yft_metrics['head_z']:.4f}, arm={yft_metrics['arm_drop_deg']:.1f}deg)",
+        f"(ground={yft_metrics['ground_z']:.4f}, head={yft_metrics['head_z']:.4f}, arm={yft_metrics['arm_drop_deg']:.1f}deg, leg_turn={leg_turn_deg:.1f}deg)",
         flush=True,
     )
 
@@ -676,14 +679,14 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
         processed_objs.append(new_obj)
 
-    # 5. Relocate arm/hand/finger bones + inject custom PhysBones & Blink bones
+    # 5. Relocate arm/hand/finger/leg bones + inject custom PhysBones & Blink bones
     hand_targets = hand_skeleton_helper.extract_avatar_arm_hand_targets(
         src_armature, scale_factor, z_offset
     )
     relocated_arms = hand_skeleton_helper.relocate_blender_armature_bones(
         ped_armature, hand_targets
     )
-    print(f"[Skeleton] Relocated {relocated_arms} arm/hand/finger bones onto {ped_name}", flush=True)
+    print(f"[Skeleton] Relocated {relocated_arms} limb bones onto {ped_name}", flush=True)
 
     bpy.context.view_layer.update()
     source_bones_lower = {pose_item.name.lower(): pose_item for pose_item in src_armature.pose.bones}

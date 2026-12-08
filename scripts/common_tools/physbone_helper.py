@@ -280,6 +280,37 @@ except ImportError:
     _match_extracted_unity_params,
     )
 
+try:
+    from physbone_branch_layer import fold_branch_records, mirrored_parent_key, pivot_tier
+except ImportError:
+    from common_tools.physbone_branch_layer import fold_branch_records, mirrored_parent_key, pivot_tier
+
+def _mark_stiff_stubs(extracted_spokes: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    A short PhysBone that snaps back to rest (no gravity, near-full pull) next to a looser chain of the same name
+    must not ride that chain: grouped together it would hang and swing with it. Such stubs are marked so that
+    they get a chain of their own.
+    """
+    def is_stub(rec_item: Dict[str, Any]) -> bool:
+        return (
+            len(rec_item.get("spoke_bones") or ()) <= 2
+            and float(rec_item.get("pull", 0.0)) >= 0.9
+            and abs(float(rec_item.get("gravity", 0.0))) <= 0.05
+        )
+
+    def family(rec_item: Dict[str, Any]) -> Tuple[str, str]:
+        first = str((rec_item.get("spoke_bones") or [rec_item.get("root_bone")])[0]).strip().lower()
+        return regex_module.sub(r"(?:[._ ]\d+)+$", "", first), str(rec_item.get("parent_bone"))
+
+    loose = {
+        family(rec_item) for rec_item in extracted_spokes
+        if len(rec_item.get("spoke_bones") or ()) >= 3 and float(rec_item.get("pull", 0.0)) < 0.9
+    }
+    return [
+        dict(rec_item, stiff_stub=True) if is_stub(rec_item) and family(rec_item) in loose else rec_item
+        for rec_item in extracted_spokes
+    ]
+
 def pack_physbone_chains_to_gtav_budget(
     extracted_spokes: Sequence[Dict[str, Any]],
     gtav_prefix: str = "PB_Auto",
@@ -380,23 +411,23 @@ def pack_physbone_chains_to_gtav_budget(
             }
 
     # General automatic clustering + prioritized RAGE budget packing for arbitrary Unity avatars
+    extracted_spokes = _mark_stiff_stubs(extracted_spokes)
+    extracted_spokes = fold_branch_records(extracted_spokes)
     grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for rec_item in extracted_spokes:
         spokes = rec_item.get("spoke_bones") or [rec_item["root_bone"]]
         root_tok = str(spokes[0]).strip()
         low_tok = root_tok.lower()
         if (
-            low_tok.endswith(".l")
+            low_tok.endswith((".l", "_l", " l"))
             or "_l." in low_tok
-            or low_tok.endswith("_l")
-            or regex_module.search(r"[._](?:l|left)(?:[._]\d+)+$", low_tok)
+            or regex_module.search(r"[._ ](?:l|left)(?:[._]\d+)+$", low_tok)
         ):
             side_suf = "_L"
         elif (
-            low_tok.endswith(".r")
+            low_tok.endswith((".r", "_r", " r"))
             or "_r." in low_tok
-            or low_tok.endswith("_r")
-            or regex_module.search(r"[._](?:r|right)(?:[._]\d+)+$", low_tok)
+            or regex_module.search(r"[._ ](?:r|right)(?:[._]\d+)+$", low_tok)
         ):
             side_suf = "_R"
         else:
@@ -404,12 +435,14 @@ def pack_physbone_chains_to_gtav_budget(
         if side_suf:
             stem_tok = regex_module.sub(r"(?:[._]\d+)+$", "", root_tok)
             stem_tok = regex_module.sub(
-                r"[._](?:[lLrR]|left|right)$", "", stem_tok, flags=regex_module.IGNORECASE
+                r"[._ ](?:[lLrR]|left|right)$", "", stem_tok, flags=regex_module.IGNORECASE
             ).strip("._ ")
         else:
             stem_tok = regex_module.sub(r"[._]?\d+(?:\.\d+)*$", "", root_tok).strip("._ ")
         if not stem_tok:
             stem_tok = root_tok
+        if rec_item.get("stiff_stub"):
+            stem_tok = f"{stem_tok} base"
         group_key = (f"{stem_tok}{side_suf}", rec_item["parent_bone"])
         grouped.setdefault(group_key, []).append(rec_item)
 
@@ -428,13 +461,29 @@ def pack_physbone_chains_to_gtav_budget(
                 for item_rec, root_name in zip(rec_list, root_names):
                     split_grouped[(root_name, parent_bone_name)] = [item_rec]
                 continue
+        # branching strips get a chain each: they swing apart, one shared chain would drag them together
+        trees = sorted(
+            (item_rec for item_rec in rec_list if item_rec.get("pivot_bones")),
+            key=lambda item_rec: str(item_rec["spoke_bones"][0]).lower(),
+        )
+        if len(trees) >= 2:
+            side_part = group_stem[-2:] if group_stem.endswith(("_L", "_R")) else ""
+            for tree_idx, item_rec in enumerate(trees):
+                tree_stem = f"{group_stem[: len(group_stem) - len(side_part)]} {tree_idx + 1}{side_part}"
+                split_grouped[(tree_stem, parent_bone_name)] = [item_rec]
+            rec_list = [item_rec for item_rec in rec_list if not item_rec.get("pivot_bones")]
+            if not rec_list:
+                continue
         split_grouped[(group_stem, parent_bone_name)] = rec_list
     grouped = split_grouped
 
     raw_entries: List[Dict[str, Any]] = []
     pair_lookup: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for (group_stem, parent_bone_name), rec_list in grouped.items():
-        rep_rec = rec_list[len(rec_list) // 2]
+        # the middle spoke stands for the group, but never a stub less than half as long as the longest one
+        longest = max(len(item_rec.get("spoke_bones") or ()) for item_rec in rec_list)
+        candidates = [item_rec for item_rec in rec_list if len(item_rec.get("spoke_bones") or ()) * 2 > longest] or rec_list
+        rep_rec = candidates[len(candidates) // 2]
         rep_spokes = list(rep_rec.get("spoke_bones") or [rep_rec["root_bone"]])
         if group_stem.endswith("_L") or group_stem.endswith("_R"):
             side_tag = group_stem[-1]
@@ -461,10 +510,12 @@ def pack_physbone_chains_to_gtav_budget(
             "seg_slots": 2,
         }
         raw_entries.append(entry_rec)
-        pair_lookup.setdefault((base_stem.lower(), parent_bone_name), []).append(entry_rec)
+        pair_lookup.setdefault((base_stem.lower(), mirrored_parent_key(parent_bone_name)), []).append(entry_rec)
 
     for entry_rec in raw_entries:
-        siblings = pair_lookup.get((entry_rec["base_stem"].lower(), entry_rec["parent_bone"]), [])
+        siblings = pair_lookup.get(
+            (entry_rec["base_stem"].lower(), mirrored_parent_key(entry_rec["parent_bone"])), []
+        )
         sib_sides = {sib["side_tag"] for sib in siblings if sib["side_tag"] in ("L", "R")}
         entry_rec["has_bilateral_pair"] = len(sib_sides) == 2 and entry_rec["side_tag"] in ("L", "R")
         entry_rec["pair_priority"] = max(sib["score_info"]["priority"] for sib in siblings)
@@ -497,7 +548,7 @@ def pack_physbone_chains_to_gtav_budget(
         is_pair_unit = (
             nxt_entry is not None
             and cur_entry["base_stem"].lower() == nxt_entry["base_stem"].lower()
-            and cur_entry["parent_bone"] == nxt_entry["parent_bone"]
+            and mirrored_parent_key(cur_entry["parent_bone"]) == mirrored_parent_key(nxt_entry["parent_bone"])
             and {cur_entry["side_tag"], nxt_entry["side_tag"]} == {"L", "R"}
         )
         is_long_essential = (
@@ -550,6 +601,7 @@ def pack_physbone_chains_to_gtav_budget(
             extra_needed = len(unit_items)
             if slack_bones >= extra_needed and all(
                 int(item_rec["seg_slots"]) == max_tier_slots - 1
+                and (max_tier_slots <= 3 or not item_rec["rep_rec"].get("pivot_bones"))
                 and len(item_rec["rep_spokes"]) >= (max_tier_slots if max_tier_slots <= 3 else 5)
                 for item_rec in unit_items
             ):
@@ -571,7 +623,10 @@ def pack_physbone_chains_to_gtav_budget(
         rep_spokes = entry_rec["rep_spokes"]
         target_slots = int(entry_rec["seg_slots"])
 
-        if target_slots >= 3 and len(rep_spokes) >= 3:
+        pivots = list(rep_rec.get("pivot_bones") or ())
+        if pivots:
+            sampled_src = pivots if target_slots >= len(pivots) else [pivots[0], pivots[-1]]
+        elif target_slots >= 3 and len(rep_spokes) >= 3:
             sample_count = min(target_slots, len(rep_spokes))
             sampled_src = [
                 rep_spokes[round(slot_pos * (len(rep_spokes) - 1) / (sample_count - 1))]
@@ -645,7 +700,11 @@ def pack_physbone_chains_to_gtav_budget(
                     if len(spoke_list) > 1
                     else 0,
                 )
+                if rec_item is rep_rec and pivots:
+                    mapped_tier = pivot_tier(spoke_idx, spoke_list, sampled_src)
                 bone_map_out[bone_item.lower()] = candidate_bones[mapped_tier]
+            for side_bone, anchor_bone in (rec_item.get("side_bones") or {}).items():
+                bone_map_out[side_bone] = bone_map_out[anchor_bone]
 
     # Bind discarded non-essential PhysBone vertices statically onto their rigid parent_bone
     discarded_report: List[Dict[str, Any]] = []
@@ -658,7 +717,7 @@ def pack_physbone_chains_to_gtav_budget(
         for rec_item in rec_list:
             bone_names_to_anchor = list(rec_item.get("spoke_bones") or [rec_item["root_bone"]]) + list(
                 rec_item.get("all_descendants") or ()
-            )
+            ) + list(rec_item.get("side_bones") or ())
             for bone_item in bone_names_to_anchor:
                 bone_low = str(bone_item).strip().lower()
                 if bone_low:

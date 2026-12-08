@@ -19,6 +19,7 @@
 
 namespace gtav_vtoon {
 
+
 class U2RPoseHook {
 public:
     using ApplyBodyFn = void (*)(void*);
@@ -38,10 +39,12 @@ public:
         if (target) Patch(target);
     }
 
-    // True while the game keeps calling the hooked pass: the sync threads must stay out of the way
+    // True while the game keeps calling the hooked pass: the sync threads must stay out of the way.
+    // The window outlasts ordinary hitches (screenshots, streaming): waking the threads during one made them
+    // race the game for a frame or two when it resumed.
     bool Active() const {
         const ULONGLONG lastCall = lastCallMs_.load(std::memory_order_acquire);
-        return lastCall != 0u && GetTickCount64() - lastCall < 100u;
+        return lastCall != 0u && GetTickCount64() - lastCall < 2000u;
     }
 
     bool Installed() const { return original_ != nullptr; }

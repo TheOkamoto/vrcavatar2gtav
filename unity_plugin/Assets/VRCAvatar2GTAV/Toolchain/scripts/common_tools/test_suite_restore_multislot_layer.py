@@ -1253,7 +1253,12 @@ def _test_single_tex_ytd_and_physbone_unwrap() -> bool:
         and rig_layer._resolve_universal_target_bone("Head", "Body", {"head": "PB_Auto_Head_0"}) == "SKEL_Head"
         and rig_layer._resolve_universal_target_bone("Ribbon", "Ribbon", {}, src_parent_lookup=parent_lut) == "SKEL_Head"
     )
-    return embed_ok and watermark_resize_ok and pb_extract_ok and rig_ok
+    # GTA V rests with the feet farther apart than the hips (about 4.4 degrees a side); a straight leg reads as zero
+    vanilla_splay = rig_layer._leg_splay_degrees((0.096, 0.0, -0.092), (0.159, 0.0, -0.908), (-0.096, 0.0, -0.092))
+    mirror_splay = rig_layer._leg_splay_degrees((-0.096, 0.0, -0.092), (-0.159, 0.0, -0.908), (0.096, 0.0, -0.092))
+    straight_splay = rig_layer._leg_splay_degrees((0.08, 0.0, 0.06), (0.08, 0.0, -0.78), (-0.08, 0.0, 0.06))
+    stance_ok = 4.3 < vanilla_splay < 4.5 and abs(vanilla_splay - mirror_splay) < 1e-6 and abs(straight_splay) < 1e-6
+    return embed_ok and watermark_resize_ok and pb_extract_ok and rig_ok and stance_ok
 
 
 def _test_seam_dds_and_torso_decimate() -> bool:

@@ -406,6 +406,7 @@ def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
                 "model": sec.get("model", "").strip(),
                 "parent_bone_tag": sec.getint("parent_bone_tag", SKEL_HEAD_TAG),
                 "config": {
+                    "version": sec.getint("version", 1),
                     "integration_type": sec.getint("integration_type", 0),
                     "pull": sec.getfloat("pull", 0.2),
                     "spring": sec.getfloat("spring", 0.35),
@@ -660,7 +661,7 @@ def export_physbone_asi_ini(
         "[General]",
         "enabled = 1",
         f"target_ped_model = {target_ped_model}",
-        "velocity_scale = 2.5",
+        "velocity_scale = 1.0",
         "max_delta_time = 0.05",
         f"chain_count = {len(chain_records)}",
         f"blink_count = {len(blink_profiles)}",
@@ -678,6 +679,7 @@ def export_physbone_asi_ini(
             lines.append(f"model = {chain_model}")
         lines.append(f"parent_bone_tag = {int(record.get('parent_bone_tag', SKEL_HEAD_TAG))}")
         lines.append(f"bone_count = {len(bone_list)}")
+        lines.append(f"version = {int(cfg_data.get('version', 1))}")
         lines.append(f"integration_type = {int(cfg_data.get('integration_type', 0))}")
         lines.append(f"pull = {float(cfg_data.get('pull', 0.2)):.6f}")
         lines.append(f"spring = {float(cfg_data.get('spring', 0.35)):.6f}")
@@ -827,6 +829,45 @@ def _quat_from_two_vectors(dir_from: Tuple[float, float, float], dir_to: Tuple[f
     return (cross_x * inv_len, cross_y * inv_len, cross_z * inv_len, quat_scalar_component * inv_len)
 
 
+def _bend_pose_toward_gravity(
+    pose_pos: List[Tuple[float, float, float]],
+    amount: float,
+) -> List[Tuple[float, float, float]]:
+    """PhysBone 1.1 rest pose: every segment turns `|amount|` of the way to down (up when negative)."""
+    ratio = min(1.0, abs(amount))
+    if ratio < 0.001:
+        return list(pose_pos)
+    down = (0.0, 0.0, -1.0 if amount > 0.0 else 1.0)
+    bent = [pose_pos[0]]
+    carried: List[Tuple[Tuple[float, float, float], float]] = []
+    for idx in range(1, len(pose_pos)):
+        segment = _vec_sub(pose_pos[idx], pose_pos[idx - 1])
+        for axis, angle in carried:
+            segment = _rotate_about(segment, axis, angle)
+        unit = _vec_norm(segment)
+        axis = (
+            unit[1] * down[2] - unit[2] * down[1],
+            unit[2] * down[0] - unit[0] * down[2],
+            unit[0] * down[1] - unit[1] * down[0],
+        )
+        if _vec_len(axis) > 1e-6:
+            angle = math.acos(max(-1.0, min(1.0, _vec_dot(unit, down)))) * ratio
+            carried.append((_vec_norm(axis), angle))
+            segment = _rotate_about(segment, _vec_norm(axis), angle)
+        bent.append(_vec_add(bent[idx - 1], segment))
+    return bent
+
+
+def _rotate_about(
+    vec: Tuple[float, float, float],
+    axis: Tuple[float, float, float],
+    angle: float,
+) -> Tuple[float, float, float]:
+    half = angle * 0.5
+    scale = math.sin(half)
+    return _quat_rotate_vec((axis[0] * scale, axis[1] * scale, axis[2] * scale, math.cos(half)), vec)
+
+
 class PhysBoneChainSimulator:
     """
     Python reference solver implementing VRC.Dynamics.PhysBoneJob Verlet + cone
@@ -918,6 +959,9 @@ class PhysBoneChainSimulator:
         gravity_val = float(self.config.get("gravity", 0.0))
         gravity_falloff_val = max(0.0, min(1.0, float(self.config.get("gravity_falloff", 0.0))))
         eff_gravity_val = gravity_val * (1.0 - gravity_falloff_val)
+        if int(self.config.get("version", 1)) >= 1:
+            pose_pos = _bend_pose_toward_gravity(pose_pos, eff_gravity_val)
+            eff_gravity_val = 0.0  # 1.1: part of the rest pose, not a force
         immobile_val = float(self.config.get("immobile", 0.3))
         limit_type = int(self.config.get("limit_type", 1))
 

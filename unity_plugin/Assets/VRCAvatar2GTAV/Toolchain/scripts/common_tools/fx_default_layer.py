@@ -24,6 +24,8 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import u2r_unity_cache
+
 DESCRIPTOR_FX_TYPE = 5
 MERGE_ANIMATOR_FX_TYPE = "5"
 SMR_CLASS_ID = 137
@@ -108,10 +110,11 @@ def _join_wrapped_lines(body_text: str) -> List[str]:
     for raw_line in body_text.split("\n"):
         if joined:
             prev_line = joined[-1]
-            open_flow = prev_line.count("{") > prev_line.count("}")
-            val_part = prev_line.split(":", 1)[-1].strip()
-            open_quote = val_part.startswith('"') and len(_UNESCAPED_QUOTE_RE.findall(val_part)) % 2 == 1
-            if open_flow or open_quote:
+            is_open = "{" in prev_line and prev_line.count("{") > prev_line.count("}")
+            if not is_open and '"' in prev_line:
+                val_part = prev_line.split(":", 1)[-1].strip()
+                is_open = val_part.startswith('"') and len(_UNESCAPED_QUOTE_RE.findall(val_part)) % 2 == 1
+            if is_open:
                 joined[-1] = prev_line + " " + raw_line.strip()
                 continue
         if raw_line.strip():
@@ -122,28 +125,35 @@ def _join_wrapped_lines(body_text: str) -> List[str]:
 def _parse_block(lines: List[str], start_idx: int, indent: int) -> Tuple[Any, int]:
     """Parse the block of `lines` at `indent` (Unity puts list items at their key's indent); returns (value, next index)."""
     result: Any = None
+    is_list = False
     line_idx = start_idx
-    while line_idx < len(lines):
+    line_count = len(lines)
+    while line_idx < line_count:
         line_text = lines[line_idx]
-        cur_indent = len(line_text) - len(line_text.lstrip(" "))
-        stripped = line_text.strip()
-        if cur_indent < indent:
-            break
-        if cur_indent > indent:
+        unindented = line_text.lstrip(" ")
+        cur_indent = len(line_text) - len(unindented)
+        if cur_indent != indent:
+            if cur_indent < indent:
+                break
             line_idx += 1
             continue
-        is_item = stripped == "-" or stripped.startswith("- ")
+        stripped = unindented.strip()
+        is_item = stripped[:2] == "- " or stripped == "-"
         if result is None:
             result = [] if is_item else {}
-        if isinstance(result, list) != is_item:
+            is_list = is_item
+        if is_list != is_item:
             break
         if is_item:
-            item_text = stripped[2:].strip() if stripped.startswith("- ") else ""
-            if re.match(r"^[^{\s][^:]*:( |$)", item_text):
+            item_text = stripped[2:].strip()
+            # `key:` or `key: value` (not a flow map, not a plain scalar holding a colon)
+            colon = item_text.find(":", 1)
+            if colon > 0 and item_text[0] != "{" and (colon + 1 == len(item_text) or item_text[colon + 1] == " "):
                 # a map item: its first key moves to the item's content column, its other keys are already there
                 item_lines = [" " * (indent + 2) + item_text]
                 sub_idx = line_idx + 1
-                while sub_idx < len(lines) and len(lines[sub_idx]) - len(lines[sub_idx].lstrip(" ")) > indent:
+                inner_pad = " " * (indent + 1)
+                while sub_idx < line_count and lines[sub_idx].startswith(inner_pad):
                     item_lines.append(lines[sub_idx])
                     sub_idx += 1
                 item_val, _unused = _parse_block(item_lines, 0, indent + 2)
@@ -153,21 +163,20 @@ def _parse_block(lines: List[str], start_idx: int, indent: int) -> Tuple[Any, in
                 result.append(_parse_scalar(item_text))
                 line_idx += 1
             continue
-        key_match = re.match(r"^([^:]+):(.*)$", stripped)
-        if key_match is None:
-            line_idx += 1
-            continue
-        key_name, rest_text = key_match.group(1).strip(), key_match.group(2).strip()
+        colon = stripped.find(":")
         line_idx += 1
+        if colon < 1:
+            continue
+        key_name, rest_text = stripped[:colon].rstrip(), stripped[colon + 1:].lstrip()
         if rest_text:
             result[key_name] = _parse_scalar(rest_text)
             continue
         result[key_name] = ""
-        if line_idx < len(lines):
+        if line_idx < line_count:
             next_text = lines[line_idx]
-            next_indent = len(next_text) - len(next_text.lstrip(" "))
-            next_item = next_text.strip().startswith("- ") or next_text.strip() == "-"
-            if next_indent > indent or (next_indent == indent and next_item):
+            next_body = next_text.lstrip(" ")
+            next_indent = len(next_text) - len(next_body)
+            if next_indent > indent or (next_indent == indent and (next_body.strip() == "-" or next_body.strip()[:2] == "- ")):
                 result[key_name], line_idx = _parse_block(lines, line_idx, next_indent)
     return result, line_idx
 
@@ -586,33 +595,8 @@ def _default_params(param_assets: List[Path], ma_params: List[Dict[str, Any]]) -
     return params
 
 
-_GUID_INDEX_CACHE: Dict[str, Dict[str, Path]] = {}
+_GUID_INDEX_CACHE: Dict[str, Dict[str, str]] = {}
 _INDEXED_SUFFIXES = (".anim.meta", ".controller.meta", ".asset.meta", ".overrideController.meta", ".prefab.meta")
-
-
-def _read_guid_from_meta_file(meta_path_str: str) -> Optional[Tuple[str, Path]]:
-    try:
-        with open(meta_path_str, "r", encoding="utf-8", errors="ignore") as meta_handle:
-            head_text = meta_handle.read(400)
-    except OSError:
-        return None
-    guid_match = re.search(r"^guid:\s*([0-9a-f]{32})", head_text, re.M)
-    if not guid_match:
-        return None
-    meta_path = Path(meta_path_str)
-    return guid_match.group(1), meta_path.with_suffix("")
-
-
-def _collect_filtered_metas_in_dir(scan_root_str: str, lower_suffixes: Tuple[str, ...]) -> List[str]:
-    import os
-
-    matched_paths: List[str] = []
-    for dir_path, dir_names, file_names in os.walk(scan_root_str):
-        dir_names[:] = [folder_name for folder_name in dir_names if folder_name not in (".git", "__pycache__")]
-        for file_name in file_names:
-            if file_name.lower().endswith(lower_suffixes):
-                matched_paths.append(os.path.join(dir_path, file_name))
-    return matched_paths
 
 
 def make_guid_resolver(
@@ -621,64 +605,24 @@ def make_guid_resolver(
     include_packages: bool = False,
 ) -> Callable[[str, Path], Optional[Path]]:
     """GUID -> path over the animation assets of the scene's `Assets` folder (and optionally sibling `Packages`)."""
-    import concurrent.futures
-
     assets_dir = next((folder for folder in Path(scene_path).resolve().parents if folder.name.lower() == "assets"), Path(scene_path).parent)
     lower_suffixes = tuple(sorted({suf.lower() for suf in (_INDEXED_SUFFIXES + tuple(extra_suffixes))}))
     cache_key = f"{str(assets_dir).lower()}|{int(bool(include_packages))}|{','.join(lower_suffixes)}"
     if cache_key not in _GUID_INDEX_CACHE:
-        guid_map: Dict[str, Path] = {}
-        scan_roots = [assets_dir]
-        if include_packages:
-            packages_dir = assets_dir.parent / "Packages"
-            if packages_dir.is_dir():
-                scan_roots.append(packages_dir)
-
-        # Walk every root here: the hair-bake index skips Animation/VRChat/... folders, which hold the controllers
+        # every folder is walked: the hair-bake index skips Animation/VRChat/... folders, which hold the controllers
         # and clips this resolver exists for, so it cannot be reused as a complete index
-        uncached_roots: List[Path] = list(scan_roots)
-
-        meta_paths: List[str] = []
-        for scan_root in uncached_roots:
-            try:
-                top_entries = list(scan_root.iterdir())
-            except OSError:
-                top_entries = []
-            top_subdirs = [
-                str(entry)
-                for entry in top_entries
-                if entry.is_dir() and entry.name not in (".git", "__pycache__")
-            ]
-            for entry in top_entries:
-                if entry.is_file() and entry.name.lower().endswith(lower_suffixes):
-                    meta_paths.append(str(entry))
-            if len(top_subdirs) > 2:
-                walk_workers = min(4, len(top_subdirs))
-                with concurrent.futures.ThreadPoolExecutor(max_workers=walk_workers) as walk_pool:
-                    for branch_paths in walk_pool.map(
-                        lambda sub_dir: _collect_filtered_metas_in_dir(sub_dir, lower_suffixes),
-                        top_subdirs,
-                    ):
-                        meta_paths.extend(branch_paths)
-            else:
-                for sub_dir in top_subdirs:
-                    meta_paths.extend(_collect_filtered_metas_in_dir(sub_dir, lower_suffixes))
-
-        if len(meta_paths) >= 64:
-            read_workers = min(4, max(2, len(meta_paths) // 64))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=read_workers) as read_pool:
-                for pair_item in read_pool.map(_read_guid_from_meta_file, meta_paths, chunksize=64):
-                    if pair_item is not None:
-                        guid_map[pair_item[0]] = pair_item[1]
-        else:
-            for meta_path_str in meta_paths:
-                pair_item = _read_guid_from_meta_file(meta_path_str)
-                if pair_item is not None:
-                    guid_map[pair_item[0]] = pair_item[1]
-
-        _GUID_INDEX_CACHE[cache_key] = guid_map
+        scan_roots = [assets_dir]
+        packages_dir = assets_dir.parent / "Packages"
+        if include_packages and packages_dir.is_dir():
+            scan_roots.append(packages_dir)
+        _GUID_INDEX_CACHE[cache_key] = u2r_unity_cache.index_meta_guids(scan_roots, lower_suffixes)
     guid_map = _GUID_INDEX_CACHE[cache_key]
-    return lambda guid, _anchor: guid_map.get(str(guid).lower())
+
+    def _resolve(guid: str, _anchor: Path) -> Optional[Path]:
+        found = guid_map.get(str(guid).lower())
+        return Path(found) if found else None
+
+    return _resolve
 
 
 def bake_animator_default_blendshapes(

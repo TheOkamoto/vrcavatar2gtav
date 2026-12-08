@@ -983,12 +983,87 @@ def _compute_target_yft_pose_metrics(ped_armature: Any) -> Dict[str, Any]:
         horiz_len = max(1e-5, math.hypot(vec_arm.x, vec_arm.y))
         arm_drop_deg = max(35.0, min(68.0, math.degrees(math.atan2(-vec_arm.z, horiz_len))))
 
+    leg_splay_deg: Optional[float] = None
+    leg_bones = [data_bones.get(name) for name in ("SKEL_L_Thigh", "SKEL_L_Foot", "SKEL_R_Thigh")]
+    if all(bone_item is not None for bone_item in leg_bones):
+        left_hip, left_ankle, right_hip = (arm_world @ bone_item.head_local for bone_item in leg_bones)
+        leg_splay_deg = _leg_splay_degrees(left_hip, left_ankle, right_hip)
+
     return {
         "ground_z": ground_z,
         "foot_z": foot_z,
         "head_z": target_head_z,
         "arm_drop_deg": arm_drop_deg,
+        "leg_splay_deg": leg_splay_deg,
     }
+
+
+def _leg_splay_degrees(hip_pos: Sequence[float], ankle_pos: Sequence[float], other_hip_pos: Sequence[float]) -> float:
+    """Sideways opening of a leg: positive when the ankle sits farther out than its hip (Z is up)."""
+    span_east, span_north = hip_pos[0] - other_hip_pos[0], hip_pos[1] - other_hip_pos[1]
+    hip_span = max(1e-6, math.hypot(span_east, span_north))
+    outward = ((ankle_pos[0] - hip_pos[0]) * span_east + (ankle_pos[1] - hip_pos[1]) * span_north) / hip_span
+    return math.degrees(math.atan2(outward, max(1e-5, hip_pos[2] - ankle_pos[2])))
+
+
+MAX_LEG_STANCE_TURN_DEG = 10.0
+
+
+def _pose_avatar_legs_to_gtav_stance(
+    bpy_mod: Any,
+    mathutils_mod: Any,
+    src_armature: Any,
+    target_splay_deg: Optional[float],
+) -> float:
+    """
+    GTA V's skeletons rest with the legs slightly open and its clips carry absolute joint angles, so a leg bound
+    straight swings that much further in and the feet cross while walking. Open the avatar's legs to the same
+    angle before the mesh is bound, keeping the soles level. Returns the largest turn applied, in degrees.
+    """
+    import hand_skeleton_helper
+
+    if target_splay_deg is None:
+        return 0.0
+    legs = []
+    for side_code in ("L", "R"):
+        found = [
+            _find_humanoid_bone(src_armature, hand_skeleton_helper.VRC_LEG_BONE_CANDIDATES[f"SKEL_{side_code}_{part}"])
+            for part in ("Thigh", "Calf", "Foot")
+        ]
+        # the skeleton keeps its vanilla legs when a joint is missing, so the mesh stays as it is too
+        if any(pose_item is None for pose_item in found):
+            return 0.0
+        legs.append((found[0], found[2]))
+
+    def _turn_in_world(pose_item: Any, world_turn: Any) -> None:
+        bone_rot = (src_armature.matrix_world.to_3x3() @ pose_item.matrix.to_3x3()).normalized()
+        local_turn = (bone_rot.inverted() @ world_turn.to_matrix() @ bone_rot).to_quaternion()
+        pose_item.rotation_mode = "QUATERNION"
+        pose_item.rotation_quaternion = (pose_item.rotation_quaternion @ local_turn).normalized()
+        bpy_mod.context.view_layer.update()
+
+    bpy_mod.context.view_layer.objects.active = src_armature
+    bpy_mod.ops.object.mode_set(mode="POSE")
+    bpy_mod.context.view_layer.update()
+
+    largest_turn = 0.0
+    for leg_idx, (thigh_item, foot_item) in enumerate(legs):
+        hip_pos = src_armature.matrix_world @ thigh_item.head
+        other_hip_pos = src_armature.matrix_world @ legs[1 - leg_idx][0].head
+        ankle_pos = src_armature.matrix_world @ foot_item.head
+        turn_deg = target_splay_deg - _leg_splay_degrees(hip_pos, ankle_pos, other_hip_pos)
+        turn_deg = max(-MAX_LEG_STANCE_TURN_DEG, min(MAX_LEG_STANCE_TURN_DEG, turn_deg))
+        if abs(turn_deg) < 0.5:
+            continue
+        outward = mathutils_mod.Vector((hip_pos.x - other_hip_pos.x, hip_pos.y - other_hip_pos.y, 0.0)).normalized()
+        turn_axis = mathutils_mod.Vector((0.0, 0.0, -1.0)).cross(outward).normalized()
+        world_turn = mathutils_mod.Quaternion(turn_axis, math.radians(turn_deg))
+        _turn_in_world(thigh_item, world_turn)
+        _turn_in_world(foot_item, world_turn.inverted())
+        largest_turn = max(largest_turn, abs(turn_deg))
+
+    bpy_mod.ops.object.mode_set(mode="OBJECT")
+    return largest_turn
 
 
 def _pose_avatar_arms_to_gtav_apose(

@@ -38,6 +38,7 @@ struct PhysBoneChain {
     uint32_t modelHash = 0U;
     int parentBoneTag = kSkelHeadTag;
     int parentSkelIndex = -1;
+    int version = 0;  // VRCPhysBone component version: 0 = 1.0, 1 = 1.1
     int integrationType = 0;
     float pull = 0.2f;
     float spring = 0.35f;
@@ -58,6 +59,9 @@ struct PhysBoneChain {
     Vec3 prevRootWorldPos{};
     Vec3 smoothedRootVel{};
     std::vector<Vec3> prevPosePos;
+    std::vector<Vec3> lastFramePose;   // pose seen by the previous rendered frame
+    std::vector<Vec3> prevStepOffset;  // node - root after the two latest fixed steps
+    std::vector<Vec3> curStepOffset;
     std::vector<Vec3> worldPos;
     std::vector<Vec3> prevWorldPos;
     std::vector<float> segLengths;
@@ -105,7 +109,7 @@ struct PluginConfig {
     bool enabled = true;
     std::string targetPedModel = "player_zero";
     uint32_t targetModelHash = 0;
-    float velocityScale = 2.5f;
+    float velocityScale = 1.0f;
     float maxDeltaTime = 0.05f;
     std::vector<PhysBoneChain> chains;
     std::vector<BlinkProfile> blinkProfiles;
@@ -294,6 +298,8 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 chain_ref.spring = static_cast<float>(std::atof(val.c_str()));
             } else if (key == "stiffness") {
                 chain_ref.stiffness = static_cast<float>(std::atof(val.c_str()));
+            } else if (key == "version") {
+                chain_ref.version = std::atoi(val.c_str());
             } else if (key == "gravity") {
                 chain_ref.gravity = static_cast<float>(std::atof(val.c_str()));
             } else if (key == "gravity_falloff") {

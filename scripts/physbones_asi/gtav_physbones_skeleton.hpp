@@ -317,7 +317,9 @@ inline DWORD WINAPI SyncThreadProc(LPVOID /*param*/) {
     static SyncSnapshotList localCopy{};
     while (InterlockedCompareExchange(&g_stopSyncThread, 0, 0) == 0) {
         // the hook writes at the right moment of the frame; writing from here as well would race the game again
-        if (static_cast<LONG64>(GetTickCount64()) - InterlockedCompareExchange64(&g_lastHookApplyMs, 0, 0) < 100) {
+        // (2 s outlasts ordinary hitches, so a stall does not wake this thread just as the game resumes)
+        const LONG64 lastHookMs = InterlockedCompareExchange64(&g_lastHookApplyMs, 0, 0);
+        if (lastHookMs != 0 && static_cast<LONG64>(GetTickCount64()) - lastHookMs < 2000) {
             Sleep(1);
             continue;
         }

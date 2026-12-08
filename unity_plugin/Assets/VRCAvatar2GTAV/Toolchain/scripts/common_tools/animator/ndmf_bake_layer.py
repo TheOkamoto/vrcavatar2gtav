@@ -15,7 +15,9 @@ Bake JSON (all paths relative to the Unity project root, or absolute):
 
 from __future__ import annotations
 
+import functools
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional
@@ -35,8 +37,18 @@ def clips_dir_for(core_path: Path) -> Path:
 
 def local_clip_file(ctrl_path: Path, file_id: str) -> Optional[Path]:
     """Split-off clip document of `ctrl_path` for the local reference `file_id`, when the controller was split."""
-    clip_file = clips_dir_for(Path(ctrl_path)) / f"{file_id}.anim"
-    return clip_file if clip_file.is_file() else None
+    clips_dir = clips_dir_for(Path(ctrl_path))
+    name = f"{file_id}.anim"
+    return clips_dir / name if name in _split_clip_names(str(clips_dir)) else None
+
+
+@functools.lru_cache(maxsize=64)
+def _split_clip_names(clips_dir: str) -> frozenset:
+    """Names in a split-clips folder, listed once: the extractor asks for every local motion reference."""
+    try:
+        return frozenset(os.listdir(clips_dir))
+    except OSError:
+        return frozenset()
 
 
 def split_clip_documents(asset_path: Path) -> Path:
@@ -72,6 +84,7 @@ def split_clip_documents(asset_path: Path) -> Path:
             out.write(line)
     if clip_out is not None:
         clip_out.close()
+    _split_clip_names.cache_clear()
     return core_path
 
 

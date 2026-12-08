@@ -49,6 +49,23 @@ HUMANOID_BONE_TABLE: Tuple[Tuple[str, int, int], ...] = (
 
 CORE_BONE_COUNT = len(HUMANOID_BONE_TABLE)
 
+# The 30 finger joints that follow the body slots: per hand thumb, index, middle, ring and little, three joints each.
+# Only clips with finger curves carry them (the directory entry says how many slots each of its frames has).
+_FINGER_TAGS = (
+    26610, 4089, 4090, 26611, 4169, 4170, 26612, 4185, 4186, 26613, 4137, 4138, 26614, 4153, 4154,
+    58866, 64016, 64017, 58867, 64096, 64097, 58868, 64112, 64113, 58869, 64064, 64065, 58870, 64080, 64081,
+)
+FINGER_BONE_TABLE: Tuple[Tuple[str, int, int], ...] = tuple(
+    (
+        f"{'Left' if index < 15 else 'Right'}Finger{(index % 15) // 3}{index % 3}",
+        tag,
+        (10 if index < 15 else 14) if index % 3 == 0 else CORE_BONE_COUNT + index - 1,
+    )
+    for index, tag in enumerate(_FINGER_TAGS)
+)
+POSE_SLOT_TABLE = HUMANOID_BONE_TABLE + FINGER_BONE_TABLE
+POSE_SLOT_COUNT = len(POSE_SLOT_TABLE)
+
 # Exact Unity Mecanim T-pose neutral muscle values (calibrated from VRCSDK proxy_tpose.anim)
 MUSCLE_TPOSE_NEUTRAL: Dict[str, float] = {
     "Left Arm Down-Up": 0.3918,
@@ -551,8 +568,8 @@ def load_unity_pose_samples(pose_file: Path) -> Dict[Tuple[str, str], Dict[str, 
     """Clips Unity sampled during the NDMF bake (`Vrc2GtavPoseExport`), keyed by (guid or "" if generated, fileID)."""
     raw = Path(pose_file).read_bytes()
     magic, version, clip_count = struct.unpack_from("<4sii", raw, 0)
-    if magic != UNITY_POSE_MAGIC or version != 1:
-        raise ValueError(f"Not a U2RP v1 pose file: {pose_file}")
+    if magic != UNITY_POSE_MAGIC or version not in (1, 2):
+        raise ValueError(f"Not a U2RP v1/v2 pose file: {pose_file}")
     cursor = 12
 
     def take(fmt: str) -> Any:
@@ -575,8 +592,9 @@ def load_unity_pose_samples(pose_file: Path) -> Dict[Tuple[str, str], Dict[str, 
         name = take_text()
         duration, sample_fps = take("<f"), take("<f")
         flags, bone_mask, frame_count = take("<i"), take("<i"), take("<i")
-        size = frame_count * (12 + CORE_BONE_COUNT * 8)
-        if frame_count <= 0 or cursor + size > len(raw):
+        slot_count = take("<i") if version >= 2 else CORE_BONE_COUNT
+        size = frame_count * (12 + slot_count * 8)
+        if frame_count <= 0 or slot_count not in (CORE_BONE_COUNT, POSE_SLOT_COUNT) or cursor + size > len(raw):
             raise ValueError(f"Truncated U2RP pose file: {pose_file}")
         samples[(guid, file_id)] = {
             "name": name,
@@ -586,6 +604,7 @@ def load_unity_pose_samples(pose_file: Path) -> Dict[Tuple[str, str], Dict[str, 
             "flags": flags,
             "bone_mask": bone_mask,
             "root_base_y": 1.0,
+            "slot_count": slot_count,
             "payload": raw[cursor:cursor + size],
         }
         cursor += size
@@ -649,7 +668,7 @@ def build_humanoid_pose_pack(
         clip_entries.append(encoded)
 
     header_size = 24
-    bone_table_size = CORE_BONE_COUNT * 4
+    bone_table_size = POSE_SLOT_COUNT * 4
     dir_entry_size = 40
     payload_cursor = header_size + bone_table_size + len(clip_entries) * dir_entry_size
 
@@ -660,12 +679,12 @@ def build_humanoid_pose_pack(
             POSE_PACK_MAGIC,
             POSE_PACK_VERSION,
             len(clip_entries),
-            CORE_BONE_COUNT,
+            POSE_SLOT_COUNT,
             0,
             0,
         )
     )
-    for _, bone_tag, parent_slot in HUMANOID_BONE_TABLE:
+    for _, bone_tag, parent_slot in POSE_SLOT_TABLE:
         out_bytes.extend(struct.pack("<Hh", bone_tag, parent_slot))
 
     for entry in clip_entries:
@@ -680,7 +699,7 @@ def build_humanoid_pose_pack(
                 entry["flags"],
                 entry["bone_mask"],
                 entry["root_base_y"],
-                0,
+                entry.get("slot_count", CORE_BONE_COUNT),
             )
         )
         payload_cursor += len(entry["payload"])

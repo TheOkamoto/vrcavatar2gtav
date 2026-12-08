@@ -3,7 +3,7 @@
  * u2r_animator_bonedump.hpp
  * ===========================
  * Optional diagnostics: while the file `GTAVAnimBoneDump.flag` exists next to the ASI, every frame of a played
- * VRChat humanoid pose appends the live object-space transform of the 21 core bones and of the PhysBones chains
+ * VRChat humanoid pose appends the live object-space transform of the driven bones (body, fingers) and of the PhysBones chains
  * to `GTAVAnimBoneDump.csv`, so the in-game skeleton can be compared with Unity frame by frame
  * (tools/compare_pose_unity_gta.py). Costs one file-attribute check per 120 frames when the flag is absent.
  */
@@ -30,6 +30,16 @@ inline bool DumpReadMat34(uint64_t memAddr, AnimMat34& outMat) {
     }
 }
 
+inline bool DumpReadPointer(uint64_t memAddr, uint64_t& outPtr) {
+    if (memAddr <= 0x10000ull || memAddr >= 0x00007FFFFFFFFFFFull) return false;
+    __try {
+        outPtr = *reinterpret_cast<const uint64_t*>(memAddr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 class VToonBoneDump {
 public:
     static VToonBoneDump& Instance() {
@@ -43,13 +53,14 @@ public:
     void Record(
         uint64_t objectPtr,
         uint32_t numBones,
-        const int coreSkelIdx[kAnimCoreBoneCount],
+        const int coreSkelIdx[kAnimPoseSlotCount],
         const uint8_t skipBone[kAnimMaxSkelBones],
         const int16_t parentIndices[kAnimMaxSkelBones],
         bool hasParents,
         const std::string& clipName,
         float sampleSec,
-        float blendWeight
+        float blendWeight,
+        uint64_t crSkeleton
     ) {
         if (!IsEnabled() || objectPtr == 0u) return;
         if (!file_) {
@@ -61,10 +72,10 @@ public:
         const uint32_t limBones = (numBones < static_cast<uint32_t>(kAnimMaxSkelBones)) ? numBones : static_cast<uint32_t>(kAnimMaxSkelBones);
         for (uint32_t boneIdx = 0u; boneIdx < limBones; ++boneIdx) {
             int coreSlot = -1;
-            for (int slotIdx = 0; slotIdx < kAnimCoreBoneCount; ++slotIdx) {
+            for (int slotIdx = 0; slotIdx < kAnimPoseSlotCount; ++slotIdx) {
                 if (coreSkelIdx[slotIdx] == static_cast<int>(boneIdx)) coreSlot = slotIdx;
             }
-            if (coreSlot < 0 && skipBone[boneIdx] == 0u) continue;
+            if (boneIdx != 0u && coreSlot < 0 && skipBone[boneIdx] == 0u) continue;  // 0: the game's root bone
             AnimMat34 objMat{};
             if (!DumpReadMat34(objectPtr + static_cast<uint64_t>(boneIdx) * sizeof(AnimMat34), objMat)) continue;
             const AnimQuat boneQuat = AnimQuatFromMat34(objMat);
@@ -74,6 +85,16 @@ public:
                 hasParents ? static_cast<int>(parentIndices[boneIdx]) : -1, coreSlot,
                 objMat.col3[0], objMat.col3[1], objMat.col3[2],
                 boneQuat.quatX, boneQuat.quatY, boneQuat.quatZ, boneQuat.quatW);
+        }
+        // row -1: where the whole ped stands (the skeleton's parent matrix), to tell its movement from bone movement
+        uint64_t pedMatPtr = 0u;
+        AnimMat34 pedMat{};
+        if (DumpReadPointer(crSkeleton + 0x08u, pedMatPtr) && DumpReadMat34(pedMatPtr, pedMat)) {
+            const AnimQuat pedQuat = AnimQuatFromMat34(pedMat);
+            std::fprintf(file_, "%u,%llu,%s,%.4f,%.3f,-1,-1,-1,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+                         frameCounter_, nowMs, clipName.c_str(), sampleSec, blendWeight,
+                         pedMat.col3[0], pedMat.col3[1], pedMat.col3[2],
+                         pedQuat.quatX, pedQuat.quatY, pedQuat.quatZ, pedQuat.quatW);
         }
         ++frameCounter_;
         if ((frameCounter_ % 30u) == 0u) std::fflush(file_);

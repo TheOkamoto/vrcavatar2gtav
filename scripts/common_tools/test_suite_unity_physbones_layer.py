@@ -1071,6 +1071,62 @@ def test_unity_scene_and_fallbacks() -> bool:
             ),
         )
 
+        # The butt is body soft-physics, ranked with the breasts and above ornaments (a dance bounce reads on it)
+        butt_score = physbone_helper.score_physbone_chain_priority("Butt.L", "SKEL_Pelvis", ["Butt.L"])
+        charm_score = physbone_helper.score_physbone_chain_priority("Upper Leg Belt Charm L", "SKEL_L_Thigh", ["Upper Leg Belt Charm L"])
+        suite_passed &= print_status_result(
+            "Butt PhysBones rank with core anatomy, above belt charms",
+            int(butt_score["tier"]) == 1 and int(charm_score["tier"]) > 1,
+            f"butt={butt_score['tier']} charm={charm_score['tier']}",
+        )
+
+        # A stiff stub and a hanging chain of the same name are two PhysBones: the stub must not swing with the chain
+        stub_records = [
+            {"root_bone": "Tail.001", "spoke_bones": ["Tail.001", "Tail.002"], "parent_bone": "SKEL_Pelvis", "pull": 0.956, "gravity": 0.0},
+            {"root_bone": "Tail.003", "spoke_bones": ["Tail.003", "Tail.004", "Tail.005", "Tail.006"], "parent_bone": "SKEL_Pelvis", "pull": 0.354, "gravity": 0.886, "ancestor_bones": ["Tail.002", "Tail.001"]},
+        ]
+        packed_stub = physbone_helper.pack_physbone_chains_to_gtav_budget(stub_records, gtav_prefix="PB_Stub")
+        stub_sources = sorted(
+            (chain["source_bones"][0], chain["source_bones"][-1]) for chain in packed_stub.get("chains", {}).values()
+        )
+        stub_map = packed_stub.get("bone_mapping", {})
+        suite_passed &= print_status_result(
+            "Stiff PhysBone stub keeps its own chain instead of swinging with its hanging neighbour",
+            stub_sources == [("Tail.001", "Tail.002"), ("Tail.003", "Tail.006")]
+            and str(stub_map.get("tail.001")).startswith("PB_Stub_Tailbase")
+            and not str(stub_map.get("tail.006")).startswith("PB_Stub_Tailbase"),
+            str(stub_sources),
+        )
+
+        # Two strips of one bow, each with a long end hanging from its middle through a PhysBone of its own
+        bow_records = []
+        for side_name, calf_name in (("L", "SKEL_L_Calf"), ("R", "SKEL_R_Calf")):
+            for first_num, end_num in ((1, 10), (4, 7)):
+                strip = [f"Bow {side_name}.{first_num + step:03d}" for step in range(3)]
+                tail_end = [f"Bow {side_name}.{end_num + step:03d}" for step in range(3)]
+                shared = {"parent_bone": calf_name, "pull": 0.2, "gravity": 0.7}
+                bow_records.append({"root_bone": strip[0], "spoke_bones": strip, "ancestor_bones": ["Lower_leg"], **shared})
+                bow_records.append(
+                    {"root_bone": tail_end[0], "spoke_bones": tail_end, "ancestor_bones": [strip[1], strip[0]], **shared}
+                )
+        packed_bow = physbone_helper.pack_physbone_chains_to_gtav_budget(bow_records, gtav_prefix="PB_Bow")
+        bow_map = packed_bow.get("bone_mapping", {})
+        suite_passed &= print_status_result(
+            "Branching strips get a chain each and their long ends pivot at the branch joint",
+            len(packed_bow.get("chains", {})) == 4
+            and bow_map.get("bow l.001") != bow_map.get("bow l.004")
+            and bow_map.get("bow l.010") == bow_map.get("bow l.012") != bow_map.get("bow l.001")
+            and bow_map.get("bow l.003") == bow_map.get("bow l.002"),
+            str(sorted(packed_bow.get("chains", {}))),
+        )
+        packed_tight = physbone_helper.pack_physbone_chains_to_gtav_budget(bow_records, gtav_prefix="PB_Bow", max_custom_bones=4)
+        tight_parents = {chain["parent_bone"] for chain in packed_tight.get("chains", {}).values()}
+        suite_passed &= print_status_result(
+            "Left and right limb pieces are kept or dropped together",
+            tight_parents == {"SKEL_L_Calf", "SKEL_R_Calf"} and len(packed_tight.get("custom_bones", ())) == 4,
+            str(sorted(tight_parents)),
+        )
+
         # Verify automatic orphaned/unused old-dress PhysBone removal during Unity/FBX import
         import struct as fbx_struct
 

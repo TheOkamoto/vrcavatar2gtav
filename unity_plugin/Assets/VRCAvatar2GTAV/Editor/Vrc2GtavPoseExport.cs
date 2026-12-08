@@ -19,18 +19,24 @@ namespace Vrc2Gtav.Editor
 
     /// <summary>
     /// Lets Unity itself play every humanoid clip of the Action layer on the avatar and records what the bones did, so the game
-    /// shows the same pose as VRChat (no re-implementation of the muscle system). Each frame holds, per bone of the 21-bone
-    /// game table, the rotation away from the T-pose in character axes, relative to the parent slot, plus the hips offset as a
+    /// shows the same pose as VRChat (no re-implementation of the muscle system). Each frame holds, per bone of the game
+    /// table (21 body bones, plus 30 finger joints when the clip animates fingers), the rotation away from the T-pose in character axes, relative to the parent slot, plus the hips offset as a
     /// fraction of the hips height. The file ("U2RP") is wrapped into the game's pose pack by animator_pose_layer.py.
     /// </summary>
     internal static class Vrc2GtavPoseExport
     {
         private const float SampleRate = 20f;
         private const int MaxFrames = 2400;
-        private const int SlotCount = 21;
+        private const int BodySlots = 21;
+        private const int SlotCount = BodySlots + 30;  // then per hand thumb, index, middle, ring, little: three joints each
+        private const int BodyMask = (1 << BodySlots) - 1;
 
-        // Same order and parents as HUMANOID_BONE_TABLE in animator_pose_layer.py (Spine0 is half of the Unity spine bend)
-        private static readonly HumanBodyBones[] SlotBones =
+        private static bool sawMotion;
+
+        private static readonly string[] FingerNames = { "Thumb", "Index", "Middle", "Ring", "Little" };
+
+        // Same order and parents as POSE_SLOT_TABLE in animator_pose_layer.py (Spine0 is half of the Unity spine bend)
+        private static readonly HumanBodyBones[] BodyBones =
         {
             HumanBodyBones.Hips, HumanBodyBones.Spine, HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.UpperChest,
             HumanBodyBones.Neck, HumanBodyBones.Head,
@@ -40,7 +46,29 @@ namespace Vrc2Gtav.Editor
             HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot,
         };
 
-        private static readonly int[] ParentSlots = { -1, 0, 1, 2, 3, 4, 5, 4, 7, 8, 9, 4, 11, 12, 13, 0, 15, 16, 0, 18, 19 };
+        private static readonly int[] BodyParents = { -1, 0, 1, 2, 3, 4, 5, 4, 7, 8, 9, 4, 11, 12, 13, 0, 15, 16, 0, 18, 19 };
+
+        private static HumanBodyBones[] BuildSlotBones()
+        {
+            var bones = new HumanBodyBones[SlotCount];
+            Array.Copy(BodyBones, bones, BodySlots);
+            // Unity lists the finger joints contiguously, left hand first, thumb to little, proximal to distal
+            for (int joint = 0; joint < SlotCount - BodySlots; joint++)
+                bones[BodySlots + joint] = (HumanBodyBones)((int)HumanBodyBones.LeftThumbProximal + joint);
+            return bones;
+        }
+
+        private static int[] BuildParentSlots()
+        {
+            var parents = new int[SlotCount];
+            Array.Copy(BodyParents, parents, BodySlots);
+            for (int joint = 0; joint < SlotCount - BodySlots; joint++)
+                parents[BodySlots + joint] = joint % 3 != 0 ? BodySlots + joint - 1 : joint < 15 ? 10 : 14;
+            return parents;
+        }
+
+        private static readonly HumanBodyBones[] SlotBones = BuildSlotBones();
+        private static readonly int[] ParentSlots = BuildParentSlots();
 
         /// <summary>Samples the clips on `clone` (it is left posed: call it last) and returns the file written, or "".</summary>
         public static string Export(GameObject clone, List<Vrc2GtavPoseClipRef> refs, string outFile)
@@ -70,6 +98,7 @@ namespace Vrc2Gtav.Editor
             var done = new HashSet<string>();
             var payloads = new Dictionary<string, byte[]>();  // avatars often carry dozens of copies of the same clip
             int count = 0;
+            sawMotion = false;
             try
             {
                 foreach (Vrc2GtavPoseClipRef item in refs)
@@ -78,16 +107,17 @@ namespace Vrc2Gtav.Editor
                     int mask;
                     bool hasRootPos;
                     ReadCurveInfo(item.clip, out mask, out hasRootPos);
-                    if (mask == 0) continue;
+                    if ((mask & BodyMask) == 0) continue;  // a hand pose alone is not a dance
+                    int slots = (mask & ~BodyMask) != 0 ? SlotCount : BodySlots;
                     string content = ContentKey(item.clip);
                     byte[] payload;
                     if (!payloads.TryGetValue(content, out payload))
                     {
                         EditorUtility.DisplayProgressBar("VRC2GTAV", "Poses: " + item.clip.name, 0.5f);
-                        payload = SampleClip(item.clip, animator, bones, restInverse, restHips, hipsHeight);
+                        payload = SampleClip(item.clip, animator, bones, restInverse, restHips, hipsHeight, slots);
                         payloads[content] = payload;
                     }
-                    WriteClip(writer, item, mask, hasRootPos, payload);
+                    WriteClip(writer, item, mask, hasRootPos, slots, payload);
                     count++;
                 }
             }
@@ -96,13 +126,18 @@ namespace Vrc2Gtav.Editor
                 EditorUtility.ClearProgressBar();
             }
             if (count == 0) return string.Empty;
+            if (!sawMotion)  // only untouched T-poses: in game the avatar would stand with open arms
+            {
+                Debug.LogWarning("[Vrc2Gtav] The Animator did not move any bone while sampling, the muscle approximation is used");
+                return string.Empty;
+            }
             writer.Flush();
             Directory.CreateDirectory(Path.GetDirectoryName(outFile) ?? string.Empty);
             using (var stream = new FileStream(outFile, FileMode.Create, FileAccess.Write))
             using (var header = new BinaryWriter(stream))
             {
                 header.Write(Encoding.ASCII.GetBytes("U2RP"));
-                header.Write(1);
+                header.Write(2);
                 header.Write(count);
                 header.Write(body.ToArray());
             }
@@ -168,7 +203,7 @@ namespace Vrc2Gtav.Editor
             return hash.ToString();
         }
 
-        /// <summary>Which of the 21 slots the clip animates, and whether it moves the body.</summary>
+        /// <summary>Which body slots (bits 0-20) and fingers (bits 21-30) the clip animates, and whether it moves the body.</summary>
         private static void ReadCurveInfo(AnimationClip clip, out int mask, out bool hasRootPos)
         {
             mask = 0;
@@ -184,7 +219,8 @@ namespace Vrc2Gtav.Editor
                 else if (name.StartsWith("UpperChest ", StringComparison.Ordinal)) mask |= 1 << 4;
                 else if (name.StartsWith("Neck ", StringComparison.Ordinal)) mask |= 1 << 5;
                 else if (name.StartsWith("Head ", StringComparison.Ordinal)) mask |= 1 << 6;
-                else mask |= LimbBit(name, "Left ", 7, 15) | LimbBit(name, "Right ", 11, 18);
+                else mask |= LimbBit(name, "Left ", 7, 15) | LimbBit(name, "Right ", 11, 18)
+                    | FingerBit(name, "LeftHand.", BodySlots) | FingerBit(name, "RightHand.", BodySlots + 5);
             }
         }
 
@@ -202,12 +238,21 @@ namespace Vrc2Gtav.Editor
             return 0;
         }
 
+        private static int FingerBit(string name, string side, int firstBit)
+        {
+            if (!name.StartsWith(side, StringComparison.Ordinal)) return 0;
+            for (int finger = 0; finger < FingerNames.Length; finger++)
+                if (string.CompareOrdinal(name, side.Length, FingerNames[finger], 0, FingerNames[finger].Length) == 0)
+                    return 1 << (firstBit + finger);
+            return 0;
+        }
+
         private static int FrameCount(float duration)
         {
             return duration <= 1e-4f ? 1 : Mathf.Min(MaxFrames, Mathf.Max(2, Mathf.RoundToInt(duration * SampleRate) + 1));
         }
 
-        private static void WriteClip(BinaryWriter writer, Vrc2GtavPoseClipRef item, int mask, bool hasRootPos, byte[] payload)
+        private static void WriteClip(BinaryWriter writer, Vrc2GtavPoseClipRef item, int mask, bool hasRootPos, int slots, byte[] payload)
         {
             float duration = item.clip.length;
             int frames = FrameCount(duration);
@@ -219,11 +264,12 @@ namespace Vrc2Gtav.Editor
             writer.Write((AnimationUtility.GetAnimationClipSettings(item.clip).loopTime ? 1 : 0) | (hasRootPos ? 2 : 0));
             writer.Write(mask);
             writer.Write(frames);
+            writer.Write(slots);
             writer.Write(payload);
         }
 
         private static byte[] SampleClip(AnimationClip source, Animator animator, Transform[] bones, Quaternion[] restInverse,
-            Vector3 restHips, float hipsHeight)
+            Vector3 restHips, float hipsHeight, int slots)
         {
             float duration = source.length;
             int frames = FrameCount(duration);
@@ -239,7 +285,7 @@ namespace Vrc2Gtav.Editor
             AnimationUtility.SetAnimationClipSettings(clip, settings);
 
             PlayableGraph graph = PlayableGraph.Create("U2RPose");
-            var payload = new MemoryStream(frames * (12 + SlotCount * 8));
+            var payload = new MemoryStream(frames * (12 + slots * 8));
             var data = new BinaryWriter(payload);
             try
             {
@@ -250,30 +296,26 @@ namespace Vrc2Gtav.Editor
                 output.SetSourcePlayable(playable);
                 Transform root = animator.transform;
                 var delta = new Quaternion[SlotCount];
-                Quaternion unyaw = Quaternion.identity;
-                Vector3 startHips = Vector3.zero;
+                // where the body faces and stands is left as Unity plays it: clips of a sequence (intro, loop, outro)
+                // are authored to continue one another, and straightening each one made the body jump at the seams
+                float lastTime = Mathf.Max(0f, duration - 0.0001f);  // a looping clip evaluated at its length shows frame 0
                 for (int frame = 0; frame < frames; frame++)
                 {
                     // evaluated directly: AnimationMode would record every property of the avatar on each of these frames
-                    playable.SetTime(frames > 1 ? duration * frame / (frames - 1) : 0f);
+                    playable.SetTime(frames > 1 ? Mathf.Min(duration * frame / (frames - 1), lastTime) : 0f);
                     graph.Evaluate(0f);
                     ReadDeltas(root, bones, restInverse, delta);
+                    sawMotion |= Quaternion.Angle(delta[8], Quaternion.identity) > 5f  // upper arms
+                        || Quaternion.Angle(delta[12], Quaternion.identity) > 5f;
                     Vector3 hips = root.InverseTransformPoint(bones[0].position);
-                    if (frame == 0)
-                    {
-                        Vector3 facing = delta[0] * Vector3.forward;  // every dance starts facing where the character faces
-                        if (new Vector2(facing.x, facing.z).magnitude > 0.3f)
-                            unyaw = Quaternion.Euler(0f, -Mathf.Atan2(facing.x, facing.z) * Mathf.Rad2Deg, 0f);
-                        startHips = hips;
-                    }
-                    Vector3 travel = unyaw * new Vector3(hips.x - startHips.x, 0f, hips.z - startHips.z) / hipsHeight;
+                    Vector3 travel = new Vector3(hips.x - restHips.x, 0f, hips.z - restHips.z) / hipsHeight;
                     data.Write(Mathf.Clamp(travel.x, -0.85f, 0.85f));
                     data.Write(Mathf.Clamp((hips.y - restHips.y) / hipsHeight, -1.1f, 1f));
                     data.Write(Mathf.Clamp(travel.z, -0.85f, 0.85f));
-                    for (int slot = 0; slot < SlotCount; slot++)
+                    for (int slot = 0; slot < slots; slot++)
                     {
                         int parent = ParentSlots[slot];
-                        WriteQuat(data, parent < 0 ? unyaw * delta[slot] : Quaternion.Inverse(delta[parent]) * delta[slot]);
+                        WriteQuat(data, parent < 0 ? delta[slot] : Quaternion.Inverse(delta[parent]) * delta[slot]);
                     }
                 }
             }

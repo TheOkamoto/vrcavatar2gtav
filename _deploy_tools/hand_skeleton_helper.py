@@ -60,6 +60,23 @@ VRC_ARM_HAND_BONE_CANDIDATES: Dict[str, Tuple[str, ...]] = {
     "SKEL_R_Hand": ("Hand.R", "Hand_R", "RightHand"),
 }
 
+# Leg joints, so the knees and hips bend where the avatar's mesh does (the vanilla ones sit lower and wider)
+VRC_LEG_BONE_CANDIDATES: Dict[str, Tuple[str, ...]] = {
+    f"SKEL_{side_code}_{gtav_part}": tuple(
+        name.format(side=side_code, word=side_word) for name in candidate_names
+    )
+    for side_code, side_word in (("L", "Left"), ("R", "Right"))
+    for gtav_part, candidate_names in (
+        ("Thigh", ("Upper_leg.{side}", "Upper_leg_{side}", "UpperLeg.{side}", "{word}UpperLeg", "{word} leg")),
+        ("Calf", ("Lower_leg.{side}", "Lower_leg_{side}", "LowerLeg.{side}", "{word}LowerLeg", "{word} knee")),
+        ("Foot", ("Foot.{side}", "Foot_{side}", "{word}Foot", "{word} ankle")),
+        ("Toe0", ("Toe.{side}", "Toes.{side}", "Toe_{side}", "Toes_{side}", "{word}Toes", "{word} toe")),
+    )
+}
+
+# Bones under these move along with their relocated parent
+LIMB_SUBTREE_ROOTS = ("SKEL_L_Clavicle", "SKEL_R_Clavicle", "SKEL_L_Thigh", "SKEL_R_Thigh")
+
 _FINGER_NAME_BY_INDEX = ("Thumb", "Index", "Middle", "Ring", "Little")
 _SEGMENT_NAME_BY_INDEX = ("Proximal", "Intermediate", "Distal")
 
@@ -179,7 +196,7 @@ def extract_avatar_arm_hand_targets(
 ) -> Dict[str, "mathutils.Vector"]:
     """
     Extract post-pose (-55 deg) world-space coordinates of clavicle, upper arm,
-    forearm, wrist, and all 30 finger joints converted into GTA V space.
+    forearm, wrist, all 30 finger joints and the leg joints converted into GTA V space.
     """
     import bpy
     import mathutils
@@ -200,7 +217,7 @@ def extract_avatar_arm_hand_targets(
     pose_by_key: Dict[str, Any] = {}
     for pose_bone in fbx_armature_obj.pose.bones:
         pose_by_key.setdefault(norm_key(pose_bone.name), pose_bone)
-    for gtav_bone_name, candidate_names in VRC_ARM_HAND_BONE_CANDIDATES.items():
+    for gtav_bone_name, candidate_names in {**VRC_ARM_HAND_BONE_CANDIDATES, **VRC_LEG_BONE_CANDIDATES}.items():
         matched_pose_bone = None
         for candidate_name in candidate_names:
             matched_pose_bone = fbx_armature_obj.pose.bones.get(candidate_name)
@@ -246,6 +263,12 @@ def extract_avatar_arm_hand_targets(
             )
         )
 
+    # A leg with a joint missing keeps the vanilla skeleton on both sides: half a relocated leg bends wrong
+    leg_joints = [f"SKEL_{side_code}_{part}" for side_code in ("L", "R") for part in ("Thigh", "Calf", "Foot")]
+    if any(bone_name not in bone_world_targets for bone_name in leg_joints):
+        for bone_name in VRC_LEG_BONE_CANDIDATES:
+            bone_world_targets.pop(bone_name, None)
+
     # Compute mid-segment twist helpers (50%) and hand attachment helpers (PH/IK)
     for side_code in ("L", "R"):
         upper_arm_pos = bone_world_targets[f"SKEL_{side_code}_UpperArm"]
@@ -265,7 +288,7 @@ def relocate_blender_armature_bones(
     bone_world_targets: Dict[str, "mathutils.Vector"],
 ) -> int:
     """
-    Translate upper-limb and finger edit bones (head/tail in parallel) on the
+    Translate limb and finger edit bones (head/tail in parallel) on the
     GTA V Blender armature while keeping native bone orientations and roll intact.
     """
     import bpy
@@ -290,10 +313,7 @@ def relocate_blender_armature_bones(
         inside_arm_subtree: bool,
     ) -> None:
         nonlocal relocated_counter
-        current_subtree_flag = inside_arm_subtree or edit_bone_item.name in (
-            "SKEL_L_Clavicle",
-            "SKEL_R_Clavicle",
-        )
+        current_subtree_flag = inside_arm_subtree or edit_bone_item.name in LIMB_SUBTREE_ROOTS
         old_world_head = arm_world_matrix @ edit_bone_item.head
         tail_offset_local = (edit_bone_item.tail - edit_bone_item.head).copy()
 
@@ -571,7 +591,7 @@ def patch_yft_skeleton(
     """
     Update `default_translation` entries in the .yft fragment skeleton via PyMateria,
     preserving original rotations/scales and propagating deltas to unmapped children
-    inside SKEL_L_Clavicle and SKEL_R_Clavicle chains. Optionally appends custom child
+    inside the arm and leg chains (LIMB_SUBTREE_ROOTS). Optionally appends custom child
     bones (e.g., articulated PhysBone ear chains under SKEL_Head).
 
     Also re-imports the exported .yft to verify exact round-trip target coordinates.
@@ -609,10 +629,7 @@ def patch_yft_skeleton(
     ) -> None:
         nonlocal updated_bones_count, total_bones_count
         total_bones_count += 1
-        current_subtree_flag = inside_arm_subtree or bone_node.name in (
-            "SKEL_L_Clavicle",
-            "SKEL_R_Clavicle",
-        )
+        current_subtree_flag = inside_arm_subtree or bone_node.name in LIMB_SUBTREE_ROOTS
 
         old_trans_raw = bone_node.default_translation
         old_local_trans = mathutils.Vector(

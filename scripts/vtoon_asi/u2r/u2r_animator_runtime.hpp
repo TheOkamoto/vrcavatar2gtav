@@ -443,7 +443,7 @@ private:
                 clipMeta.clipName = clipPair.second.Str("name", clipPair.first);
                 clipMeta.clipLength = clipPair.second.Flt("length", 0.0f);
                 clipMeta.loopTime = clipPair.second.Bool("loop_time", false);
-                clipMeta.hasMuscles = clipPair.second.Bool("has_humanoid_muscles", false);
+                clipMeta.hasMuscles = clipPair.second.Bool("has_body_muscles", clipPair.second.Bool("has_humanoid_muscles", false));
                 clipMeta.packOffset = static_cast<uint64_t>(clipPair.second.Num("pack_offset", 0.0));
                 clipMeta.packSize = static_cast<uint32_t>(clipPair.second.Num("pack_size", 0.0));
                 clipsMeta_[clipPair.first] = std::move(clipMeta);
@@ -837,7 +837,8 @@ private:
         }
 
         for (AnimLayerNode& layerRef : layers_) {
-            if (layerRef.states.empty() || layerRef.runtimeWeight <= 1e-4f) continue;
+            // a layer at weight 0 still runs its state machine, as in Unity (it just contributes nothing below)
+            if (layerRef.states.empty()) continue;
 
             if (layerRef.curStateIdx < 0 || static_cast<size_t>(layerRef.curStateIdx) >= layerRef.states.size()) {
                 layerRef.curStateIdx = 0;

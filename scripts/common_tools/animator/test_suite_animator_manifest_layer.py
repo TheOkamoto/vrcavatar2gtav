@@ -18,10 +18,11 @@ import io
 import json
 import math
 import struct
+import os
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 
 def _repo_root() -> Path:
@@ -1746,7 +1747,26 @@ def _check_unity_pose_samples(print_status_result) -> bool:
         packed = (Path(tmp_dir) / "poses.bin").read_bytes()
     passed = info["pose_clip_count"] == 1 and info["pose_unity_sampled"] == 1 and packed.endswith(frame * 2)
     print_status_result("Unity-sampled humanoid poses reach the game's pose pack", passed, str(info["pose_clip_count"]))
-    return passed
+
+    # v2: a clip with finger curves carries the 30 finger joints too, and its directory entry says so
+    hand_frame = struct.pack("<fff", 0.0, 0.0, 0.0) + struct.pack("<hhhh", 0, 0, 0, 32767) * pose_layer.POSE_SLOT_COUNT
+    hand_clip = (text_field("") + struct.pack("<q", 7) + text_field("Dance")
+                 + struct.pack("<ffiiii", 1.0, 1.0, 1, 1 | (1 << 21), 2, pose_layer.POSE_SLOT_COUNT) + hand_frame * 2)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        pose_file = Path(tmp_dir) / "avatar_poses.u2rp"
+        pose_file.write_bytes(struct.pack("<4sii", b"U2RP", 2, 1) + hand_clip)
+        pose_layer.build_humanoid_pose_pack(plan, Path(tmp_dir), Path(tmp_dir) / "poses.bin", unity_pose_file=pose_file)
+        packed = (Path(tmp_dir) / "poses.bin").read_bytes()
+    slot_total = struct.unpack_from("<I", packed, 12)[0]
+    entry_slots = struct.unpack_from("<I", packed, 24 + slot_total * 4 + 36)[0]
+    parents = [struct.unpack_from("<Hh", packed, 24 + slot * 4)[1] for slot in range(slot_total)]
+    fingers_ok = (
+        slot_total == entry_slots == pose_layer.POSE_SLOT_COUNT == 51
+        and packed.endswith(hand_frame * 2)
+        and (parents[21], parents[22], parents[36], parents[50]) == (10, 21, 14, 49)
+    )
+    print_status_result("Finger joints of a dance reach the pose pack under each hand", fingers_ok, str(entry_slots))
+    return passed and fingers_ok
 
 
 def _check_audio_sources_and_bundle(print_status_result) -> bool:
@@ -1823,6 +1843,62 @@ def _check_audio_sources_and_bundle(print_status_result) -> bool:
     )
 
 
+def _check_unity_read_cache(print_status_result) -> bool:
+    """A cached `.meta` index or parsed clip must follow the files: hit when unchanged, re-read when edited."""
+    import u2r_unity_cache
+
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp_dir = Path(tmp_name)
+        assets = tmp_dir / "Assets"
+        clip_path = _write_asset_with_meta(assets / "Anim" / "wave.anim", "a" * 32, "first")
+        previous = os.environ.get(u2r_unity_cache.CACHE_ENV)
+        os.environ[u2r_unity_cache.CACHE_ENV] = str(tmp_dir / "cache")
+        try:
+            first_map = u2r_unity_cache.index_meta_guids([assets], (".anim.meta",))
+            (clip_path.parent / "wave.anim.meta").write_text(f"guid: {'b' * 32}\nedited: 1\n", encoding="utf-8")
+            second_map = u2r_unity_cache.index_meta_guids([assets], (".anim.meta",))
+            index_ok = list(first_map) == ["a" * 32] and list(second_map) == ["b" * 32] and second_map["b" * 32] == str(clip_path)
+
+            reads: List[str] = []
+
+            def _parse() -> Dict[str, Any]:
+                reads.append(clip_path.read_text(encoding="utf-8"))
+                return {"1": ("74", {"m_Name": reads[-1], "m_FloatCurves": []})}
+
+            parsed = u2r_unity_cache.cached_docs(clip_path, "cls74", __file__, _parse)
+            repeated = u2r_unity_cache.cached_docs(clip_path, "cls74", __file__, _parse)
+            clip_path.write_text("second", encoding="utf-8")
+            edited = u2r_unity_cache.cached_docs(clip_path, "cls74", __file__, _parse)
+            docs_ok = parsed == repeated and reads == ["first", "second"] and edited["1"][1]["m_Name"] == "second"
+        finally:
+            u2r_unity_cache._docs_database(str(tmp_dir / "cache" / "docs.sqlite")).close()
+            u2r_unity_cache._docs_database.cache_clear()
+            if previous is None:
+                os.environ.pop(u2r_unity_cache.CACHE_ENV, None)
+            else:
+                os.environ[u2r_unity_cache.CACHE_ENV] = previous
+    return print_status_result(
+        "Unity read cache: unchanged files hit, edited `.meta` and clips are read again",
+        index_ok and docs_ok,
+        f"index={index_ok} docs={docs_ok}",
+    )
+
+
+def _check_menu_wheel_does_not_slow_avatar(print_status_result) -> bool:
+    """The radial wheel slows GTA down, but VRChat's menu never slows the avatar's animator or its PhysBones."""
+    asi_dir = _repo_root() / "scripts" / "vtoon_asi"
+    hud_file, driver_file = asi_dir / "vtoon_debug_hud.hpp", asi_dir / "u2r" / "u2r_animator_driver.hpp"
+    wired = True  # a trimmed checkout without the ASI sources cannot be checked
+    if hud_file.is_file() and driver_file.is_file():
+        hud_src = hud_file.read_text(encoding="utf-8")
+        wired = (
+            "animRuntime.Tick(natives_, deltaSec);" in hud_src
+            and "animDriver.Tick(natives_, deltaSec, wheelTimeScale);" in hud_src
+            and "SetGameTimeScale(isPlayingVrcPose_ ? 1.0f : gameTimeScale)" in driver_file.read_text(encoding="utf-8")
+        )
+    return print_status_result("Radial wheel slow motion leaves the avatar animator in real time", wired, f"wired={wired}")
+
+
 def run_animator_manifest_checks(print_status_result) -> bool:
     """Run all offline VRChat Animator extractor and Phase 2 packager checks."""
     suite_ok = _check_yaml_scalar_escape_rules(print_status_result)
@@ -1837,4 +1913,6 @@ def run_animator_manifest_checks(print_status_result) -> bool:
     suite_ok &= _check_ndmf_bake_consumption(print_status_result)
     suite_ok &= _check_audio_sources_and_bundle(print_status_result)
     suite_ok &= _check_unity_pose_samples(print_status_result)
+    suite_ok &= _check_unity_read_cache(print_status_result)
+    suite_ok &= _check_menu_wheel_does_not_slow_avatar(print_status_result)
     return suite_ok

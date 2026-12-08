@@ -11,6 +11,7 @@ parsing stays consistent with the static FX baker without duplicating YAML code.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from pathlib import Path
 import struct
@@ -24,6 +25,7 @@ for _path_entry in (MODULE_DIR, COMMON_TOOLS_DIR):
         sys.path.insert(0, str(_path_entry))
 
 import fx_default_layer as base_yaml
+import u2r_unity_cache
 import ndmf_bake_layer
 
 
@@ -108,17 +110,23 @@ MAX_BLEND_TREE_DEPTH = 12
 MAX_OVERRIDE_CHAIN_DEPTH = 6
 
 
+@functools.lru_cache(maxsize=4096)
+def _resolved_folder(folder: str) -> Path:
+    """`Path.resolve()` opens the file system on every call; a build asks for the same few folders thousands of times."""
+    try:
+        return Path(folder).resolve()
+    except OSError:
+        return Path(folder)
+
+
 def make_portable_asset_path(asset_path: Optional[Path], project_root: Optional[Path]) -> str:
     """Return a forward-slash path relative to the Unity project root when possible."""
     if not asset_path:
         return ""
-    try:
-        resolved_asset = Path(asset_path).resolve()
-    except OSError:
-        resolved_asset = Path(asset_path)
+    resolved_asset = _resolved_folder(str(Path(asset_path).parent)) / Path(asset_path).name
     if project_root is not None:
         try:
-            rel_path = resolved_asset.relative_to(Path(project_root).resolve())
+            rel_path = resolved_asset.relative_to(_resolved_folder(str(project_root)))
             return rel_path.as_posix()
         except ValueError:
             pass
@@ -391,7 +399,12 @@ def _extract_anim_clip_record(
     preloaded_docs: Optional[Dict[str, Tuple[str, Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """Parse a Unity `.anim` file (classID 74) - or a clip document of a multi-object asset - into categorized curves."""
-    clip_docs = preloaded_docs or base_yaml.load_unity_docs(clip_path, lambda cls_id, _body: cls_id == "74")
+    clip_docs = preloaded_docs or u2r_unity_cache.cached_docs(
+        clip_path,
+        "cls74",
+        base_yaml.__file__,
+        lambda: base_yaml.load_unity_docs(clip_path, lambda cls_id, _body: cls_id == "74"),
+    )
     # NDMF-generated clips share one container asset: pick the clip by fileID, not whichever comes first
     picked_doc = clip_docs.get(str(file_id))
     clip_fields = picked_doc[1] if picked_doc and picked_doc[0] == "74" else next(

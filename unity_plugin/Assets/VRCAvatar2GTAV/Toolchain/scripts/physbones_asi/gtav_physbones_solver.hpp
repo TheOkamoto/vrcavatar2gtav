@@ -17,6 +17,27 @@
 
 namespace gtav_physbones {
 
+/**
+ * PhysBone 1.1: Gravity is how far each bone's rest direction turns toward down (up when negative), so a loose
+ * piece keeps hanging however the limb it is attached to is turned. Bends the rest pose the chain is pulled to.
+ */
+inline void BendPoseTowardGravity(const PhysBoneChain& chain, Vec3* posePos, size_t node_count) {
+    const float falloff = chain.gravityFalloff < 0.0f ? 0.0f : (chain.gravityFalloff > 1.0f ? 1.0f : chain.gravityFalloff);
+    const float amount = chain.gravity * (1.0f - falloff);
+    const float ratio = std::fabs(amount) > 1.0f ? 1.0f : std::fabs(amount);
+    if (ratio < 0.001f) return;
+    const Vec3 down{0.0f, 0.0f, amount > 0.0f ? -1.0f : 1.0f};
+    Quat carried{0.0f, 0.0f, 0.0f, 1.0f};
+    Vec3 authoredPrev = posePos[0];
+    for (size_t idx = 1; idx < node_count; ++idx) {
+        const Vec3 segment = QuatRotateVec(carried, VecSub(posePos[idx], authoredPrev));
+        authoredPrev = posePos[idx];
+        const Quat turn = QuatSlerpIdentity(QuatFromTwoVectors(segment, down), ratio);
+        carried = QuatNorm(QuatMul(turn, carried));
+        posePos[idx] = VecAdd(posePos[idx - 1], QuatRotateVec(turn, segment));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // VRCPhysBone Verlet + Advanced Stiffness Solver
 // ---------------------------------------------------------------------------
@@ -53,6 +74,7 @@ inline void ComputeChainMatrices(
         curRot = QuatNorm(QuatMul(curRot, chain.bones[idx].localRot));
         posePos[idx] = curPos;
     }
+    if (chain.version >= 1) BendPoseTowardGravity(chain, posePos, node_count);
 
     Vec3 rootStepDelta = VecSub(posePos[0], chain.prevRootWorldPos);
     Vec3 prevRelRoot = VecSub(chain.prevRootWorldPos, chain.prevEntWorldPos);
@@ -63,6 +85,10 @@ inline void ComputeChainMatrices(
         chain.worldPos.assign(posePos, posePos + node_count);
         chain.prevWorldPos.assign(posePos, posePos + node_count);
         chain.prevPosePos.assign(posePos, posePos + node_count);
+        chain.lastFramePose.assign(posePos, posePos + node_count);
+        chain.curStepOffset.assign(node_count, Vec3{});
+        for (size_t idx = 0; idx < node_count; ++idx) chain.curStepOffset[idx] = VecSub(posePos[idx], posePos[0]);
+        chain.prevStepOffset = chain.curStepOffset;
         chain.prevEntWorldPos = entWorldPos;
         chain.prevRootWorldPos = posePos[0];
         chain.smoothedRootVel = {0.0f, 0.0f, 0.0f};
@@ -72,6 +98,7 @@ inline void ComputeChainMatrices(
         float clampedDt = (deltaTime < 0.0f)
                               ? 0.0f
                               : (deltaTime > g_cfg.maxDeltaTime ? g_cfg.maxDeltaTime : deltaTime);
+        const float accumBefore = chain.stepAccum;
         chain.stepAccum += clampedDt;
         if (chain.stepAccum > 3.0f * kFixedPhysDt) chain.stepAccum = 3.0f * kFixedPhysDt;
 
@@ -79,19 +106,34 @@ inline void ComputeChainMatrices(
             (chain.immobile < 0.0f) ? 0.0f : (chain.immobile > 1.0f ? 1.0f : chain.immobile);
         float springClamped =
             (chain.spring < 0.0f) ? 0.0f : (chain.spring > 1.0f ? 1.0f : chain.spring);
-        float velRetention = 0.88f + 0.05f * springClamped;
+        // VRChat's Spring is how much the bone wobbles: the share of its velocity it keeps from step to step
+        float velRetention = springClamped < 0.95f ? springClamped : 0.95f;
         float pullClamped =
             (chain.pull < 0.0f) ? 0.0f : (chain.pull > 1.0f ? 1.0f : chain.pull);
+        // a stiff bone with a lot of Spring bounces around its rest pose instead of snapping onto it
+        const float pullLimit = 1.0f - 0.65f * velRetention;
+        if (pullClamped > pullLimit) pullClamped = pullLimit;
         float impulseGain = (g_cfg.velocityScale > 1.0f) ? (g_cfg.velocityScale - 1.0f) : 0.0f;
         float gravFalloffClamped = (chain.gravityFalloff < 0.0f)
                                        ? 0.0f
                                        : (chain.gravityFalloff > 1.0f ? 1.0f : chain.gravityFalloff);
-        float effGravity = chain.gravity * (1.0f - gravFalloffClamped);
+        // 1.1 chains already have it in their rest pose; 1.0 ones feel it as a force
+        float effGravity = chain.version >= 1 ? 0.0f : chain.gravity * (1.0f - gravFalloffClamped);
 
         // Fixed 60 Hz VRChat PhysBones timestep: identical speed & amplitude at 30/60/144/240 FPS
+        // Each step sees the pose of its own instant: handing a whole frame of movement to one step and none to
+        // the next one shook the chains while the ped walked
+        int stepNum = 0;
+        Vec3 stepPose[kMaxBonesPerChain]{};
         while (chain.stepAccum >= kFixedPhysDt) {
             chain.stepAccum -= kFixedPhysDt;
-            Vec3 stepRootDelta = VecSub(posePos[0], chain.prevRootWorldPos);
+            ++stepNum;
+            float along = clampedDt > 0.0f ? (static_cast<float>(stepNum) * kFixedPhysDt - accumBefore) / clampedDt : 1.0f;
+            along = along < 0.0f ? 0.0f : (along > 1.0f ? 1.0f : along);
+            for (size_t idx = 0; idx < node_count; ++idx) {
+                stepPose[idx] = VecAdd(chain.lastFramePose[idx], VecScale(VecSub(posePos[idx], chain.lastFramePose[idx]), along));
+            }
+            Vec3 stepRootDelta = VecSub(stepPose[0], chain.prevRootWorldPos);
             Vec3 instRootVel = VecScale(stepRootDelta, 60.0f);
             float emaAlpha = kFixedPhysDt / 0.18f;
             chain.smoothedRootVel = VecAdd(
@@ -100,17 +142,17 @@ inline void ComputeChainMatrices(
             Vec3 steadyShift = VecScale(chain.smoothedRootVel, kFixedPhysDt);
             Vec3 oscRootDelta = ClampVecLen(VecSub(stepRootDelta, steadyShift), 0.06f);
             chain.prevEntWorldPos = entWorldPos;
-            chain.prevRootWorldPos = posePos[0];
+            chain.prevRootWorldPos = stepPose[0];
 
             Vec3 immobileShift = VecAdd(steadyShift, VecScale(oscRootDelta, immobileScale));
-            chain.worldPos[0] = posePos[0];
-            chain.prevWorldPos[0] = posePos[0];
-            chain.prevPosePos[0] = posePos[0];
+            chain.worldPos[0] = stepPose[0];
+            chain.prevWorldPos[0] = stepPose[0];
+            chain.prevPosePos[0] = stepPose[0];
 
             for (size_t idx = 1; idx < node_count; ++idx) {
                 Vec3 nodeOscDelta =
-                    ClampVecLen(VecSub(VecSub(posePos[idx], chain.prevPosePos[idx]), steadyShift), 0.06f);
-                chain.prevPosePos[idx] = posePos[idx];
+                    ClampVecLen(VecSub(VecSub(stepPose[idx], chain.prevPosePos[idx]), steadyShift), 0.06f);
+                chain.prevPosePos[idx] = stepPose[idx];
 
                 Vec3 shiftedPrev = VecAdd(chain.prevWorldPos[idx], immobileShift);
                 Vec3 shiftedCurr = VecAdd(chain.worldPos[idx], immobileShift);
@@ -120,7 +162,7 @@ inline void ComputeChainMatrices(
 
                 chain.prevWorldPos[idx] = shiftedCurr;
                 Vec3 pred = VecAdd(VecAdd(VecAdd(shiftedCurr, vel), oscKick), grav);
-                Vec3 pullDelta = VecScale(VecSub(posePos[idx], pred), pullClamped);
+                Vec3 pullDelta = VecScale(VecSub(stepPose[idx], pred), pullClamped);
                 chain.worldPos[idx] = VecAdd(pred, pullDelta);
             }
 
@@ -165,14 +207,21 @@ inline void ComputeChainMatrices(
                 Quat aimDelta = QuatFromTwoVectors(restSegDir, curDir);
                 stepRotOut[idx] = QuatNorm(QuatMul(aimDelta, restNodeRot));
             }
+            chain.prevStepOffset = chain.curStepOffset;
+            for (size_t idx = 0; idx < node_count; ++idx) chain.curStepOffset[idx] = VecSub(chain.worldPos[idx], stepPose[0]);
         }
+        chain.lastFramePose.assign(posePos, posePos + node_count);
     }
 
     // Build smooth render-frame bone transforms glued to live parentWorldMtx (zero 60Hz stutter at 144+ FPS)
+    // Rendered frames fall between fixed steps: blend the two latest ones so the motion does not stair-step
     Vec3 renderPos[kMaxBonesPerChain]{};
-    const Vec3 rootDrift = VecSub(posePos[0], chain.worldPos[0]);
+    float blend = chain.stepAccum / kFixedPhysDt;
+    blend = blend < 0.0f ? 0.0f : (blend > 1.0f ? 1.0f : blend);
     for (size_t idx = 0; idx < node_count; ++idx) {
-        renderPos[idx] = VecAdd(chain.worldPos[idx], rootDrift);
+        const Vec3 offset = VecAdd(chain.prevStepOffset[idx],
+                                   VecScale(VecSub(chain.curStepOffset[idx], chain.prevStepOffset[idx]), blend));
+        renderPos[idx] = VecAdd(posePos[0], offset);
     }
     Quat worldRotOut[kMaxBonesPerChain]{};
     for (size_t idx = 0; idx + 1 < node_count; ++idx) {

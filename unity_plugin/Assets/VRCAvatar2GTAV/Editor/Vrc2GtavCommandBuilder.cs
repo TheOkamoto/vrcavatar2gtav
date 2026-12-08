@@ -672,6 +672,7 @@ namespace Vrc2Gtav.Editor
 
             GameObject clone = UnityEngine.Object.Instantiate(avatar);
             clone.name = avatar.name;
+            clone.SetActive(true);  // as on a VRChat upload; an Animator on an inactive copy moves nothing
             try
             {
                 foreach (Component comp in clone.GetComponentsInChildren<Component>(true))
