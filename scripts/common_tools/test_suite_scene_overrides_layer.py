@@ -1,5 +1,9 @@
 """Source-only checks for scene / prefab-instance overrides that decide which meshes are built, called from the PhysBones/Unity suite."""
 
+import os
+import re
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -55,6 +59,7 @@ def run_scene_override_checks(print_status_result) -> bool:
         "  m_CorrespondingSourceObject: {fileID: 747969231759637169, guid: 1a29c66f31bab3e439e2090d1804646f,\n    type: 3}\n"
         "  m_PrefabInstance: {fileID: 1264200551025185751}\n"
     ))
+    suite_passed &= _face_corner_normal_checks(print_status_result)
     return suite_passed & print_status_result(
         "Prefab instance m_RemovedGameObjects hide the deleted parts (mixed hair assets keep only the parts left in the scene)",
         active_map == {"7270527422185052599": False, "-2083930915437197177": False} and inst_info.get("active") is True
@@ -492,4 +497,93 @@ def _animator_default_checks(print_status_result) -> bool:
         and weights["Old_hair"]["Back"] == 1.0
         and len(notes) == 2 and abs(hermite_mid - 50.0) < 1e-6,
         f"weights={weights} notes={notes} hermite={hermite_mid}",
+    )
+
+
+_CORNER_NORMAL_PROBE = """
+import math, sys
+import bmesh, bpy
+sys.path.insert(0, sys.argv[sys.argv.index("--") + 1])
+import blender_hair_helper as helper
+
+def run(restore):
+    size = 5
+    verts = [(col, row, 0.35 * math.sin(col * 2.1 + row * 1.3)) for row in range(size) for col in range(size)]
+    faces = [(row * size + col, row * size + col + 1, (row + 1) * size + col + 1, (row + 1) * size + col)
+             for row in range(size - 1) for col in range(size - 1)]
+    mesh = bpy.data.meshes.new("probe")
+    mesh.from_pydata(verts, [], faces)
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    wanted = {}
+    for idx, (col, row, _high) in enumerate(verts):
+        vec = (0.12 * (col - 2), 0.12 * (row - 2), 1.0)
+        length = math.sqrt(sum(axis * axis for axis in vec))
+        wanted[idx] = tuple(axis / length for axis in vec)
+    mesh.use_auto_smooth = True
+    mesh.normals_split_custom_set([wanted[loop.vertex_index] for loop in mesh.loops])
+    bmesh_data = bmesh.new()
+    bmesh_data.from_mesh(mesh)
+    layer = bmesh_data.verts.layers.int.new("orig_vert_idx")
+    for counter, vert in enumerate(bmesh_data.verts):
+        vert[layer] = counter
+    corners = helper.remember_corner_normals(mesh, bmesh_data)
+    bmesh_data.faces.ensure_lookup_table()
+    bmesh.ops.delete(bmesh_data, geom=[bmesh_data.faces[5], bmesh_data.faces[10]], context="FACES")
+    bmesh.ops.triangulate(bmesh_data, faces=bmesh_data.faces)
+    kept = [vert[layer] for vert in bmesh_data.verts]
+    bmesh_data.to_mesh(mesh)
+    bmesh_data.free()
+    mesh.update()
+    if restore:
+        helper.restore_corner_normals(mesh, corners, kept)
+    mesh.calc_normals_split()
+    worst = 0.0
+    for loop in mesh.loops:
+        target = wanted[kept[loop.vertex_index]]
+        dot = sum(loop.normal[axis] * target[axis] for axis in range(3))
+        worst = max(worst, math.degrees(math.acos(max(-1.0, min(1.0, dot)))))
+    return worst
+
+print("CORNER_NORMALS fixed=%.3f broken=%.3f" % (run(True), run(False)))
+"""
+
+
+def _find_blender_exe() -> str:
+    """Blender for the optional in-Blender checks: BLENDER_EXE, the project config, then PATH."""
+    candidates = [os.environ.get("BLENDER_EXE", "")]
+    try:
+        import vrc2gtav_paths
+
+        candidates.append(vrc2gtav_paths.get_blender_exe())
+    except (FileNotFoundError, KeyError, ValueError):
+        pass
+    candidates.append(shutil.which("blender") or "")
+    return next((path for path in candidates if path and Path(path).is_file()), "")
+
+
+def _face_corner_normal_checks(print_status_result) -> bool:
+    """Face artist normals survive the face deletion and triangulation of the builder (they used to turn into noise)."""
+    source = (Path(__file__).resolve().parent / "universal_gtav_builder.py").read_text(encoding="utf-8")
+    order = [source.find(token) for token in (
+        "blender_hair_helper.remember_corner_normals(", "bmesh.ops.triangulate(bmesh_data",
+        "bmesh_data.to_mesh(new_mesh)", "blender_hair_helper.restore_corner_normals(", "eval_world_mat = eval_obj.matrix_world",
+    )]
+    order_ok = min(order) >= 0 and order == sorted(order)
+    blender_exe = _find_blender_exe()
+    blender_ok, detail = True, "blender=skipped (not found)"
+    if blender_exe:
+        with tempfile.TemporaryDirectory(prefix="u2r_normals_") as probe_dir:
+            script = Path(probe_dir) / "corner_normals_probe.py"
+            script.write_text(_CORNER_NORMAL_PROBE, encoding="utf-8")
+            result = subprocess.run(
+                [blender_exe, "-b", "--factory-startup", "--python", str(script), "--", str(Path(__file__).resolve().parent)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False,
+            )
+        found = re.search(r"CORNER_NORMALS fixed=([0-9.]+) broken=([0-9.]+)", result.stdout)
+        blender_ok = bool(found) and float(found.group(1)) < 0.5 and float(found.group(2)) > 5.0
+        detail = f"fixed={found.group(1)} deg, without_restore={found.group(2)} deg" if found else result.stdout[-400:]
+    return print_status_result(
+        "Face artist normals survive face deletion + triangulation (no mottled face)", order_ok and blender_ok,
+        f"order={order_ok} {detail}",
     )

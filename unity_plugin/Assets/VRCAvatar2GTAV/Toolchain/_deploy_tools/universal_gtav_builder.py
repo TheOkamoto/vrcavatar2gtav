@@ -459,6 +459,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
         orig_vert_layer = bmesh_data.verts.layers.int.new("orig_vert_idx")
         for vert_counter, vert_elem in enumerate(bmesh_data.verts):
             vert_elem[orig_vert_layer] = vert_counter
+        is_face_source = blender_hair_helper.is_face_mesh_or_material_candidate(src_obj, strip_suffix_func=_strip_object_base_name)
+        artist_normals = blender_hair_helper.remember_corner_normals(new_mesh, bmesh_data) if is_face_source else {}
 
         blender_to_unity_slot = map_blender_slots_to_unity_submeshes(
             [poly_elem.material_index for poly_elem in bmesh_data.faces],
@@ -529,6 +531,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
             bpy.data.meshes.remove(new_mesh)
             continue
 
+        blender_hair_helper.restore_corner_normals(new_mesh, artist_normals, kept_orig_indices)
         eval_world_mat = eval_obj.matrix_world
         for vert_item in new_mesh.vertices:
             world_coord = eval_world_mat @ vert_item.co
@@ -539,7 +542,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
         new_obj = bpy.data.objects.new(f"proc_{src_obj.name}", new_mesh)
         bpy.context.collection.objects.link(new_obj)
-        if blender_hair_helper.is_face_mesh_or_material_candidate(src_obj, strip_suffix_func=_strip_object_base_name):
+        if is_face_source:
             blender_hair_helper.mark_face_source_polygons(new_mesh)
         elif new_mesh.has_custom_normals:
             bpy.context.view_layer.objects.active = new_obj
