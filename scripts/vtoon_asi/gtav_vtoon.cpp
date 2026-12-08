@@ -175,6 +175,7 @@ void RestoreAfterPedOverride(ID3D11DeviceContext* d3dCtx, gtav_vtoon::GtaShaderK
 }
 
 void SyncContextHooksAfterCall(ID3D11DeviceContext* d3dCtx);
+uint32_t InlineCoveredDrawSlots(void** ctxVtbl);
 
 void EnsureShadersCompiledFromDevice(ID3D11Device* gameDev) {
     if (gShadersBootstrapped.load(std::memory_order_acquire) || !gameDev) return;
@@ -594,7 +595,7 @@ void ProcessFrameBoundary(IDXGISwapChain* swapChain) {
         gVTableRegistry.ResyncKnownContexts(
             HookPSSetShader, HookDrawIndexed, HookDraw, HookDrawIndexedInstanced,
             HookDrawInstanced, HookDrawIndexedInstancedIndirect, HookDrawInstancedIndirect,
-            HookClearState, true, HookExecuteCommandList, HookFlush);
+            HookClearState, true, HookExecuteCommandList, HookFlush, InlineCoveredDrawSlots);
         if (frameNum == 30u || frameNum == 120u) {
             gtav_vtoon::LogVToonMessage("Synced known Context VTables: " + gVTableRegistry.DescribeTrackedContexts());
         }

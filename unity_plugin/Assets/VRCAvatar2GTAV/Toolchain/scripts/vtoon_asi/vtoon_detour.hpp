@@ -153,6 +153,13 @@ inline size_t MeasureSafeNonRipPrologue(const void* codePtr, size_t minBytes, si
     return pos;
 }
 
+inline bool IsExecutableAddress(const void* codePtr) {
+    MEMORY_BASIC_INFORMATION region{};
+    if (!codePtr || VirtualQuery(codePtr, &region, sizeof(region)) == 0u) return false;
+    const DWORD executable = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return region.State == MEM_COMMIT && (region.Protect & executable) != 0u;
+}
+
 template <typename FnType>
 inline bool PatchSlotIfNeeded(
     void** vtablePtr,
@@ -169,6 +176,9 @@ inline bool PatchSlotIfNeeded(
     void* currentSlot = vtablePtr[slotIndex];
     if (currentSlot == reinterpret_cast<void*>(hookFunc)) {
         return false;
+    }
+    if (!IsExecutableAddress(currentSlot)) {
+        return false; // not a method: the memory is no longer a vtable
     }
     // Preserve overlay hooks (e.g., RTSS/EOSOVH) unless foreign replacement broke draw callbacks
     if (origOut != nullptr && rawModuleRange.valid && !rawModuleRange.Contains(currentSlot)) {
@@ -409,23 +419,41 @@ public:
         FnClearState hookClear,
         bool forceForeignRehook,
         FnExecuteCommandList hookExecCmd = nullptr,
-        FnFlush hookFlush = nullptr
+        FnFlush hookFlush = nullptr,
+        uint32_t (*coveredSlots)(void**) = nullptr
     ) {
         std::vector<void**> tablesCopy;
         {
-            std::shared_lock<std::shared_mutex> readLock(registryMutex_);
+            std::unique_lock<std::shared_mutex> writeLock(registryMutex_);
+            EnsureRangesLoaded();
             tablesCopy.reserve(contextTables_.size());
             for (const OrigContextVTable& entryItem : contextTables_) {
-                if (entryItem.vtablePtr) tablesCopy.push_back(entryItem.vtablePtr);
+                if (IsLiveContextVTable(entryItem.vtablePtr)) tablesCopy.push_back(entryItem.vtablePtr);
             }
         }
         for (void** tblPtr : tablesCopy) {
             InstallOrUpdateContext(
                 tblPtr, hookPs, hookDrawIdx, hookDraw,
                 hookDrawIdxInst, hookDrawInst, hookDrawIdxInd, hookDrawInd,
-                hookClear, forceForeignRehook, hookExecCmd, hookFlush
+                hookClear, forceForeignRehook, hookExecCmd, hookFlush,
+                coveredSlots ? coveredSlots(tblPtr) : 0u
             );
         }
+    }
+
+    // A context released since it was hooked leaves its table's memory to something else, and writing a hook
+    // there corrupts it (the game then crashed while loading). A live table still has d3d11's own IUnknown methods
+    bool IsLiveContextVTable(void** ctxVtbl) const {
+        static constexpr size_t kLastHookedSlot = 111u;
+        MEMORY_BASIC_INFORMATION region{};
+        if (!ctxVtbl || VirtualQuery(ctxVtbl, &region, sizeof(region)) == 0u || region.State != MEM_COMMIT ||
+            (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0u) {
+            return false;
+        }
+        const char* regionEnd = static_cast<const char*>(region.BaseAddress) + region.RegionSize;
+        if (reinterpret_cast<const char*>(ctxVtbl + kLastHookedSlot + 1u) > regionEnd) return false;
+        return d3d11Range_.valid && d3d11Range_.Contains(ctxVtbl[0]) && d3d11Range_.Contains(ctxVtbl[1]) &&
+               d3d11Range_.Contains(ctxVtbl[2]);
     }
 
     std::string DescribeTrackedContexts() {
