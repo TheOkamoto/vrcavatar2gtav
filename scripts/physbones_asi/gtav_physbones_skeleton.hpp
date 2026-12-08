@@ -300,15 +300,16 @@ inline bool SafeApplySyncSnapshot(const SyncSnapshot& snap) {
 /** Last time GTAVVToon.asi applied the chains from its post-pose hook. */
 inline volatile LONG64 g_lastHookApplyMs = 0;
 
-/** Called by GTAVVToon.asi on the game's main thread, right after the body pose of the frame. */
+/**
+ * Called by GTAVVToon.asi right after the game's pose pass of each ped, from whichever job thread ran it. The
+ * lock is held while writing: two passes must not share a copy of the snapshot while one is still reading it.
+ */
 inline void ApplySyncFromHook() {
-    static SyncSnapshotList hookCopy{};
     EnterCriticalSection(&g_syncLock);
-    hookCopy = g_syncStateList;
-    LeaveCriticalSection(&g_syncLock);
-    for (int slot_idx = 0; slot_idx < hookCopy.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
-        if (hookCopy.slots[slot_idx].active) SafeApplySyncSnapshot(hookCopy.slots[slot_idx]);
+    for (int slot_idx = 0; slot_idx < g_syncStateList.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
+        if (g_syncStateList.slots[slot_idx].active) SafeApplySyncSnapshot(g_syncStateList.slots[slot_idx]);
     }
+    LeaveCriticalSection(&g_syncLock);
     InterlockedExchange64(&g_lastHookApplyMs, static_cast<LONG64>(GetTickCount64()));
 }
 

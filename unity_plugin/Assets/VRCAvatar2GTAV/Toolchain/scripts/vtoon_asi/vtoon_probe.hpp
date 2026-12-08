@@ -140,10 +140,21 @@ public:
 
     bool IsReady() const { return ready_; }
 
-    int ProbeTexture(
+    static constexpr int kBusy = -1;          // too many probes in flight: ask again later
+    static constexpr int kNotCandidate = 0;  // cannot carry a watermark
+    static constexpr int kIssued = 1;
+    struct Ticket {
+        ID3D11Texture2D* staging = nullptr;
+        UINT width = 0;
+        int format = 0;
+    };
+
+    // Draws the probe; ReadProbe collects it frames later, so the render thread never waits for the GPU
+    int IssueProbe(
         ID3D11DeviceContext* d3dCtx,
         ID3D11ShaderResourceView* diffSrv,
-        ID3D11Resource* baseRes
+        ID3D11Resource* baseRes,
+        Ticket& outTicket
     ) {
         if (!ready_ || !d3dCtx || !diffSrv || !baseRes) {
             return 0;
@@ -161,6 +172,8 @@ public:
         D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
         diffSrv->GetDesc(&srvDesc);
         const bool isSrgb = IsSrgbFormat(srvDesc.Format) || IsSrgbFormat(desc.Format);
+        ID3D11Texture2D* staging = AcquireStaging(d3dCtx);
+        if (!staging) return kBusy;
         ID3D11PixelShader* activePsProbe = isSrgb ? psProbeSrgb_ : psProbe_;
 
         // Capture OM/RS/IA/Shader stages around the 2x1 watermark readback draw
@@ -227,7 +240,7 @@ public:
             ScopedDrawHookBypass bypassGuard;
             d3dCtx->Draw(3, 0);
         }
-        d3dCtx->CopyResource(probeStagingTex_, probeRtTex_);
+        d3dCtx->CopyResource(staging, probeRtTex_);
 
         // Restore all captured GPU state immediately
         d3dCtx->PSSetShaderResources(0, 1, &savedSrv0);
@@ -261,9 +274,17 @@ public:
         for (UINT idx = 0; idx < 8; ++idx) { if (savedRtvs[idx]) savedRtvs[idx]->Release(); }
         if (savedDsv) savedDsv->Release();
 
-        int outCharId = 0;
+        outTicket = Ticket{staging, desc.Width, static_cast<int>(srvDesc.Format)};
+        return kIssued;
+    }
+
+    // False while the GPU has not finished the probe draw
+    bool ReadProbe(ID3D11DeviceContext* d3dCtx, const Ticket& ticket, int& outCharId) {
+        outCharId = 0;
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (SUCCEEDED(d3dCtx->Map(probeStagingTex_, 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
+        const HRESULT mapRes = d3dCtx->Map(ticket.staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+        if (mapRes == DXGI_ERROR_WAS_STILL_DRAWING) return false;
+        if (SUCCEEDED(mapRes) && mapped.pData) {
             const uint8_t* pxData = static_cast<const uint8_t*>(mapped.pData);
             uint8_t blk0R = pxData[0];
             uint8_t blk0G = pxData[1];
@@ -281,18 +302,41 @@ public:
                 static std::atomic<bool> loggedBlkMismatch{false};
                 if (!loggedBlkMismatch.exchange(true)) {
                     LogVToonMessage(
-                        "Probe saw magenta blk0 without valid blk1 (w=" + std::to_string(desc.Width) +
-                        ", fmt=" + std::to_string(static_cast<int>(srvDesc.Format)) +
+                        "Probe saw magenta blk0 without valid blk1 (w=" + std::to_string(ticket.width) +
+                        ", fmt=" + std::to_string(ticket.format) +
                         ", blk1=" + std::to_string(blk1R) + "/" + std::to_string(blk1G) + "/" + std::to_string(blk1B) + ")"
                     );
                 }
             }
-            d3dCtx->Unmap(probeStagingTex_, 0);
+            d3dCtx->Unmap(ticket.staging, 0);
         }
-        return outCharId;
+        freeStaging_.push_back(ticket.staging);
+        return true;
     }
 
 private:
+    ID3D11Texture2D* AcquireStaging(ID3D11DeviceContext* d3dCtx) {
+        if (!freeStaging_.empty()) {
+            ID3D11Texture2D* staging = freeStaging_.back();
+            freeStaging_.pop_back();
+            return staging;
+        }
+        if (stagingCount_ >= 64u) return nullptr;
+        D3D11_TEXTURE2D_DESC desc{};
+        probeStagingTex_->GetDesc(&desc);
+        ID3D11Device* d3dDevice = nullptr;
+        d3dCtx->GetDevice(&d3dDevice);
+        ID3D11Texture2D* staging = nullptr;
+        if (d3dDevice) {
+            d3dDevice->CreateTexture2D(&desc, nullptr, &staging);
+            d3dDevice->Release();
+        }
+        if (staging) ++stagingCount_;
+        return staging;
+    }
+
+    std::vector<ID3D11Texture2D*> freeStaging_;  // render thread only
+    unsigned stagingCount_ = 0u;
     bool ready_ = false;
     ID3D11VertexShader* vsProbe_ = nullptr;
     ID3D11PixelShader* psProbe_ = nullptr;
@@ -499,11 +543,10 @@ struct VToonDiagTelemetry {
     std::atomic<uint32_t> rehooks{0u};
     std::atomic<uint32_t> rehookMask{0u};
     std::atomic<uint32_t> postFlushCatches{0u};
-    std::atomic<uint32_t> periodFrames{0u};
-    std::atomic<bool> forceLiveDump{true};
-    std::atomic<bool> wantDumpGbuf{true};
-    std::atomic<bool> wantDumpOvl{true};
-    std::atomic<bool> wantDumpFwd{true};
+    std::atomic<bool> forceLiveDump{false};
+    std::atomic<bool> wantDumpGbuf{false};
+    std::atomic<bool> wantDumpOvl{false};
+    std::atomic<bool> wantDumpFwd{false};
     std::atomic<uint32_t> gbufTid{0u};
     std::atomic<uint32_t> ovlTid{0u};
     std::atomic<uint32_t> presTid{0u};
@@ -542,20 +585,19 @@ struct VToonDiagTelemetry {
         const uint32_t gbufTotal = gbufCalls.load(std::memory_order_relaxed);
         if (gbufTotal == 0u) return;
         const uint32_t activeIdx = activeFrames.fetch_add(1u, std::memory_order_relaxed) + 1u;
-        const uint32_t perIdx = periodFrames.fetch_add(1u, std::memory_order_relaxed) + 1u;
-        if (forceLiveDump.exchange(false, std::memory_order_acq_rel) || activeIdx == 2u || perIdx == 180u) {
+        // Only after an INI reload (F10): a live dump waits for the GPU to read constants back, on the render thread
+        if (forceLiveDump.exchange(false, std::memory_order_acq_rel)) {
             wantDumpGbuf.store(true, std::memory_order_release);
             wantDumpOvl.store(true, std::memory_order_release);
             wantDumpFwd.store(true, std::memory_order_release);
         }
-        if (activeIdx == 60u || perIdx >= 180u) {
-            if (perIdx >= 180u) periodFrames.store(0u, std::memory_order_relaxed);
+        if (activeIdx == 60u) {
             const uint32_t minVal = minGbuf.exchange(9999u, std::memory_order_relaxed);
             const uint32_t maxVal = maxGbuf.exchange(0u, std::memory_order_relaxed);
             const uint32_t rmask = rehookMask.exchange(0u, std::memory_order_relaxed);
             char hexBuf[16] = {};
             std::snprintf(hexBuf, sizeof(hexBuf), "0x%X", rmask);
-            LogVToonMessage((activeIdx == 60u ? std::string("VToon60 diag: f=") : std::string("VToonPer diag: f=")) + std::to_string(activeIdx) +
+            LogVToonMessage("VToon60 diag: f=" + std::to_string(activeIdx) +
                 " gbuf=" + std::to_string(gbufTotal) + " minG=" + std::to_string(minVal < 9999u ? minVal : 0u) +
                 " maxG=" + std::to_string(maxVal) + " def=" + std::to_string(defGbufCalls.load(std::memory_order_relaxed)) +
                 " skipSize=" + std::to_string(skippedGbuf.load(std::memory_order_relaxed)) +

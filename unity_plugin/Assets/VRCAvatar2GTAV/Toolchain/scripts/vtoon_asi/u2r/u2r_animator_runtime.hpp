@@ -25,6 +25,7 @@
 #include "u2r_animator_json.hpp"
 #include "u2r_animator_persist.hpp"
 #include "u2r_animator_types.hpp"
+#include "u2r_manifest_loader.hpp"
 #include "../vtoon_native_call.hpp"
 
 namespace gtav_vtoon {
@@ -95,7 +96,13 @@ public:
             lastFailedHash_ = modelHash;
             return false;
         }
-        if (LoadBundleLocked(foundDir->second, profileNameByHash_[modelHash], modelHash)) {
+        bool unreadable = false;
+        const std::shared_ptr<const JsonValue> manifest = manifestLoader_.Request(foundDir->second, unreadable);
+        if (!manifest && !unreadable) {  // still being read on its own thread: nothing drives the new ped yet
+            if (loaded_) UnloadLocked();
+            return false;
+        }
+        if (manifest && LoadBundleLocked(foundDir->second, profileNameByHash_[modelHash], modelHash, *manifest)) {
             lastFailedHash_ = 0u;
             return true;
         }
@@ -397,10 +404,9 @@ private:
         }
     }
 
-    bool LoadBundleLocked(const std::string& bundleDir, const std::string& pedName, uint32_t modelHash) {
+    bool LoadBundleLocked(const std::string& bundleDir, const std::string& pedName, uint32_t modelHash,
+                          const JsonValue& manifestRoot) {
         UnloadLocked();
-        JsonValue manifestRoot;
-        if (!ParseJsonFile(bundleDir + "animator_manifest.json", manifestRoot)) return false;
 
         activeModelHash_ = modelHash;
         activeBundleDir_ = bundleDir;
@@ -671,6 +677,14 @@ private:
         return true;
     }
 
+    // Unity disarms a trigger once a transition uses it; left armed, that transition would fire again and again
+    void ConsumeTriggersLocked(const std::vector<AnimCondition>& conds) {
+        for (const AnimCondition& condRef : conds) {
+            auto found = params_.find(condRef.paramName);
+            if (found != params_.end() && found->second.paramType == "trigger") found->second.curVal = 0.0f;
+        }
+    }
+
     int ResolveTransitionTargetLocked(const AnimLayerNode& layerRef, const AnimTransition& transRef) const {
         if (transRef.isExit) {
             auto defIter = layerRef.stateIndexById.find(layerRef.defaultStateId);
@@ -702,9 +716,11 @@ private:
                     } else if (opRef.opKind == "add") {
                         dstParam.curVal += opRef.valAmt;
                     } else if (opRef.opKind == "random") {
-                        const float unitRand = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
+                        const float unitRand = static_cast<float>(std::rand()) / (static_cast<float>(RAND_MAX) + 1.0f);
                         if (dstParam.paramType == "bool") {
-                            dstParam.curVal = (unitRand <= opRef.chanceVal) ? 1.0f : 0.0f;
+                            dstParam.curVal = (unitRand < opRef.chanceVal) ? 1.0f : 0.0f;
+                        } else if (dstParam.paramType == "int") {  // a whole number from min to max, both included
+                            dstParam.curVal = std::floor(opRef.minVal + unitRand * (opRef.maxVal - opRef.minVal + 1.0f));
                         } else {
                             dstParam.curVal = opRef.minVal + unitRand * (opRef.maxVal - opRef.minVal);
                         }
@@ -716,6 +732,8 @@ private:
                         }
                         dstParam.curVal = srcVal;
                     }
+                    // an int cannot hold a fraction: "Equals" conditions would never match it
+                    if (dstParam.paramType == "int") dstParam.curVal = std::trunc(dstParam.curVal);
                 }
             } else if (behavRef.kindName == "playable_layer_control" && !behavRef.targetSlot.empty()) {
                 if (behavRef.targetSlot != "base" || !baseAutoYielded_) {
@@ -855,6 +873,7 @@ private:
                 int nextIdx = -1;
                 float transDur = 0.0f;
                 float transOffset = 0.0f;
+                const AnimTransition* taken = nullptr;
                 const AnimStateNode& activeSt = layerRef.states[layerRef.curStateIdx];
                 const float curClipLen = GetStateClipLengthLocked(activeSt);
                 const float normTime = layerRef.stateTimeSec / curClipLen;
@@ -863,6 +882,7 @@ private:
                     const int candIdx = ResolveTransitionTargetLocked(layerRef, anyTrans);
                     if (candIdx < 0 || (!anyTrans.canToSelf && candIdx == layerRef.curStateIdx)) continue;
                     nextIdx = candIdx;
+                    taken = &anyTrans;
                     transDur = anyTrans.hasFixedDuration ? anyTrans.durationSec : (anyTrans.durationSec * curClipLen);
                     transOffset = anyTrans.transitionOffset;
                     break;
@@ -875,6 +895,7 @@ private:
                         const int candIdx = ResolveTransitionTargetLocked(layerRef, stTrans);
                         if (candIdx >= 0) {
                             nextIdx = candIdx;
+                            taken = &stTrans;
                             transDur = stTrans.hasFixedDuration ? stTrans.durationSec : (stTrans.durationSec * curClipLen);
                             transOffset = stTrans.transitionOffset;
                             break;
@@ -882,6 +903,7 @@ private:
                     }
                 }
                 if (nextIdx < 0 || nextIdx == layerRef.curStateIdx) break;
+                ConsumeTriggersLocked(taken->conds);
                 audio_.OnStateExit(layerRef.states[layerRef.curStateIdx].behaviours);
                 layerRef.prevStateIdx = layerRef.curStateIdx;
                 layerRef.curStateIdx = nextIdx;
@@ -953,6 +975,7 @@ private:
     std::unordered_map<uint32_t, std::string> profileNameByHash_;
     uint32_t activeModelHash_ = 0u;
     uint32_t lastFailedHash_ = 0u;
+    U2RManifestLoader manifestLoader_;
     bool loaded_ = false;
     bool baseLayerUserEnabled_ = false;
     bool baseAutoYielded_ = true;

@@ -145,18 +145,47 @@ inline std::string GetModuleDirectoryA() {
     return (slashPos != std::string::npos) ? fullStr.substr(0, slashPos) : ".";
 }
 
+// Lines are appended by their own thread: one open-write-close on a game thread froze it for over 100 ms when the
+// game sits on a hard disk. What is queued is written within a tenth of a second
+struct VToonLogQueue {
+    std::string pending;
+    bool writerStarted = false;
+};
+
+inline VToonLogQueue& GetVToonLogQueue() {
+    static VToonLogQueue logQueue;
+    return logQueue;
+}
+
+inline DWORD WINAPI VToonLogWriterProc(LPVOID /*unused*/) {
+    const std::string logPath = GetModuleDirectoryA() + "\\GTAVVToon.log";
+    for (;;) {
+        Sleep(100);
+        std::string batch;
+        {
+            std::lock_guard<std::mutex> lockGuard(GetVToonLogMutex());
+            batch.swap(GetVToonLogQueue().pending);
+        }
+        if (batch.empty()) continue;
+        if (FILE* fileHandle = std::fopen(logPath.c_str(), "a")) {
+            std::fputs(batch.c_str(), fileHandle);
+            std::fclose(fileHandle);
+        }
+    }
+}
+
 inline void LogVToonMessage(const std::string& msgText) {
     std::lock_guard<std::mutex> lockGuard(GetVToonLogMutex());
-    std::string logPath = GetModuleDirectoryA() + "\\GTAVVToon.log";
-    FILE* fileHandle = std::fopen(logPath.c_str(), "a");
-    if (fileHandle) {
-        std::fprintf(fileHandle, "[VToon] %s\n", msgText.c_str());
-        std::fclose(fileHandle);
-    }
+    VToonLogQueue& logQueue = GetVToonLogQueue();
+    logQueue.pending += "[VToon] " + msgText + "\n";
+    if (logQueue.writerStarted) return;
+    logQueue.writerStarted = true;
+    if (HANDLE writer = CreateThread(nullptr, 0, VToonLogWriterProc, nullptr, 0, nullptr)) CloseHandle(writer);
 }
 
 inline void ResetVToonLogFile() {
     std::lock_guard<std::mutex> lockGuard(GetVToonLogMutex());
+    GetVToonLogQueue().pending.clear();
     std::string logPath = GetModuleDirectoryA() + "\\GTAVVToon.log";
     FILE* fileHandle = std::fopen(logPath.c_str(), "w");
     if (fileHandle) {

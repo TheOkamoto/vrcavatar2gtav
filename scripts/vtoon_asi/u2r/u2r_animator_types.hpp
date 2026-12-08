@@ -187,7 +187,7 @@ struct AnimClipMeta {
 };
 
 struct AnimParamState {
-    std::string paramType = "float";  // bool | int | float
+    std::string paramType = "float";  // bool | int | float | trigger
     float curVal = 0.0f;
     float defaultVal = 0.0f;
     bool savedFlag = false;  // VRChat "Saved" expression parameter: only these survive a game restart

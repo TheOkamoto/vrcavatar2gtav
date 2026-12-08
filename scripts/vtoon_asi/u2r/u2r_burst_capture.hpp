@@ -38,8 +38,8 @@ public:
         if (finished_ || !swapChain) return;
         const ULONGLONG nowMs = GetTickCount64();
         if (nowMs - lastPoseMs_.load(std::memory_order_acquire) > 200u) return;
-        if (nowMs >= nextFlagCheckMs_) {
-            nextFlagCheckMs_ = nowMs + 1000u;
+        if (!flagChecked_) {  // once per session: a file open on the render thread can take over 100 ms
+            flagChecked_ = true;
             std::FILE* flag = nullptr;
             armed_ = fopen_s(&flag, GamePath("U2RBurstCapture.flag").c_str(), "r") == 0 && flag;
             if (flag) {
@@ -159,7 +159,7 @@ private:
     }
 
     std::atomic<ULONGLONG> lastPoseMs_{0u};
-    ULONGLONG nextFlagCheckMs_ = 0u;
+    bool flagChecked_ = false;
     bool armed_ = false;
     bool finished_ = false;
     int skipped_ = 0;

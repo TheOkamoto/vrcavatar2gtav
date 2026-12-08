@@ -102,7 +102,8 @@ public:
 
 private:
     bool IsEnabled() {
-        if ((checkCounter_++ % 120u) == 0u) {
+        if (!checked_) {  // once per session, never every few frames on the game's thread
+            checked_ = true;
             if (flagPath_.empty()) {
                 const std::string iniPath = ResolvePhysBonesIniPath();
                 const size_t slashPos = iniPath.find_last_of("\\/");
@@ -111,7 +112,6 @@ private:
                 csvPath_ = gameDir + "GTAVAnimBoneDump.csv";
             }
             enabled_ = GetFileAttributesA(flagPath_.c_str()) != INVALID_FILE_ATTRIBUTES;
-            if (!enabled_) CloseFile();
         }
         return enabled_;
     }
@@ -127,7 +127,7 @@ private:
     std::string csvPath_;
     FILE* file_ = nullptr;
     bool enabled_ = false;
-    uint32_t checkCounter_ = 0u;
+    bool checked_ = false;
     uint32_t frameCounter_ = 0u;
 };
 

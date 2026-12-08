@@ -18,6 +18,7 @@
 #include "vtoon_local_receive_hlsl.hpp"
 #include "vtoon_probe.hpp"
 #include "vtoon_shaders_hlsl.hpp"
+#include "vtoon_texture_preload.hpp"
 #include "vtoon_zwrite_pass.hpp"
 #include "vtoon_debug_hud.hpp"
 
@@ -83,6 +84,7 @@ public:
             for (ID3D11ShaderResourceView** srvSlot : {&profItem.lutSrv, &profItem.matcapSrv, &profItem.shadowSrv, &profItem.bump2ndSrv, &profItem.furSrv}) if (*srvSlot) { (*srvSlot)->Release(); *srvSlot = nullptr; }
             profItem.texturesAttempted = profItem.furAttempted = false;
         }
+        PreloadTexturesUnlocked();
         LogVToonMessage("Hot-reloaded GTAVVToon.ini (live CB snapshot queued)");
     }
 
@@ -165,6 +167,7 @@ public:
         liveDiagDumper_.Initialize(d3dDevice_);
         bool compiledOk = allOk && proberReady && cbGlobal_ && cbDraw_ && opaqueBlendState_ && cullNoneRastState_ && depthDisabledState_;
         shadersCompiled_.store(compiledOk, std::memory_order_release);
+        if (compiledOk) PreloadTexturesUnlocked();  // during the loading screen, long before the first draw
         LogVToonMessage(compiledOk ? "Compiled all VToon HLSL shaders successfully" : "Some VToon resources failed");
         return compiledOk;
     }
@@ -338,30 +341,52 @@ public:
             baseRes->Release();
             return 0;
         }
-        int detectedId = 0;
-        { ScopedDrawHookBypass probeBypassGuard; detectedId = watermarkProber_.ProbeTexture(d3dCtx, diffSrv, baseRes); }
-        { std::unique_lock<std::shared_mutex> writeLock(texCacheMutex_); texCharCache_[baseRes] = CachedTexCharEntry{texSig, detectedId}; }
+        outProbePending = StartProbe(d3dCtx, diffSrv, baseRes, texSig);
         baseRes->Release();
-        return detectedId;
+        return 0;
     }
 
     void DrainPendingTextureProbes(ID3D11DeviceContext* immCtx) {
         if (!immCtx || !shadersCompiled_.load(std::memory_order_acquire) ||
             immCtx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
         std::vector<PendingProbeItem> batchItems;
+        std::vector<InFlightProbe> waiting;
         {
             std::unique_lock<std::shared_mutex> writeLock(texCacheMutex_);
-            hasPendingProbes_.store(false, std::memory_order_release);
-            if (pendingProbes_.empty()) return;
             batchItems.swap(pendingProbes_);
+            waiting.swap(inFlightProbes_);
+        }
+        for (InFlightProbe& probeItem : waiting) {
+            int detectedId = 0;
+            const bool answered = watermarkProber_.ReadProbe(immCtx, probeItem.ticket, detectedId);
+            std::unique_lock<std::shared_mutex> writeLock(texCacheMutex_);
+            if (!answered) { inFlightProbes_.push_back(probeItem); continue; }
+            texCharCache_[probeItem.resPtr] = CachedTexCharEntry{probeItem.sigHash, detectedId};
+            probeItem.resPtr->Release();
         }
         for (PendingProbeItem& item : batchItems) {
-            int detectedId = 0;
-            { ScopedDrawHookBypass probeBypassGuard; detectedId = watermarkProber_.ProbeTexture(immCtx, item.srvPtr, item.resPtr); }
-            { std::unique_lock<std::shared_mutex> writeLock(texCacheMutex_); texCharCache_[item.resPtr] = CachedTexCharEntry{item.sigHash, detectedId}; }
+            StartProbe(immCtx, item.srvPtr, item.resPtr, item.sigHash);
             if (item.srvPtr) item.srvPtr->Release();
             if (item.resPtr) item.resPtr->Release();
         }
+        std::unique_lock<std::shared_mutex> writeLock(texCacheMutex_);
+        hasPendingProbes_.store(!pendingProbes_.empty() || !inFlightProbes_.empty(), std::memory_order_release);
+    }
+
+    // Starts a probe whose answer is read at a later present; true while the texture is still unknown
+    bool StartProbe(ID3D11DeviceContext* immCtx, ID3D11ShaderResourceView* diffSrv, ID3D11Resource* baseRes, uint64_t texSig) {
+        VToonWatermarkProber::Ticket ticket{};
+        int issued = VToonWatermarkProber::kNotCandidate;
+        { ScopedDrawHookBypass probeBypassGuard; issued = watermarkProber_.IssueProbe(immCtx, diffSrv, baseRes, ticket); }
+        std::unique_lock<std::shared_mutex> writeLock(texCacheMutex_);
+        if (issued == VToonWatermarkProber::kBusy) { texCharCache_.erase(baseRes); return true; }  // a later draw asks again
+        const bool inFlight = issued == VToonWatermarkProber::kIssued;
+        texCharCache_[baseRes] = CachedTexCharEntry{texSig, inFlight ? -1 : 0};
+        if (!inFlight) return false;
+        baseRes->AddRef();
+        inFlightProbes_.push_back(InFlightProbe{baseRes, texSig, ticket});
+        hasPendingProbes_.store(true, std::memory_order_release);
+        return true;
     }
 
     void SetSwapChainSize(UINT widthVal, UINT heightVal) {
@@ -405,15 +430,8 @@ public:
     VToonCharacterProfile* GetCharacterProfile(int charId) {
         for (VToonCharacterProfile& itemProf : runtimeConfig_.characters) {
             if (itemProf.charId == charId) {
-                if (!itemProf.texturesAttempted && d3dDevice_) {
-                    itemProf.texturesAttempted = true;
-                    UINT matcapWidth = 0;
-                    itemProf.lutSrv = LoadPngFileToSrv(d3dDevice_, itemProf.lutPngPath, true);
-                    itemProf.matcapSrv = LoadPngFileToSrv(d3dDevice_, itemProf.matcapPngPath, false, &matcapWidth);
-                    itemProf.shadowSrv = LoadPngFileToSrv(d3dDevice_, itemProf.shadowPngPath, true); // optional AO/strength map
-                    itemProf.bump2ndSrv = VToonBump2nd::LoadStrip(d3dDevice_, itemProf.bump2ndPngPath); // optional Normal Map 2nd
-                    itemProf.matcapLayout = (matcapWidth >= 768u) ? 2u : (matcapWidth >= 384u ? 1u : 0u);
-                }
+                // still loading on the worker: the game's own look for a few frames
+                if (!itemProf.texturesAttempted && d3dDevice_ && !texturePreload_.Take(itemProf, d3dDevice_)) return nullptr;
                 return &itemProf;
             }
         }
@@ -908,6 +926,15 @@ private:
     std::unordered_map<ID3D11PixelShader*, ShaderClassification> shaderMap_;
     std::unordered_map<ID3D11Resource*, CachedTexCharEntry> texCharCache_;
     std::vector<PendingProbeItem> pendingProbes_;
+    struct InFlightProbe { ID3D11Resource* resPtr; uint64_t sigHash; VToonWatermarkProber::Ticket ticket; };
+    std::vector<InFlightProbe> inFlightProbes_;
+    VToonTexturePreload texturePreload_;
+    void PreloadTexturesUnlocked() {
+        if (!d3dDevice_) return;
+        for (VToonCharacterProfile& profItem : runtimeConfig_.characters) {
+            if (!profItem.texturesAttempted) texturePreload_.Take(profItem, d3dDevice_);
+        }
+    }
 };
 
 }  // namespace gtav_vtoon

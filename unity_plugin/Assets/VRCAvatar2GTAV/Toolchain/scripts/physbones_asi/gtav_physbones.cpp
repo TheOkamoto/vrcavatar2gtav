@@ -17,6 +17,7 @@
 
 #include "gtav_physbones_solver.hpp"
 
+#include <atomic>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -301,6 +302,25 @@ void LogSkeletonResolution(const TrackedPedSlot& slot, bool isReResolve) {
     WriteLog(oss.str());
 }
 
+// The game folder can sit on a slow disk, where one file query takes over 100 ms: the INI is watched from
+// its own thread, never from the game's
+std::atomic<bool> g_iniChanged{false};
+
+DWORD WINAPI IniWatchThreadProc(LPVOID /*unused*/) {
+    const std::string iniPath = g_baseDir + "\\GTAVPhysBones.ini";
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    FILETIME seenTime{};
+    if (GetFileAttributesExA(iniPath.c_str(), GetFileExInfoStandard, &attr)) seenTime = attr.ftLastWriteTime;
+    for (;;) {
+        Sleep(500);
+        if (GetFileAttributesExA(iniPath.c_str(), GetFileExInfoStandard, &attr) &&
+            CompareFileTime(&attr.ftLastWriteTime, &seenTime) != 0) {
+            seenTime = attr.ftLastWriteTime;
+            g_iniChanged.store(true);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ScriptHookV Fiber Main Loop
 // ---------------------------------------------------------------------------
@@ -311,11 +331,8 @@ void ScriptMain() {
         return;
     }
 
-    FILETIME lastIniWriteTime{};
-    WIN32_FILE_ATTRIBUTE_DATA iniAttr{};
-    if (GetFileAttributesExA(iniPath.c_str(), GetFileExInfoStandard, &iniAttr)) {
-        lastIniWriteTime = iniAttr.ftLastWriteTime;
-    }
+    static HANDLE iniWatcher = CreateThread(nullptr, 0, IniWatchThreadProc, nullptr, 0, nullptr);
+    (void)iniWatcher;
 
     {
         std::ostringstream initOss;
@@ -330,7 +347,6 @@ void ScriptMain() {
     }
 
     std::vector<TrackedPedSlot> slots(kMaxTrackedPeds);
-    int iniPollCounter = 0;
 
     LARGE_INTEGER freq{}, lastTime{}, curTime{};
     QueryPerformanceFrequency(&freq);
@@ -338,27 +354,20 @@ void ScriptMain() {
 
     while (true) {
         g_shv.scriptWait(0);
-        if (++iniPollCounter >= 30) {
-            iniPollCounter = 0;
-            WIN32_FILE_ATTRIBUTE_DATA curAttr{};
-            if (GetFileAttributesExA(iniPath.c_str(), GetFileExInfoStandard, &curAttr) &&
-                (curAttr.ftLastWriteTime.dwLowDateTime != lastIniWriteTime.dwLowDateTime ||
-                 curAttr.ftLastWriteTime.dwHighDateTime != lastIniWriteTime.dwHighDateTime)) {
-                PluginConfig nextCfg;
-                if (LoadIniConfig(iniPath, nextCfg) && nextCfg.enabled) {
-                    lastIniWriteTime = curAttr.ftLastWriteTime;
-                    ClearSyncSnapshot();
-                    g_cfg = std::move(nextCfg);
-                    g_blinkDiagCount = 0;
-                    for (auto& slot : slots) {
-                        slot = TrackedPedSlot{};
-                    }
-                    std::ostringstream relOss;
-                    relOss << "[INIT] Hot-reloaded ini=" << iniPath
-                           << " chains=" << g_cfg.chains.size()
-                           << " blinks=" << g_cfg.blinkProfiles.size();
-                    WriteLog(relOss.str());
+        if (g_iniChanged.exchange(false)) {
+            PluginConfig nextCfg;
+            if (LoadIniConfig(iniPath, nextCfg) && nextCfg.enabled) {
+                ClearSyncSnapshot();
+                g_cfg = std::move(nextCfg);
+                g_blinkDiagCount = 0;
+                for (auto& slot : slots) {
+                    slot = TrackedPedSlot{};
                 }
+                std::ostringstream relOss;
+                relOss << "[INIT] Hot-reloaded ini=" << iniPath
+                       << " chains=" << g_cfg.chains.size()
+                       << " blinks=" << g_cfg.blinkProfiles.size();
+                WriteLog(relOss.str());
             }
         }
         QueryPerformanceCounter(&curTime);
@@ -560,6 +569,8 @@ BOOL APIENTRY DllMain(HMODULE hInstance, DWORD reason, LPVOID /*reserved*/) {
         std::string fullPath(pathBuf);
         size_t slash = fullPath.find_last_of("\\/");
         gtav_physbones::g_baseDir = (slash != std::string::npos) ? fullPath.substr(0, slash) : ".";
+        // One session per log, like GTAVVToon.log: appending forever reached megabytes.
+        std::ofstream(gtav_physbones::g_baseDir + "\\GTAVPhysBones.log", std::ios::trunc);
 
         InitializeCriticalSection(&gtav_physbones::g_syncLock);
         gtav_physbones::g_stopSyncThread = 0;
