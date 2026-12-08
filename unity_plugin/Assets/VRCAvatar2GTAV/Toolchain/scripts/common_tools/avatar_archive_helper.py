@@ -30,6 +30,7 @@ if str(COMMON_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(COMMON_TOOLS_DIR))
 
 import error_handler_helper as err_helper
+import u2r_unity_yaml
 
 try:
     import unity_scene_helper
@@ -1188,7 +1189,7 @@ def discover_scene_avatars(
             scene_root_ids.extend(re.findall(r"fileID:\s*(-?\d+)", body))
 
     try:
-        with open(resolved_scene, "r", encoding="utf-8", errors="ignore") as yaml_handle:
+        with u2r_unity_yaml.open_unity_text(resolved_scene) as yaml_handle:
             for raw_line in yaml_handle:
                 if raw_line.startswith("--- !u!"):
                     _flush_yaml_block()

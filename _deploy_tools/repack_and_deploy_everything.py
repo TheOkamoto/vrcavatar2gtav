@@ -1077,6 +1077,7 @@ ANIMATOR_BUNDLE_FILES = (
     "animator_links.json",
     "animator_ycd_plan.json",
     "animator_icons.png",
+    "u2r_morph.bin",
 )
 
 

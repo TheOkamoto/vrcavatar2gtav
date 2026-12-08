@@ -38,6 +38,8 @@ A janela **`VRCAvatar2GTAV Exporter`** integra todo o pipeline de conversão de 
 </div>
 
 ### Origem do Avatar (`Avatar Source`)
+> **Dynamic Bone não é suportado.** O VRChat descontinuou esse asset. Se o avatar escolhido tiver um componente `DynamicBone`, a janela mostra um erro e o botão de build fica desativado; converta em `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`. Arquivos escolhidos como `.zip`, `.unitypackage` ou `.unity` são conferidos quando o build começa, que para com a mesma mensagem.
+
 - **Área de Arrastar e Soltar:** Arraste um `GameObject` da Hierarchy, um `.prefab`, uma cena `.unity`, um `.zip` ou um `.unitypackage` direto para o quadro.
 - **`Unity Object` / `Scene Avatars...`:** Lista e seleciona avatares da cena aberta sem precisar procurar arquivos em pastas.
 - **`Browse Archive/Scene...`:** Seleciona manualmente uma cena `.unity`, `.prefab`, `.zip` ou `.unitypackage`.

@@ -474,6 +474,7 @@ def prepare_universal_npc_build(
     import modular_avatar_helper
     import npc_registry_helper
     import physbone_helper
+    import u2r_dynamic_bone_check
     import u2r_parallel_build
     import universal_atlas_builder
     import vrc2gtav_i18n as project_i18n
@@ -511,6 +512,8 @@ def prepare_universal_npc_build(
     unity_proj_root = Path(scan_info["unity_project_root"])
     assets_root = Path(scan_info["assets_root"])
     effective_avatar_name = avatar_name or resolved_avatar_name or unity_proj_root.name
+    if selected_scene_or_prefab is not None:
+        u2r_dynamic_bone_check.refuse_dynamic_bones(selected_scene_or_prefab, effective_avatar_name, active_lang)
     hints = tuple(
         dict.fromkeys(
             tok.lower()
@@ -579,11 +582,10 @@ def prepare_universal_npc_build(
             if backup_comp_ydd.is_file():
                 vanilla_ped_ydd = str(backup_comp_ydd)
 
-    resolved_vtoon_id = (
-        int(vtoon_char_id)
-        if vtoon_char_id is not None
-        else PROTAGONIST_VTOON_CHAR_IDS.get(norm_ped, 4)
-    )
+    resolved_vtoon_id = int(vtoon_char_id) if vtoon_char_id is not None else PROTAGONIST_VTOON_CHAR_IDS.get(norm_ped, 0)
+    if not resolved_vtoon_id:
+        with u2r_parallel_build.shared_files_lock():
+            resolved_vtoon_id = npc_registry_helper.reserve_vtoon_char_id(norm_ped, project_root)
     resolved_atlas_size = max(256, min(4096, int(atlas_size or 2048)))
     resolved_normal_size = int(normal_size or 0)
     resolved_secondary_size = int(secondary_atlas_size or 0)
@@ -935,6 +937,7 @@ def prepare_universal_npc_build(
             "build_manifest": str(build_manifest_path),
             "deployed": bool(deploy),
             "location": npc_location,
+            "vtoon_char_id": resolved_vtoon_id,
         }
         npc_registry_helper.save_npc_registry(reg_data, project_root)
     return manifest_data

@@ -100,6 +100,7 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
 
 ## Prerequisites
 
+- **Avatars must use VRC PhysBones. Dynamic Bone is not supported:** VRChat deprecated that asset, and an avatar that still carries a `DynamicBone` component is refused by the exporter window and by the builder. Convert it first with `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`.
 - **Grand Theft Auto V (Legacy)** installed locally
 - **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)** (or `OpenIV.asi`) in the GTA V directory to load `mods/`
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll`, recommended for overlay-safe frame/hotkey hooks in `GTAVVToon.asi` and ped tracking in `GTAVPhysBones.asi`)

@@ -9,6 +9,7 @@
  */
 
 #include "gtav_physbones_skeleton.hpp"
+#include "u2r_head_chain.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -75,6 +76,12 @@ inline void ComputeChainMatrices(
         posePos[idx] = curPos;
     }
     if (chain.version >= 1) BendPoseTowardGravity(chain, posePos, node_count);
+    const bool onHead = U2RFollowsHead(chain);
+    float simLen[kMaxBonesPerChain]{};
+    for (size_t idx = 0; idx + 1 < node_count; ++idx) {
+        simLen[idx] = onHead ? U2RSimLength(chain.segLengths[idx], chain.bones[idx].joints) : chain.segLengths[idx];
+    }
+    if (onHead) U2RShrinkPose(simLen, posePos, node_count);
 
     Vec3 rootStepDelta = VecSub(posePos[0], chain.prevRootWorldPos);
     Vec3 prevRelRoot = VecSub(chain.prevRootWorldPos, chain.prevEntWorldPos);
@@ -90,6 +97,7 @@ inline void ComputeChainMatrices(
         for (size_t idx = 0; idx < node_count; ++idx) chain.curStepOffset[idx] = VecSub(posePos[idx], posePos[0]);
         chain.prevStepOffset = chain.curStepOffset;
         chain.prevEntWorldPos = entWorldPos;
+        chain.lastFrameEnt = entWorldPos;
         chain.prevRootWorldPos = posePos[0];
         chain.smoothedRootVel = {0.0f, 0.0f, 0.0f};
         chain.stepAccum = 0.0f;
@@ -104,6 +112,9 @@ inline void ComputeChainMatrices(
 
         float immobileScale =
             (chain.immobile < 0.0f) ? 0.0f : (chain.immobile > 1.0f ? 1.0f : chain.immobile);
+        // World immobile only holds back travel through the world (the steady part below); what is left of the
+        // root's movement is the body's own animation, which must keep swinging the chain
+        if (chain.immobileType == 1) immobileScale = 0.0f;
         float springClamped =
             (chain.spring < 0.0f) ? 0.0f : (chain.spring > 1.0f ? 1.0f : chain.spring);
         // VRChat's Spring is how much the bone wobbles: the share of its velocity it keeps from step to step
@@ -141,12 +152,20 @@ inline void ComputeChainMatrices(
                 VecScale(instRootVel, emaAlpha));
             Vec3 steadyShift = VecScale(chain.smoothedRootVel, kFixedPhysDt);
             Vec3 oscRootDelta = ClampVecLen(VecSub(stepRootDelta, steadyShift), 0.06f);
-            chain.prevEntWorldPos = entWorldPos;
+            const Vec3 stepEnt = VecAdd(chain.lastFrameEnt, VecScale(VecSub(entWorldPos, chain.lastFrameEnt), along));
+            const Vec3 entDelta = VecSub(stepEnt, chain.prevEntWorldPos);
+            const Vec3 oldRoot = chain.prevRootWorldPos;
+            chain.prevEntWorldPos = stepEnt;
             chain.prevRootWorldPos = stepPose[0];
 
-            Vec3 immobileShift = VecAdd(steadyShift, VecScale(oscRootDelta, immobileScale));
+            Vec3 immobileShift = onHead ? U2RCarriedShift(chain, stepRootDelta, entDelta)
+                                        : VecAdd(steadyShift, VecScale(oscRootDelta, immobileScale));
+            // Simplified integration keeps its momentum relative to the moving root
+            const Vec3 relativeBrake = onHead && chain.integrationType == 0
+                                           ? VecScale(VecSub(stepRootDelta, immobileShift), velRetention)
+                                           : Vec3{};
             chain.worldPos[0] = stepPose[0];
-            chain.prevWorldPos[0] = stepPose[0];
+            chain.prevWorldPos[0] = onHead ? VecAdd(oldRoot, immobileShift) : stepPose[0];
             chain.prevPosePos[0] = stepPose[0];
 
             for (size_t idx = 1; idx < node_count; ++idx) {
@@ -156,7 +175,7 @@ inline void ComputeChainMatrices(
 
                 Vec3 shiftedPrev = VecAdd(chain.prevWorldPos[idx], immobileShift);
                 Vec3 shiftedCurr = VecAdd(chain.worldPos[idx], immobileShift);
-                Vec3 vel = VecScale(VecSub(shiftedCurr, shiftedPrev), velRetention);
+                Vec3 vel = VecSub(VecScale(VecSub(shiftedCurr, shiftedPrev), velRetention), relativeBrake);
                 Vec3 oscKick = VecScale(nodeOscDelta, -impulseGain * (1.0f - immobileScale));
                 Vec3 grav{0.0f, 0.0f, -9.81f * effGravity * kFixedPhysDt * kFixedPhysDt};
 
@@ -177,7 +196,11 @@ inline void ComputeChainMatrices(
                 Quat restNodeRot = QuatNorm(QuatMul(expParentRot, chain.bones[idx].localRot));
                 Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx + 1].localPos));
 
-                if (chain.integrationType == 1 && chain.stiffness > 0.001f) {
+                if (onHead && chain.integrationType == 1 && chain.stiffness > 0.001f) {
+                    const Vec3 lastDir = VecNorm(VecSub(chain.prevWorldPos[idx + 1], chain.prevWorldPos[idx]));
+                    const float hold = U2RStiffnessHold(chain.stiffness);
+                    curDir = VecNorm(VecAdd(VecScale(curDir, 1.0f - hold), VecScale(lastDir, hold)));
+                } else if (chain.integrationType == 1 && chain.stiffness > 0.001f) {
                     float stiffClamped =
                         (chain.stiffness < 0.0f) ? 0.0f : (chain.stiffness > 1.0f ? 1.0f : chain.stiffness);
                     float stiffFactor = stiffClamped * 0.35f;
@@ -191,7 +214,9 @@ inline void ComputeChainMatrices(
                     if (cosAng > 1.0f) cosAng = 1.0f;
                     if (cosAng < -1.0f) cosAng = -1.0f;
                     float curAng = std::acos(cosAng);
-                    float maxAng = chain.bones[idx].maxAngleDeg * (kPi / 180.0f);
+                    const float maxDeg = onHead ? U2RSimMaxAngle(chain.bones[idx].maxAngleDeg, chain.bones[idx].joints)
+                                                : chain.bones[idx].maxAngleDeg;
+                    float maxAng = maxDeg * (kPi / 180.0f);
                     if (curAng > maxAng && maxAng >= 0.0f) {
                         Vec3 tang = VecSub(curDir, VecScale(limRef, cosAng));
                         if (VecLen(tang) > 1e-6f) {
@@ -203,7 +228,7 @@ inline void ComputeChainMatrices(
                     }
                 }
 
-                chain.worldPos[idx + 1] = VecAdd(nodePos, VecScale(curDir, chain.segLengths[idx]));
+                chain.worldPos[idx + 1] = VecAdd(nodePos, VecScale(curDir, simLen[idx]));
                 Quat aimDelta = QuatFromTwoVectors(restSegDir, curDir);
                 stepRotOut[idx] = QuatNorm(QuatMul(aimDelta, restNodeRot));
             }
@@ -211,6 +236,7 @@ inline void ComputeChainMatrices(
             for (size_t idx = 0; idx < node_count; ++idx) chain.curStepOffset[idx] = VecSub(chain.worldPos[idx], stepPose[0]);
         }
         chain.lastFramePose.assign(posePos, posePos + node_count);
+        chain.lastFrameEnt = entWorldPos;
     }
 
     // Build smooth render-frame bone transforms glued to live parentWorldMtx (zero 60Hz stutter at 144+ FPS)
@@ -223,9 +249,12 @@ inline void ComputeChainMatrices(
                                    VecScale(VecSub(chain.curStepOffset[idx], chain.prevStepOffset[idx]), blend));
         renderPos[idx] = VecAdd(posePos[0], offset);
     }
+    // directions come from the simulated chain, positions from the real bone lengths
+    Vec3 renderDir[kMaxBonesPerChain]{};
+    for (size_t idx = 0; idx + 1 < node_count; ++idx) renderDir[idx] = VecNorm(VecSub(renderPos[idx + 1], renderPos[idx]));
     Quat worldRotOut[kMaxBonesPerChain]{};
     for (size_t idx = 0; idx + 1 < node_count; ++idx) {
-        Vec3 curDir = VecNorm(VecSub(renderPos[idx + 1], renderPos[idx]));
+        const Vec3 curDir = renderDir[idx];
         Quat expParentRot = (idx == 0) ? parentWorldRot : worldRotOut[idx - 1];
         Quat restNodeRot = QuatNorm(QuatMul(expParentRot, chain.bones[idx].localRot));
         Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx + 1].localPos));
@@ -582,6 +611,7 @@ inline void UpdatePedChainsAndBuildSync(
 inline void PublishSyncSnapshotList(const SyncSnapshotList& nextList) {
     EnterCriticalSection(&g_syncLock);
     g_syncStateList = nextList;
+    InterlockedExchange64(&g_lastPublishMs, static_cast<LONG64>(GetTickCount64()));
     LeaveCriticalSection(&g_syncLock);
 }
 

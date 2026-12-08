@@ -216,6 +216,7 @@ _RELEVANT_SCENE_TOKENS: Tuple[str, ...] = (
     "targetObject:",
     "BlendTree:",
     "installer:",
+    "m_Elasticity:",  # Dynamic Bone, so u2r_dynamic_bone_check can refuse it
     MA_MERGE_ANIMATOR_GUID,
     MA_PARAMETERS_GUID,
     MA_MENU_INSTALLER_GUID,

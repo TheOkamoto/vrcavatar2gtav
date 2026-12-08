@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import u2r_unity_cache
+import u2r_unity_yaml
 
 DESCRIPTOR_FX_TYPE = 5
 MERGE_ANIMATOR_FX_TYPE = "5"
@@ -105,9 +106,9 @@ def _parse_scalar(raw_text: str) -> Any:
 
 
 def _join_wrapped_lines(body_text: str) -> List[str]:
-    """Unity wraps long flow maps and quoted strings over several lines; glue them back."""
+    """Unity wraps long flow maps and strings (quoted or plain, at a space) over several lines; glue them back."""
     joined: List[str] = []
-    for raw_line in body_text.split("\n"):
+    for raw_line in u2r_unity_yaml.unfold_yaml(body_text).split("\n"):
         if joined:
             prev_line = joined[-1]
             is_open = "{" in prev_line and prev_line.count("{") > prev_line.count("}")

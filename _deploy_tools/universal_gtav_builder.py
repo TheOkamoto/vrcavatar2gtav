@@ -441,6 +441,15 @@ def run_in_blender_build(manifest_path: Path) -> None:
         tagged_mat_cache[cache_key] = blender_mat
         return blender_mat
 
+    import u2r_loose_verts
+    import u2r_morph_export  # GTA ped drawables have no morph targets: animated BlendShapes ship beside the animator
+
+    anim_info = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
+    anim_manifest_file = str(anim_info.get("manifest_path") or "")
+    morph_capture = u2r_morph_export.U2RMorphCapture(
+        bpy, u2r_morph_export.load_animated_shapes(project_paths.to_host_path(anim_manifest_file)) if anim_manifest_file else {}
+    )
+
     for src_obj in active_meshes:
         eval_obj = src_obj.evaluated_get(depsgraph_eval)
         new_mesh = bpy.data.meshes.new_from_object(eval_obj)
@@ -464,6 +473,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
         orig_vert_layer = bmesh_data.verts.layers.int.new("orig_vert_idx")
         for vert_counter, vert_elem in enumerate(bmesh_data.verts):
             vert_elem[orig_vert_layer] = vert_counter
+        is_face_source = blender_hair_helper.is_face_mesh_or_material_candidate(src_obj, strip_suffix_func=_strip_object_base_name)
+        artist_normals = blender_hair_helper.remember_corner_normals(new_mesh, bmesh_data) if is_face_source else {}
 
         blender_to_unity_slot = map_blender_slots_to_unity_submeshes(
             [poly_elem.material_index for poly_elem in bmesh_data.faces],
@@ -534,6 +545,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
             bpy.data.meshes.remove(new_mesh)
             continue
 
+        blender_hair_helper.restore_corner_normals(new_mesh, artist_normals, kept_orig_indices)
         eval_world_mat = eval_obj.matrix_world
         for vert_item in new_mesh.vertices:
             world_coord = eval_world_mat @ vert_item.co
@@ -541,10 +553,11 @@ def run_in_blender_build(manifest_path: Path) -> None:
             vert_item.co.y = world_coord.y * scale_factor
             vert_item.co.z = world_coord.z * scale_factor + z_offset
         new_mesh.update()
+        morph_capture.capture(src_obj, new_mesh, kept_orig_indices, scale_factor)
 
         new_obj = bpy.data.objects.new(f"proc_{src_obj.name}", new_mesh)
         bpy.context.collection.objects.link(new_obj)
-        if blender_hair_helper.is_face_mesh_or_material_candidate(src_obj, strip_suffix_func=_strip_object_base_name):
+        if is_face_source:
             blender_hair_helper.mark_face_source_polygons(new_mesh)
         elif new_mesh.has_custom_normals:
             bpy.context.view_layer.objects.active = new_obj
@@ -617,6 +630,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
         new_mesh_verts = new_mesh.vertices
         new_vert_count = len(new_mesh_verts)
         pending_vgroup_batches: Dict[str, Dict[float, List[int]]] = {}
+        weighted_rows: Dict[int, Dict[str, float]] = {}
+        loose_rows: List[int] = []
 
         for new_idx, orig_idx in enumerate(kept_orig_indices):
             if is_skirt_mesh:
@@ -638,17 +653,22 @@ def run_in_blender_build(manifest_path: Path) -> None:
             total_weight = sum(vert_weight.values())
             if total_weight > 0.0:
                 inv_total_weight = 1.0 / total_weight
-                for tgt_name, weight_val in vert_weight.items():
-                    quant_weight = round(weight_val * inv_total_weight, 5)
-                    if quant_weight > 0.0:
-                        pending_vgroup_batches.setdefault(tgt_name, {}).setdefault(quant_weight, []).append(new_idx)
+                weighted_rows[new_idx] = {name: weight_val * inv_total_weight for name, weight_val in vert_weight.items()}
             else:
-                def_bone = (
-                    "SKEL_Head"
-                    if (is_head_mesh or (new_idx < new_vert_count and float(new_mesh_verts[new_idx].co.z) >= 0.45))
-                    else "SKEL_Pelvis"
-                )
-                pending_vgroup_batches.setdefault(def_bone, {}).setdefault(1.0, []).append(new_idx)
+                loose_rows.append(new_idx)
+
+        # a vertex the artist left without weights follows its neighbour, not the pelvis (it stretched from the shoe)
+        borrowed = u2r_loose_verts.borrow_weights(
+            [tuple(vert.co) for vert in new_mesh_verts] if loose_rows else [], loose_rows, weighted_rows)
+        for new_idx in loose_rows:
+            if new_idx not in borrowed:  # nothing in this mesh has weights at all
+                high = new_idx < new_vert_count and float(new_mesh_verts[new_idx].co.z) >= 0.45
+                borrowed[new_idx] = {"SKEL_Head" if (is_head_mesh or high) else "SKEL_Pelvis": 1.0}
+        for new_idx, row in (*weighted_rows.items(), *borrowed.items()):
+            for tgt_name, weight_val in row.items():
+                quant_weight = round(weight_val, 5)
+                if quant_weight > 0.0:
+                    pending_vgroup_batches.setdefault(tgt_name, {}).setdefault(quant_weight, []).append(new_idx)
 
         for tgt_name, weight_buckets in pending_vgroup_batches.items():
             vgroup = new_obj.vertex_groups.get(tgt_name) or new_obj.vertex_groups.new(name=tgt_name)
@@ -703,14 +723,9 @@ def run_in_blender_build(manifest_path: Path) -> None:
         return mathutils.Matrix.Translation(tgt_loc) @ src_mat.to_quaternion().to_matrix().to_4x4()
 
     def _resolve_pb_mat(src_bone_name: str):
-        raw_low = src_bone_name.strip().lower()
-        pose_item = source_bones_lower.get(raw_low)
-        if pose_item is None:
-            dot_alias = re.sub(r"\s+(\d+)$", lambda match_obj: f".{int(match_obj.group(1)):03d}", raw_low)
-            pose_item = source_bones_lower.get(dot_alias)
-        if pose_item is None:
-            space_alias = re.sub(r"\.(\d{3})$", lambda match_obj: f" {int(match_obj.group(1))}", raw_low)
-            pose_item = source_bones_lower.get(space_alias)
+        import u2r_chain_joints
+
+        pose_item = u2r_chain_joints.find_source_bone(source_bones_lower, src_bone_name)
         if pose_item is None:
             return None
         return _map_world_mat(src_armature.matrix_world @ pose_item.matrix)
@@ -754,6 +769,13 @@ def run_in_blender_build(manifest_path: Path) -> None:
         source_world_mat_func=_resolve_pb_mat,
         ped_world_matrices=ped_world_mats,
     )
+    import u2r_chain_joints
+
+    for spec_item in pb_chain_specs:
+        # how many Unity joints every game bone of the chain replaces (the runtime bends it accordingly)
+        for chain_rec in (rec for rec in physbone_chain_records if rec["name"] == spec_item[1]):
+            for bone_rec, upper, lower in zip(chain_rec["bones"], spec_item[2], spec_item[2][1:]):
+                bone_rec["joints"] = u2r_chain_joints.count_joints(source_bones_lower, upper, lower)
     for chain_rec in physbone_chain_records:
         chain_rec["model"] = ped_name
 
@@ -1286,6 +1308,11 @@ def run_in_blender_build(manifest_path: Path) -> None:
         drawable_dict_empty.name = primary_slot
         ped_armature.name = primary_slot
         _export_ydd_with_rpf7_guard(primary_slot, drawable_dict_empty, [joined_mesh_obj])
+
+    if anim_info.get("bundle_dir"):
+        morph_stats = morph_capture.write([joined_mesh_obj], project_paths.to_host_path(anim_info["bundle_dir"]))
+        print(f"[Morph] {morph_stats['shapes']} animated BlendShape(s) over "
+              f"{morph_stats['vertices']} vertices for the game.", flush=True)
 
     # 8. Patch .yft skeleton with PyMateria
     yft_output_path = project_paths.to_host_path(manifest["target_yft"])

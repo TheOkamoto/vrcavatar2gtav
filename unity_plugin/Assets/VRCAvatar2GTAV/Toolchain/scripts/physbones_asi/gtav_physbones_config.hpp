@@ -26,6 +26,7 @@ struct BoneNodeCfg {
     int tag = 0;
     int skelIndex = -1;
     float maxAngleDeg = 50.0f;
+    int joints = 1;  // Unity joints the segment starting at this bone stands for
     Vec3 localPos{};
     Quat localRot{0.0f, 0.0f, 0.0f, 1.0f};
     Vec3 limitAxisLocal{0.0f, 1.0f, 0.0f};
@@ -46,6 +47,7 @@ struct PhysBoneChain {
     float gravity = 0.0f;
     float gravityFalloff = 0.0f;
     float immobile = 0.3f;
+    int immobileType = 0;  // VRChat: 0 = All Motion, 1 = World (the avatar's own animation still moves the chain)
     int limitType = 1;
     float maxAngleX = 50.0f;
     float maxAngleZ = 45.0f;
@@ -57,6 +59,7 @@ struct PhysBoneChain {
     float stepAccum = 0.0f;
     Vec3 prevEntWorldPos{};
     Vec3 prevRootWorldPos{};
+    Vec3 lastFrameEnt{};  // entity position seen by the previous rendered frame
     Vec3 smoothedRootVel{};
     std::vector<Vec3> prevPosePos;
     std::vector<Vec3> lastFramePose;   // pose seen by the previous rendered frame
@@ -304,6 +307,8 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 chain_ref.gravity = static_cast<float>(std::atof(val.c_str()));
             } else if (key == "gravity_falloff") {
                 chain_ref.gravityFalloff = static_cast<float>(std::atof(val.c_str()));
+            } else if (key == "immobile_type") {
+                chain_ref.immobileType = std::atoi(val.c_str());
             } else if (key == "immobile") {
                 chain_ref.immobile = static_cast<float>(std::atof(val.c_str()));
             } else if (key == "limit_type") {
@@ -328,6 +333,8 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                         else if (subKey == "tag") bone_node.tag = std::atoi(val.c_str());
                         else if (subKey == "max_angle") {
                             bone_node.maxAngleDeg = static_cast<float>(std::atof(val.c_str()));
+                        } else if (subKey == "joints") {
+                            bone_node.joints = std::atoi(val.c_str());
                         } else if (subKey == "local_pos") {
                             bone_node.localPos = ParseVec3(val, {0.0f, 0.0f, 0.0f});
                         } else if (subKey == "local_rot") {

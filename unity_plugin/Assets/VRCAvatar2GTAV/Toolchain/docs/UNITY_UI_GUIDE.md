@@ -38,6 +38,8 @@ The **`VRCAvatar2GTAV Exporter`** window integrates the entire Booth / VRChat av
 </div>
 
 ### Avatar Source (`Drag & Drop or Browse`)
+> **Dynamic Bone is not supported.** VRChat deprecated that asset. If the selected avatar has a `DynamicBone` component, the window shows an error and the build button stays disabled; convert it with `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`. Files picked as `.zip`, `.unitypackage` or `.unity` are checked when the build starts, which stops with the same message.
+
 - **Drag & Drop Zone:** Drag any active or inactive avatar `GameObject` from the Unity Hierarchy, a `.prefab` asset, a `.unity` scene, a `.zip` archive, or a `.unitypackage` directly onto the box.
 - **`Unity Object` / `Scene Avatars...`:** Pick any avatar in the currently open scene without searching folders manually.
 - **`Browse Archive/Scene...`:** Select an external `.unity` scene, `.prefab`, `.zip`, or `.unitypackage`.

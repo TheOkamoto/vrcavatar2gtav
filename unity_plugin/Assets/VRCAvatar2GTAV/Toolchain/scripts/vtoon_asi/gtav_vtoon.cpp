@@ -325,6 +325,13 @@ HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     return createRes;
 }
 
+HRESULT STDMETHODCALLTYPE HookCreateBuffer(ID3D11Device* d3dDevice, const D3D11_BUFFER_DESC* bufferDesc, const D3D11_SUBRESOURCE_DATA* initialData, ID3D11Buffer** outBuffer) {
+    gtav_vtoon::OrigDeviceVTable origTable = gVTableRegistry.FindDevice(*reinterpret_cast<void***>(d3dDevice));
+    if (!origTable.origCreateBuffer) return E_FAIL;
+    if (gShuttingDown.load(std::memory_order_acquire)) return origTable.origCreateBuffer(d3dDevice, bufferDesc, initialData, outBuffer);
+    return gtav_vtoon::U2RMorphRuntime::Instance().CreateBuffer(origTable.origCreateBuffer, d3dDevice, bufferDesc, initialData, outBuffer);
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateDeferredContext(ID3D11Device* d3dDevice, UINT contextFlags, ID3D11DeviceContext** outDeferredCtx) {
     gtav_vtoon::OrigDeviceVTable origTable = gVTableRegistry.FindDevice(*reinterpret_cast<void***>(d3dDevice));
     if (!origTable.origCreateDeferredContext) return E_FAIL;
@@ -578,6 +585,12 @@ void ProcessFrameBoundary(IDXGISwapChain* swapChain) {
         } else {
             engine.EndFrameResetWithContext(nullptr);
         }
+        std::string morphPed;  // avatar BlendShapes: rewrite its vertices when the animator's weights change
+        gtav_vtoon::U2RShapeValues shapeValues;
+        gtav_vtoon::VToonAnimatorRuntime::Instance().CopyShapeValues(morphPed, shapeValues);
+        gtav_vtoon::U2RMorphRuntime::Instance().Apply(immCtx, morphPed, shapeValues);
+        const std::string morphStatus = gtav_vtoon::U2RMorphRuntime::Instance().TakeStatus(morphPed, shapeValues);
+        if (!morphStatus.empty()) gtav_vtoon::LogVToonMessage(morphStatus);
         immCtx->Release();
     } else {
         engine.EndFrameResetWithContext(nullptr);
@@ -654,12 +667,14 @@ void InstallDeviceVTableHooks(ID3D11Device* d3dDevice) {
     if (gVTableRegistry.ShouldSyncDeviceVTable(devVtbl, HookCreatePixelShader, HookCreateDeferredContext, HookGetImmediateContext)) {
         gVTableRegistry.InstallOrUpdateDevice(devVtbl, HookCreatePixelShader, HookCreateDeferredContext, HookGetImmediateContext);
     }
+    gVTableRegistry.InstallDeviceBufferHook(devVtbl, HookCreateBuffer);
     ID3D11Device1* devOne = nullptr;
     if (SUCCEEDED(d3dDevice->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&devOne))) && devOne) {
         void** devOneVtbl = *reinterpret_cast<void***>(devOne);
         if (gVTableRegistry.ShouldSyncDeviceVTable(devOneVtbl, HookCreatePixelShader, HookCreateDeferredContext, HookGetImmediateContext, true, HookGetImmediateContext1, HookCreateDeferredContext1)) {
             gVTableRegistry.InstallOrUpdateDevice(devOneVtbl, HookCreatePixelShader, HookCreateDeferredContext, HookGetImmediateContext, true, HookGetImmediateContext1, HookCreateDeferredContext1);
         }
+        gVTableRegistry.InstallDeviceBufferHook(devOneVtbl, HookCreateBuffer);
         devOne->Release();
     }
 }

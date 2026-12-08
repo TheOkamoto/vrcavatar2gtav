@@ -12,6 +12,8 @@
  * so emotes, dances, and poses play freely across frames and are captured live.
  * Locomotion shots: `place=x,y,z,heading` moves the ped to open ground, `move=walk|run|sprint|stop`
  * drives it and `follow=1` keeps the camera attached while it moves.
+ * Story characters: `npc=<model>` spawns that ped in front of the player and frames it, `cutscene=<name>`
+ * plays a story cutscene with its own camera (consecutive shots with the same name keep it running).
  */
 
 #include <windows.h>
@@ -25,6 +27,7 @@
 
 #include "u2r_animator_driver.hpp"
 #include "u2r_animator_runtime.hpp"
+#include "u2r_autotest_actors.hpp"
 #include "../vtoon_frame_capture.hpp"
 #include "../vtoon_native_call.hpp"
 #include "u2r_radial_menu.hpp"
@@ -103,6 +106,8 @@ private:
         std::string placeSpec;
         bool followCam = false;
         float aimHeight = 0.0f;  // raises or lowers what the camera looks at (negative: feet)
+        std::string npcModel;
+        std::string cutsceneName;
     };
 
     static constexpr uint64_t kPlayerId = 0x4F8644AF03D0E0D6ull;
@@ -206,6 +211,8 @@ private:
         shotSpec.placeSpec = Narrow(ReadText(iniPath, secName.c_str(), Wide("place"), Wide("")));
         shotSpec.followCam = IniInt(iniPath, secName.c_str(), Wide("follow"), 0) != 0;
         shotSpec.aimHeight = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("height"), Wide("0")).c_str(), nullptr);
+        shotSpec.npcModel = Narrow(ReadText(iniPath, secName.c_str(), Wide("npc"), Wide("")));
+        shotSpec.cutsceneName = Narrow(ReadText(iniPath, secName.c_str(), Wide("cutscene"), Wide("")));
         return shotSpec;
     }
 
@@ -246,6 +253,11 @@ private:
     void TickModel(VToonNativeInvoker& natives, uint64_t nowMs) {
         if (nowMs < waitUntilMs_) return;
         const AnimShotSpec& shotSpec = shotList_[shotCursor_];
+        if (shotSpec.cutsceneName.empty()) actors_.StopCutscene(natives);
+        if (!shotSpec.npcModel.empty() || !shotSpec.cutsceneName.empty()) {
+            PrepareActor(natives, shotSpec, nowMs);
+            return;
+        }
         const uint32_t modelHash = shotSpec.modelName.empty() ? 0u : JoaatHash(shotSpec.modelName);
         if (modelHash == 0u || modelHash == currentModel_) {
             testStage_ = kStageFrame;
@@ -269,10 +281,41 @@ private:
         waitUntilMs_ = nowMs + 2800;
     }
 
+    // Spawns the shot's NPC or starts its cutscene; the shot goes on once that is up (or failed)
+    void PrepareActor(VToonNativeInvoker& natives, const AnimShotSpec& shotSpec, uint64_t nowMs) {
+        const bool isScene = !shotSpec.cutsceneName.empty();
+        if (preparedShot_ != shotCursor_ + 1) {
+            if (isScene) ReleaseCamera(natives);  // the cutscene brings its own camera
+            const U2RAutotestActors::Step step = isScene
+                ? actors_.PlayCutscene(natives, shotSpec.cutsceneName, nowMs)
+                : actors_.SpawnNpc(natives, JoaatHash(shotSpec.npcModel), nowMs);
+            if (step == U2RAutotestActors::Step::kWaiting) return;
+            const std::string what = isScene ? "cutscene " + shotSpec.cutsceneName : "npc " + shotSpec.npcModel;
+            AppendStatus(what + (step == U2RAutotestActors::Step::kReady ? " ready" : " FAILED"));
+            preparedShot_ = shotCursor_ + 1;
+            waitUntilMs_ = nowMs + (isScene ? 0u : 2500u);
+            return;
+        }
+        testStage_ = kStageFrame;
+    }
+
+    void ReleaseCamera(VToonNativeInvoker& natives) {
+        if (camHandle_ == 0) return;
+        natives.Call(kRenderScriptCams, false, false, 0, true, false);
+        natives.Call(kDestroyCam, camHandle_, false);
+        camHandle_ = 0;
+    }
+
     void TickFrame(VToonNativeInvoker& natives, uint64_t nowMs) {
         if (nowMs < waitUntilMs_) return;
         const AnimShotSpec& shotSpec = shotList_[shotCursor_];
-        const int pedHandle = natives.CallInt(kPlayerPedId);
+        if (!shotSpec.cutsceneName.empty()) {
+            waitUntilMs_ = nowMs + (shotSpec.waitMs > 0 ? static_cast<uint64_t>(shotSpec.waitMs) : settleMs_);
+            testStage_ = kStageSettle;
+            return;
+        }
+        const bool isNpc = !shotSpec.npcModel.empty() && actors_.NpcHandle() != 0;
+        const int pedHandle = isNpc ? actors_.NpcHandle() : natives.CallInt(kPlayerPedId);
         natives.Call(kSetInvincible, pedHandle, true);
         natives.Call(kFreezePosition, pedHandle, shotSpec.freezePed);
         if (shotSpec.resetPose) {
@@ -288,7 +331,7 @@ private:
             baseHeadingDeg_ = natives.CallFloat(kGetEntityHeading, pedHandle);
             hasBaseHeading_ = true;
         }
-        const float headRad = baseHeadingDeg_ * 0.0174533f;
+        const float headRad = (isNpc ? natives.CallFloat(kGetEntityHeading, pedHandle) : baseHeadingDeg_) * 0.0174533f;
         const float aziRad = shotSpec.azimuthDeg * 0.0174533f;
         const float fwdX = -std::sin(headRad);
         const float fwdY = std::cos(headRad);
@@ -368,7 +411,8 @@ private:
         char fileName[160] = {};
         std::snprintf(fileName, sizeof(fileName), "%02d_%s.png", static_cast<int>(shotCursor_) + 1, shotList_[shotCursor_].shotName.c_str());
         lastFile_ = fileName;
-        lastNote_ = VToonAnimatorRuntime::Instance().DescribeStateSummary() + " | " +
+        lastNote_ = std::string("cutscene=") + (actors_.CutsceneRunning(natives) ? "1" : "0") + " | " +
+            VToonAnimatorRuntime::Instance().DescribeStateSummary() + " | " +
             VToonAnimatorDriver::Instance().DescribeDriverState() + " | " +
             VToonRadialMenu::Instance().DescribeWheelState();
         VToonFrameCapture::Instance().Request(outDir_ + Wide("\\") + std::wstring(lastFile_.begin(), lastFile_.end()));
@@ -388,6 +432,8 @@ private:
 
     void TickFinish(VToonNativeInvoker& natives) {
         VToonRadialMenu::Instance().AutotestCloseWheel(natives);
+        actors_.StopCutscene(natives);
+        actors_.RemoveNpc(natives);
         const int pedHandle = natives.CallInt(kPlayerPedId);
         natives.Call(kRenderScriptCams, false, false, 0, true, false);
         if (camHandle_ != 0) natives.Call(kDestroyCam, camHandle_, false);
@@ -409,6 +455,8 @@ private:
     std::string lastFile_;
     std::string lastNote_;
     std::vector<AnimShotSpec> shotList_;
+    U2RAutotestActors actors_;
+    size_t preparedShot_ = 0;
     TestStage testStage_ = kStageIdle;
     uint64_t settleMs_ = 2200;
     uint64_t readySinceMs_ = 0;

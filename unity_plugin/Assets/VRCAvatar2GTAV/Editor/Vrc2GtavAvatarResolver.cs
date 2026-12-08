@@ -478,6 +478,51 @@ namespace Vrc2Gtav.Editor
         }
     }
 
+    // VRChat deprecated the Dynamic Bone asset and only PhysBones are ported, so an avatar using it is not built.
+    // Scene and prefab objects are checked here; the Python builder checks the files (.zip, .unitypackage, .unity).
+    internal static class U2RDynamicBoneGuard
+    {
+        public static string Describe(UiLanguageMode langMode, ResolvedAvatarSource avatar)
+        {
+            if (!(avatar?.ObjectRef is GameObject root)) return null;
+            var found = new List<string>();
+            MonoBehaviour[] components = root.GetComponentsInChildren<MonoBehaviour>(true);
+            for (int i = 0; i < components.Length; i++)
+            {
+                MonoBehaviour comp = components[i];
+                if (comp == null || comp.GetType().Name != "DynamicBone" || IsEditorOnly(comp.transform, root.transform)) continue;
+                if (!found.Contains(comp.name)) found.Add(comp.name);
+            }
+            if (found.Count == 0) return null;
+            string listed = string.Join(", ", found.GetRange(0, Math.Min(6, found.Count)));
+            if (found.Count > 6) listed += " (+" + (found.Count - 6) + ")";
+            return Vrc2GtavLocalization.Format(langMode, "avatar.dynamic_bone", avatar.AvatarName, listed);
+        }
+
+        public static string DescribeFirstBlocked(
+            UiLanguageMode langMode, Vrc2GtavExportOptions opts, ResolvedAvatarSource single, IList<ProtagonistAvatarSlot> slots)
+        {
+            if (!opts.PerProtagonistSlots) return Describe(langMode, single);
+            List<ProtagonistAvatarSlot> enabled = Vrc2GtavMultiSlotUi.GetEnabledSlots(slots, opts);
+            for (int i = 0; i < enabled.Count; i++)
+            {
+                string message = Describe(langMode, enabled[i].Avatar);
+                if (message != null) return message;
+            }
+            return null;
+        }
+
+        private static bool IsEditorOnly(Transform node, Transform root)
+        {
+            for (Transform step = node; step != null; step = step.parent)
+            {
+                if (step.CompareTag("EditorOnly")) return true;
+                if (step == root) break;
+            }
+            return false;
+        }
+    }
+
     [Serializable]
     internal sealed class ProtagonistAvatarSlot
     {
@@ -493,12 +538,14 @@ namespace Vrc2Gtav.Editor
     {
         public static List<ProtagonistAvatarSlot> CreateDefaultSlots()
         {
-            return new List<ProtagonistAvatarSlot>
+            var slots = new List<ProtagonistAvatarSlot>
             {
                 new ProtagonistAvatarSlot { PedModel = "player_zero", LabelKey = "target.michael", ShortLabelKey = "target.short_michael" },
                 new ProtagonistAvatarSlot { PedModel = "player_one", LabelKey = "target.franklin", ShortLabelKey = "target.short_franklin" },
                 new ProtagonistAvatarSlot { PedModel = "player_two", LabelKey = "target.trevor", ShortLabelKey = "target.short_trevor" }
             };
+            Vrc2GtavStoryNpcs.AddSlots(slots);
+            return slots;
         }
 
         public static bool IsSlotEnabled(Vrc2GtavExportOptions opts, string pedModel)
@@ -507,7 +554,7 @@ namespace Vrc2Gtav.Editor
             if (pedModel == "player_zero") return opts.TargetMichael;
             if (pedModel == "player_one") return opts.TargetFranklin;
             if (pedModel == "player_two") return opts.TargetTrevor;
-            return false;
+            return opts.StoryNpcs.Contains(pedModel);
         }
 
         public static List<ProtagonistAvatarSlot> GetEnabledSlots(
@@ -591,7 +638,10 @@ namespace Vrc2Gtav.Editor
                 labels[i] = (sl.Avatar.IsValid ? "[OK] " : "[!] ") + shortPed + ": " + avTitle;
             }
 
-            int nextIdx = GUILayout.Toolbar(activeIdx, labels, GUILayout.Height(26f));
+            // rows of three: story characters can add many tabs
+            int columns = Mathf.Min(3, enabled.Count);
+            int rows = (enabled.Count + columns - 1) / columns;
+            int nextIdx = GUILayout.SelectionGrid(activeIdx, labels, columns, GUILayout.Height(26f * rows));
             ProtagonistAvatarSlot activeSlot = enabled[Mathf.Clamp(nextIdx, 0, enabled.Count - 1)];
             activePedModel = activeSlot.PedModel;
 

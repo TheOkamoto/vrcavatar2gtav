@@ -99,6 +99,7 @@ Qualquer avatar humanoide do VRChat / BOOTH (ex.: *Shinano*, *Miltina*, *Airi*, 
 
 ## Pré-requisitos
 
+- **O avatar precisa usar VRC PhysBones. Dynamic Bone não é suportado:** o VRChat descontinuou esse asset, e um avatar que ainda tenha um componente `DynamicBone` é recusado pela janela do exportador e pelo builder. Converta antes em `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`.
 - **Grand Theft Auto V (Legacy)** instalado localmente
 - **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)** (ou `OpenIV.asi`) na pasta do GTA V para carregar a pasta `mods/`
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll`, recomendado para hooks de frame/tecla `F10` do `GTAVVToon.asi` e rastreamento de peds no `GTAVPhysBones.asi`)

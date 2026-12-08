@@ -27,6 +27,7 @@ using FnPresent = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using FnGetImmediateContext = void(STDMETHODCALLTYPE*)(ID3D11Device*, ID3D11DeviceContext**);
 using FnGetImmediateContext1 = void(STDMETHODCALLTYPE*)(ID3D11Device1*, ID3D11DeviceContext1**);
 using FnCreateDeferredContext1 = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device1*, UINT, ID3D11DeviceContext1**);
+using FnCreateBuffer = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
 using FnScriptHookPresentCallback = void(*)(void*);
 using FnPresentCallbackRegister = void(*)(FnScriptHookPresentCallback);
 using FnPresentCallbackUnregister = void(*)(FnScriptHookPresentCallback);
@@ -73,6 +74,7 @@ struct OrigDeviceVTable {
     FnGetImmediateContext origGetImmediateContext = nullptr;
     FnGetImmediateContext1 origGetImmediateContext1 = nullptr;
     FnCreateDeferredContext1 origCreateDeferredContext1 = nullptr;
+    FnCreateBuffer origCreateBuffer = nullptr;
 };
 
 struct OrigContextVTable {
@@ -362,6 +364,18 @@ public:
         if (isDevice1 && hookGetImm1 && hookDefCtx1) {
             PatchSlotIfNeeded(devVtbl, 43, hookGetImm1, targetEntry->origGetImmediateContext1, fallbackDevice_.origGetImmediateContext1, d3d11Range_);
             PatchSlotIfNeeded(devVtbl, 44, hookDefCtx1, targetEntry->origCreateDeferredContext1, fallbackDevice_.origCreateDeferredContext1, d3d11Range_);
+        }
+    }
+
+    // ID3D11Device::CreateBuffer (slot 3), for the avatar BlendShapes (u2r/u2r_morph_runtime.hpp)
+    void InstallDeviceBufferHook(void** devVtbl, FnCreateBuffer hookBuffer) {
+        if (!devVtbl || devVtbl[3] == reinterpret_cast<void*>(hookBuffer)) return;
+        std::unique_lock<std::shared_mutex> writeLock(registryMutex_);
+        EnsureRangesLoaded();
+        for (OrigDeviceVTable& item : deviceTables_) {
+            if (item.vtablePtr != devVtbl) continue;
+            PatchSlotIfNeeded(devVtbl, 3, hookBuffer, item.origCreateBuffer, fallbackDevice_.origCreateBuffer, d3d11Range_);
+            return;
         }
     }
 

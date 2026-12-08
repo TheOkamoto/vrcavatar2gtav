@@ -80,6 +80,7 @@ private:
     void PushArg(uint32_t argVal) { PushRaw(&argVal, sizeof(argVal)); }
     void PushArg(float argVal) { PushRaw(&argVal, sizeof(argVal)); }
     void PushArg(const char* argVal) { nativePush_(reinterpret_cast<uint64_t>(argVal)); }
+    void PushArg(int* argVal) { nativePush_(reinterpret_cast<uint64_t>(argVal)); }  // natives that clear the handle
 
     void PushRaw(const void* srcPtr, size_t byteLen) {
         uint64_t rawVal = 0;

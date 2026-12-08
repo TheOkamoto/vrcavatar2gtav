@@ -8,6 +8,7 @@ scalar/quaternion/YAML vector parsing, multi-model scoped `GTAVPhysBones.ini`
 merging & exporting, and the offline `PhysBoneChainSimulator`.
 """
 
+import re
 from configparser import ConfigParser
 import collections as collections_module
 import math
@@ -36,6 +37,16 @@ except ImportError:
         VANILLA_RESERVED_BONE_TAGS,
         VRCHAT_PHYSBONE_SCRIPT_GUID,
     )
+
+def join_bone_names(names: Sequence[str]) -> str:
+    """Comma-separated list of bone names; a comma inside a name ("F,Twin.L") is written as \\,."""
+    return ", ".join(str(name).replace(",", "\\,") for name in names)
+
+
+def split_bone_names(raw_text: str) -> List[str]:
+    parts = re.split(r"(?<!\\),", raw_text)
+    return [item.replace("\\,", ",").strip() for item in parts if item.strip()]
+
 
 def parse_vec3_string(raw_text: str, default_val: Tuple[float, float, float] = (0.0, 0.0, 0.0)) -> Tuple[float, float, float]:
     """Parse a comma-separated 3D vector string into a float tuple."""
@@ -119,8 +130,8 @@ def load_physbone_config(cfg_path: Union[str, Path]) -> Dict[str, Any]:
             continue
         chain_key = section_name[len("chain.") :]
         sec = parser[section_name]
-        chain_bones = [item.strip() for item in sec.get("chain_bones", "").split(",") if item.strip()]
-        source_bones = [item.strip() for item in sec.get("source_bones", "").split(",") if item.strip()]
+        chain_bones = split_bone_names(sec.get("chain_bones", ""))
+        source_bones = split_bone_names(sec.get("source_bones", ""))
         parent_bone_name = sec.get("parent_bone", "SKEL_Head").strip() or "SKEL_Head"
         default_parent_tag = PARENT_BONE_TAGS.get(parent_bone_name, SKEL_HEAD_TAG)
         gtav_chain_name = sec.get("gtav_chain_name", "").strip()
@@ -261,8 +272,8 @@ def save_physbone_config(
         if cfg_data.get("gtav_chain_name"):
             lines.append(f"gtav_chain_name = {cfg_data['gtav_chain_name']}")
         lines.append(f"root_bone = {cfg_data.get('root_bone', '')}")
-        lines.append(f"chain_bones = {', '.join(cfg_data.get('chain_bones', []))}")
-        lines.append(f"source_bones = {', '.join(cfg_data.get('source_bones', []))}")
+        lines.append(f"chain_bones = {join_bone_names(cfg_data.get('chain_bones', []))}")
+        lines.append(f"source_bones = {join_bone_names(cfg_data.get('source_bones', []))}")
         parent_bone = str(cfg_data.get("parent_bone", "SKEL_Head"))
         parent_tag = int(cfg_data.get("parent_bone_tag", PARENT_BONE_TAGS.get(parent_bone, SKEL_HEAD_TAG)))
         lines.append(f"parent_bone = {parent_bone}")
@@ -395,6 +406,7 @@ def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
                     "name": sec.get(prefix + "name", ""),
                     "tag": sec.getint(prefix + "tag", 0),
                     "max_angle": sec.getfloat(prefix + "max_angle", 50.0),
+                    "joints": sec.getint(prefix + "joints", 1),
                     "local_pos": loc_pos,
                     "local_rot": loc_rot,
                     "limit_axis_local": lim_axis,
@@ -414,6 +426,7 @@ def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
                     "gravity": sec.getfloat("gravity", 0.0),
                     "gravity_falloff": sec.getfloat("gravity_falloff", 0.0),
                     "immobile": sec.getfloat("immobile", 0.3),
+                    "immobile_type": sec.getint("immobile_type", 0),
                     "limit_type": sec.getint("limit_type", 1),
                     "max_angle_x": sec.getfloat("max_angle_x", 50.0),
                     "max_angle_z": sec.getfloat("max_angle_z", 45.0),
@@ -687,6 +700,7 @@ def export_physbone_asi_ini(
         lines.append(f"gravity = {float(cfg_data.get('gravity', 0.0)):.6f}")
         lines.append(f"gravity_falloff = {float(cfg_data.get('gravity_falloff', 0.0)):.6f}")
         lines.append(f"immobile = {float(cfg_data.get('immobile', 0.3)):.6f}")
+        lines.append(f"immobile_type = {int(cfg_data.get('immobile_type', 0))}")
         lines.append(f"limit_type = {int(cfg_data.get('limit_type', 1))}")
         lines.append(f"max_angle_x = {float(cfg_data.get('max_angle_x', 50.0)):.6f}")
         lines.append(f"max_angle_z = {float(cfg_data.get('max_angle_z', 45.0)):.6f}")
@@ -716,6 +730,7 @@ def export_physbone_asi_ini(
             lines.append(f"bone_{bone_idx}_name = {bone_entry['name']}")
             lines.append(f"bone_{bone_idx}_tag = {int(bone_entry['tag'])}")
             lines.append(f"bone_{bone_idx}_max_angle = {node_max_angle:.6f}")
+            lines.append(f"bone_{bone_idx}_joints = {int(bone_entry.get('joints', 1))}")
             lines.append(f"bone_{bone_idx}_local_pos = {loc_pos[0]:.7f}, {loc_pos[1]:.7f}, {loc_pos[2]:.7f}")
             lines.append(f"bone_{bone_idx}_local_rot = {loc_rot[0]:.7f}, {loc_rot[1]:.7f}, {loc_rot[2]:.7f}, {loc_rot[3]:.7f}")
             lines.append(f"bone_{bone_idx}_limit_axis = {lim_axis[0]:.7f}, {lim_axis[1]:.7f}, {lim_axis[2]:.7f}")

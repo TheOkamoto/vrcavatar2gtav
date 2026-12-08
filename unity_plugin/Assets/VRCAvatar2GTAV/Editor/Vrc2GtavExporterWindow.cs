@@ -157,7 +157,11 @@ namespace Vrc2Gtav.Editor
                 : _avatar.IsValid;
             ExecutionCommandSpec previewSpec = sourceOk ? BuildCurrentExportSpec(false) : default(ExecutionCommandSpec);
             bool hasExportError = sourceOk && previewSpec.HasValidationError;
+            string blocked = _runner.IsRunning
+                ? null
+                : U2RDynamicBoneGuard.DescribeFirstBlocked(_langMode, _options, _avatar, _protagonistSlots);
             bool canStart = !_runner.IsRunning
+                && blocked == null
                 && sourceOk
                 && !hasExportError
                 && Vrc2GtavCommandBuilder.HasAnyTarget(_options)
@@ -166,7 +170,8 @@ namespace Vrc2Gtav.Editor
                 && Vrc2GtavConfigDiscovery.IsValidPython(_paths.PythonExe, _paths.BackendMode, out _);
 
             _logWidget.Draw(
-                _runner, _langMode, _paths.RepoRoot, _statusMessage, _statusSeverity, canStart, StartAvatarExport, position.height, Repaint);
+                _runner, _langMode, _paths.RepoRoot, blocked ?? _statusMessage, blocked != null ? MessageType.Error : _statusSeverity,
+                canStart, StartAvatarExport, position.height, Repaint);
         }
 
         private ResolvedAvatarSource DrawAvatarSourceCard(
@@ -208,6 +213,8 @@ namespace Vrc2Gtav.Editor
                 EditorGUILayout.LabelField(T("avatar.resolved_name"), av.AvatarName);
                 GUILayout.Label(T("avatar.resolved_source") + ": " + av.SourcePath, _wrapMiniLabelStyle, GUILayout.ExpandWidth(true));
                 Vrc2GtavAvatarResolver.DrawTriangleBudget(av.ObjectRef as GameObject, _langMode);
+                string dynamicBone = U2RDynamicBoneGuard.Describe(_langMode, av);
+                if (dynamicBone != null) EditorGUILayout.HelpBox(dynamicBone, MessageType.Error);
             }
             else
             {
@@ -240,12 +247,15 @@ namespace Vrc2Gtav.Editor
             _options.TargetMichael = EditorGUILayout.ToggleLeft(T("target.michael"), _options.TargetMichael);
             _options.TargetFranklin = EditorGUILayout.ToggleLeft(T("target.franklin"), _options.TargetFranklin);
             _options.TargetTrevor = EditorGUILayout.ToggleLeft(T("target.trevor"), _options.TargetTrevor);
+            string addedNpc = Vrc2GtavStoryNpcs.DrawPicker(_langMode, _options, _wrapMiniLabelStyle);
             int targetCount = Vrc2GtavCommandBuilder.CountSelectedTargets(_options);
             Vrc2GtavMultiSlotSync.SyncTargetModeAuto(targetCount, _options, _protagonistSlots, ref _avatar, _texturesPanel);
             bool nextPerSlot = EditorGUILayout.ToggleLeft(new GUIContent(T("target.per_slot_toggle"), T("target.per_slot_hint")), _options.PerProtagonistSlots);
+            if (_options.StoryNpcs.Count > 0) nextPerSlot = true;
             Vrc2GtavMultiSlotSync.ApplyPerSlotToggle(nextPerSlot, targetCount, _options, _protagonistSlots, ref _avatar, _texturesPanel);
             GUILayout.Label(T("target.per_slot_hint"), _wrapMiniLabelStyle);
-            if (targetCount >= 2 && _options.PerProtagonistSlots)
+            if (addedNpc != null) _activeSlotPed = addedNpc;
+            if (targetCount >= 2 && _options.PerProtagonistSlots && addedNpc == null)
             {
                 if (!prevM && _options.TargetMichael) _activeSlotPed = "player_zero";
                 else if (!prevF && _options.TargetFranklin) _activeSlotPed = "player_one";

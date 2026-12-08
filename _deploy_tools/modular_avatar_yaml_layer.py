@@ -28,6 +28,7 @@ if str(COMMON_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(COMMON_TOOLS_DIR))
 
 import error_handler_helper as err_helper
+import u2r_unity_yaml
 
 try:
     import unity_scene_helper
@@ -360,7 +361,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
         return _MA_PARSED_YAML_CACHE[cache_key]
 
     try:
-        raw_text = resolved_path.read_text(encoding="utf-8", errors="replace")
+        raw_text = u2r_unity_yaml.read_unity_text(resolved_path, "replace")
     except OSError as exc:
         err_helper.get_active_logger_from_env(stage_name="ma_parse").warning(
             f"Failed reading Unity YAML {resolved_path}: {exc}"
@@ -452,15 +453,18 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
                 else []
             )
             mesh_fid, mesh_guid = _extract_inline_ref(mesh_match.group(1)) if mesh_match else ("0", "")
+            root_bone = root_bone_match.group(1) if root_bone_match else "0"
+            # Unity draws a SkinnedMeshRenderer without bones as a rigid mesh on its own transform, like a MeshRenderer
+            rigid_skin = class_id == "137" and root_bone == "0" and re.search(r"^\s*m_Bones: *\[\]", block, re.MULTILINE)
             if game_object_match:
                 renderers[game_object_match.group(1)] = {
                     "comp_fid": file_id,
                     "go_fid": game_object_match.group(1),
-                    "class_id": class_id,
+                    "class_id": "23" if rigid_skin else class_id,
                     "enabled": (int(enabled_match.group(1)) != 0) if enabled_match else True,
                     "mesh_fid": mesh_fid,
                     "mesh_guid": mesh_guid,
-                    "root_bone_tr": root_bone_match.group(1) if root_bone_match else "0",
+                    "root_bone_tr": root_bone,
                     "mat_guids": mat_guids,
                 }
         elif class_id == "33":
@@ -1618,7 +1622,7 @@ def _read_fbx_meta_mesh_fids(fbx_path: Path) -> Dict[str, str]:
     if not meta_path.is_file():
         return fid_map
     try:
-        raw_text = meta_path.read_text(encoding="utf-8", errors="ignore")
+        raw_text = u2r_unity_yaml.read_unity_text(meta_path)
     except OSError:
         return fid_map
     rec_match = re.search(

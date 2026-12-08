@@ -392,8 +392,9 @@ public:
         binFile.read(magicBuf, 4);
         binFile.read(reinterpret_cast<char*>(&packVer), sizeof(packVer));
         binFile.read(reinterpret_cast<char*>(&clipCount), sizeof(clipCount));
-        binFile.read(reinterpret_cast<char*>(&strTableOff), sizeof(strTableOff));
+        // Same order as animator_pack_layer._HEADER_STRUCT: the TOC offset first, then the string table
         binFile.read(reinterpret_cast<char*>(&tocOff), sizeof(tocOff));
+        binFile.read(reinterpret_cast<char*>(&strTableOff), sizeof(strTableOff));
         if (!binFile.good() || std::memcmp(magicBuf, "VANI", 4) != 0 || packVer != 1u) return false;
 
         binFile.seekg(static_cast<std::streamoff>(strTableOff), std::ios::beg);

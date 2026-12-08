@@ -26,6 +26,8 @@
 #include "u2r_animator_persist.hpp"
 #include "u2r_animator_types.hpp"
 #include "u2r_manifest_loader.hpp"
+#include "u2r_manifest_parse.hpp"
+#include "u2r_morph_runtime.hpp"
 #include "../vtoon_native_call.hpp"
 
 namespace gtav_vtoon {
@@ -45,6 +47,7 @@ public:
         const size_t slashPos = fullStr.find_last_of("\\/");
         gameRootDir_ = (slashPos != std::string::npos) ? fullStr.substr(0, slashPos + 1) : "";
         ScanAvailableProfiles();
+        U2RMorphRuntime::Instance().StartLoading(gameRootDir_);
     }
 
     void ScanAvailableProfiles() {
@@ -127,6 +130,12 @@ public:
     std::string GetAvatarName() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return avatarName_; }
     std::string GetActivePedName() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return activePedName_; }
     std::string GetIconAtlasPath() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return iconAtlasPath_; }
+    // For the morph runtime on the render thread: which ped the animator drives and what it wrote this tick
+    void CopyShapeValues(std::string& outPed, U2RShapeValues& outValues) const {
+        std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
+        outPed = loaded_ ? activePedName_ : std::string();
+        outValues = evaluatedBlendshapes_;
+    }
     std::string GetPosePackPath() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return posePackPath_; }
     std::string GetRootMenuId() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return rootMenuId_; }
     bool GetActiveActionPose(std::string& outId, std::string& outName, float& outSec, float& outWgt, float& outTransDur) const {
@@ -300,108 +309,12 @@ private:
         slotRamps_.clear();
         evaluatedToggles_.clear();
         evaluatedBlendshapes_.clear();
+        heldShapes_.clear();
         evaluatedMatProps_.clear();
         evaluatedOtherFloats_.clear();
         audio_.Clear();
         buttonPulses_.clear();
         clipPack_.Close();
-    }
-
-    static bool ParseMotionTree(const JsonValue& motionJson, AnimMotionNode& outNode) {
-        if (motionJson.kind != JsonKind::ObjectVal) return false;
-        const std::string kindStr = motionJson.Str("kind");
-        if (kindStr == "clip") {
-            outNode.isBlendTree = false;
-            outNode.clipId = motionJson.Str("clip_id");
-            return !outNode.clipId.empty();
-        }
-        if (kindStr == "blend_tree") {
-            outNode.isBlendTree = true;
-            outNode.blendTypeId = motionJson.Int("blend_type_id", 0);
-            outNode.blendParamX = motionJson.Str("blend_parameter");
-            outNode.blendParamY = motionJson.Str("blend_parameter_y");
-            const JsonValue* childsJson = motionJson.Find("children");
-            if (childsJson && childsJson->kind == JsonKind::ArrayVal) {
-                for (const JsonValue& childItem : childsJson->arrVal) {
-                    AnimMotionNode::ChildEntry entryObj;
-                    entryObj.thresholdVal = childItem.Flt("threshold", 0.0f);
-                    entryObj.directParam = childItem.Str("direct_blend_parameter");
-                    const JsonValue* posArr = childItem.Find("position");
-                    if (posArr && posArr->kind == JsonKind::ArrayVal && posArr->arrVal.size() >= 2u) {
-                        entryObj.posX = static_cast<float>(posArr->arrVal[0].numVal);
-                        entryObj.posY = static_cast<float>(posArr->arrVal[1].numVal);
-                    }
-                    const JsonValue* subMot = childItem.Find("motion");
-                    if (subMot && subMot->kind == JsonKind::ObjectVal) {
-                        AnimMotionNode subNode;
-                        if (ParseMotionTree(*subMot, subNode)) {
-                            entryObj.motionBox.push_back(std::move(subNode));
-                        }
-                    }
-                    outNode.children.push_back(std::move(entryObj));
-                }
-            }
-            return !outNode.children.empty();
-        }
-        return false;
-    }
-
-    static AnimTransition ParseTransition(const JsonValue& transJson) {
-        AnimTransition transOut;
-        transOut.dstStateId = transJson.Str("dst_state_id");
-        transOut.dstMachineId = transJson.Str("dst_machine_id");
-        transOut.isExit = transJson.Bool("is_exit", false);
-        transOut.isMute = transJson.Bool("mute", false);
-        transOut.hasExitTime = transJson.Bool("has_exit_time", false);
-        transOut.exitTime = transJson.Flt("exit_time", 0.75f);
-        transOut.hasFixedDuration = transJson.Bool("has_fixed_duration", true);
-        transOut.durationSec = transJson.Flt("transition_duration", 0.0f);
-        transOut.transitionOffset = transJson.Flt("transition_offset", 0.0f);
-        transOut.canToSelf = transJson.Bool("can_transition_to_self", true);
-        const JsonValue* condsArr = transJson.Find("conditions");
-        if (condsArr && condsArr->kind == JsonKind::ArrayVal) {
-            for (const JsonValue& condItem : condsArr->arrVal) {
-                AnimCondition condObj;
-                condObj.modeId = condItem.Int("mode_id", 1);
-                condObj.paramName = condItem.Str("parameter");
-                condObj.thresholdVal = condItem.Flt("threshold", 0.0f);
-                transOut.conds.push_back(std::move(condObj));
-            }
-        }
-        return transOut;
-    }
-
-    static void ParseBehaviours(const JsonValue* behavArr, std::vector<AnimBehaviour>& outList) {
-        if (!behavArr || behavArr->kind != JsonKind::ArrayVal) return;
-        for (const JsonValue& behavItem : behavArr->arrVal) {
-            AnimBehaviour behavObj;
-            behavObj.kindName = behavItem.Str("kind");
-            behavObj.targetSlot = behavItem.Str("target_playable", behavItem.Str("playable"));
-            behavObj.targetLayerIdx = behavItem.Int("layer_index", behavItem.Int("layer", 0));
-            behavObj.goalWeight = behavItem.Flt("goal_weight", 1.0f);
-            behavObj.blendDurSec = behavItem.Flt("blend_duration", 0.0f);
-            const JsonValue* opsArr = behavItem.Find("parameters");
-            if (opsArr && opsArr->kind == JsonKind::ArrayVal) {
-                for (const JsonValue& opItem : opsArr->arrVal) {
-                    AnimDriverOp opObj;
-                    opObj.opKind = opItem.Str("type", "set");
-                    opObj.paramName = opItem.Str("name");
-                    opObj.sourceName = opItem.Str("source");
-                    opObj.valAmt = opItem.Flt("value", 0.0f);
-                    opObj.minVal = opItem.Flt("value_min", 0.0f);
-                    opObj.maxVal = opItem.Flt("value_max", 1.0f);
-                    opObj.chanceVal = opItem.Flt("chance", 1.0f);
-                    opObj.convertRange = opItem.Bool("convert_range", false);
-                    opObj.srcMin = opItem.Flt("source_min", 0.0f);
-                    opObj.srcMax = opItem.Flt("source_max", 1.0f);
-                    opObj.dstMin = opItem.Flt("dest_min", 0.0f);
-                    opObj.dstMax = opItem.Flt("dest_max", 1.0f);
-                    behavObj.driverOps.push_back(std::move(opObj));
-                }
-            }
-            ParseU2RAudioBehaviour(behavItem, behavObj);
-            if (!behavObj.kindName.empty()) outList.push_back(std::move(behavObj));
-        }
     }
 
     bool LoadBundleLocked(const std::string& bundleDir, const std::string& pedName, uint32_t modelHash,
@@ -547,6 +460,9 @@ private:
                     if (subMachObj && subMachObj->kind == JsonKind::ObjectVal) {
                         for (const auto& machPair : subMachObj->objVal) {
                             layerObj.machineDefaultState[machPair.first] = machPair.second.Str("default_state_id");
+                            const JsonValue* machEntry = machPair.second.Find("entry_transitions");
+                            if (!machEntry || machEntry->kind != JsonKind::ArrayVal) continue;
+                            for (const JsonValue& trItem : machEntry->arrVal) layerObj.machineEntry[machPair.first].push_back(ParseTransition(trItem));
                         }
                     }
                     const JsonValue* statesArr = layerItem.Find("states");
@@ -623,9 +539,13 @@ private:
                 nonDefParams[paramPair.first] = paramPair.second.curVal;
             }
         }
+        std::unordered_map<std::string, float> shapeSums;
+        for (const auto& shapePair : evaluatedBlendshapes_) {
+            shapeSums[shapePair.first] = shapePair.second.sum;
+        }
         SaveAnimatorPersistFile(
             activeBundleDir_, avatarName_, activePedName_, baseLayerUserEnabled_,
-            nonDefParams, evaluatedBlendshapes_, evaluatedToggles_);
+            nonDefParams, shapeSums, evaluatedToggles_);
     }
 
     void FeedGtaBuiltinsLocked(VToonNativeInvoker& natives, int pedHandle) {
@@ -685,22 +605,36 @@ private:
         }
     }
 
-    int ResolveTransitionTargetLocked(const AnimLayerNode& layerRef, const AnimTransition& transRef) const {
-        if (transRef.isExit) {
-            auto defIter = layerRef.stateIndexById.find(layerRef.defaultStateId);
-            return (defIter != layerRef.stateIndexById.end()) ? static_cast<int>(defIter->second) : 0;
+    // Unity's Entry node: the first entry transition whose conditions hold (of the layer, or of a sub state
+    // machine when `machineId` is given), else that machine's default state
+    int ResolveEntryLocked(const AnimLayerNode& layerRef, const std::string& machineId, int depth) const {
+        const std::vector<AnimTransition>* entries = &layerRef.entryTransitions;
+        std::string defaultId = layerRef.defaultStateId;
+        if (!machineId.empty()) {
+            const auto entryIter = layerRef.machineEntry.find(machineId);
+            entries = entryIter != layerRef.machineEntry.end() ? &entryIter->second : nullptr;
+            const auto defaultIter = layerRef.machineDefaultState.find(machineId);
+            defaultId = defaultIter != layerRef.machineDefaultState.end() ? defaultIter->second : std::string();
         }
+        for (size_t idx = 0; entries && depth < 8 && idx < entries->size(); ++idx) {
+            const AnimTransition& entry = (*entries)[idx];
+            if (entry.isMute || !CheckConditionsLocked(entry.conds)) continue;
+            const auto stateIter = layerRef.stateIndexById.find(entry.dstStateId);
+            if (stateIter != layerRef.stateIndexById.end()) return static_cast<int>(stateIter->second);
+            if (!entry.dstMachineId.empty()) return ResolveEntryLocked(layerRef, entry.dstMachineId, depth + 1);
+        }
+        const auto defIter = layerRef.stateIndexById.find(defaultId);
+        if (defIter != layerRef.stateIndexById.end()) return static_cast<int>(defIter->second);
+        return machineId.empty() ? 0 : -1;
+    }
+
+    int ResolveTransitionTargetLocked(const AnimLayerNode& layerRef, const AnimTransition& transRef) const {
+        if (transRef.isExit) return ResolveEntryLocked(layerRef, std::string(), 0);
         if (!transRef.dstStateId.empty()) {
             auto foundIter = layerRef.stateIndexById.find(transRef.dstStateId);
             if (foundIter != layerRef.stateIndexById.end()) return static_cast<int>(foundIter->second);
         }
-        if (!transRef.dstMachineId.empty()) {
-            auto machIter = layerRef.machineDefaultState.find(transRef.dstMachineId);
-            if (machIter != layerRef.machineDefaultState.end()) {
-                auto stIter = layerRef.stateIndexById.find(machIter->second);
-                if (stIter != layerRef.stateIndexById.end()) return static_cast<int>(stIter->second);
-            }
-        }
+        if (!transRef.dstMachineId.empty()) return ResolveEntryLocked(layerRef, transRef.dstMachineId, 0);
         return -1;
     }
 
@@ -924,6 +858,7 @@ private:
 
             std::vector<std::pair<std::string, float>> clipWeights;
             CollectMotionClipWeightsLocked(evalState.motionNode, effWeight, clipWeights);
+            U2RShapeValues layerShapes;  // a blend tree adds its clips up before the layer blends over the ones below
             for (const auto& clipPair : clipWeights) {
                 auto metaIter = clipsMeta_.find(clipPair.first);
                 if (metaIter == clipsMeta_.end()) continue;
@@ -951,9 +886,9 @@ private:
                     if (curveRef.chanKind == kVaniChanObjectToggle) {
                         evaluatedToggles_[curveRef.primaryName] = (curveVal >= 0.5f);
                     } else if (curveRef.chanKind == kVaniChanBlendshape) {
-                        const std::string shapeKey = curveRef.primaryName + "." + curveRef.secondaryName;
-                        if (layerRef.isAdditive) evaluatedBlendshapes_[shapeKey] += curveVal * clipPair.second;
-                        else evaluatedBlendshapes_[shapeKey] = curveVal * clipPair.second;
+                        U2RShapeValue& shape = layerShapes[U2RShapeKey(curveRef.primaryName, curveRef.secondaryName)];
+                        shape.sum += curveVal * clipPair.second;
+                        shape.cover += clipPair.second;
                     } else if (curveRef.chanKind == kVaniChanMaterialProp) {
                         const std::string propKey = curveRef.primaryName + ":" + curveRef.secondaryName;
                         evaluatedMatProps_[propKey] = curveVal;
@@ -965,6 +900,8 @@ private:
                     }
                 }
             }
+            U2RHoldShapes(heldShapes_[static_cast<size_t>(&layerRef - layers_.data())], evalState.effectiveWriteDefaults, layerShapes);
+            U2RBlendShapeLayer(layerShapes, layerRef.isAdditive, evaluatedBlendshapes_);
         }
         audio_.Update(evaluatedToggles_, evaluatedOtherFloats_);
     }
@@ -1002,7 +939,8 @@ private:
     std::unordered_map<std::string, float> slotWeights_;
     std::unordered_map<std::string, AnimWeightRamp> slotRamps_;
     std::unordered_map<std::string, bool> evaluatedToggles_;
-    std::unordered_map<std::string, float> evaluatedBlendshapes_;
+    U2RShapeValues evaluatedBlendshapes_;
+    std::unordered_map<size_t, U2RShapeValues> heldShapes_;  // per layer, for Write Defaults off
     std::unordered_map<std::string, float> evaluatedMatProps_;
     std::unordered_map<std::string, float> evaluatedOtherFloats_;
     U2RAnimatorAudio audio_;

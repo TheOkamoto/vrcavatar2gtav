@@ -170,6 +170,7 @@ struct AnimLayerNode {
     std::vector<AnimStateNode> states;
     std::unordered_map<std::string, size_t> stateIndexById;
     std::unordered_map<std::string, std::string> machineDefaultState;
+    std::unordered_map<std::string, std::vector<AnimTransition>> machineEntry;  // a sub state machine's Entry node
     int curStateIdx = -1;
     float stateTimeSec = 0.0f;
     int prevStateIdx = -1;

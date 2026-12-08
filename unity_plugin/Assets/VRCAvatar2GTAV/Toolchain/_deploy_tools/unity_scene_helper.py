@@ -15,6 +15,7 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+import u2r_unity_yaml
 
 try:
     import error_handler_helper as err_helper
@@ -212,7 +213,7 @@ def _stream_parse_unity_yaml_uncached(yaml_path: Path) -> Dict[str, object]:
         elif current_type == "1001":
             prefab_instances[current_id] = current_prefab_instance
 
-    with open(yaml_path, "r", encoding="utf-8", errors="ignore") as yaml_handle:
+    with u2r_unity_yaml.open_unity_text(yaml_path) as yaml_handle:
         for raw_line in yaml_handle:
             if raw_line.startswith("--- !u!"):
                 flush_block()

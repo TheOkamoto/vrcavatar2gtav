@@ -51,6 +51,12 @@ namespace Vrc2Gtav.Editor
             ["avatar.browse_file"] = new[] { "Browse Archive/Scene...", "Procurar Arquivo...", "ファイル参照..." },
             ["avatar.resolved_name"] = new[] { "Avatar Name", "Nome do Avatar", "アバター名" },
             ["avatar.resolved_source"] = new[] { "Source Path", "Caminho", "ソースパス" },
+            ["avatar.dynamic_bone"] = new[]
+            {
+                "Dynamic Bone is not supported: '{0}' uses it on {1}. VRChat deprecated this asset; convert it with VRChat SDK > Utilities > Convert DynamicBones To PhysBones. Build blocked.",
+                "Dynamic Bone não é suportado: '{0}' usa em {1}. O VRChat descontinuou esse asset; converta em VRChat SDK > Utilities > Convert DynamicBones To PhysBones. Build bloqueado.",
+                "Dynamic Bone には対応していません：'{0}' の {1} で使われています。VRChat では非推奨です。VRChat SDK > Utilities > Convert DynamicBones To PhysBones で変換してください。ビルドできません。"
+            },
             ["avatar.dirty_warning"] = new[]
             {
                 "The active scene has unsaved changes. Save it so Python/Blender reads the latest Hierarchy setup.",
@@ -303,6 +309,7 @@ namespace Vrc2Gtav.Editor
             ["btn.open_logs"] = new[] { "Open Logs Folder", "Abrir Pasta Logs", "ログフォルダを開く" },
 
             ["status.idle"] = new[] { "Ready.", "Pronto.", "待機中" },
+            ["status.blocked"] = new[] { "Blocked: see below.", "Bloqueado: veja abaixo.", "ビルド不可：下を確認" },
             ["status.running"] = new[] { "Running...", "Executando...", "実行中..." },
             ["status.done_ok"] = new[] { "Completed successfully.", "Concluído com sucesso.", "正常に完了しました。" },
             ["status.done_err"] = new[] { "Finished with errors (exit code {0}).", "Finalizado com erro (código {0}).", "エラーで終了しました（終了コード {0}）。" },
@@ -379,6 +386,18 @@ namespace Vrc2Gtav.Editor
                 "Per-Protagonist Tabs (Batch export 2-3 different avatars at once)",
                 "Abas por Personagem (Exportar 2 ou 3 avatares diferentes de uma vez)",
                 "主人公ごとに別タブ設定（2〜3人を別アバターで同時に一括出力する時用）"
+            },
+            ["npc.section"] = new[]
+            {
+                "Main story characters",
+                "Personagens da história principal",
+                "メインストーリーのキャラクター"
+            },
+            ["npc.hint"] = new[]
+            {
+                "Each marked character gets its own tab to choose the avatar. Both the gameplay and the cutscene model are replaced (up to 12).",
+                "Cada personagem marcado ganha uma aba para escolher o avatar. O modelo do jogo e o da cutscene são trocados (até 12).",
+                "チェックしたキャラクターごとにアバターを選ぶタブが追加されます。ゲーム用とカットシーン用の両方のモデルを置き換えます（最大12）。"
             },
             ["target.per_slot_hint"] = new[]
             {

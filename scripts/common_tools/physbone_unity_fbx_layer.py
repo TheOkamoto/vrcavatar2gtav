@@ -18,6 +18,7 @@ import re as regex_module
 import struct
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 import zlib
+import u2r_unity_yaml
 
 try:
     from physbone_presets_layer import (
@@ -65,7 +66,7 @@ def extract_unity_physbones_from_prefab(
     if not resolved_prefab.is_file():
         raise FileNotFoundError(f"Unity prefab not found: {resolved_prefab}")
 
-    raw_text = resolved_prefab.read_text(encoding="utf-8", errors="replace")
+    raw_text = u2r_unity_yaml.read_unity_text(resolved_prefab, "replace")
     documents = regex_module.split(r"(?=^--- !u!\d+ &\d+)", raw_text, flags=regex_module.MULTILINE)
 
     gameobject_names: Dict[str, str] = {}
@@ -809,7 +810,7 @@ def _stream_parse_unity_physbone_doc(doc_path: Path) -> Dict[str, Any]:
                 marshmallow_setups[cur_id] = cur_obj
         cur_obj = None
 
-    with doc_path.open("r", encoding="utf-8", errors="ignore") as yaml_file:
+    with u2r_unity_yaml.open_unity_text(doc_path) as yaml_file:
         for raw_line in yaml_file:
             if raw_line.startswith("--- !u!"):
                 _flush_cur()
@@ -1042,7 +1043,7 @@ def _parse_marshmallow_asset_file(asset_path: Path) -> Dict[str, Any]:
     if not asset_path.is_file():
         return {}
     data: Dict[str, Any] = {}
-    for raw_line in asset_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+    for raw_line in u2r_unity_yaml.read_unity_text(asset_path).splitlines():
         stripped_line = raw_line.strip()
         for fld in (
             "path_breast_L",

@@ -20,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+import u2r_unity_yaml
 
 COMMON_TOOLS_DIR = Path(__file__).resolve().parent
 if str(COMMON_TOOLS_DIR) not in sys.path:
@@ -276,7 +277,7 @@ def _read_fbx_meta_external_materials(fbx_path: Path) -> Dict[str, str]:
     if not meta_path.is_file():
         return {}
     try:
-        raw_text = meta_path.read_text(encoding="utf-8", errors="ignore")
+        raw_text = u2r_unity_yaml.read_unity_text(meta_path)
     except OSError:
         return {}
     ext_map: Dict[str, str] = {}
@@ -286,7 +287,7 @@ def _read_fbx_meta_external_materials(fbx_path: Path) -> Dict[str, str]:
         r"[ \t]*second:\s*\{[^\}]*guid:\s*([0-9a-fA-F]{32})",
         raw_text,
     ):
-        slot_name = ext_match.group(1).strip().strip("\"'")
+        slot_name = _decode_unity_scalar(ext_match.group(1))
         mat_guid = ext_match.group(2).strip().lower()
         if slot_name and mat_guid:
             ext_map[slot_name] = mat_guid
@@ -380,7 +381,7 @@ def collect_model_prefab_instance_payload(
     meta_path = Path(str(fbx_path) + ".meta")
     if meta_path.is_file():
         try:
-            meta_raw = meta_path.read_text(encoding="utf-8", errors="ignore")
+            meta_raw = u2r_unity_yaml.read_unity_text(meta_path)
             rec_match = re.search(r"fileIDToRecycleName:(.*?)(?=^\s{2}[A-Za-z_]|^\S|\Z)", meta_raw, re.DOTALL | re.MULTILINE)
             if rec_match:
                 for fid_str, obj_name in re.findall(r"(-?\d+):\s*([^\r\n]+)", rec_match.group(1)):
@@ -831,7 +832,7 @@ def load_unity_anim_blendshapes(
     if not resolved_path or not resolved_path.is_file():
         return {}
 
-    raw_text = resolved_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    raw_text = u2r_unity_yaml.read_unity_text(resolved_path, "replace").replace("\r\n", "\n")
     curve_blocks = re.split(r"(?m)^  - serializedVersion:\s*\d+", raw_text)
     shapes_map: Dict[str, float] = {}
 
@@ -1085,7 +1086,7 @@ def _build_guid_lookup(
 def _parse_unity_yaml_components(yaml_path: Path) -> Dict[str, Any]:
     """Parse relevant GameObject, Transform, SkinnedMeshRenderer, PrefabInstance, and MA ShapeChanger data."""
     try:
-        raw_text = yaml_path.read_text(encoding="utf-8", errors="replace")
+        raw_text = u2r_unity_yaml.read_unity_text(yaml_path, "replace")
     except OSError as exc:
         if err_helper is not None:
             err_helper.get_active_logger_from_env(stage_name="blendshape").warning(

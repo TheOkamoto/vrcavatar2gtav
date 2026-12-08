@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import deque
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -229,7 +230,9 @@ def discover_npc_location(
                 if dlc_dir.is_dir() and (dlc_dir / "dlc.rpf").is_file()
             )
             for dlc_dir in patchday_dirs:
-                candidate_archives.append((f"dlc:{dlc_dir.name}", dlc_dir / "dlc.rpf"))
+                # Some Online packs keep their peds in `dlc1.rpf` / `dlc2.rpf`.
+                for dlc_file in sorted(dlc_dir.glob("dlc*.rpf")):
+                    candidate_archives.append((f"dlc:{dlc_dir.name}", dlc_file))
 
     base_hits_by_inner: Dict[Tuple[str, str], List[str]] = {}
     dlc_hits_by_pack: Dict[Tuple[str, str, str], List[str]] = {}
@@ -446,7 +449,10 @@ def load_npc_registry(project_root: Optional[Path] = None) -> Dict[str, Any]:
     npcs_map = loaded.get("npcs")
     if not isinstance(npcs_map, dict):
         return {"npcs": {}}
-    return {"npcs": dict(npcs_map)}
+    registry: Dict[str, Any] = {"npcs": dict(npcs_map)}
+    if isinstance(loaded.get("vtoon_char_ids"), dict):
+        registry["vtoon_char_ids"] = dict(loaded["vtoon_char_ids"])
+    return registry
 
 
 def save_npc_registry(
@@ -461,6 +467,44 @@ def save_npc_registry(
         encoding="utf-8",
     )
     return reg_path
+
+
+FIRST_NPC_VTOON_ID = 4  # 1-3 are the protagonists
+LAST_NPC_VTOON_ID = 15  # GTAVVToon.asi holds 16 profiles (kMaxVToonCharacters), 0 meaning none
+
+
+def _story_character_key(ped_name: str) -> str:
+    """`ig_x`, `cs_x` and `csb_x` are one character and share one VToon profile id."""
+    return re.sub(r"^(?:ig|csb|cs)_", "", str(ped_name).lower())
+
+
+def reserve_vtoon_char_id(ped_name: str, project_root: Optional[Path] = None) -> int:
+    """Return the character's VToon profile id, reserving a free one in the registry the first time.
+
+    Call under `u2r_parallel_build.shared_files_lock()`: parallel slots reserve from the same file.
+    """
+    registry = load_npc_registry(project_root)
+    reserved = registry.setdefault("vtoon_char_ids", {})
+    wanted = _story_character_key(ped_name)
+    if wanted in reserved:
+        return int(reserved[wanted])
+    free = [slot for slot in range(FIRST_NPC_VTOON_ID, LAST_NPC_VTOON_ID + 1) if slot not in reserved.values()]
+    if not free:  # give back the ids of characters that are no longer installed
+        installed = {_story_character_key(name) for name in registry["npcs"]}
+        for stale in [key for key in reserved if key not in installed]:
+            free.append(reserved.pop(stale))
+    if not free:
+        raise ValueError(f"No free VToon profile for {ped_name}: restore one of the installed characters first")
+    reserved[wanted] = min(free)
+    save_npc_registry(registry, project_root)
+    return reserved[wanted]
+
+
+def _dlc_pack_rel(outer_rpf: Any) -> str:
+    """`update/x64/dlcpacks/<pack>/<file>.rpf` when the archive is a DLC pack, else ``."""
+    text = str(outer_rpf).replace("\\", "/")
+    marker = text.lower().find("update/x64/dlcpacks/")
+    return text[marker:] if marker >= 0 else ""
 
 
 def get_npc_staging_paths(
@@ -485,6 +529,7 @@ def get_npc_staging_paths(
     inner_stem = inner_rpf_rel.stem.lower()
 
     npc_rpf_root = resolved_staging / "npcs_rpf"
+    dlc_rel = _dlc_pack_rel(location["outer_rpf"])
     if outer_stem == "x64v":
         outer_extracted_dir = Path(rpf_paths_cfg["x64v_extracted"])
         outer_modded_rpf = Path(rpf_paths_cfg["x64v_modded_rpf"])
@@ -493,6 +538,13 @@ def get_npc_staging_paths(
             inner_extracted_dir = Path(rpf_paths_cfg["streamedpeds_extracted"])
         else:
             inner_extracted_dir = npc_rpf_root / f"{inner_stem}_extracted"
+    elif dlc_rel:
+        # A ped that only exists inside a DLC pack is installed at the same path under mods.
+        pack_tag = "_".join(Path(dlc_rel).with_suffix("").parts[-2:]).lower()
+        outer_extracted_dir = npc_rpf_root / f"{pack_tag}_extracted"
+        outer_modded_rpf = npc_rpf_root / f"{pack_tag}_modded.rpf"
+        outer_game_rpf = project_paths.get_gtav_mods_dir() / dlc_rel
+        inner_extracted_dir = npc_rpf_root / f"{pack_tag}_{inner_stem}_extracted"
     else:
         outer_extracted_dir = npc_rpf_root / f"{outer_stem}_extracted"
         outer_modded_rpf = npc_rpf_root / f"{outer_stem}_modded.rpf"
@@ -518,16 +570,19 @@ def get_npc_staging_paths(
                 modded_dlc_rpf = Path(patch_spec["dlc_rpf_file"])
                 game_dlc_rpf = Path(patch_spec["target_dlc_path"])
         else:
-            dlc_extracted_dir = npc_rpf_root / f"{dlc_name}_dlc_extracted"
-            models_extracted_dir = npc_rpf_root / f"{dlc_name}_models_extracted"
-            modded_dlc_rpf = npc_rpf_root / f"{dlc_name}_dlc.rpf"
+            dlc_file = Path(str(ovr_item["outer_rpf"])).name.lower() or "dlc.rpf"
+            file_tag = Path(dlc_file).stem
+            extra_tag = "" if file_tag == "dlc" else f"_{file_tag}"
+            dlc_extracted_dir = npc_rpf_root / f"{dlc_name}_{file_tag}_extracted"
+            models_extracted_dir = npc_rpf_root / f"{dlc_name}{extra_tag}_models_extracted"
+            modded_dlc_rpf = npc_rpf_root / f"{dlc_name}_{file_tag}.rpf"
             game_dlc_rpf = (
                 project_paths.get_gtav_mods_dir()
                 / "update"
                 / "x64"
                 / "dlcpacks"
                 / dlc_name
-                / "dlc.rpf"
+                / dlc_file
             )
         dlc_override_specs.append(
             {
@@ -724,6 +779,19 @@ def ensure_npc_staging_extracted(
     return paths_info
 
 
+def _drop_cloth_sidecar(drawable_path: Path) -> int:
+    """Delete the vanilla cloth `.yld` bound to a drawable that was just replaced.
+
+    The cloth data indexes the vertices of the original mesh; keeping it next to
+    a different mesh (or the invisible dummy) lets the game simulate past it.
+    """
+    cloth_path = drawable_path.with_suffix(".yld")
+    if not cloth_path.is_file():
+        return 0
+    cloth_path.unlink()
+    return 1
+
+
 def _patch_streamed_folder(
     ped_folder: Path,
     *,
@@ -734,12 +802,12 @@ def _patch_streamed_folder(
     dummy_ydd_path: Path,
 ) -> Dict[str, int]:
     """Patch one streamedpeds/<ped_name>/ folder in place."""
+    counts = {"primary_ydd": 0, "primary_ytd": 0, "dummy_ydd": 0, "cloth_removed": 0, "untouched": 0}
     if not ped_folder.is_dir():
-        return {"primary_ydd": 0, "primary_ytd": 0, "dummy_ydd": 0, "untouched": 0}
+        return counts
 
     primary_prefix = f"{primary_component.lower()}_"
     primary_tex_prefix = f"{primary_component.lower()}_diff_"
-    counts = {"primary_ydd": 0, "primary_ytd": 0, "dummy_ydd": 0, "untouched": 0}
 
     for entry_path in sorted(ped_folder.iterdir()):
         if not entry_path.is_file():
@@ -751,6 +819,7 @@ def _patch_streamed_folder(
             ped_damage_helper.validate_rpf7_resource_file(src_ydd)
             shutil.copyfile(src_ydd, entry_path)
             counts["primary_ydd"] += 1
+            counts["cloth_removed"] += _drop_cloth_sidecar(entry_path)
         elif low_name.startswith(primary_tex_prefix) and low_name.endswith(".ytd"):
             ped_damage_helper.validate_rpf7_resource_file(texture_ytd_path)
             shutil.copyfile(texture_ytd_path, entry_path)
@@ -760,6 +829,7 @@ def _patch_streamed_folder(
         ):
             shutil.copyfile(dummy_ydd_path, entry_path)
             counts["dummy_ydd"] += 1
+            counts["cloth_removed"] += _drop_cloth_sidecar(entry_path)
         else:
             counts["untouched"] += 1
     return counts

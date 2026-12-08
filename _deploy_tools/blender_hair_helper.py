@@ -1416,6 +1416,51 @@ def mark_face_source_polygons(mesh_data: Any) -> None:
     face_attr.data.foreach_set("value", [1] * len(mesh_data.polygons))
 
 
+_ORIG_FACE_ATTR = "vrc2gtav_orig_face"
+
+
+def remember_corner_normals(mesh_data: Any, bmesh_data: Any) -> Dict[Tuple[int, int], Tuple[float, float, float]]:
+    """
+    Photograph the artist normal of every (polygon, vertex) corner before faces are deleted or triangulated.
+    Blender stores custom normals relative to the surrounding topology, so editing it turns them into noise.
+    `bmesh_data` must hold `mesh_data` unchanged; its faces are tagged so `restore_corner_normals` finds them again.
+    """
+    if not mesh_data.has_custom_normals:
+        return {}
+    mesh_data.calc_normals_split()
+    loops = mesh_data.loops
+    corners = {
+        (poly.index, loops[loop_idx].vertex_index): tuple(loops[loop_idx].normal)
+        for poly in mesh_data.polygons
+        for loop_idx in poly.loop_indices
+    }
+    face_layer = bmesh_data.faces.layers.int.new(_ORIG_FACE_ATTR)
+    for face_idx, face_item in enumerate(bmesh_data.faces):
+        face_item[face_layer] = face_idx
+    return corners
+
+
+def restore_corner_normals(
+    mesh_data: Any,
+    corners: Dict[Tuple[int, int], Tuple[float, float, float]],
+    orig_vert_indices: Sequence[int],
+) -> None:
+    """Write the remembered normals onto the edited mesh; `orig_vert_indices` maps each vertex to its old index."""
+    face_attr = mesh_data.attributes.get(_ORIG_FACE_ATTR)
+    if not corners or face_attr is None:
+        return
+    loops = mesh_data.loops
+    loop_normals = [(0.0, 0.0, 0.0)] * len(loops)
+    for poly in mesh_data.polygons:
+        face_idx = face_attr.data[poly.index].value
+        for loop_idx in poly.loop_indices:
+            orig_vert = orig_vert_indices[loops[loop_idx].vertex_index]
+            loop_normals[loop_idx] = corners.get((face_idx, orig_vert), (0.0, 0.0, 0.0))
+    mesh_data.attributes.remove(mesh_data.attributes[_ORIG_FACE_ATTR])
+    mesh_data.use_auto_smooth = True
+    mesh_data.normals_split_custom_set(loop_normals)
+
+
 def _head_bone_names(armature_obj: Any) -> Set[str]:
     """`SKEL_Head` and every bone below it (facial and eye bones)."""
     head_bone = armature_obj.data.bones.get("SKEL_Head")

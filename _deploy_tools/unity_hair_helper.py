@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import vrc2gtav_paths as project_paths
+import u2r_unity_yaml
 try:
     import unity_scene_helper
 except ImportError:
@@ -135,7 +136,7 @@ def _parse_fbx_meta_external_materials(
     meta_path = Path(str(fbx_path) + ".meta")
     if not meta_path.is_file():
         return {}
-    meta_text = meta_path.read_text(encoding="utf-8", errors="ignore")
+    meta_text = u2r_unity_yaml.read_unity_text(meta_path)
     ext_section = re.search(
         r"externalObjects:(.*?)(?:^\s*materials:|\Z)",
         meta_text,
@@ -152,11 +153,7 @@ def _parse_fbx_meta_external_materials(
         re.MULTILINE,
     )
     for ext_match in entry_pattern.finditer(ext_section.group(1)):
-        raw_slot = ext_match.group(1).strip()
-        if (raw_slot.startswith('"') and raw_slot.endswith('"')) or (
-            raw_slot.startswith("'") and raw_slot.endswith("'")
-        ):
-            raw_slot = raw_slot[1:-1]
+        raw_slot = unity_scene_helper.decode_unity_name(ext_match.group(1)) if unity_scene_helper is not None else ext_match.group(1).strip()
         if "\\u" in raw_slot:
             raw_slot = re.sub(
                 r"\\u([0-9a-fA-F]{4})",
@@ -392,9 +389,9 @@ def _parse_yaml_blocks(yaml_path: Path) -> Dict[str, Any]:
                     {
                         "go_fid": game_object_match.group(1) if game_object_match else "0",
                         "enabled": (int(enabled_match.group(1)) != 0) if enabled_match else True,
-                        "merge_target_path": ref_path_match.group(1).strip() if ref_path_match else "",
-                        "prefix": prefab_match.group(1).strip() if prefab_match else "",
-                        "suffix": suffix_match.group(1).strip() if suffix_match else "",
+                        "merge_target_path": unity_scene_helper.decode_unity_name(ref_path_match.group(1)) if ref_path_match and unity_scene_helper is not None else "",
+                        "prefix": unity_scene_helper.decode_unity_name(prefab_match.group(1)) if prefab_match and unity_scene_helper is not None else "",
+                        "suffix": unity_scene_helper.decode_unity_name(suffix_match.group(1)) if suffix_match and unity_scene_helper is not None else "",
                     }
                 )
             elif script_guid == MA_BONE_PROXY_GUID:
@@ -418,7 +415,7 @@ def _parse_yaml_blocks(yaml_path: Path) -> Dict[str, Any]:
                     }
                 )
 
-    with open(yaml_path, "r", encoding="utf-8", errors="ignore") as yaml_stream:
+    with u2r_unity_yaml.open_unity_text(yaml_path) as yaml_stream:
         for raw_line in yaml_stream:
             if raw_line.startswith("--- !u!"):
                 _flush_block()

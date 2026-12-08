@@ -17,6 +17,7 @@ import re
 import struct
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import u2r_unity_yaml
 
 POSE_PACK_MAGIC = b"VPOS"
 POSE_PACK_VERSION = 1
@@ -180,7 +181,7 @@ def parse_humanoid_anim_curves(
     anim_path: Path,
 ) -> Tuple[float, bool, Dict[str, List[Tuple[float, float]]]]:
     """Fast parser for Unity `.anim` humanoid body muscle curves."""
-    raw_text = anim_path.read_text(encoding="utf-8", errors="replace")
+    raw_text = u2r_unity_yaml.read_unity_text(anim_path, "replace")
     stop_match = re.search(r"m_StopTime:\s*([-0-9.eE+]+)", raw_text)
     duration_sec = max(0.0, float(stop_match.group(1))) if stop_match else 0.0
     loop_match = re.search(r"m_LoopTime:\s*(\d+)", raw_text)

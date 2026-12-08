@@ -99,6 +99,7 @@
 
 ## 動作要件
 
+- **アバターは VRC PhysBones が必須です。Dynamic Bone には対応していません:** VRChat で非推奨となったアセットのため、`DynamicBone` コンポーネントが残っているアバターはエクスポーター画面とビルダーの両方で拒否されます。先に `VRChat SDK > Utilities > Convert DynamicBones To PhysBones` で変換してください。
 - **Grand Theft Auto V (Legacy)** のローカル環境
 - GTA V フォルダに **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)**（または `OpenIV.asi`）を導入済みであること（`mods/` 読み込みに必要）
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll` — `GTAVVToon.asi` のフレーム/`F10` フックおよび `GTAVPhysBones.asi` の Ped 追跡に推奨)

@@ -23,6 +23,8 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as numpy_lib
+import u2r_unity_yaml
+import unity_scene_helper
 try:
     from PIL import Image
 except ImportError:
@@ -316,9 +318,9 @@ def parse_unity_material_file(
     _visited_paths: Optional[set[str]] = None,
 ) -> Dict[str, Any]:
     """Extract core diffuse, normal, emission, tint, and alpha settings from a Unity `.mat`."""
-    mat_text = mat_path.read_text(encoding="utf-8", errors="replace")
+    mat_text = u2r_unity_yaml.read_unity_text(mat_path, "replace")
     name_match = re.search(r"^\s*m_Name:\s*(.+)$", mat_text, re.MULTILINE)
-    mat_name = name_match.group(1).strip() if name_match else mat_path.stem
+    mat_name = unity_scene_helper.decode_unity_name(name_match.group(1)) if name_match else mat_path.stem
 
     visited_set: set[str] = set(_visited_paths or ())
     mat_key = str(mat_path.resolve()).lower()

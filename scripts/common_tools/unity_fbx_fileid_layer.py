@@ -10,6 +10,7 @@ import re
 import struct
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
+import u2r_unity_yaml
 
 _PRIME_ONE, _PRIME_TWO, _PRIME_THREE = 11400714785074694791, 14029467366897019727, 1609587929392839161
 _PRIME_FOUR, _PRIME_FIVE = 9650029242287828579, 2870177450012600261
@@ -180,7 +181,7 @@ def known_object_file_ids(asset_path: Path) -> Set[str]:
             for node_path in [""] + list(fbx_transform_paths_by_file_id(Path(asset_path)).values()):
                 found.update(unity_model_file_id(type_name, node_path) for type_name in _MODEL_COMPONENT_TYPES)
             try:
-                meta_text = Path(str(asset_path) + ".meta").read_text(encoding="utf-8", errors="ignore")
+                meta_text = u2r_unity_yaml.read_unity_text(str(asset_path) + ".meta")
             except OSError:
                 meta_text = ""
             for table_match in re.finditer(r"(?:fileIDToRecycleName|internalIDToNameTable):(.*?)(?=^\s{2}[A-Za-z_]|^\S|\Z)", meta_text, re.DOTALL | re.MULTILINE):

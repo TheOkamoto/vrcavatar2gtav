@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import vrc2gtav_paths as project_paths
+import u2r_unity_yaml
+import unity_scene_helper
 
 # Modular Avatar & VRC script GUIDs verified from Packages/
 MA_MERGE_ARMATURE_GUID = "2df373bf91cf30b4bbd495e11cb1a2ec"
@@ -514,7 +516,7 @@ def parse_unity_material(
                 return _clone_parsed_unity_material(cached_mat)
         except OSError:
             mat_cache_key = None
-    raw_text = resolved_mat.read_text(encoding="utf-8", errors="ignore")
+    raw_text = u2r_unity_yaml.read_unity_text(resolved_mat)
 
     parent_data: Optional[Dict[str, Any]] = None
     parent_match = re.search(r"m_Parent:\s*\{([^\}]*)\}", raw_text)
@@ -534,7 +536,7 @@ def parse_unity_material(
             )
 
     name_match = re.search(r"^\s*m_Name:\s*(.*)$", raw_text, re.MULTILINE)
-    mat_name = name_match.group(1).strip() if name_match else resolved_mat.stem
+    mat_name = unity_scene_helper.decode_unity_name(name_match.group(1)) if name_match else resolved_mat.stem
     shader_match = re.search(r"m_Shader:\s*\{([^\}]*)\}", raw_text)
     shader_guid = _extract_ref_guid(shader_match.group(1)) if shader_match else (
         str(parent_data.get("shader_guid", "")) if parent_data else ""

@@ -1726,6 +1726,10 @@ def apply_modular_avatar_plan_in_blender(
                         src_mat = asset_mat if asset_mat is not None else mesh_mat_world
                         for vtx in mesh_obj.data.vertices:
                             vtx.co = mesh_mwi @ (host_mat @ (src_mat @ vtx.co))
+                        shape_keys = getattr(mesh_obj.data, "shape_keys", None)
+                        for key_block in shape_keys.key_blocks if shape_keys else ():
+                            for point in key_block.data:  # the keys keep their own positions: move them too
+                                point.co = mesh_mwi @ (host_mat @ (src_mat @ point.co))
                         det_val = (mesh_mwi @ host_mat @ src_mat).to_3x3().determinant()
                         if det_val < 0.0:
                             bmesh_flip = bmesh.new()

@@ -14,6 +14,7 @@ namespace Vrc2Gtav.Editor
         public bool TargetFranklin;
         public bool TargetTrevor;
         public bool PerProtagonistSlots;
+        public readonly HashSet<string> StoryNpcs = new HashSet<string>();  // keys of Vrc2GtavStoryNpcs
         public bool UserDisabledPerSlotForMulti;
         public bool UserEnabledPerSlotForSingle;
         public bool DeployToMods = true;
@@ -52,18 +53,19 @@ namespace Vrc2Gtav.Editor
             if (opts.TargetMichael) slots.Add("player_zero");
             if (opts.TargetFranklin) slots.Add("player_one");
             if (opts.TargetTrevor) slots.Add("player_two");
+            foreach (string key in opts.StoryNpcs) slots.AddRange(Vrc2GtavStoryNpcs.ModelsFor(key));
             return string.Join(",", slots);
         }
 
         public static bool HasAnyTarget(Vrc2GtavExportOptions opts)
         {
-            return opts.TargetMichael || opts.TargetFranklin || opts.TargetTrevor;
+            return opts.TargetMichael || opts.TargetFranklin || opts.TargetTrevor || opts.StoryNpcs.Count > 0;
         }
 
         public static int CountSelectedTargets(Vrc2GtavExportOptions opts)
         {
             if (opts == null) return 0;
-            return (opts.TargetMichael ? 1 : 0) + (opts.TargetFranklin ? 1 : 0) + (opts.TargetTrevor ? 1 : 0);
+            return (opts.TargetMichael ? 1 : 0) + (opts.TargetFranklin ? 1 : 0) + (opts.TargetTrevor ? 1 : 0) + opts.StoryNpcs.Count;
         }
 
         private static string EscapeJson(string value)
@@ -213,7 +215,7 @@ namespace Vrc2Gtav.Editor
                 paths, paths.BackendMode, "scripts/common_tools/universal_gtav_builder.py", args);
         }
 
-        private static string BuildSlotJsonEntry(ProtagonistAvatarSlot slot, int sharedSecPx, bool useWsl)
+        private static string BuildSlotJsonEntry(ProtagonistAvatarSlot slot, string targetPed, int sharedSecPx, bool useWsl)
         {
             Vrc2GtavSlotProfile prof = slot.Profile ?? new Vrc2GtavSlotProfile();
             string normSrc = NormalizeBackendPath(slot.Avatar?.SourcePath, useWsl);
@@ -225,7 +227,7 @@ namespace Vrc2Gtav.Editor
 
             var fields = new List<string>
             {
-                "\"target_ped\": \"" + EscapeJson(slot.PedModel) + "\"",
+                "\"target_ped\": \"" + EscapeJson(targetPed) + "\"",
                 "\"source\": \"" + EscapeJson(normSrc) + "\"",
                 "\"avatar_name\": \"" + EscapeJson(avName) + "\"",
                 "\"atlas_size\": " + GetAtlasResolution(prof).ToString(CultureInfo.InvariantCulture),
@@ -310,7 +312,9 @@ namespace Vrc2Gtav.Editor
                 var slotRows = new List<string>(activeSlots.Count);
                 for (int i = 0; i < activeSlots.Count; i++)
                 {
-                    slotRows.Add(BuildSlotJsonEntry(activeSlots[i], sharedSecPx, useWsl));
+                    // a story character is two models (gameplay and cutscene) built from the same tab
+                    foreach (string model in Vrc2GtavStoryNpcs.ModelsFor(activeSlots[i].PedModel))
+                        slotRows.Add(BuildSlotJsonEntry(activeSlots[i], model, sharedSecPx, useWsl));
                 }
                 Directory.CreateDirectory(cfgDir);
                 File.WriteAllText(slotsJsonPath, "{\n  \"slots\": [\n" + string.Join(",\n", slotRows) + "\n  ]\n}\n");
@@ -533,6 +537,11 @@ namespace Vrc2Gtav.Editor
             if (opts != null)
             {
                 opts.PerProtagonistSlots = EditorPrefs.GetBool(prefix + "PerProtagonistSlots", false);
+                opts.StoryNpcs.Clear();
+                foreach (string key in EditorPrefs.GetString(prefix + "StoryNpcs", string.Empty).Split(','))
+                {
+                    if (Vrc2GtavStoryNpcs.Find(key) != null) opts.StoryNpcs.Add(key);
+                }
                 opts.Shared.EyeBlinkStrength = Mathf.Clamp01(EditorPrefs.GetFloat(prefix + "EyeBlinkStrength", 0f));
                 opts.Shared.MouthOpenStrength = Mathf.Clamp01(EditorPrefs.GetFloat(prefix + "MouthOpenStrength", 0.70f));
                 opts.Shared.FaceBlendshapesAnim = EditorPrefs.GetString(prefix + "FaceBlendshapesAnim", string.Empty);
@@ -563,6 +572,7 @@ namespace Vrc2Gtav.Editor
             if (opts != null)
             {
                 EditorPrefs.SetBool(prefix + "PerProtagonistSlots", opts.PerProtagonistSlots);
+                EditorPrefs.SetString(prefix + "StoryNpcs", string.Join(",", opts.StoryNpcs));
                 EditorPrefs.SetFloat(prefix + "EyeBlinkStrength", Mathf.Clamp01(opts.Shared.EyeBlinkStrength));
                 EditorPrefs.SetFloat(prefix + "MouthOpenStrength", Mathf.Clamp01(opts.Shared.MouthOpenStrength));
                 EditorPrefs.SetString(prefix + "FaceBlendshapesAnim", opts.Shared.FaceBlendshapesAnim ?? string.Empty);

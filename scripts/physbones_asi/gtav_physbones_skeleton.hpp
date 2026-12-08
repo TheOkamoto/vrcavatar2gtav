@@ -304,9 +304,18 @@ inline volatile LONG64 g_lastHookApplyMs = 0;
  * Called by GTAVVToon.asi right after the game's pose pass of each ped, from whichever job thread ran it. The
  * lock is held while writing: two passes must not share a copy of the snapshot while one is still reading it.
  */
+// The snapshot holds raw pointers into peds. Once the script stops publishing (loading, cutscene change) the game may
+// free them and reuse the memory, so a snapshot that is not fresh is never written.
+constexpr LONG64 kSnapshotMaxAgeMs = 500;
+inline volatile LONG64 g_lastPublishMs = 0;
+
+inline bool IsSnapshotFresh() {
+    return static_cast<LONG64>(GetTickCount64()) - InterlockedCompareExchange64(&g_lastPublishMs, 0, 0) < kSnapshotMaxAgeMs;
+}
+
 inline void ApplySyncFromHook() {
     EnterCriticalSection(&g_syncLock);
-    for (int slot_idx = 0; slot_idx < g_syncStateList.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
+    for (int slot_idx = 0; IsSnapshotFresh() && slot_idx < g_syncStateList.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
         if (g_syncStateList.slots[slot_idx].active) SafeApplySyncSnapshot(g_syncStateList.slots[slot_idx]);
     }
     LeaveCriticalSection(&g_syncLock);
@@ -329,7 +338,7 @@ inline DWORD WINAPI SyncThreadProc(LPVOID /*param*/) {
         LeaveCriticalSection(&g_syncLock);
 
         for (int slot_idx = 0;
-             slot_idx < localCopy.slotCount && slot_idx < kMaxTrackedPeds;
+             IsSnapshotFresh() && slot_idx < localCopy.slotCount && slot_idx < kMaxTrackedPeds;
              ++slot_idx) {
             if (localCopy.slots[slot_idx].active) {
                 SafeApplySyncSnapshot(localCopy.slots[slot_idx]);

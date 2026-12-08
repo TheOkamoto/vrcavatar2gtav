@@ -110,8 +110,10 @@ def compile_physbones_asi(
         print(f"Deployed ASI -> {dest_asi}")
         if ini_source is not None and ini_source.is_file():
             dest_ini = game_dir / ini_source.name
-            shutil.copy2(ini_source, dest_ini)
-            print(f"Deployed INI -> {dest_ini}")
+            # the installed one holds the chains of every built character: only seed a game that has none
+            if not dest_ini.is_file():
+                shutil.copy2(ini_source, dest_ini)
+                print(f"Deployed INI -> {dest_ini}")
 
     for pkg_folder in ("player_one", "player_two"):
         pkg_dir = _REPO_ROOT / pkg_folder / "5_rpf_package"

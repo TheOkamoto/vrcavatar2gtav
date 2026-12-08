@@ -1,0 +1,375 @@
+#pragma once
+/*
+ * u2r_morph_runtime.hpp
+ * =======================
+ * BlendShapes in game, on any mesh of the avatar. GTA V ped drawables have no morph targets, so the builder ships
+ * `animator_profiles/<ped>/u2r_morph.bin` (u2r_morph_export.py) and this moves the vertices:
+ *   1. the files are read on a worker thread when the plugin starts;
+ *   2. `ID3D11Device::CreateBuffer` recognises the avatar's vertex buffers by their positions and keeps a copy
+ *      (an immutable buffer is created as a default one so it can be rewritten);
+ *   3. at the frame boundary, when the animator's weights change, the positions are rewritten. Every pass that draws
+ *      the buffer (colour, depth, shadows) sees the same shape. Normals keep their built values.
+ */
+
+#include <d3d11.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+
+namespace gtav_vtoon {
+
+// What the animator layers wrote into one `mesh.shape`: weighted sum of the curve values and how much of the
+// built default they replaced (final = sum + default * (1 - cover))
+struct U2RShapeValue {
+    float sum = 0.0f;
+    float cover = 0.0f;
+};
+using U2RShapeValues = std::unordered_map<std::string, U2RShapeValue>;
+
+// "Outfit/Dress" + "Wide" -> "dress.Wide", the name used in u2r_morph.bin
+inline std::string U2RShapeKey(const std::string& meshPath, const std::string& shapeName) {
+    const size_t slashPos = meshPath.find_last_of('/');
+    std::string leaf = meshPath.substr(slashPos == std::string::npos ? 0u : slashPos + 1u);
+    for (char& letter : leaf) {
+        if (letter >= 'A' && letter <= 'Z') letter = static_cast<char>(letter - 'A' + 'a');
+    }
+    return leaf + "." + shapeName;
+}
+
+// Write Defaults off: what the layer's state no longer animates keeps its last value, as in VRChat
+inline void U2RHoldShapes(U2RShapeValues& held, bool writeDefaults, U2RShapeValues& layer) {
+    if (!writeDefaults) {
+        for (const auto& entry : held) layer.emplace(entry.first, entry.second);
+    }
+    held = layer;
+}
+
+// Fold one layer (its blend tree clips already summed) over the layers below it
+inline void U2RBlendShapeLayer(const U2RShapeValues& layer, bool additive, U2RShapeValues& total) {
+    for (const auto& entry : layer) {
+        U2RShapeValue& out = total[entry.first];
+        if (additive) {
+            out.sum += entry.second.sum;
+            continue;
+        }
+        const float keep = 1.0f - (std::min)(1.0f, entry.second.cover);
+        out.sum = out.sum * keep + entry.second.sum;
+        out.cover = out.cover * keep + (1.0f - keep);
+    }
+}
+
+struct U2RMorphShape {
+    std::string name;
+    float defaultWeight = 0.0f;
+    std::vector<uint32_t> ids;
+    std::vector<float> offsets;  // 3 per id, for weight 100
+};
+
+struct U2RMorphSet {
+    std::string pedName;
+    uint32_t vertexCount = 0;
+    std::unordered_map<uint64_t, uint32_t> vertexByPos;
+    std::vector<U2RMorphShape> shapes;
+};
+
+// Grid of 0.01 mm packed in 63 bits; `step` addresses a neighbouring cell
+inline uint64_t U2RMorphPosKey(const float* xyz, const int* step = nullptr) {
+    uint64_t key = 0u;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!(std::fabs(xyz[axis]) < 10.0f)) return 0u;  // also rejects NaN: not an avatar position
+        const long long cell = std::llround(xyz[axis] * 100000.0f) + (step ? step[axis] : 0) + (1 << 20);
+        key = (key << 21) | static_cast<uint64_t>(cell);
+    }
+    return key;
+}
+
+inline bool U2RFindVertex(const U2RMorphSet& set, const float* xyz, uint32_t& vertexId) {
+    auto found = set.vertexByPos.find(U2RMorphPosKey(xyz));
+    for (int cell = 0; cell < 27 && found == set.vertexByPos.end(); ++cell) {  // a value on a rounding edge
+        const int step[3] = {cell % 3 - 1, (cell / 3) % 3 - 1, cell / 9 - 1};
+        found = set.vertexByPos.find(U2RMorphPosKey(xyz, step));
+    }
+    if (found == set.vertexByPos.end()) return false;
+    vertexId = found->second;
+    return true;
+}
+
+inline bool ParseU2RMorphFile(const std::string& bytes, U2RMorphSet& out) {
+    size_t cursor = 0u;
+    auto read = [&](void* target, size_t count) {
+        if (count > bytes.size() - cursor) return false;
+        if (count) std::memcpy(target, bytes.data() + cursor, count);
+        cursor += count;
+        return true;
+    };
+    char magic[4] = {};
+    uint32_t version = 0u, shapeCount = 0u;
+    if (!read(magic, 4) || std::memcmp(magic, "U2RM", 4) != 0 || !read(&version, 4) || version != 1u) return false;
+    if (!read(&out.vertexCount, 4) || !read(&shapeCount, 4) || out.vertexCount > 4000000u || shapeCount > 20000u) return false;
+    std::vector<float> positions(static_cast<size_t>(out.vertexCount) * 3u);
+    if (!read(positions.data(), positions.size() * 4u)) return false;
+    std::vector<char> moves(out.vertexCount, 0);
+    out.shapes.resize(shapeCount);
+    for (U2RMorphShape& shape : out.shapes) {
+        uint16_t nameLen = 0u;
+        uint32_t entries = 0u;
+        if (!read(&nameLen, 2)) return false;
+        shape.name.resize(nameLen);
+        if (!read(shape.name.data(), nameLen) || !read(&shape.defaultWeight, 4) || !read(&entries, 4)) return false;
+        if (entries > out.vertexCount) return false;
+        shape.ids.resize(entries);
+        shape.offsets.resize(static_cast<size_t>(entries) * 3u);
+        if (!read(shape.ids.data(), entries * 4u) || !read(shape.offsets.data(), shape.offsets.size() * 4u)) return false;
+        for (uint32_t vertexId : shape.ids) {
+            if (vertexId >= out.vertexCount) return false;
+            moves[vertexId] = 1;
+        }
+    }
+    // Coinciding vertices (double-sided copies, layers): the one that some shape moves wins
+    out.vertexByPos.reserve(out.vertexCount * 2u);
+    for (uint32_t vertexId = 0; vertexId < out.vertexCount; ++vertexId) {
+        const uint64_t key = U2RMorphPosKey(&positions[static_cast<size_t>(vertexId) * 3u]);
+        auto found = out.vertexByPos.find(key);
+        if (found == out.vertexByPos.end()) out.vertexByPos.emplace(key, vertexId);
+        else if (!moves[found->second] && moves[vertexId]) found->second = vertexId;
+    }
+    return true;
+}
+
+class U2RMorphRuntime {
+public:
+    using FnCreateBuffer = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
+
+    static U2RMorphRuntime& Instance() {
+        static U2RMorphRuntime instance;
+        return instance;
+    }
+
+    // `gameRootDir` ends with a separator
+    void StartLoading(const std::string& gameRootDir) {
+        std::thread([this, gameRootDir]() { LoadAll(gameRootDir + "animator_profiles\\"); }).detach();
+    }
+
+    HRESULT CreateBuffer(FnCreateBuffer original, ID3D11Device* device, const D3D11_BUFFER_DESC* desc,
+                         const D3D11_SUBRESOURCE_DATA* initial, ID3D11Buffer** outBuffer) {
+        Tracked tracked;
+        if (!ready_.load(std::memory_order_acquire) || !outBuffer || !Recognise(desc, initial, tracked)) {
+            return original(device, desc, initial, outBuffer);
+        }
+        D3D11_BUFFER_DESC writable = *desc;
+        if (writable.Usage == D3D11_USAGE_IMMUTABLE) writable.Usage = D3D11_USAGE_DEFAULT;
+        // Born with the built weights, before the animator is up
+        tracked.applied = Factors(*tracked.set, U2RShapeValues());
+        std::vector<unsigned char> born = tracked.original;
+        Compose(tracked, Offsets(*tracked.set, tracked.applied), born);
+        D3D11_SUBRESOURCE_DATA start = *initial;
+        start.pSysMem = born.data();
+        const HRESULT result = original(device, &writable, &start, outBuffer);
+        if (FAILED(result) || !*outBuffer) return result;
+        (*outBuffer)->AddRef();  // released in Apply once the game has dropped its own references
+        tracked.buffer = *outBuffer;
+        tracked.dynamic = writable.Usage == D3D11_USAGE_DYNAMIC;
+        std::lock_guard<std::mutex> lockGuard(mutex_);
+        buffers_.push_back(std::move(tracked));
+        return result;
+    }
+
+    // A short line for the plugin log when what the morphs are doing changes (capped, so it cannot fill the disk)
+    std::string TakeStatus(const std::string& activePed, const U2RShapeValues& values) {
+        if (reports_ >= 24) return std::string();
+        std::lock_guard<std::mutex> lockGuard(mutex_);
+        size_t buffers = 0u, moving = 0u;
+        for (const Tracked& tracked : buffers_) {
+            if (tracked.set->pedName != activePed) continue;
+            ++buffers;
+            size_t count = 0u;
+            for (float factor : tracked.applied) count += factor != 0.0f ? 1u : 0u;
+            moving = (std::max)(moving, count);
+        }
+        const std::string line = "[U2R morph] ped=" + activePed + " files=" + std::to_string(sets_.size()) +
+            " buffers=" + std::to_string(buffers) + " shapes_moved=" + std::to_string(moving);
+        if (line == lastStatus_ || (!ready_.load(std::memory_order_acquire)) || activePed.empty()) return std::string();
+        lastStatus_ = line;
+        ++reports_;
+        return line + " animator_values=" + std::to_string(values.size());
+    }
+
+    // Render thread, immediate context
+    void Apply(ID3D11DeviceContext* context, const std::string& activePed, const U2RShapeValues& values) {
+        std::lock_guard<std::mutex> lockGuard(mutex_);
+        const U2RMorphSet* summed = nullptr;
+        std::vector<float> factors, moved;
+        for (size_t index = 0; index < buffers_.size();) {
+            Tracked& tracked = buffers_[index];
+            tracked.buffer->AddRef();
+            if (tracked.buffer->Release() == 1u) {  // only ours is left: the model was streamed out
+                tracked.buffer->Release();
+                buffers_.erase(buffers_.begin() + static_cast<std::ptrdiff_t>(index));
+                continue;
+            }
+            ++index;
+            if (!context || tracked.set->pedName != activePed) continue;
+            if (summed != tracked.set) {
+                summed = tracked.set;
+                factors = Factors(*summed, values);
+                moved.clear();
+            }
+            const bool changed = Changed(tracked.applied, factors);
+            if (!changed) continue;
+            if (moved.empty()) moved = Offsets(*summed, factors);
+            Upload(context, tracked, moved);
+            tracked.applied = factors;
+        }
+    }
+
+private:
+    struct Tracked {
+        ID3D11Buffer* buffer = nullptr;
+        const U2RMorphSet* set = nullptr;
+        UINT stride = 0;
+        bool dynamic = false;
+        std::vector<unsigned char> original;
+        std::vector<int32_t> vertexIds;
+        std::vector<float> applied;  // weight offset from the built shape, per shape
+    };
+
+    void LoadAll(const std::string& profilesRoot) {
+        WIN32_FIND_DATAA found{};
+        HANDLE handle = FindFirstFileA((profilesRoot + "*").c_str(), &found);
+        if (handle == INVALID_HANDLE_VALUE) return;
+        do {
+            const std::string pedName(found.cFileName);
+            if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || pedName == "." || pedName == "..") continue;
+            std::ifstream file(profilesRoot + pedName + "\\u2r_morph.bin", std::ios::binary);
+            if (!file) continue;
+            const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            auto set = std::make_unique<U2RMorphSet>();
+            set->pedName = pedName;
+            if (ParseU2RMorphFile(bytes, *set)) sets_.push_back(std::move(set));
+        } while (FindNextFileA(handle, &found));
+        FindClose(handle);
+        ready_.store(!sets_.empty(), std::memory_order_release);  // sets_ is read-only from here on
+    }
+
+    // Position is the first element of every ped vertex; the stride is whatever makes all samples land on the avatar
+    bool Recognise(const D3D11_BUFFER_DESC* desc, const D3D11_SUBRESOURCE_DATA* initial, Tracked& out) const {
+        if (!desc || !initial || !initial->pSysMem || !(desc->BindFlags & D3D11_BIND_VERTEX_BUFFER)) return false;
+        if (desc->ByteWidth < 1536u || desc->Usage == D3D11_USAGE_STAGING) return false;
+        const auto* data = static_cast<const unsigned char*>(initial->pSysMem);
+        auto lookUp = [data](const U2RMorphSet& set, size_t offset, uint32_t& vertexId) {
+            float xyz[3];
+            std::memcpy(xyz, data + offset, sizeof(xyz));
+            return U2RFindVertex(set, xyz, vertexId);
+        };
+        for (const auto& set : sets_) {
+            uint32_t vertexId = 0u;
+            if (!lookUp(*set, 0u, vertexId)) continue;
+            for (UINT stride = 24u; stride <= 128u; stride += 4u) {
+                if (desc->ByteWidth % stride) continue;
+                const size_t count = desc->ByteWidth / stride;
+                if (count < 16u) break;
+                size_t sample = 1u;
+                while (sample < 16u && lookUp(*set, (sample * (count - 1u) / 15u) * stride, vertexId)) ++sample;
+                if (sample < 16u) continue;
+                out.vertexIds.assign(count, -1);
+                size_t matched = 0u;
+                for (size_t vertex = 0; vertex < count; ++vertex) {
+                    if (!lookUp(*set, vertex * stride, vertexId)) continue;
+                    out.vertexIds[vertex] = static_cast<int32_t>(vertexId);
+                    ++matched;
+                }
+                if (matched * 100u < count * 98u) continue;
+                out.set = set.get();
+                out.stride = stride;
+                out.original.assign(data, data + desc->ByteWidth);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Per shape: weight offset from the built shape
+    static std::vector<float> Factors(const U2RMorphSet& set, const U2RShapeValues& values) {
+        std::vector<float> factors(set.shapes.size(), 0.0f);
+        for (size_t index = 0; index < set.shapes.size(); ++index) {
+            const U2RMorphShape& shape = set.shapes[index];
+            const auto found = values.find(shape.name);
+            float weight = shape.defaultWeight;
+            if (found != values.end()) weight = found->second.sum + shape.defaultWeight * (1.0f - (std::min)(1.0f, found->second.cover));
+            factors[index] = (weight - shape.defaultWeight) / 100.0f;
+        }
+        return factors;
+    }
+
+    static bool Changed(const std::vector<float>& before, const std::vector<float>& after) {
+        for (size_t index = 0; index < after.size(); ++index) {
+            const float delta = std::fabs(after[index] - before[index]);
+            if (delta > 0.002f || (after[index] == 0.0f && delta > 0.0f)) return true;
+        }
+        return false;
+    }
+
+    static std::vector<float> Offsets(const U2RMorphSet& set, const std::vector<float>& factors) {
+        std::vector<float> moved(static_cast<size_t>(set.vertexCount) * 3u, 0.0f);
+        for (size_t index = 0; index < set.shapes.size(); ++index) {
+            const U2RMorphShape& shape = set.shapes[index];
+            if (factors[index] == 0.0f) continue;
+            for (size_t entry = 0; entry < shape.ids.size(); ++entry) {
+                for (size_t axis = 0; axis < 3u; ++axis) {
+                    moved[shape.ids[entry] * 3u + axis] += factors[index] * shape.offsets[entry * 3u + axis];
+                }
+            }
+        }
+        return moved;
+    }
+
+    static void Compose(const Tracked& tracked, const std::vector<float>& moved, std::vector<unsigned char>& bytes) {
+        for (size_t vertex = 0u; vertex < bytes.size() / tracked.stride; ++vertex) {
+            const int32_t vertexId = tracked.vertexIds[vertex];
+            if (vertexId < 0) continue;
+            unsigned char* place = bytes.data() + vertex * tracked.stride;
+            float xyz[3];
+            std::memcpy(xyz, place, sizeof(xyz));
+            for (size_t axis = 0; axis < 3u; ++axis) {
+                xyz[axis] += moved[static_cast<size_t>(vertexId) * 3u + axis];
+            }
+            std::memcpy(place, xyz, sizeof(xyz));
+        }
+    }
+
+    void Upload(ID3D11DeviceContext* context, const Tracked& tracked, const std::vector<float>& moved) {
+        scratch_ = tracked.original;
+        Compose(tracked, moved, scratch_);
+        if (!tracked.dynamic) {
+            context->UpdateSubresource(tracked.buffer, 0u, nullptr, scratch_.data(), 0u, 0u);
+            return;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(context->Map(tracked.buffer, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
+            std::memcpy(mapped.pData, scratch_.data(), scratch_.size());
+            context->Unmap(tracked.buffer, 0u);
+        }
+    }
+
+    std::atomic<bool> ready_{false};
+    std::vector<std::unique_ptr<U2RMorphSet>> sets_;
+    std::mutex mutex_;
+    std::vector<Tracked> buffers_;
+    std::vector<unsigned char> scratch_;
+    std::string lastStatus_;
+    int reports_ = 0;
+};
+
+}  // namespace gtav_vtoon

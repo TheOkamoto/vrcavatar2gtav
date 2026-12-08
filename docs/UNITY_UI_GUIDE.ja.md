@@ -38,6 +38,8 @@
 </div>
 
 ### アバター指定 (`Avatar Source`)
+> **Dynamic Bone には対応していません。** VRChat で非推奨のアセットです。選択したアバターに `DynamicBone` コンポーネントがあると、画面にエラーが表示されビルドボタンは無効になります。`VRChat SDK > Utilities > Convert DynamicBones To PhysBones` で変換してください。`.zip`・`.unitypackage`・`.unity` を指定した場合はビルド開始時に確認し、同じメッセージで停止します。
+
 - **ドラッグ＆ドロップ領域:** Hierarchy 上の `GameObject`、`.prefab`、`.unity` シーン、`.zip`、`.unitypackage` をそのままドロップできます。
 - **`Unity Object` / `Scene Avatars...`:** 現在開いている `.unity` シーン内のアバターを一覧からすぐ選択できます。
 - **`Browse Archive/Scene...`:** 外部の `.unity` シーン・`.prefab`・`.zip`・`.unitypackage` をファイル選択ダイアログで指定します。

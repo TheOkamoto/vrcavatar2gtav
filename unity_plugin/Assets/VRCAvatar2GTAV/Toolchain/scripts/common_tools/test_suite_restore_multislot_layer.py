@@ -14,6 +14,8 @@ Regression tests for:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import tempfile
@@ -547,13 +549,13 @@ def _test_restore_and_multislot_pipeline() -> bool:
             restore_vanilla_helper,
             "repack_and_deploy_built_peds",
             side_effect=lambda peds, **_kw: multislot_repack.append(list(peds)) or [],
-        ):
+        ), contextlib.redirect_stdout(io.StringIO()):  # fake slots: their [DONE] lines would read as a real build
             restore_vanilla_helper.run_multi_slot_builds(
                 [
                     {
                         "target_ped": "player_zero",
                         "source": "A.unity",
-                        "avatar_name": "ShinanoA",
+                        "avatar_name": "FakeAvatarA",
                         "atlas_size": 4096,
                         "normal_size": 512,
                         "eye_blink": True,
@@ -568,7 +570,7 @@ def _test_restore_and_multislot_pipeline() -> bool:
                     {
                         "target_ped": "player_one",
                         "source": "B.prefab",
-                        "avatar_name": "ShinanoB",
+                        "avatar_name": "FakeAvatarB",
                         "atlas_size": 1024,
                         "normal_size": 256,
                         "eye_blink": False,
@@ -1522,14 +1524,15 @@ def _test_vtoon_hash_sync_and_budget_tiers() -> bool:
 
         rvh_mod.repack_and_deploy_built_peds = _fake_repack_func
         try:
-            rvh_mod.run_multi_slot_builds(
-                slots_file,
-                shared_defaults={"secondary_atlas_size": None, "atlas_size": None},
-                build_func=_fake_build_func,
-                deploy=True,
-                repack_and_deploy=True,
-                secondary_atlas_size=0,
-            )
+            with contextlib.redirect_stdout(io.StringIO()):  # fake slot, kept out of the suite window
+                rvh_mod.run_multi_slot_builds(
+                    slots_file,
+                    shared_defaults={"secondary_atlas_size": None, "atlas_size": None},
+                    build_func=_fake_build_func,
+                    deploy=True,
+                    repack_and_deploy=True,
+                    secondary_atlas_size=0,
+                )
         finally:
             rvh_mod.repack_and_deploy_built_peds = orig_repack_func
 
@@ -1644,6 +1647,103 @@ def _test_multislot_proportional_progress() -> bool:
     return math_ok and monotonic_ok and slots_labeled_ok and csharp_runner_ok and max_prio_ok
 
 
+def _test_story_npc_profile_ids() -> bool:
+    """Each story character gets its own VToon profile, shared by its gameplay and cutscene models."""
+    import tempfile
+    import npc_registry_helper
+
+    with tempfile.TemporaryDirectory(prefix="u2r_npc_ids_") as root_dir:
+        root = Path(root_dir)
+        peds = ("ig_lamardavis", "cs_lamardavis", "ig_chef", "csb_chef", "ig_wade")
+        return [npc_registry_helper.reserve_vtoon_char_id(ped, root) for ped in peds] == [4, 4, 5, 5, 6]
+
+
+def _test_streamed_npc_drops_cloth() -> bool:
+    """A replaced drawable never keeps the vanilla cloth data; untouched files stay."""
+    import npc_registry_helper
+
+    with tempfile.TemporaryDirectory(prefix="u2r_npc_cloth_") as root_dir:
+        root = Path(root_dir)
+        folder = root / "cs_lamardavis"
+        folder.mkdir()
+        names = ("uppr_002_r.ydd", "uppr_002_r.yld", "lowr_003_r.ydd", "lowr_003_r.yld", "other.meta")
+        for name in names:
+            (folder / name).write_bytes(b"vanilla")
+        model, dummy = root / "model.ydd", root / "dummy.ydd"
+        model.write_bytes(b"model")
+        dummy.write_bytes(b"dummy")
+        with unittest.mock.patch.object(npc_registry_helper.ped_damage_helper, "validate_rpf7_resource_file"):
+            counts = npc_registry_helper._patch_streamed_folder(
+                folder, primary_component="uppr", models_by_slot={}, fallback_model_ydd=model,
+                texture_ytd_path=model, dummy_ydd_path=dummy,
+            )
+        left = sorted(item.name for item in folder.iterdir())
+        return counts["cloth_removed"] == 2 and left == ["lowr_003_r.ydd", "other.meta", "uppr_002_r.ydd"]
+
+
+def _test_dlc_only_npc_install_path() -> bool:
+    """A ped living only in a DLC pack installs at that pack's path under mods, not at the mods root."""
+    import npc_registry_helper
+
+    packs = "D:/Game/update/x64/dlcpacks"
+    location = {
+        "ped_format": "streamed", "outer_rpf": f"{packs}/mpheist/dlc.rpf", "outer_rpf_name": "dlc.rpf",
+        "inner_rpf_rel": "x64/models/cdimages/peds.rpf",
+        "dlc_overrides": [{"dlc_name": "mpsample", "outer_rpf": f"{packs}/mpsample/dlc1.rpf",
+                           "inner_rpf_rel": "x64/extra.rpf"}],
+    }
+    paths_mod = npc_registry_helper.project_paths
+    with tempfile.TemporaryDirectory(prefix="u2r_npc_dlc_") as root_dir:
+        root = Path(root_dir)
+        with unittest.mock.patch.object(paths_mod, "get_rpf_paths", return_value={}), \
+                unittest.mock.patch.object(paths_mod, "get_gtav_mods_dir", return_value=root / "mods"):
+            info = npc_registry_helper.get_npc_staging_paths("ig_paige", location, staging_dir=root, project_root=root)
+    primary = Path(info["outer_game_rpf"]).as_posix().lower()
+    override = Path(info["dlc_override_specs"][0]["game_dlc_rpf"]).as_posix().lower()
+    return primary.endswith("mods/update/x64/dlcpacks/mpheist/dlc.rpf") and override.endswith("dlcpacks/mpsample/dlc1.rpf")
+
+
+def _test_dynamic_bone_refused() -> bool:
+    """Dynamic Bone anywhere in the avatar stops the build, prefab variants included; EditorOnly objects do not count."""
+    import u2r_dynamic_bone_check as check
+
+    header = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
+    node = (
+        "--- !u!1 &{obj}\nGameObject:\n  m_Name: {name}\n  m_TagString: {tag}\n  m_IsActive: {active}\n"
+        "--- !u!4 &{xform}\nTransform:\n  m_GameObject: {{fileID: {obj}}}\n  m_LocalPosition: {{x: 0, y: 0, z: 0}}\n"
+        "  m_Father: {{fileID: {father}}}\n  m_Children: {children}\n"
+    )
+    bone = "--- !u!114 &202\nMonoBehaviour:\n  m_GameObject: {fileID: 200}\n  m_Damping: 0.1\n  m_Elasticity: 0.1\n  m_Inert: 0\n"
+    root_node = node.format(obj=100, name="Avatar", tag="Untagged", active=1, xform=101, father=0, children="\n  - {fileID: 201}")
+
+    def prefab_text(tag: str, with_bone: bool) -> str:
+        child = node.format(obj=200, name="Hair", tag=tag, active=0, xform=201, father=101, children="[]")
+        return header + root_node + child + (bone if with_bone else "")
+
+    base_guid = "a" * 32
+    variant = (
+        header + "--- !u!1001 &900\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n"
+        "    m_Modifications: []\n    m_RemovedComponents: []\n"
+        f"  m_SourcePrefab: {{fileID: 100100000, guid: {base_guid}, type: 3}}\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="u2r_dynbone_") as root_dir:
+        assets = Path(root_dir) / "Assets"
+        assets.mkdir()
+        files = {"base.prefab": prefab_text("Untagged", True), "variant.prefab": variant,
+                 "clean.prefab": prefab_text("Untagged", False), "editor.prefab": prefab_text("EditorOnly", True),
+                 "base.prefab.meta": f"fileFormatVersion: 2\nguid: {base_guid}\n"}
+        for name, text in files.items():
+            (assets / name).write_text(text, encoding="utf-8")
+        found = [check.find_dynamic_bone_objects(assets / name, "Avatar")
+                 for name in ("base.prefab", "variant.prefab", "clean.prefab", "editor.prefab")]
+        try:
+            check.refuse_dynamic_bones(assets / "base.prefab", "Avatar", "pt")
+            refused = False
+        except check.U2RDynamicBoneError as refusal:
+            refused = "não é suportado" in str(refusal) and "Hair" in str(refusal)
+    return found == [["Hair"], ["Hair"], [], []] and refused
+
+
 def _test_parallel_slot_runner() -> bool:
     """Parallel slots: manifests keep slot order, one bar that only advances, unsafe cases stay serial."""
     import contextlib
@@ -1683,7 +1783,8 @@ def _test_parallel_slot_runner() -> bool:
         and parallel.resolve_job_count([jobs_spec[0], dict(jobs_spec[1], force_reextract=True)]) == 1
         and parallel.resolve_job_count([jobs_spec[0], jobs_spec[0]]) == 1
     )
-    return order_ok and lines_ok and failure_ok and board_ok and serial_ok
+    npc_ok = _test_story_npc_profile_ids() and _test_streamed_npc_drops_cloth() and _test_dlc_only_npc_install_path()
+    return order_ok and lines_ok and failure_ok and board_ok and serial_ok and npc_ok and _test_dynamic_bone_refused()
 
 
 def test_restore_and_multislot_regressions() -> bool:
@@ -1706,7 +1807,7 @@ def test_restore_and_multislot_regressions() -> bool:
     editor_dir = PROJECT_ROOT_DIR / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
     csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
     csharp_ok = (not csharp_files) or (
-        len(csharp_files) == 11
+        len(csharp_files) == 12
         and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in csharp_files)
     )
 

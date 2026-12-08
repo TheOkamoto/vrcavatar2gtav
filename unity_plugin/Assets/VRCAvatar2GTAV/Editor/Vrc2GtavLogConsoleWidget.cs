@@ -68,6 +68,9 @@ namespace Vrc2Gtav.Editor
             string barText = runner.IsRunning
                 ? (runner.StatusLine ?? Vrc2GtavLocalization.Get(langMode, "status.running"))
                 : (string.IsNullOrEmpty(statusMessage) ? Vrc2GtavLocalization.Get(langMode, "status.idle") : statusMessage);
+            // a long error is read in the box below; clipped inside the bar it says nothing
+            if (!runner.IsRunning && statusSeverity == MessageType.Error && barText.Length > 90)
+                barText = Vrc2GtavLocalization.Get(langMode, "status.blocked");
             EditorGUI.ProgressBar(barRect, pct, barText);
 
             if (!string.IsNullOrEmpty(statusMessage))
@@ -446,7 +449,9 @@ namespace Vrc2Gtav.Editor
             Vrc2GtavTexturesPanel mainTextures)
         {
             if (opts == null) return;
-            if (targetCount <= 1)
+            // story characters are only built from the per-slot list, even when just one is marked
+            bool needsSlots = opts.StoryNpcs.Count > 0;
+            if (targetCount <= 1 && !needsSlots)
             {
                 opts.UserDisabledPerSlotForMulti = false;
                 if (opts.PerProtagonistSlots && !opts.UserEnabledPerSlotForSingle)
@@ -460,7 +465,7 @@ namespace Vrc2Gtav.Editor
                     if (enabled.Count == 1) opts.LastSingleTargetPed = enabled[0].PedModel;
                 }
             }
-            else if (!opts.PerProtagonistSlots && !opts.UserDisabledPerSlotForMulti)
+            else if (!opts.PerProtagonistSlots && (needsSlots || !opts.UserDisabledPerSlotForMulti))
             {
                 SyncMainIntoSlot(slots, opts, mainAvatar, mainTextures, opts.LastSingleTargetPed);
                 opts.PerProtagonistSlots = true;
