@@ -1599,10 +1599,16 @@ def _check_menu_local_subassets_and_dynamic_wheel(print_status_result) -> bool:
     wheel_dir = _repo_root() / "scripts" / "vtoon_asi" / "u2r"
     menu_src = (wheel_dir / "u2r_radial_menu.hpp").read_text(encoding="utf-8")
     overlay_src = (wheel_dir / "u2r_radial_overlay.hpp").read_text(encoding="utf-8")
+    close_func_start = menu_src.find("void CloseWheel(")
+    close_func_end = menu_src.find("void ApplyWeaponWheelEnvironment(", close_func_start)
+    close_func_src = menu_src[close_func_start:close_func_end] if close_func_start >= 0 and close_func_end > close_func_start else ""
     wheel_ok = (
         "sectorCount" in menu_src
         and "360.0f / static_cast<float>(liveCount)" in menu_src
         and "IsInternalMenuName" in menu_src
+        and "keepSubfolder" in menu_src
+        and "lastMenuKey_" in menu_src
+        and "pageStack_.clear()" not in close_func_src
         and "snapData.sectorCount" in overlay_src
         and "secIdx * 45.0f" not in overlay_src
     )

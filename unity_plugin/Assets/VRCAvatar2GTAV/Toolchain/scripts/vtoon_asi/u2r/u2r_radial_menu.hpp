@@ -114,6 +114,8 @@ public:
 
     // Programmatic helpers for automated in-game tests (vtoon_autotest.hpp)
     void AutotestOpenWheel(VToonNativeInvoker& natives) {
+        pageStack_.clear();
+        lastMenuKey_.clear();
         OpenWheel(natives, false);
         autotestOverride_ = true;
     }
@@ -140,6 +142,8 @@ public:
     void AutotestCloseWheel(VToonNativeInvoker& natives) {
         autotestOverride_ = false;
         CloseWheel(natives);
+        pageStack_.clear();
+        lastMenuKey_.clear();
     }
 
     std::string DescribeWheelState() const {
@@ -462,9 +466,16 @@ private:
 
     void OpenWheel(VToonNativeInvoker& natives, bool viaHold) {
         VToonAnimatorRuntime& animInst = VToonAnimatorRuntime::Instance();
-        pageStack_.clear();
         const std::string rootId = animInst.GetRootMenuId();
-        if (!rootId.empty()) pageStack_.push_back(rootId);
+        const std::string menuKey = animInst.GetActivePedName() + "|" + animInst.GetAvatarName() + "|" + rootId;
+        AnimMenuPage cachedPage;
+        const bool keepSubfolder = (menuKey == lastMenuKey_) && !pageStack_.empty() &&
+            animInst.CopyMenuPage(pageStack_.back(), cachedPage);
+        if (!keepSubfolder) {
+            pageStack_.clear();
+            if (!rootId.empty()) pageStack_.push_back(rootId);
+            lastMenuKey_ = menuKey;
+        }
         LoadCurrentPageFromRuntime();
         wheelMode_ = RadialWheelMode::MenuWheelMode;
         openedViaHold_ = viaHold;
@@ -477,10 +488,13 @@ private:
     }
 
     void CloseWheel(VToonNativeInvoker& natives) {
+        if (wheelMode_ != RadialWheelMode::MenuWheelMode && wheelMode_ != RadialWheelMode::ClosedMode &&
+            !activePuppet_.paramName.empty()) {
+            VToonAnimatorRuntime::Instance().SetParameter(activePuppet_.paramName, 0.0f);
+        }
         wheelMode_ = RadialWheelMode::ClosedMode;
         openedViaHold_ = false;
         hoveredSector_ = -1;
-        pageStack_.clear();
         VToonAnimatorRuntime::Instance().FlushPersistenceNow();
         natives.Call(kNativeSetTimeScale, 1.0f);
         natives.Call(kNativeClearTimecycle);
@@ -784,6 +798,7 @@ private:
     float cursorY_ = 0.0f;
     float puppetVal_ = 0.0f;
     std::vector<std::string> pageStack_;
+    std::string lastMenuKey_;
     AnimMenuPage currentPage_;
     AnimMenuControl activePuppet_;
 
