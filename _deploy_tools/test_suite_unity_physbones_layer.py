@@ -1119,6 +1119,24 @@ def test_unity_scene_and_fallbacks() -> bool:
             and bow_map.get("bow l.003") == bow_map.get("bow l.002"),
             str(sorted(packed_bow.get("chains", {}))),
         )
+        # A second branch hanging below the point where the longer branch took over the path
+        import physbone_branch_layer
+
+        strand ={"parent_bone": "SKEL_Head", "pull": 0.2, "gravity": 0.5}
+        folded_strand = physbone_branch_layer.fold_branch_records([
+            {"spoke_bones": ["Strand.001", "Strand.002 ", "Strand.003"], **strand},
+            {"spoke_bones": [f"Strand.{num:03d}" for num in range(4, 8)], "ancestor_bones": ["Strand.001"], **strand},
+            {"spoke_bones": ["Strand.008"], "ancestor_bones": ["Strand.003", "Strand.002 "], **strand},
+        ])
+        strand_sides = folded_strand[0].get("side_bones", {})
+        suite_passed &= print_status_result(
+            "A branch below the replaced part of a PhysBone path rides the joint where that part starts",
+            len(folded_strand) == 1
+            and strand_sides.get("strand.008") == "strand.001"
+            and strand_sides.get("strand.002 ") == "strand.001",
+            str(strand_sides),
+        )
+
         packed_tight = physbone_helper.pack_physbone_chains_to_gtav_budget(bow_records, gtav_prefix="PB_Bow", max_custom_bones=4)
         tight_parents = {chain["parent_bone"] for chain in packed_tight.get("chains", {}).values()}
         suite_passed &= print_status_result(

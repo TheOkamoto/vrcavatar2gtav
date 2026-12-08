@@ -67,23 +67,25 @@ def fold_branch_records(records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
         path = list(host["spoke_bones"])
         position, child_index = max(host_branches, key=lambda pair: pair[0] + len(items[pair[1]]["spoke_bones"]))
         child_path = list(items[child_index]["spoke_bones"])
-        side_bones: Dict[str, str] = {}
-        if position + 1 + len(child_path) > len(path):
+        side_bones: Dict[str, str] = {}  # lowercased exactly as the packer keys its bone map
+        replaced = position + 1 + len(child_path) > len(path)
+        if replaced:
             for bone in path[position + 1:]:
-                side_bones[_bone_key(bone)] = _bone_key(path[position])
+                side_bones[str(bone).lower()] = str(path[position]).lower()
             pivots = [path[0], path[position], child_path[0]]
             path = path[: position + 1] + child_path
         else:
             pivots = [path[0], path[position], path[position + 1]]
             for bone in child_path:
-                side_bones[_bone_key(bone)] = _bone_key(path[position])
+                side_bones[str(bone).lower()] = str(path[position]).lower()
         folded.add(child_index)
         for other_position, other_index in host_branches:
             if other_index == child_index:
                 continue
-            anchor = _bone_key(path[min(other_position, len(path) - 1)])
+            # a branch off the part of the host that left the path rides the joint where that part starts
+            ride = min(other_position, position) if replaced else min(other_position, len(path) - 1)
             for bone in items[other_index]["spoke_bones"]:
-                side_bones[_bone_key(bone)] = anchor
+                side_bones[str(bone).lower()] = str(path[ride]).lower()
             folded.add(other_index)
         host["spoke_bones"] = path
         host["side_bones"] = side_bones
