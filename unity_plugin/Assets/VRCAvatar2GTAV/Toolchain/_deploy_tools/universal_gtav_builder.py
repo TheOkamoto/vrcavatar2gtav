@@ -1313,26 +1313,29 @@ def run_in_blender_build(manifest_path: Path) -> None:
             blink_profiles=blink_profiles_to_merge,
         )
         if should_deploy_ini:
-            repo_root = project_paths.get_project_root()
-            gtav_root = project_paths.get_gtav_root_dir()
-            if gtav_root.is_dir():
-                gtav_ini = gtav_root / "GTAVPhysBones.ini"
-                seed_ini = (
-                    gtav_ini
-                    if gtav_ini.is_file()
-                    else repo_root / "player_zero" / "5_rpf_package" / "GTAVPhysBones.ini"
-                )
-                primary_merge_ini = seed_ini if seed_ini.is_file() else local_ini
-                physbone_helper.merge_physbone_asi_ini(
-                    primary_merge_ini,
-                    physbone_chain_records,
-                    own_prefixes=(),
-                    target_ped_model="all",
-                    extra_sync_paths=[local_ini, gtav_ini],
-                    blink_profiles=blink_profiles_to_merge,
-                    own_blink_models=(ped_name,),
-                    own_chain_models=(ped_name,),
-                )
+            import u2r_parallel_build
+
+            with u2r_parallel_build.shared_files_lock():
+                repo_root = project_paths.get_project_root()
+                gtav_root = project_paths.get_gtav_root_dir()
+                if gtav_root.is_dir():
+                    gtav_ini = gtav_root / "GTAVPhysBones.ini"
+                    seed_ini = (
+                        gtav_ini
+                        if gtav_ini.is_file()
+                        else repo_root / "player_zero" / "5_rpf_package" / "GTAVPhysBones.ini"
+                    )
+                    primary_merge_ini = seed_ini if seed_ini.is_file() else local_ini
+                    physbone_helper.merge_physbone_asi_ini(
+                        primary_merge_ini,
+                        physbone_chain_records,
+                        own_prefixes=(),
+                        target_ped_model="all",
+                        extra_sync_paths=[local_ini, gtav_ini],
+                        blink_profiles=blink_profiles_to_merge,
+                        own_blink_models=(ped_name,),
+                        own_chain_models=(ped_name,),
+                    )
         print(
             f"[PhysBones] Merged {len(physbone_chain_records)} chains + {len(blink_profiles_to_merge)} blink profiles for model={ped_name}",
             flush=True,
@@ -1414,6 +1417,7 @@ def build_and_deploy_npc_from_source(
 ) -> Dict[str, Any]:
     """Full end-to-end build pipeline: Ingest -> Atlas -> Blender -> Apply -> Deploy."""
     import npc_registry_helper
+    import u2r_parallel_build
     import vrc2gtav_paths as project_paths
 
     eff_build_share = float(build_share) if build_share is not None else (0.82 if deploy else 0.98)
@@ -1487,9 +1491,10 @@ def build_and_deploy_npc_from_source(
     reg_data = npc_registry_helper.load_npc_registry(project_paths.get_project_root())
     npc_entry = reg_data["npcs"][manifest["ped_name"]]
     if deploy:
-        apply_summary = npc_registry_helper.apply_npc_slot_replacement(
-            manifest["ped_name"], npc_entry
-        )
+        with u2r_parallel_build.shared_files_lock():
+            apply_summary = npc_registry_helper.apply_npc_slot_replacement(
+                manifest["ped_name"], npc_entry
+            )
         manifest["apply_summary"] = apply_summary
         emit_slot_progress(
             0.98,

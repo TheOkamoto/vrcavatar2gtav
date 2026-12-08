@@ -11,7 +11,7 @@ Ensures:
    preserving all other modded peds and NPCs intact.
 2. Cleaning `GTAVPhysBones.ini`, `GTAVVToon.ini`, and `configs/npc_registry.json`
    removes ONLY the restored ped(s).
-3. Multi-slot builds run sequentially (`--no-repack` per slot) and repack/deploy
+3. Multi-slot builds run in parallel when safe (u2r_parallel_build) and repack/deploy
    shared archives (`x64v.rpf`, `mppatchesng`, `patchday3ng`, `patchday4ng`) once.
 """
 
@@ -460,7 +460,8 @@ def run_multi_slot_builds(
     repack_and_deploy: bool = True,
     secondary_atlas_size: int = 0,
 ) -> List[Dict[str, Any]]:
-    """Build multiple `(target_ped -> source/avatar_name)` slots sequentially with one shared repack."""
+    """Build multiple `(target_ped -> source/avatar_name)` slots in parallel when safe, with one shared repack."""
+    import u2r_parallel_build
     import universal_gtav_builder
 
     parsed_slots, file_defaults = _load_slots_payload(slots_spec)
@@ -492,20 +493,13 @@ def run_multi_slot_builds(
     total_slots = max(1, len(parsed_slots))
     results: List[Dict[str, Any]] = []
     built_peds: List[str] = []
+    slot_kwargs: List[Dict[str, Any]] = []
 
     for slot_idx, slot_item in enumerate(parsed_slots):
         target_ped = str(slot_item.get("target_ped") or "").strip()
         source_val = str(slot_item.get("source") or merged_defaults.get("source") or "").strip()
         if not target_ped or not source_val:
             raise ValueError(f"Slot #{slot_idx + 1} missing required target_ped or source")
-        rigging_layer_mod.emit_slot_progress(
-            0.01,
-            "ingest",
-            slot_index=slot_idx,
-            slot_total=total_slots,
-            build_share=multi_build_share,
-            ped_name=target_ped,
-        )
         kwargs = {
             "source_spec": source_val,
             "target_ped": target_ped,
@@ -548,27 +542,42 @@ def run_multi_slot_builds(
             slot_anim = slot_item.get("animator_layers") or slot_item.get("animator_options") or merged_defaults.get("animator_options")
             if slot_anim is not None:
                 kwargs["animator_options"] = slot_anim
-        res_manifest = executor(**kwargs)
+        slot_kwargs.append(kwargs)
+
+    def finish_slot(slot_idx: int, res_manifest: Dict[str, Any]) -> None:
+        ped_name = str(res_manifest.get("ped_name") or slot_kwargs[slot_idx]["target_ped"])
         results.append(res_manifest)
-        built_peds.append(str(res_manifest.get("ped_name") or target_ped))
+        built_peds.append(ped_name)
         print(
-            f"[DONE] Slot {slot_idx + 1}/{len(parsed_slots)}: "
-            f"{res_manifest.get('ped_name', target_ped)} -> {res_manifest.get('avatar_name', '')}",
+            f"[DONE] Slot {slot_idx + 1}/{total_slots}: {ped_name} -> {res_manifest.get('avatar_name', '')}",
             flush=True,
         )
-        try:
-            import universal_gtav_rigging_layer as rigging_layer_mod
+        rigging_layer_mod.emit_slot_progress(
+            0.98,
+            "slot_done",
+            slot_index=slot_idx,
+            slot_total=total_slots,
+            build_share=multi_build_share,
+            ped_name=ped_name,
+        )
 
+    # An injected build_func lives in this process only, so it always runs one slot at a time.
+    jobs = u2r_parallel_build.resolve_job_count(slot_kwargs) if build_func is None else 1
+    if jobs > 1:
+        manifests = u2r_parallel_build.run_slot_jobs(slot_kwargs, jobs=jobs, build_share=multi_build_share)
+        for slot_idx, res_manifest in enumerate(manifests):
+            finish_slot(slot_idx, res_manifest)
+    else:
+        for slot_idx, kwargs in enumerate(slot_kwargs):
             rigging_layer_mod.emit_slot_progress(
-                0.98,
-                "slot_done",
+                0.01,
+                "ingest",
                 slot_index=slot_idx,
-                slot_total=len(parsed_slots),
-                build_share=0.82 if (deploy and repack_and_deploy) else 0.98,
-                ped_name=str(res_manifest.get("ped_name") or target_ped),
+                slot_total=total_slots,
+                build_share=multi_build_share,
+                ped_name=kwargs["target_ped"],
             )
-        except Exception:
-            pass
+            finish_slot(slot_idx, executor(**kwargs))
 
     if deploy and repack_and_deploy and built_peds:
         explicit_sec_default = (shared_defaults or {}).get("secondary_atlas_size")

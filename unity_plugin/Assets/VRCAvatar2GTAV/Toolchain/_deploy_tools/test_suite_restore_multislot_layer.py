@@ -1644,6 +1644,48 @@ def _test_multislot_proportional_progress() -> bool:
     return math_ok and monotonic_ok and slots_labeled_ok and csharp_runner_ok and max_prio_ok
 
 
+def _test_parallel_slot_runner() -> bool:
+    """Parallel slots: manifests keep slot order, one bar that only advances, unsafe cases stay serial."""
+    import contextlib
+    import io
+    import sys
+    import u2r_parallel_build as parallel
+
+    fake_worker = (
+        "import json,sys;job=json.load(open(sys.argv[1]));idx=job['slot_index'];"
+        "sys.exit(3) if job.get('boom') else None;"
+        "print('[PROGRESS pct=%.1f] [%d/2 ped] atlas' % ((idx+0.5)/2*82.0, idx+1));print('plain line');"
+        "json.dump({'ped_name':job['target_ped']}, open(sys.argv[2],'w'))"
+    )
+    command = [sys.executable, "-c", fake_worker]
+    jobs_spec = [{"target_ped": "player_zero", "slot_index": 0}, {"target_ped": "player_one", "slot_index": 1}]
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured):
+        manifests = parallel.run_slot_jobs(jobs_spec, jobs=2, build_share=0.82, worker_command=command)
+        try:
+            parallel.run_slot_jobs([dict(jobs_spec[0], boom=True), jobs_spec[1]], jobs=1, build_share=0.82, worker_command=command)
+            failure_ok = False
+        except RuntimeError as job_error:
+            failure_ok = "player_zero" in str(job_error)
+    output = captured.getvalue()
+    order_ok = [item.get("ped_name") for item in manifests] == ["player_zero", "player_one"]
+    lines_ok = "[player_one] plain line" in output and "[PROGRESS pct=41.0]" in output
+
+    board = parallel.ProgressBoard(2, 0.82)
+    shown = [board.rewrite(slot, "ped", f"[PROGRESS pct={pct}] x") for slot, pct in ((1, 61.5), (0, 20.5), (1, 50.0))]
+    values = [float(line.split("pct=")[1].split("]")[0]) for line in shown]
+    board_ok = values == sorted(values) and values[1] == 41.0
+
+    with parallel.shared_files_lock(), parallel.shared_files_lock():
+        pass
+    serial_ok = (
+        parallel.resolve_job_count(jobs_spec[:1]) == 1
+        and parallel.resolve_job_count([jobs_spec[0], dict(jobs_spec[1], force_reextract=True)]) == 1
+        and parallel.resolve_job_count([jobs_spec[0], jobs_spec[0]]) == 1
+    )
+    return order_ok and lines_ok and failure_ok and board_ok and serial_ok
+
+
 def test_restore_and_multislot_regressions() -> bool:
     """Run all regression checks for scoped MA/Atlas, PhysBones isolation, Restore, and Multi-Slot."""
     print("[Restore/MultiSlot] Validating PRUNING, SCOPED ATLAS, PHYSBONES, RESTORE, MULTI-SLOT...")
@@ -1656,6 +1698,7 @@ def test_restore_and_multislot_regressions() -> bool:
     seam_dds_dec_ok = _test_seam_dds_and_torso_decimate()
     vtoon_budget_ok = _test_vtoon_hash_sync_and_budget_tiers()
     progress_ok = _test_multislot_proportional_progress()
+    parallel_ok = _test_parallel_slot_runner()
     extractor_src = (PROJECT_ROOT_DIR / "scripts" / "common_tools" / "physbone_scene_extractor_layer.py").read_text(encoding="utf-8")
     builder_src2 = (PROJECT_ROOT_DIR / "scripts" / "common_tools" / "universal_gtav_builder.py").read_text(encoding="utf-8")
     progress_ok = progress_ok and ("active_meshes_by_fbx" in extractor_src) and ("unweighted/loose chain(s)" in builder_src2)
@@ -1667,9 +1710,9 @@ def test_restore_and_multislot_regressions() -> bool:
         and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in csharp_files)
     )
 
-    all_ok = pruning_ok and atlas_ok and pb_ok and restore_multi_ok and unity_trs_ok and mat_ovr_ok and single_tex_pb_ok and seam_dds_dec_ok and vtoon_budget_ok and progress_ok and csharp_ok
+    all_ok = pruning_ok and atlas_ok and pb_ok and restore_multi_ok and unity_trs_ok and mat_ovr_ok and single_tex_pb_ok and seam_dds_dec_ok and vtoon_budget_ok and progress_ok and csharp_ok and parallel_ok
     return print_status_result(
         "Restore-Vanilla & Per-Protagonist Multi-Slot Regression Suite",
         all_ok,
-        f"pruning={pruning_ok}, atlas={atlas_ok}, physbones={pb_ok}, restore_multi={restore_multi_ok}, unity_trs={unity_trs_ok}, mat_ovr={mat_ovr_ok}, single_tex_pb={single_tex_pb_ok}, seam_dds_dec={seam_dds_dec_ok}, vtoon_budget={vtoon_budget_ok}, progress={progress_ok}, csharp={csharp_ok}",
+        f"pruning={pruning_ok}, atlas={atlas_ok}, physbones={pb_ok}, restore_multi={restore_multi_ok}, unity_trs={unity_trs_ok}, mat_ovr={mat_ovr_ok}, single_tex_pb={single_tex_pb_ok}, seam_dds_dec={seam_dds_dec_ok}, vtoon_budget={vtoon_budget_ok}, progress={progress_ok}, csharp={csharp_ok}, parallel={parallel_ok}",
     )

@@ -12,6 +12,7 @@ mapping, and packed `componentpeds` `.ydd`/`.ymt` dictionary inspection.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -473,6 +474,7 @@ def prepare_universal_npc_build(
     import modular_avatar_helper
     import npc_registry_helper
     import physbone_helper
+    import u2r_parallel_build
     import universal_atlas_builder
     import vrc2gtav_i18n as project_i18n
     import vrc2gtav_paths as project_paths
@@ -495,11 +497,14 @@ def prepare_universal_npc_build(
         lang=active_lang,
     )
     print(f"[1/4] Ingesting avatar source: {resolved_src}", flush=True)
-    scan_info = avatar_archive_helper.ingest_avatar_source(
-        resolved_src,
-        project_root,
-        force_reextract=False,
-    )
+    # Two slots may unpack the same package.
+    ingest_guard = u2r_parallel_build.shared_files_lock() if resolved_src.is_file() and resolved_src.suffix.lower() in (".zip", ".unitypackage") else contextlib.nullcontext()
+    with ingest_guard:
+        scan_info = avatar_archive_helper.ingest_avatar_source(
+            resolved_src,
+            project_root,
+            force_reextract=False,
+        )
     selected_scene_or_prefab, resolved_avatar_name = _select_scene_or_prefab(
         scan_info, preferred_name=avatar_name
     )
@@ -550,17 +555,18 @@ def prepare_universal_npc_build(
         lang=active_lang,
     )
     print(f"[2/4] Discovering target '{norm_ped}' in GTA V archives...", flush=True)
-    reg_existing = npc_registry_helper.load_npc_registry(project_root).get("npcs", {}).get(norm_ped)
-    cached_location = reg_existing.get("location") if (not force_reextract and isinstance(reg_existing, dict)) else None
-    if isinstance(cached_location, dict) and cached_location.get("outer_rpf") and Path(str(cached_location["outer_rpf"])).is_file():
-        npc_location = cached_location
-    else:
-        npc_location = npc_registry_helper.discover_npc_location(norm_ped)
-    staging_info = npc_registry_helper.ensure_npc_staging_extracted(
-        norm_ped,
-        npc_location,
-        force_reextract=force_reextract,
-    )
+    with u2r_parallel_build.shared_files_lock():
+        reg_existing = npc_registry_helper.load_npc_registry(project_root).get("npcs", {}).get(norm_ped)
+        cached_location = reg_existing.get("location") if (not force_reextract and isinstance(reg_existing, dict)) else None
+        if isinstance(cached_location, dict) and cached_location.get("outer_rpf") and Path(str(cached_location["outer_rpf"])).is_file():
+            npc_location = cached_location
+        else:
+            npc_location = npc_registry_helper.discover_npc_location(norm_ped)
+        staging_info = npc_registry_helper.ensure_npc_staging_extracted(
+            norm_ped,
+            npc_location,
+            force_reextract=force_reextract,
+        )
 
     skeleton_yft = Path(staging_info["blender_dir"]) / f"{norm_ped}.yft"
     vanilla_ped_ydd = ""
@@ -915,21 +921,22 @@ def prepare_universal_npc_build(
     )
     manifest_data["build_manifest_path"] = str(build_manifest_path)
 
-    reg_data = npc_registry_helper.load_npc_registry(project_root)
-    reg_data["npcs"][norm_ped] = {
-        "ped_name": norm_ped,
-        "avatar_name": effective_avatar_name,
-        "source_spec": str(resolved_src),
-        "project_dir": str(unity_proj_root),
-        "scene_or_prefab": str(selected_scene_or_prefab or ""),
-        "source_fbx": str(main_fbx),
-        "ytd_file": str(atlas_manifest["ytd_file"]),
-        "physbones_cfg": str(saved_pb_cfg),
-        "build_manifest": str(build_manifest_path),
-        "deployed": bool(deploy),
-        "location": npc_location,
-    }
-    npc_registry_helper.save_npc_registry(reg_data, project_root)
+    with u2r_parallel_build.shared_files_lock():
+        reg_data = npc_registry_helper.load_npc_registry(project_root)
+        reg_data["npcs"][norm_ped] = {
+            "ped_name": norm_ped,
+            "avatar_name": effective_avatar_name,
+            "source_spec": str(resolved_src),
+            "project_dir": str(unity_proj_root),
+            "scene_or_prefab": str(selected_scene_or_prefab or ""),
+            "source_fbx": str(main_fbx),
+            "ytd_file": str(atlas_manifest["ytd_file"]),
+            "physbones_cfg": str(saved_pb_cfg),
+            "build_manifest": str(build_manifest_path),
+            "deployed": bool(deploy),
+            "location": npc_location,
+        }
+        npc_registry_helper.save_npc_registry(reg_data, project_root)
     return manifest_data
 
 

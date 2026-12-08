@@ -1390,6 +1390,8 @@ def build_universal_avatar_atlas(
                     matcap_rgba = list(slot_materials[slot_id].get("matcap_color", (1.0, 1.0, 1.0, 1.0)))
                     matcap_rgba[3] = 1.0
                     slot_materials[slot_id]["matcap_color"] = tuple(matcap_rgba)
+        import u2r_parallel_build
+
         pkg_dir = output_dir.parent / "5_rpf_package" if (output_dir.parent / "5_rpf_package").is_dir() else output_dir
         gtav_dir = (
             project_paths.get_gtav_root_dir()
@@ -1397,20 +1399,21 @@ def build_universal_avatar_atlas(
             else None
         )
         sync_targets = [gtav_dir] if (sync_to_game and gtav_dir is not None and gtav_dir.is_dir()) else []
-        vtoon_profile_helper.generate_character_vtoon_assets(
-            char_id=vtoon_char_id,
-            char_name=ped_name,
-            slug=safe_prefix,
-            package_dir=pkg_dir,
-            lut_regions=lut_regions,
-            slot_materials=slot_materials,
-            mat_paths_for_matcap=matcap_candidates,
-            assets_root=project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir,
-            sync_dirs=sync_targets,
-            mat_paths_by_role=_collect_mat_paths_by_role(tile_entries),
-            matcap2nd_textures=matcap2nd_textures,
-            matcap_main_textures=matcap_main_textures,
-        )
+        with u2r_parallel_build.shared_files_lock():
+            vtoon_profile_helper.generate_character_vtoon_assets(
+                char_id=vtoon_char_id,
+                char_name=ped_name,
+                slug=safe_prefix,
+                package_dir=pkg_dir,
+                lut_regions=lut_regions,
+                slot_materials=slot_materials,
+                mat_paths_for_matcap=matcap_candidates,
+                assets_root=project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir,
+                sync_dirs=sync_targets,
+                mat_paths_by_role=_collect_mat_paths_by_role(tile_entries),
+                matcap2nd_textures=matcap2nd_textures,
+                matcap_main_textures=matcap_main_textures,
+            )
 
     resampling_enum = getattr(Image, "Resampling", Image)
     lanczos_filter = getattr(resampling_enum, "LANCZOS", Image.LANCZOS)
