@@ -342,6 +342,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
             )
 
     import u2r_morph_export  # menu items that load hidden are exported but must not count for height
+    import u2r_particle_export
 
     anim_info = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
     anim_manifest_file = str(anim_info.get("manifest_path") or "")
@@ -758,6 +759,12 @@ def run_in_blender_build(manifest_path: Path) -> None:
         if pose_item is None:
             return None
         return _map_world_mat(src_armature.matrix_world @ pose_item.matrix)
+
+    bake_file = anim_info.get("ndmf_bake")
+    particle_emitters = u2r_particle_export.place_on_blender_rig(
+        project_paths.to_host_path(bake_file) if bake_file else None,
+        src_armature, source_bones_lower, ped_armature, scale_factor, z_offset,
+    )
 
     # Prune any PhysBone chain whose mapped GTAV bones deform 0 vertices on the active Blender meshes
     # (catches forgotten loose dress PhysBones or outfits removed via alpha/transparent mesh strips).
@@ -1340,6 +1347,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         _export_ydd_with_rpf7_guard(primary_slot, drawable_dict_empty, [joined_mesh_obj])
 
     if anim_info.get("bundle_dir"):
+        u2r_particle_export.write_particle_bundle(bpy, particle_emitters, project_paths.to_host_path(anim_info["bundle_dir"]))
         morph_stats = morph_capture.write([joined_mesh_obj], project_paths.to_host_path(anim_info["bundle_dir"]))
         print(f"[Morph] {morph_stats['shapes']} animated BlendShape(s) and {morph_stats['toggles']} item switch(es), {morph_stats['loops']} looping part(s) over "
               f"{morph_stats['vertices']} vertices for the game.", flush=True)

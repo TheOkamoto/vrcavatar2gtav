@@ -1377,6 +1377,42 @@ def is_identity_mat4(mat_val: Any, tol: float = 1e-4) -> bool:
     return True
 
 
+def bone_proxy_target_above(doc_data: Dict[str, Any], transform_map: Dict[str, Dict[str, Any]], start_transform: str) -> str:
+    """Bone name that a BoneProxy on `start_transform` or an ancestor moves its object under at build time ("" if none).
+    A prop that brings its own rig has to follow that bone, whatever bone happens to lie closest to it."""
+    by_object = doc_data.get("go_to_tr", {})
+    proxies = {by_object.get(comp.get("go_fid")): comp for comp in doc_data.get("bone_proxies", ()) if comp.get("enabled", True)}
+    walk_transform = start_transform
+    for _step in range(32):
+        comp = proxies.get(walk_transform)
+        if comp is not None:
+            sub_path = str(comp.get("sub_path", "") or "").strip()
+            candidates = HUMAN_BODY_BONES.get(int(comp.get("bone_reference", -1)), ())
+            if sub_path:
+                return sub_path.rsplit("/", 1)[-1]
+            return str(candidates[0]) if candidates else ""
+        if walk_transform not in transform_map:
+            break
+        walk_transform = str(transform_map[walk_transform].get("father_tr", "0") or "0")
+    return ""
+
+
+def scene_bone_stretch_broken(
+    target_rows: Sequence[Sequence[float]], model_rows: Sequence[Sequence[float]], outfit_scale: float = 1.0
+) -> bool:
+    """True when the scene stretches a bone beyond anything a fitting would do, compared with the model's own bone:
+    over 8 times the outfit's scale, or pulled long on one axis while crushed on another. Such values are damaged data
+    and send the vertices metres away. A bone shrunk evenly (a part hidden by scaling it to nothing) is left alone."""
+    def _axis_norms(rows: Sequence[Sequence[float]]) -> List[float]:
+        return [sum(float(rows[row][col]) ** 2 for row in range(3)) ** 0.5 for col in range(3)]
+
+    model_norms = _axis_norms(model_rows)
+    reference = max(1e-9, sum(model_norms) / 3.0 * max(1e-6, float(outfit_scale)))
+    stretches = [norm / reference for norm in _axis_norms(target_rows)]
+    widest = max(stretches)
+    return widest > 8.0 or (widest > 1.5 and widest > 4.0 * min(stretches))
+
+
 def compute_bone_unit_scale_correction(
     fbx_points_by_bone: Dict[str, Tuple[float, float, float]],
     bone_matrices: Dict[str, List[List[float]]],

@@ -127,15 +127,17 @@ struct U2RMorphSet {
     std::vector<U2RLoopTrack> loops;
 };
 
-// Grid of 0.01 mm packed in 63 bits; `step` addresses a neighbouring cell
+// One hashed key per 0.01 mm cell; `step` addresses a neighbouring cell. Parts of an avatar can lie hundreds of metres
+// out, so every real position keeps its own key. 0 means "not a position" and is never stored: when everything beyond
+// 10 m shared one key, the map's own buffers passed as a hidden avatar part and vanished
 inline uint64_t U2RMorphPosKey(const float* xyz, const int* step = nullptr) {
-    uint64_t key = 0u;
+    uint64_t key = 14695981039346656037ull;
     for (int axis = 0; axis < 3; ++axis) {
-        if (!(std::fabs(xyz[axis]) < 10.0f)) return 0u;  // also rejects NaN: not an avatar position
-        const long long cell = std::llround(xyz[axis] * 100000.0f) + (step ? step[axis] : 0) + (1 << 20);
-        key = (key << 21) | static_cast<uint64_t>(cell);
+        if (!(std::fabs(xyz[axis]) < 100000.0f)) return 0u;  // also rejects NaN and infinity
+        const long long cell = std::llround(static_cast<double>(xyz[axis]) * 100000.0) + (step ? step[axis] : 0);
+        key = (key ^ static_cast<uint64_t>(cell)) * 1099511628211ull;
     }
-    return key;
+    return key ? key : 1u;
 }
 
 inline bool U2RFindVertex(const U2RMorphSet& set, const float* xyz, uint32_t& vertexId) {
@@ -189,6 +191,7 @@ inline bool ParseU2RMorphFile(const std::string& bytes, U2RMorphSet& out) {
     out.vertexByPos.reserve(out.vertexCount * 2u);
     for (uint32_t vertexId = 0; vertexId < out.vertexCount; ++vertexId) {
         const uint64_t key = U2RMorphPosKey(&positions[static_cast<size_t>(vertexId) * 3u]);
+        if (!key) continue;
         auto found = out.vertexByPos.find(key);
         if (found == out.vertexByPos.end()) out.vertexByPos.emplace(key, vertexId);
         else if (moves[found->second]) continue;

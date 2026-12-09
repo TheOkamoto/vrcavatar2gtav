@@ -142,6 +142,12 @@ public:
         outPed = loaded_ ? activePedName_ : std::string();
         outValues = evaluatedBlendshapes_;
     }
+    // For the particle runtime: the bundle in use and which objects the animator switched this tick
+    void CopyToggles(std::string& outBundle, std::unordered_map<std::string, bool>& outToggles) const {
+        std::lock_guard<std::mutex> lockGuard(runtimeMutex_);
+        outBundle = loaded_ ? activeBundleDir_ : std::string();
+        outToggles = evaluatedToggles_;
+    }
     std::string GetPosePackPath() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return posePackPath_; }
     std::string GetRootMenuId() const { std::lock_guard<std::mutex> lockGuard(runtimeMutex_); return rootMenuId_; }
     bool GetActiveActionPose(std::string& outId, std::string& outName, float& outSec, float& outWgt, float& outTransDur) const {
@@ -831,7 +837,10 @@ private:
                 const float curClipLen = GetStateClipLengthLocked(activeSt);
                 const float normTime = layerRef.stateTimeSec / curClipLen;
                 for (const AnimTransition& anyTrans : layerRef.anyTransitions) {
-                    if (anyTrans.isMute || !CheckConditionsLocked(anyTrans.conds)) continue;
+                    if (anyTrans.isMute) continue;
+                    // Exit Time counts against the current state here too, as in Unity
+                    if (anyTrans.hasExitTime && normTime < anyTrans.exitTime) continue;
+                    if (!CheckConditionsLocked(anyTrans.conds)) continue;
                     const int candIdx = ResolveTransitionTargetLocked(layerRef, anyTrans);
                     if (candIdx < 0 || (!anyTrans.canToSelf && candIdx == layerRef.curStateIdx)) continue;
                     nextIdx = candIdx;

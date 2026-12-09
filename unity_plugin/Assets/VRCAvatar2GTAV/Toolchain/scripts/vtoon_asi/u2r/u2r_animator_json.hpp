@@ -367,6 +367,8 @@ inline float EvaluateVaniFloatCurve(const VaniFloatCurve& curveRef, float sample
     const VaniFloatKey& rightKey = curveRef.keys[highIdx];
     const float spanSec = rightKey.keyTime - leftKey.keyTime;
     if (spanSec <= 1e-6f) return leftKey.keyVal;
+    // Unity writes an infinite tangent for a step (every on/off key): hold the left value, a cubic would give NaN
+    if (!std::isfinite(leftKey.outSlope) || !std::isfinite(rightKey.inSlope)) return leftKey.keyVal;
     const float normT = (sampleTime - leftKey.keyTime) / spanSec;
     const float sqrT = normT * normT;
     const float cubeT = sqrT * normT;

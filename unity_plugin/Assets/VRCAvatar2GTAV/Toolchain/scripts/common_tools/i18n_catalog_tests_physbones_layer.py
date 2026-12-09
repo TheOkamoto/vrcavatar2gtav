@@ -1043,4 +1043,124 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "streamed / componentpeds 構造、スカート個別追従、まばたき範囲、モデル別 INI",
         "pt": "layout streamed/componentpeds, saia separada, piscar suave e INI por modelo",
     },
+    "tests.u2r_wrapped_strings": {
+        "en": "Unity strings wrapped over two lines are read whole (clip paths, shape names, prefab names, quoted names)",
+        "ja": "2行に折り返された Unity の文字列を丸ごと読み取る（クリップのパス、シェイプ名、プレハブ名、引用符付きの名前）",
+        "pt": "Textos do Unity quebrados em duas linhas são lidos inteiros (caminhos de clipe, shapes, prefabs, nomes entre aspas)",
+    },
+    "tests.u2r_binary_layouts": {
+        "en": "Binary layouts shared with the game (clip pack header order, BlendShape file)",
+        "ja": "ゲームと共有するバイナリ形式（クリップパックのヘッダー順、BlendShape ファイル）",
+        "pt": "Formatos binários compartilhados com o jogo (ordem do cabeçalho do pacote de clipes, arquivo de BlendShapes)",
+    },
+    "tests.u2r_object_toggles": {
+        "en": "Object toggles: hidden props export cleanly without body restrictions; nothing unmentioned comes with them",
+        "ja": "オブジェクト切替：非表示の小物は体の制限なく出力され、指定外のものは付いてこない",
+        "pt": "Toggles de objeto: itens ocultos exportam sem restrições do corpo e nada além do citado vem junto",
+    },
+    "tests.u2r_hidden_physbones": {
+        "en": "PhysBones of a hidden menu item never take a visible chain's bones; without room it swings with one",
+        "ja": "非表示アイテムの PhysBones は表示中チェーンのボーンを奪わず、空きがなければ一緒に揺れる",
+        "pt": "PhysBones de item oculto nunca tomam ossos de uma corrente visível; sem vaga, balançam junto com uma",
+    },
+    "tests.u2r_loop_centre": {
+        "en": "Looping accessories: Unity moves reach game space around the same centre",
+        "ja": "ループするアクセサリー：Unity の動きが同じ中心のままゲーム空間に反映される",
+        "pt": "Acessórios em loop: o movimento do Unity chega ao jogo em torno do mesmo centro",
+    },
+    "tests.u2r_loop_seams": {
+        "en": "Looping accessories: every seam copy of a vertex moves in the game",
+        "ja": "ループするアクセサリー：継ぎ目で複製された頂点もすべてゲーム内で動く",
+        "pt": "Acessórios em loop: todas as cópias de um vértice nas emendas se movem no jogo",
+    },
+    "tests.u2r_boneless_skin": {
+        "en": "A skinned renderer without bones is placed like a rigid mesh",
+        "ja": "ボーンのないスキンメッシュは剛体メッシュとして配置される",
+        "pt": "Um renderer skinned sem ossos é posicionado como malha rígida",
+    },
+    "tests.u2r_comma_bones": {
+        "en": "PhysBone config keeps bone names that contain commas",
+        "ja": "PhysBone 設定はカンマを含むボーン名を保持する",
+        "pt": "A configuração de PhysBones preserva nomes de osso com vírgula",
+    },
+    "tests.u2r_loose_vertex": {
+        "en": "A vertex without weights follows its nearest neighbour, not the pelvis",
+        "ja": "ウェイトのない頂点は骨盤ではなく最も近い頂点に追従する",
+        "pt": "Um vértice sem peso segue o vizinho mais próximo, não a pélvis",
+    },
+    "tests.u2r_world_immobile": {
+        "en": "World-type Immobile reaches the game and leaves animation swinging the hair",
+        "ja": "World タイプの Immobile がゲームに反映され、アニメーションによる髪の揺れは残る",
+        "pt": "Immobile do tipo World chega ao jogo e a animação continua balançando o cabelo",
+    },
+    "tests.u2r_install_keeps_others": {
+        "en": "Installing one character keeps the others' Immobile type and hair joint counts",
+        "ja": "キャラクター1体のインストールで他の Immobile タイプと髪の関節数が保たれる",
+        "pt": "Instalar um personagem preserva o tipo de Immobile e as juntas de cabelo dos outros",
+    },
+    "tests.u2r_hair_trails": {
+        "en": "Hair trails the character's movement like VRChat, only for chains on the head and neck",
+        "ja": "髪は VRChat と同じくキャラクターの移動に遅れて追従する（頭と首のチェーンのみ）",
+        "pt": "O cabelo acompanha o movimento como no VRChat, só nas correntes da cabeça e do pescoço",
+    },
+    "tests.u2r_dll_keeps_chains": {
+        "en": "Compiling the physics DLL leaves the installed chains of every character alone",
+        "ja": "物理 DLL のコンパイルは各キャラクターのインストール済みチェーンを変更しない",
+        "pt": "Compilar a DLL de física não mexe nas correntes instaladas de nenhum personagem",
+    },
+    "tests.u2r_morph_far_buffers": {
+        "en": "BlendShapes never mistake the map's vertex buffers for a far avatar part",
+        "ja": "BlendShapes はマップの頂点バッファーを遠くのアバター部品と取り違えない",
+        "pt": "BlendShapes nunca confundem buffers de vértice do mapa com uma peça distante do avatar",
+    },
+    "tests.u2r_prop_scale": {
+        "en": "A bone with an impossible scale in the scene keeps the model's shape",
+        "ja": "シーン内で異常なスケールを持つボーンはモデル本来の形を保つ",
+        "pt": "Um osso com escala impossível na cena mantém a forma do modelo",
+    },
+    "tests.u2r_prop_proxy": {
+        "en": "A rigged prop follows the bone its BoneProxy names",
+        "ja": "独自リグを持つ小物は BoneProxy が指定するボーンに追従する",
+        "pt": "Um acessório com esqueleto próprio segue o osso indicado pelo BoneProxy",
+    },
+    "tests.u2r_fx_orientation": {
+        "en": "An avatar effect finds its orientation from the joints under its anchor bone",
+        "ja": "アバターのエフェクトは基準ボーン配下の関節から向きを求める",
+        "pt": "Um efeito do avatar acha a orientação pelas juntas abaixo do osso âncora",
+    },
+    "tests.u2r_fx_scale": {
+        "en": "Effects land on the ped bone with the avatar's own scale",
+        "ja": "エフェクトはアバター自身のスケールで Ped のボーンに配置される",
+        "pt": "Os efeitos caem no osso do ped com a escala do próprio avatar",
+    },
+    "tests.u2r_fx_running": {
+        "en": "Emitters running from the start, and what they fire, are never ported",
+        "ja": "最初から動作しているエミッターとその子エミッターは移植されない",
+        "pt": "Emissores ativos desde o início, e o que eles disparam, nunca são portados",
+    },
+    "tests.u2r_fx_files": {
+        "en": "Effect files follow the avatar and leave nothing of the previous one",
+        "ja": "エフェクトのファイルはアバターと一緒に配置され、前のアバターの分は残らない",
+        "pt": "Os arquivos de efeito acompanham o avatar e não deixam sobras do anterior",
+    },
+    "tests.u2r_fx_cutout": {
+        "en": "Cutout and gray-alpha textures keep their black background see-through",
+        "ja": "カットアウトとグレースケール由来アルファのテクスチャは黒い背景が透明になる",
+        "pt": "Texturas cutout e com alfa vindo do cinza mantêm o fundo preto transparente",
+    },
+    "tests.u2r_fx_mesh_square": {
+        "en": "A mesh particle with an opaque texture is no black square",
+        "ja": "不透明テクスチャのメッシュパーティクルが黒い四角にならない",
+        "pt": "Partícula de malha com textura opaca não vira um quadrado preto",
+    },
+    "tests.u2r_any_state_exit": {
+        "en": "Any State transitions wait for their Exit Time",
+        "ja": "Any State の遷移は Exit Time を待つ",
+        "pt": "Transições de Any State esperam o Exit Time",
+    },
+    "tests.u2r_stepped_keys": {
+        "en": "Stepped on/off keys hold their value instead of turning into NaN",
+        "ja": "ステップ（オン/オフ）キーは NaN にならず値を保持する",
+        "pt": "Chaves em degrau (liga/desliga) mantêm o valor em vez de virar NaN",
+    },
 }

@@ -856,6 +856,7 @@ def prepare_universal_npc_build(
                 "clip_pack_bytes": int(anim_bundle["clip_pack_bytes"]),
                 "ycd_clip_count": int(anim_bundle["ycd_clip_count"]),
                 "icon_atlas_count": int(anim_bundle["icon_atlas_count"]),
+                "ndmf_bake": str((anim_opts.get("layer_overrides") or {}).get("ndmf_bake", "") or ""),
             }
             print(
                 project_i18n.translate(

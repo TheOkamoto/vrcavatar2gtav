@@ -605,6 +605,7 @@ namespace Vrc2Gtav.Editor
         public string pose_file = string.Empty;   // humanoid clips of the Action layer as Unity played them
         public Vrc2GtavLoopObjectInfo[] loop_items = new Vrc2GtavLoopObjectInfo[0];
         public Vrc2GtavToggleObjectInfo[] toggle_items = new Vrc2GtavToggleObjectInfo[0];
+        public U2RParticleInfo[] particle_items = new U2RParticleInfo[0];
         public string error = string.Empty;
     }
 
@@ -708,6 +709,14 @@ namespace Vrc2Gtav.Editor
                 catch (Exception audioEx)
                 {
                     Debug.LogWarning("[Vrc2Gtav] Audio export skipped: " + audioEx.Message);
+                }
+                try
+                {
+                    info.particle_items = U2RParticleExport.Collect(clone);
+                }
+                catch (Exception particleEx)
+                {
+                    Debug.LogWarning("[Vrc2Gtav] Particle export skipped: " + particleEx.Message);
                 }
                 try  // last: it leaves the clone posed
                 {

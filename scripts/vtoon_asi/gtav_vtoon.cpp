@@ -9,6 +9,7 @@
 
 #include "vtoon_detour.hpp"
 #include "u2r/u2r_burst_capture.hpp"
+#include "u2r/u2r_particle_overlay.hpp"
 #include "u2r/u2r_radial_overlay.hpp"
 
 #include <atomic>
@@ -657,6 +658,7 @@ void OnScriptHookVPresent(void* swapPtr) {
     if (!gLoggedScriptHookPresent.exchange(true)) gtav_vtoon::LogVToonMessage("Captured live IDXGISwapChain via ScriptHookV present callback");
     if (!gHookPresentSawFrame.exchange(false, std::memory_order_acq_rel)) ProcessFrameBoundary(swapChain);
     gtav_vtoon::U2RBurstCapture::Instance().OnPresent(swapChain); // diagnostics, off without its flag file
+    gtav_vtoon::U2RParticleOverlay::Instance().Render(swapChain); // the avatar's effects, under the wheel
     gtav_vtoon::VToonRadialOverlay::Instance().RenderIfVisible(swapChain);
     gtav_vtoon::VToonFrameCapture::Instance().OnPresent(swapChain); // automated test screenshots (vtoon_autotest.hpp)
 }

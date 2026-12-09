@@ -20,6 +20,7 @@
 #include "u2r/u2r_animator_autotest.hpp"
 #include "u2r/u2r_animator_driver.hpp"
 #include "u2r/u2r_animator_runtime.hpp"
+#include "u2r/u2r_particle_runtime.hpp"
 #include "vtoon_autotest.hpp"
 #include "vtoon_debug_hud_info.hpp"
 #include "vtoon_native_call.hpp"
@@ -124,6 +125,7 @@ private:
             animRuntime.Tick(natives_, deltaSec);
             animDriver.Tick(natives_, deltaSec, wheelTimeScale);
             radialMenu.Tick(natives_, !animTestActive);
+            U2RParticleRuntime::Instance().Tick(natives_, deltaSec);
             perfMeter.End(deltaSec);
             if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud()) { // automated shots without the panel
                 scriptWait_(0);

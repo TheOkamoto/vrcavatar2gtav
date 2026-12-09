@@ -57,7 +57,7 @@ try:
         apply_unity_textures_to_blender_meshes, _read_fbx_meta_mesh_fids,
         compute_doc_unity_world_transforms, unity_trs_to_blender_matrix_rows,
         is_identity_mat4, compute_bone_unit_scale_correction, fit_scene_to_base_similarity, apply_similarity_to_matrix_rows,
-        compose_unity_trs,
+        compose_unity_trs, scene_bone_stretch_broken, bone_proxy_target_above,
     )
 except ImportError:
     from common_tools.modular_avatar_yaml_layer import (
@@ -74,7 +74,7 @@ except ImportError:
         apply_unity_textures_to_blender_meshes, _read_fbx_meta_mesh_fids,
         compute_doc_unity_world_transforms, unity_trs_to_blender_matrix_rows,
         is_identity_mat4, compute_bone_unit_scale_correction, fit_scene_to_base_similarity, apply_similarity_to_matrix_rows,
-        compose_unity_trs,
+        compose_unity_trs, scene_bone_stretch_broken, bone_proxy_target_above,
     )
 
 
@@ -419,7 +419,7 @@ def build_modular_avatar_bake_plan(
             if arm_root_transform and arm_root_transform in doc_transform_map
             else game_object_transform
         )
-        attach_bone = _resolve_attach_bone_from_transform(
+        attach_bone = bone_proxy_target_above(doc_data, doc_transform_map, game_object_transform) or _resolve_attach_bone_from_transform(
             doc_transform_map, host_transform, fallback_bone=inherited_attach_bone
         )
         return arm_root_transform, host_transform, attach_bone
@@ -1079,6 +1079,8 @@ def _apply_unity_transform_deltas_to_outfit(
             return pose_inv_map[attach_bone]
         return ident_mat
 
+    outfit_scale = abs(mathutils.Matrix(host_rows).to_3x3().determinant()) ** (1.0 / 3.0) if host_rows else 1.0
+    damaged_bones: Set[str] = set()  # their scene values are unusable: they keep the model's shape under their parent
     for bone in outfit_arm_obj.data.bones:
         parent_inv = _find_anchor_pose_inv(bone)
         # Unity binds SkinnedMeshRenderer bones by index, so an outfit bone absent from the scene
@@ -1086,7 +1088,10 @@ def _apply_unity_transform_deltas_to_outfit(
         mapped_bone = bone_map.get(bone.name, "")
         raw_rows = (bone_mats.get(bone.name) or bone_mats_lower.get(bone.name.lower())
                     or bone_mats.get(mapped_bone) or bone_mats_lower.get(mapped_bone.lower()))
-        if raw_rows is not None:
+        tgt_mat = None
+        if bone.parent and bone.parent.name in damaged_bones:
+            damaged_bones.add(bone.name)
+        elif raw_rows is not None:
             raw_mat = mathutils.Matrix(raw_rows)
             if abs(unit_corr - 1.0) > 1e-4:
                 for row_idx in range(3):
@@ -1094,6 +1099,10 @@ def _apply_unity_transform_deltas_to_outfit(
                         raw_mat[row_idx][col_idx] *= unit_corr
             tgt_mat = parent_inv @ raw_mat
             fbx_mat = outfit_mat_world @ bone.matrix_local
+            if not mapped_bone and scene_bone_stretch_broken(tgt_mat, fbx_mat, outfit_scale):
+                damaged_bones.add(bone.name)
+                tgt_mat = None
+        if tgt_mat is not None:
             try:
                 delta_by_bone[bone.name] = tgt_mat @ fbx_mat.inverted()
             except ValueError:
@@ -1105,6 +1114,9 @@ def _apply_unity_transform_deltas_to_outfit(
             delta_by_bone[bone.name] = delta_by_bone[bone.parent.name]
         elif host_rows is not None:
             delta_by_bone[bone.name] = parent_inv @ mathutils.Matrix(host_rows)
+    if damaged_bones:
+        print(f"[MA] {len(damaged_bones)} bone(s) with impossible scale in the scene kept the model's shape: "
+              f"{', '.join(sorted(damaged_bones)[:3])}", flush=True)
 
     host_fallback = ident_mat
     if host_rows is not None:

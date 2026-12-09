@@ -8,6 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import vrc2gtav_i18n as i18n
+
 COMMON_TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(COMMON_TOOLS_DIR / "animator"))
 
@@ -67,7 +69,7 @@ def _wrapped_string_checks(print_status_result) -> bool:
     quoted = u2r_unity_yaml.unfold_yaml('  m_Name: "ab' + backslash + 'u30DC' + backslash + "\n    " + backslash + ' cd"\n  other: 1\n')
     untouched = "  - target: {fileID: 1, guid: 2,\n      type: 3}\n  list:\n  - one\n  - two\n  key:\n    nested: 1\n"
     return print_status_result(
-        "Unity strings wrapped over two lines are read whole (clip paths, shape names, prefab names, quoted names)",
+        i18n.translate("tests.u2r_wrapped_strings"),
         curves[0]["path"].endswith("/Hair_root/Braid Short Cut_Avatar")
         and curves[1]["attribute"] == "blendShape.eye close very long name"
         and prefab_name == "Braid Short Cut with a long name of many words"
@@ -103,7 +105,7 @@ def _binary_layout_checks(print_status_result) -> bool:
         and len(blob) == name_at + 2 + name_len + 8 + 4 + 12
     )
     return print_status_result(
-        "Binary layouts shared with the game (clip pack header order, BlendShape file)",
+        i18n.translate("tests.u2r_binary_layouts"),
         first_offset < second_offset and reader_ok and morph_ok,
         f"offsets={first_offset},{second_offset} reader_order={reader_ok} morph={morph_ok}",
     )
@@ -212,7 +214,7 @@ def _object_toggle_checks(print_status_result) -> bool:
     kept_toggled = blendshape_helper.collect_shape_deleted_vertex_rules(shrink_mesh, None, allow_manual_shrink=False)
     shrink_guard_ok = (culled_static["all_verts"] == {0}) and (not kept_toggled["all_verts"])
     return print_status_result(
-        "Object toggles: hidden props export cleanly without body restrictions; nothing unmentioned comes with them",
+        i18n.translate("tests.u2r_object_toggles"),
         plan_ok and tags_ok and namesake_ok and prefix_ok and shrink_guard_ok,
         f"plan={plan_ok} tagged={tagged} active={toggled['active_meshes']} disabled={toggled['disabled_meshes']} "
         f"tags={tags_ok} removed={removed} namesake={namesake_ok} prefix={prefix_ok} shrink_guard={shrink_guard_ok}",
@@ -232,7 +234,7 @@ def _hidden_physbone_checks(print_status_result) -> bool:
     mixed = physbone_helper.pack_physbone_chains_to_gtav_budget(visible + [_chain("braid.back", True)], max_custom_bones=8)
     borrowed = mixed["bone_mapping"].get("braid.back_2", "")
     return print_status_result(
-        "PhysBones of a hidden menu item never take a visible chain's bones; without room it swings with one",
+        i18n.translate("tests.u2r_hidden_physbones"),
         mixed["custom_bones"] == alone["custom_bones"] and borrowed in mixed["custom_bones"]
         and all(mixed["bone_mapping"][key] == value for key, value in alone["bone_mapping"].items()),
         f"alone={alone['custom_bones']} mixed={mixed['custom_bones']} borrowed={borrowed!r}",
@@ -268,8 +270,8 @@ def _loop_motion_checks(print_status_result) -> bool:
     # a buffer repeats vertex ids along seams: every copy is bound, never one slot per id
     copies = "U2RBindLoops" in runtime and "next[static_cast<size_t>(vertex)]" in binding
     return (
-        print_status_result("Looping accessories: Unity moves reach game space around the same centre", passed, f"result={result}")
-        & print_status_result("Looping accessories: every seam copy of a vertex moves in the game", copies)
+        print_status_result(i18n.translate("tests.u2r_loop_centre"), passed, f"result={result}")
+        & print_status_result(i18n.translate("tests.u2r_loop_seams"), copies)
     )
 
 
@@ -299,7 +301,7 @@ def _boneless_skin_checks(print_status_result) -> bool:
         renderers = modular_avatar_yaml_layer.parse_unity_yaml_with_ma(path)["renderers"]
     classes = {key: value["class_id"] for key, value in renderers.items()}
     passed = classes == {"1": "23", "2": "137"}
-    return print_status_result("A skinned renderer without bones is placed like a rigid mesh", passed, f"classes={classes}")
+    return print_status_result(i18n.translate("tests.u2r_boneless_skin"), passed, f"classes={classes}")
 
 
 def _comma_bone_name_checks(print_status_result) -> bool:
@@ -309,7 +311,7 @@ def _comma_bone_name_checks(print_status_result) -> bool:
     text = layer.join_bone_names(names)
     back = layer.split_bone_names(text)
     passed = back == names and layer.split_bone_names("one, two") == ["one", "two"]
-    return print_status_result("PhysBone config keeps bone names that contain commas", passed, f"back={back}")
+    return print_status_result(i18n.translate("tests.u2r_comma_bones"), passed, f"back={back}")
 
 
 def _loose_vertex_checks(print_status_result) -> bool:
@@ -319,7 +321,7 @@ def _loose_vertex_checks(print_status_result) -> bool:
     weighted = {0: {"SKEL_L_Foot": 1.0}, 1: {"SKEL_Pelvis": 1.0}, 3: {"SKEL_R_Foot": 1.0}}
     got = u2r_loose_verts.borrow_weights(coords, [2], weighted)
     passed = got == {2: {"SKEL_L_Foot": 1.0}} and u2r_loose_verts.borrow_weights(coords, [2], {}) == {}
-    return print_status_result("A vertex without weights follows its nearest neighbour, not the pelvis", passed, f"got={got}")
+    return print_status_result(i18n.translate("tests.u2r_loose_vertex"), passed, f"got={got}")
 
 
 def _world_immobile_checks(print_status_result) -> bool:
@@ -330,7 +332,7 @@ def _world_immobile_checks(print_status_result) -> bool:
     reader = (scripts / "physbones_asi" / "gtav_physbones_config.hpp").read_text(encoding="utf-8")
     solver = (scripts / "physbones_asi" / "gtav_physbones_solver.hpp").read_text(encoding="utf-8")
     passed = "immobile_type = " in writer and 'key == "immobile_type"' in reader and "chain.immobileType == 1" in solver
-    return print_status_result("World-type Immobile reaches the game and leaves animation swinging the hair", passed)
+    return print_status_result(i18n.translate("tests.u2r_world_immobile"), passed)
 
 
 def _hair_chain_checks(print_status_result) -> bool:
@@ -358,7 +360,7 @@ def _hair_chain_checks(print_status_result) -> bool:
     kept = (again["config"].get("immobile_type"), again["bones"][0].get("joints"))
     passed = steps == 2 and unrelated == 1 and kept == (1, 2)
     result = print_status_result(
-        "Installing one character keeps the others' Immobile type and hair joint counts", passed, f"steps={steps} kept={kept}")
+        i18n.translate("tests.u2r_install_keeps_others"), passed, f"steps={steps} kept={kept}")
 
     scripts = Path(__file__).resolve().parent.parent
     head = (scripts / "physbones_asi" / "u2r_head_chain.hpp").read_text(encoding="utf-8")
@@ -368,11 +370,130 @@ def _hair_chain_checks(print_status_result) -> bool:
     passed = (scoped and "onHead ? U2RCarriedShift(" in solver and "U2RShrinkPose(" in solver
               and "u2r_chain_joints.count_joints(" in builder)
     result &= print_status_result(
-        "Hair trails the character's movement like VRChat, only for chains on the head and neck", passed)
+        i18n.translate("tests.u2r_hair_trails"), passed)
     compiler = (scripts / "physbones_asi" / "build_physbones_asi.py").read_text(encoding="utf-8")
     return result & print_status_result(
-        "Compiling the physics DLL leaves the installed chains of every character alone",
+        i18n.translate("tests.u2r_dll_keeps_chains"),
         "if not dest_ini.is_file():" in compiler)
+
+
+def _morph_position_key_checks(print_status_result) -> bool:
+    from pathlib import Path
+
+    header = Path(__file__).resolve().parent.parent / "vtoon_asi" / "u2r" / "u2r_morph_runtime.hpp"
+    if not header.is_file():
+        return True
+    source = header.read_text(encoding="utf-8")
+    key_body = source[source.index("inline uint64_t U2RMorphPosKey"):source.index("inline bool U2RFindVertex")]
+    # one shared key for every far position made map buffers pass as a hidden part of an avatar and disappear
+    passed = "< 10.0f" not in key_body and "<< 21" not in key_body and "if (!key) continue;" in source
+    return print_status_result(i18n.translate("tests.u2r_morph_far_buffers"), passed)
+
+
+def _prop_rig_checks(print_status_result) -> bool:
+    import modular_avatar_yaml_layer as yaml_layer
+
+    def _rows(scale_x: float, scale_y: float, scale_z: float) -> list:
+        return [[scale_x, 0.0, 0.0, 0.0], [0.0, scale_y, 0.0, 0.0], [0.0, 0.0, scale_z, 0.0], [0.0, 0.0, 0.0, 1.0]]
+
+    broken = yaml_layer.scene_bone_stretch_broken
+    model = _rows(1.0, 1.0, 1.0)
+    damaged = all(broken(_rows(*scales), model) for scales in ((60.0, 74.0, 0.4), (0.7, 0.3, -104.0), (2.35, 1.6, 0.39)))
+    usable = not any(broken(_rows(*scales), model) for scales in (
+        (1.0, 1.0, 1.0), (1.4, 1.1, 1.1), (0.0, 0.0, 0.0), (3.0, 3.0, 3.0), (1.0, 0.68, 1.47), (-1.0, 1.0, 1.0)))
+    usable = usable and not broken(_rows(0.9, 0.9, 0.9), _rows(0.01, 0.01, 0.01), outfit_scale=90.0)
+    result = print_status_result(i18n.translate("tests.u2r_prop_scale"), damaged and usable)
+    doc_data = {"go_to_tr": {"prop": "10"}, "bone_proxies": [{"go_fid": "prop", "enabled": True, "bone_reference": 18}]}
+    transforms = {"12": {"father_tr": "11"}, "11": {"father_tr": "10"}, "10": {"father_tr": "0"}, "20": {"father_tr": "0"}}
+    above = yaml_layer.bone_proxy_target_above
+    passed = above(doc_data, transforms, "12") == yaml_layer.HUMAN_BODY_BONES[18][0] and above(doc_data, transforms, "20") == ""
+    return result & print_status_result(i18n.translate("tests.u2r_prop_proxy"), passed)
+
+
+def _particle_checks(print_status_result) -> bool:
+    import json
+    import math
+    import tempfile
+    from pathlib import Path
+
+    import numpy
+    import u2r_particle_export as export
+
+    # a mirrored rotation (Unity is left-handed) must come back from two finger joints, whatever the bone axes are
+    turn = math.radians(37.0)
+    spun = numpy.array([[math.cos(turn), -math.sin(turn), 0.0], [math.sin(turn), math.cos(turn), 0.0], [0.0, 0.0, 1.0]])
+    truth = spun @ numpy.diag([-1.0, 1.0, 1.0])
+    joints = {"Palm_X": (0.1, 0.2, 1.0)}
+    local = {"Index_X": (0.02, 0.09, 0.01), "Thumb_X": (-0.03, 0.03, 0.02)}
+    for name, point in local.items():
+        joints[name] = tuple(numpy.array(joints["Palm_X"]) + truth @ (numpy.array(point) * 2.0))
+    fit = export.fit_mirrored_rotation(list(local.values()), [numpy.array(joints[name]) - joints["Palm_X"] for name in local])
+    passed = fit is not None and numpy.allclose(fit[0], truth, atol=1e-6) and abs(fit[1] - 2.0) < 1e-6
+    passed = passed and export.fit_mirrored_rotation([(0.0, 1.0, 0.0), (0.0, 2.0, 0.0)], [(1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]) is None
+    result = print_status_result(i18n.translate("tests.u2r_fx_orientation"), bool(passed))
+
+    def _point(values) -> dict:
+        return dict(zip("xyz", values))
+
+    item = {
+        "path": "Armature/Palm_X/Spark", "anchor": "Palm_X", "human_bone": "RightHand", "chain_active": [False, True],
+        "joint_names": list(local), "joint_points": [_point(point) for point in local.values()],
+        "position": _point((0.0, 0.5, 0.0)), "forward": _point((0.0, 0.0, 1.0)), "upward": _point((0.0, 1.0, 0.0)),
+        "speed": {"x": 1.0, "y": 3.0}, "size": {"x": 0.1, "y": 0.2}, "render_mode": 4, "mesh_extent": 0.5,
+    }
+    child = dict(item, path="Armature/Palm_X/Spark/Burst", parent_system=item["path"], parent_trigger=2, render_mode=0)
+    matrix = numpy.eye(4)
+    matrix[:3, :3] = spun
+    matrix[:3, 3] = (0.5, 0.0, 1.0)
+    placed = export.place_emitters([item, child], joints.get, {"SKEL_R_Hand": (matrix, 57005)}, 1.5, 0.25)
+    world = (numpy.array(joints["Palm_X"]) + truth @ (numpy.array((0.0, 0.5, 0.0)) * 2.0)) * 1.5
+    world[2] += 0.25
+    passed = len(placed) == 2 and placed[0]["bone_tag"] == 57005 and placed[0]["parent"] == -1 and placed[1]["parent"] == 0
+    passed = passed and numpy.allclose(matrix[:3, :3] @ placed[0]["position"] + matrix[:3, 3], world, atol=1e-4)
+    passed = passed and numpy.allclose(placed[0]["speed"], (3.0, 9.0)) and numpy.allclose(placed[0]["size"], (0.15, 0.3))
+    passed = passed and numpy.allclose(placed[1]["size"], (0.3, 0.6)) and placed[0]["speed_limit"] == -1.0
+    passed = passed and export.gta_bone_for_human("LeftIndexDistal") == "SKEL_L_Finger12" and export.gta_bone_for_human("Head") == "SKEL_Head"
+    result &= print_status_result(i18n.translate("tests.u2r_fx_scale"), bool(passed))
+    running = dict(item, path="Armature/Palm_X/Always", chain_active=[True, True])
+    orphan = dict(item, path="Armature/Palm_X/Always/Drop", parent_system=running["path"])
+    kept = export.place_emitters([running, orphan, dict(orphan, path="Armature/Palm_X/Always/Drop/Mist", parent_system=orphan["path"]),
+                                  item], joints.get, {"SKEL_R_Hand": (matrix, 57005)}, 1.0, 0.0)
+    passed = [row["path"] for row in kept] == [item["path"]]
+    source = (Path(__file__).resolve().parents[2] / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor" / "U2RParticleExport.cs")
+    passed = passed and (not source.is_file() or "!StartsSwitchedOff(system.transform" in source.read_text(encoding="utf-8"))
+    result &= print_status_result(i18n.translate("tests.u2r_fx_running"), bool(passed))
+
+    with tempfile.TemporaryDirectory() as folder:
+        bundle = Path(folder)
+        source = bundle / "spark.tga"
+        source.write_bytes(b"tga")
+        (bundle / "u2r_particle_7.png").write_bytes(b"old")
+        export.write_particle_bundle(None, [dict(placed[0], texture=str(source)), dict(placed[1], texture=str(source))], bundle,
+                                     convert=lambda _bpy, _from, target, _gray, _cut, _mesh: target.write_bytes(b"png") > 0)
+        rows = json.loads((bundle / export.PARTICLE_FILE_NAME).read_text(encoding="utf-8"))["emitters"]
+        passed = [row["texture"] for row in rows] == ["u2r_particle_0.png", "u2r_particle_1.png"]  # mesh card and billboard
+        passed = passed and not (bundle / "u2r_particle_7.png").exists()
+        export.write_particle_bundle(None, [], bundle)
+        passed = passed and not (bundle / export.PARTICLE_FILE_NAME).exists() and not list(bundle.glob("u2r_particle_*.png"))
+    deploy = (Path(__file__).resolve().parent / "repack_and_deploy_everything.py").read_text(encoding="utf-8")
+    passed = passed and '"u2r_particles.json"' in deploy and 'glob("u2r_particle_*.png")' in deploy
+    result &= print_status_result(i18n.translate("tests.u2r_fx_files"), bool(passed))
+    black_and_white = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.6, 0.6, 0.6, 1.0]
+    cut = export.shape_alpha(black_and_white, True, 0.7).reshape(-1, 4)[:, 3]
+    soft = export.shape_alpha(black_and_white, True, -1.0).reshape(-1, 4)[:, 3]
+    passed = list(cut) == [0.0, 1.0, 0.0] and numpy.allclose(soft, (0.0, 1.0, 0.6))
+    passed = passed and list(export.shape_alpha(black_and_white, False, -1.0)) == [numpy.float32(value) for value in black_and_white]
+    result &= print_status_result(i18n.translate("tests.u2r_fx_cutout"), bool(passed))
+    card = export.round_alpha([0.0, 0.0, 0.0, 1.0] * 64, 8, 8).reshape(8, 8, 4)[:, :, 3]
+    holed = [0.0, 0.0, 0.0, 1.0] * 63 + [0.0, 0.0, 0.0, 0.0]
+    passed = card[0, 0] == 0.0 and card[4, 4] == 1.0 and list(export.round_alpha(holed, 8, 8)) == holed
+    result &= print_status_result(i18n.translate("tests.u2r_fx_mesh_square"), bool(passed))
+    runtime = (Path(__file__).resolve().parents[1] / "vtoon_asi" / "u2r" / "u2r_animator_runtime.hpp")
+    passed = not runtime.is_file() or "anyTrans.hasExitTime && normTime < anyTrans.exitTime" in runtime.read_text(encoding="utf-8")
+    result &= print_status_result(i18n.translate("tests.u2r_any_state_exit"), bool(passed))
+    curves = runtime.with_name("u2r_animator_json.hpp")
+    passed = not curves.is_file() or "!std::isfinite(leftKey.outSlope) || !std::isfinite(rightKey.inSlope)" in curves.read_text(encoding="utf-8")
+    return result & print_status_result(i18n.translate("tests.u2r_stepped_keys"), bool(passed))
 
 
 def run_u2r_checks(print_status_result) -> bool:
@@ -387,4 +508,7 @@ def run_u2r_checks(print_status_result) -> bool:
         & _loose_vertex_checks(print_status_result)
         & _world_immobile_checks(print_status_result)
         & _hair_chain_checks(print_status_result)
+        & _morph_position_key_checks(print_status_result)
+        & _prop_rig_checks(print_status_result)
+        & _particle_checks(print_status_result)
     )

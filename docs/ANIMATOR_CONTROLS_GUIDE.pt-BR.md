@@ -129,3 +129,12 @@ No mesmo bake, o Unity toca no avatar todos os clipes humanoid da camada **Actio
 O `GTAVVToon.log` registra linhas `[U2R perf]` (framerate e o tempo que o animator gasta por frame), a primeira após 10 s e depois a cada minuto.
 As escolhas "Based Upon" do clipe (original, pés, centro de massa) são mantidas como o autor configurou. A pose é escrita logo depois do último passe de pose do jogo em cada quadro (a linha do log termina com `pose_hook=active`), seguida das cadeias de PhysBones, e por isso o avatar não treme; numa versão do jogo em que esse passe não é reconhecido (`pose_hook=off` durante a dança), os plugins voltam às threads de sincronização. Atualize `GTAVVToon.asi` e `GTAVPhysBones.asi` juntos.
 Para diagnóstico, um arquivo `U2RBurstCapture.flag` na pasta do jogo grava 600 quadros seguidos de uma dança em `U2RBurstCapture.bin`.
+
+### Efeitos de partículas (`u2r_particles.json` na pasta de cada perfil)
+
+Efeitos que começam desligados e que o seu menu ou animator liga (um cajado mágico, por exemplo) são lidos do avatar
+durante o bake do NDMF e simulados no jogo no mesmo osso do ped. Efeitos que já estão rodando quando o avatar carrega
+não são portados.
+
+Limites atuais: as partículas são desenhadas por cima da imagem (o corpo e as paredes não as escondem), partículas de
+malha viram cartões redondos, não há fitas de rastro (trails) e nada colide com o mundo.

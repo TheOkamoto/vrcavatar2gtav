@@ -1414,12 +1414,21 @@ def _test_vtoon_hash_sync_and_budget_tiers() -> bool:
         gtav_dir.mkdir(parents=True, exist_ok=True)
 
         # Verify sync_gtav_runtime_mods overwrites same-size binaries when SHA-256 differs
+        # and turns off only the per-file RageOpenV.ini logs, keeping the console the user sees
         (pkg_dir / "GTAVVToon.asi").write_bytes(b"NEW_VTOON_BIN_01")
         (gtav_dir / "GTAVVToon.asi").write_bytes(b"OLD_VTOON_BIN_99")
+        (gtav_dir / "RageOpenV.ini").write_text(
+            "[config]\nconsole=true\n[log]\ndevice=true\ninfo=true\nmods=true\nrpf=true\n",
+            encoding="utf-8",
+        )
         sync_res = rpk_mod.sync_gtav_runtime_mods(proj_root, gtav_dir, overwrite_inis=False)
+        rage_ini_text = (gtav_dir / "RageOpenV.ini").read_text(encoding="utf-8")
         hash_sync_ok = (
             "GTAVVToon.asi" in sync_res.get("copied", [])
+            and "RageOpenV.ini" in sync_res.get("copied", [])
             and (gtav_dir / "GTAVVToon.asi").read_bytes() == b"NEW_VTOON_BIN_01"
+            and all(f"{key}=true" in rage_ini_text for key in ("console", "info", "mods"))
+            and all(f"{key}=false" in rage_ini_text for key in ("device", "rpf"))
         )
 
         # Verify 736KB DXT1 secondary slot compacts to 1024px (not skipped straight to 512px)
@@ -1807,7 +1816,7 @@ def test_restore_and_multislot_regressions() -> bool:
     editor_dir = PROJECT_ROOT_DIR / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
     csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
     csharp_ok = (not csharp_files) or (
-        len(csharp_files) == 13
+        len(csharp_files) == 14
         and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in csharp_files)
     )
 

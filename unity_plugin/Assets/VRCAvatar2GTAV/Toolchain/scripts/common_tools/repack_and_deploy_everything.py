@@ -1078,6 +1078,7 @@ ANIMATOR_BUNDLE_FILES = (
     "animator_ycd_plan.json",
     "animator_icons.png",
     "u2r_morph.bin",
+    "u2r_particles.json",
 )
 
 
@@ -1094,12 +1095,37 @@ def _deploy_animator_bundle(anim_src: Path, anim_dst: Path) -> None:
                 stale_path.unlink()
             except OSError:
                 pass
+    for stale_path in anim_dst.glob("u2r_particle_*.png"):  # numbered textures of the previous avatar
+        if stale_path.name not in new_names:
+            stale_path.unlink(missing_ok=True)
     for anim_item in new_files:
         shutil.copy2(anim_item, anim_dst / anim_item.name)
     # Avatar sounds live in a subfolder: replace it as a whole so an older avatar's clips never linger
     shutil.rmtree(anim_dst / "audio", ignore_errors=True)
     if (anim_src / "audio").is_dir():
         shutil.copytree(anim_src / "audio", anim_dst / "audio")
+
+
+def _silence_rage_openv_ini(gtav_root: Path) -> bool:
+    """Turn off the per-file RageOpenV logs; the console and its info/mods lines stay as the user set them."""
+    ini_path = gtav_root / "RageOpenV.ini"
+    if not ini_path.is_file():
+        return False
+    noisy_keys = frozenset(("device", "rpf"))
+    raw_text = ini_path.read_text(encoding="utf-8", errors="ignore")
+    out_lines: List[str] = []
+    changed = False
+    for line in raw_text.splitlines():
+        key_part, sep, val_part = line.partition("=")
+        if sep and key_part.strip().lower() in noisy_keys and val_part.strip().lower() != "false":
+            out_lines.append(f"{key_part.strip()}=false")
+            changed = True
+        else:
+            out_lines.append(line)
+    if not changed:
+        return False
+    ini_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    return True
 
 
 def sync_gtav_runtime_mods(
@@ -1176,6 +1202,9 @@ def sync_gtav_runtime_mods(
                 _deploy_animator_bundle(npc_anim_src, gtav_root / "animator_profiles" / npc_dir.name)
                 if "animator_profiles/" not in installed_files:
                     installed_files.append("animator_profiles/")
+
+    if _silence_rage_openv_ini(gtav_root):
+        installed_files.append("RageOpenV.ini")
 
     if installed_files:
         print(
