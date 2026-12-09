@@ -31,7 +31,7 @@ vrc2gtav/
 ├── npcs/                                            # Workspaces locais e modelos compilados de NPCs e pedestres (.gitignore)
 ├── unity_plugin/
 │   ├── Assets/VRCAvatar2GTAV/
-│   │   ├── Editor/                                  # 9 scripts C# do Unity Editor (VRCAvatar2GTAV.Editor.asmdef)
+│   │   ├── Editor/                                  # 15 scripts C# do Unity Editor (VRCAvatar2GTAV.Editor.asmdef)
 │   │   └── Toolchain/                               # Cópia empacotada dos scripts limpos e guias para uso portátil no Unity
 │   ├── build_unitypackage.py                        # Gera o pacote VRCAvatar2GTAV.unitypackage sem assets proprietários
 │   └── install_unity_plugin.py                      # Instalador não destrutivo para projetos Unity existentes
@@ -146,7 +146,7 @@ A RAGE Engine resolve texturas no `.ytd` pelo hash Jenkins One-at-a-Time (**JOAA
 
 ### 5.3 Motor Shader D3D11 lilToon em Tempo Real (`GTAVVToon.asi` — `scripts/vtoon_asi/`)
 Para substituir a iluminação PBR dura e o filtro borrado de pele do GTA V por sombreamento cel estilo lilToon, [`scripts/vtoon_asi/`](../scripts/vtoon_asi/gtav_vtoon.cpp) + [`scripts/common_tools/vtoon_profile_helper.py`](../scripts/common_tools/vtoon_profile_helper.py) operam em tempo real no Direct3D 11:
-1. **Marca d'água mip0 alinhada `8×4` (`MAX_VTOON_SLOTS = 16`, ids `1..31`)**: `stamp_vtoon_watermark_block` grava um bloco DXT-safe `8×4` no canto inferior direito (`char_id` `1..15`; IDs `player_zero=1`, `player_one=2`, `player_two=3`), associado às LUTs por região UV e PNGs de MatCap (`vtoon_profiles/` + `GTAVVToon.ini`) gerados direto dos arquivos `.mat` do lilToon.
+1. **Marca d'água mip0 alinhada `8×4` (ids `1..31`)**: `stamp_vtoon_watermark_block` grava um bloco DXT-safe `8×4` no canto inferior direito (`char_id` `1..31`, personagens da história usam `4..31`; IDs `player_zero=1`, `player_one=2`, `player_two=3`), associado às LUTs por região UV e PNGs de MatCap (`vtoon_profiles/` + `GTAVVToon.ini`) gerados direto dos arquivos `.mat` do lilToon.
 2. **Hooks D3D11, `DeviceContext1` e Proteção de Overlays**: `vtoon_detour.hpp` e `gtav_vtoon.cpp` interceptam `D3D11CreateDevice*`, `ID3D11Device`, `ID3D11DeviceContext` imediato/diferido, `ID3D11DeviceContext1`, `IDXGISwapChain` e o callback Present do `ScriptHookV` (preservando overlays e habilitando **hot-reload via `F10`** do `GTAVVToon.ini`).
 3. **Shaders HLSL Embutidos (`vtoon_shaders_hlsl.hpp`)**:
    - `kVToonPedGBufferHlsl` (incluindo variantes MSAA `SV_Coverage` A2C) grava `targetAoEm.w = 1.0` para ignorar o pass `PS_pedSkinPassNG` de pele borrada do GTA V e escreve metadados VToon em `SV_Target4`.
@@ -186,7 +186,7 @@ python unity_plugin/install_unity_plugin.py --unity-project "/caminho/ProjetoUni
 # Para recompilar VRCAvatar2GTAV.unitypackage após alterações no repositório:
 python unity_plugin/build_unitypackage.py
 ```
-Principais recursos dos 9 scripts C# (`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`):
+Principais recursos dos 15 scripts C# (`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`):
 - **Modo Compartilhado vs. 4ª Opção Independente por Protagonista (`PerProtagonistSlots`)**: Use um único perfil ou habilite a 4ª opção de abas independentes para **Michael**, **Franklin** e **Trevor** — permitindo tanto construir os 3 juntos quanto trocar **apenas um protagonista** mantendo os outros dois intactos em `mods/` e nos `.ini`s (GameObject da cena, `.prefab`, `.unity`, `.zip`, `.unitypackage`, overrides de textura, blendshapes/PhysBones, `.anim` facial, abertura da boca padrão `0.70` + botão `"0.70"`, força de piscar), salvando `configs/active_multi_slots.json` para execução sequencial com empacotamento único (`--slots-json`).
 - **Painel de Texturas & Estimador RPF7 (`Vrc2GtavTexturesPanel`)**: Atlas Primário (`512`, `1024`, `2048`, `4096`), Mapa Normal (`Auto`, `Off (64 px)`, `256`, `512`, `1024`), Roupas Secundárias (`Auto <3.7 GiB Safe RPF`, `512`, `1024`, `2048`), sobrescritas globais (`*`) ou por material (`_MainTex`) e cálculo em tempo real do tamanho no `x64v.rpf`.
 - **Toolchain Embutido, Barra de Progresso Proporcional & Status Runtime (`Vrc2GtavConfigDiscovery`, `Vrc2GtavProcessRunner`)**: Prioriza `Assets/VRCAvatar2GTAV/Toolchain` e redireciona os arquivos de trabalho para `<RaizDoProjeto>/VRCAvatar2GTAV_Work/`. Interpreta marcadores `[PROGRESS pct=...]` (`CultureInfo.InvariantCulture`) para atualizar a barra proporcionalmente entre `1–3` slots (`0–82%` dos builds + `82–100%` do empacotamento RPF7) com rótulos limpos de etapa sem travar em linhas intermediárias como `[VToon]` ou `INFO:`. Mostra pílulas de status de `dinput8.dll`, `PhysBones.asi`, `VToon.asi`, `ScriptHookV.dll` e `OpenIV.asi`/RageOpenV, alterna `Auto` / `Windows Native` / `WSL`, traz console redimensionável e botões **Restaurar Original** (`Michael`, `Franklin`, `Trevor`, `Todos`).

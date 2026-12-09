@@ -99,6 +99,12 @@ Abra `GTAVAnimatorControls.json` na pasta do GTA V. Estrutura padrão:
 - **D-Pad:** `"DPAD_UP"`, `"DPAD_DOWN"`, `"DPAD_LEFT"`, `"DPAD_RIGHT"`
 - **Código numérico:** qualquer índice de controle do GTA V (`0` a `360`).
 
+### Bom saber
+- Uma chave que falta no arquivo usa o padrão. Um nome de botão do controle vazio ou escrito errado também usa o padrão; nunca vira outro botão.
+- Com a roda aberta, os botões ligados a ela (combo, confirmar, voltar) e o `D-pad para baixo` não agem no jogo.
+- Um `GTAVAnimatorControls.json` criado por uma versão antiga mantém os valores antigos (na 1.x o atalho do controle era `Quadrado`/`B` + `R2`). Apague o arquivo e abra o jogo para ter os padrões da 2.0.
+- Com `L1` / `LB` segurado, a Roda de Armas do jogo pode piscar por um instante antes de a roda abrir. Escolha outro combo se incomodar.
+
 ---
 
 ## Exemplos Prontos

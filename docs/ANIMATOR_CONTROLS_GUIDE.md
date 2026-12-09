@@ -60,6 +60,12 @@ The first time GTA V launches with `GTAVVToon.asi`, **`GTAVAnimatorControls.json
 
 Save the JSON file and press **`F10`** in-game to reload immediately.
 
+### Good to know
+- A key missing from the file keeps its default. A gamepad button name that is empty or misspelled also keeps its default; it never turns into another button.
+- While the wheel is open, the buttons bound to it (combo, confirm, back) and `D-pad Down` do not act in the game.
+- A `GTAVAnimatorControls.json` written by an older version keeps its old values (the 1.x gamepad opener was `Square`/`B` + `R2`). Delete the file and start the game to get the 2.0 defaults.
+- With `L1` / `LB` held, the game's Weapon Wheel may flash for a moment before the wheel opens. Choose another combo if it bothers you.
+
 ## Where the wheel, toggles and sounds come from (NDMF bake)
 
 The wheel is **not** rebuilt per plugin. When *Run NDMF on the avatar first* is enabled in the Unity window (default), the exporter runs the avatar through NDMF on a throw-away clone, exactly like the VRChat upload. Everything any NDMF plugin generates (Modular Avatar merges, lilycalInventory props/folders, VRCFury hooks, ...) is then read as plain controllers, Expressions Menu and parameters (`--animator-ndmf-bake`, `layer_overrides.ndmf_bake`). A new NDMF plugin therefore works without new code. Optimisers such as Avatar Optimizer are stripped from the clone first, because they would rename the paths the GTA V export relies on. Without NDMF installed, the old offline Modular Avatar emulation is used.

@@ -32,7 +32,7 @@
 
 `vrcavatar2gtav` は、リグ付きの **VRChat (Unity / FBX)** アニメ系アバターを、**GTA V Legacy** のプレイアブル主人公（**マイケル・デ・サンタ `player_zero`**、**フランクリン・クリントン `player_one`**、**トレバー・フィリップス `player_two`**）および任意の **GTA V ストーリー/カットシーン NPC・街中歩行者** (`ig_*`、`cs_*`、`a_f_*`、`a_m_*` など — シーン内 GameObject / `.prefab` / `.unity` / `.zip` / `.unitypackage` から直接変換可能) として動作するように自動変換・導入するパイプラインです。
 
-**Blender 4.0.2**・**Sollumz v2.9.0**・**`rage-cli` 0.28.1** の自動連携に加え、`unity-ui` ブランチでは **完結型 Unity Editor エクスポーター UI**（[`VRCAvatar2GTAV.unitypackage`](VRCAvatar2GTAV.unitypackage) / 主人公別タブ切り替え対応）、リアルタイム **D3D11 lilToon シェーダー ASI (`GTAVVToon.asi`)**、**32 Ped 対応 VRChat PhysBones (`GTAVPhysBones.asi`)**、`2048px` 単一ミップ `.ytd` ロック、**選択的 Restore Vanilla**、RPF7 `4.00 GiB` 容量予算制御を備えています。
+**Blender 4.0.2**・**Sollumz v2.9.0**・**`rage-cli` 0.28.1** の自動連携に加え、このリポジトリには **完結型 Unity Editor エクスポーター UI**（[`VRCAvatar2GTAV.unitypackage`](VRCAvatar2GTAV.unitypackage) / 主人公別タブ切り替え対応）、リアルタイム **D3D11 lilToon シェーダー ASI (`GTAVVToon.asi`)**、**32 Ped 対応 VRChat PhysBones (`GTAVPhysBones.asi`)**、`2048px` 単一ミップ `.ytd` ロック、**選択的 Restore Vanilla**、RPF7 `4.00 GiB` 容量予算制御を備えています。
 
 ### サンプル動画
 
@@ -70,7 +70,7 @@
 ### 主な機能
 
 - **Unity Editor エクスポータープラグイン (`VRCAvatar2GTAV.unitypackage`)**: Unity メニュー `Tools > VRCAvatar2GTAV > Export Avatar to GTA V` から起動 ([`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`](unity_plugin/Assets/VRCAvatar2GTAV/Editor/))。**共有モード**および 4 番目の**主人公別個別設定モード (`PerProtagonistSlots`)**（`configs/active_multi_slots.json` + `--slots-json`、他の導入済み 2 人を残したまま 1 人だけ入れ替え可能）、ドラッグ＆ドロップ・シーン/アーカイブ選択、マテリアル単位の `_MainTex` 上書き、アトラス (`512`–`4096`)・法線 (`Auto`/`Off`/`256`–`1024`)・セカンダリ衣装解像度 (`Auto <3.7 GiB` / `512` / `1024` / `2048`) の RPF7 予測表示、**全スロット比例進行状況バー (`[PROGRESS pct=...]` による 0–82% ビルド + 82–100% 再梱包)**、**口の開き強度 (`0.70` 既定 + クイックリセットボタン)** とまばたき強度スライダー、顔 `.anim` 上書き (`--face-anim`)、GTA V ランタイム状態バッジ (`dinput8.dll`・`PhysBones.asi`・`VToon.asi`・`ScriptHookV.dll`・`OpenIV.asi` / RageOpenV)、**Auto / Windows Native / WSL** 実行モード切替、リサイズ可能な実行ログ、**バニラ復元ボタン**を提供します。
-- **リアルタイム D3D11 lilToon シェーダー ASI (`GTAVVToon.asi`)**: [`scripts/vtoon_asi/`](scripts/vtoon_asi/gtav_vtoon.cpp) と [`scripts/common_tools/vtoon_profile_helper.py`](scripts/common_tools/vtoon_profile_helper.py) が lilToon `.mat`（`m_Parent` 継承含む）から UV 領域 LUT・MatCap 画像・`8×4` BC 境界整合ウォーターマーク（`char_id` `1..15`、主人公 ID `1..3`）を `GTAVVToon.ini` + `vtoon_profiles/` へ生成。`D3D11CreateDevice*`・`ID3D11Device`・即時/遅延 `ID3D11DeviceContext`・`ID3D11DeviceContext1`・オーバーレイ安全な `ScriptHookV` Present コールバックをフックし、Half-Lambert 2 段階トゥーン陰影、暖色 SSS 境界、リムライト、半透明前髪・眼鏡レンズ用フォワードパス (`kVToonForwardAlphaHlsl`)、GTA V のぼやけ肌パス回避、**`F10` ホットリロード**、SHA-256 ASI 同期チェックを実行します。lilToon の 1影/2影/3影（AO・強度マスク付き）、リムライト、リムシェード、逆光ライト、MatCap / MatCap 2nd、反射、ピクセル単位の機能マスク、タイリングされたノーマルマップ 2nd、なめらかにした GTA の太陽影にも対応しています。全機能と `GTAVVToon.ini` のキーは **[VToon ガイド (`docs/VTOON.ja.md`)](docs/VTOON.ja.md)** を参照してください。
+- **リアルタイム D3D11 lilToon シェーダー ASI (`GTAVVToon.asi`)**: [`scripts/vtoon_asi/`](scripts/vtoon_asi/gtav_vtoon.cpp) と [`scripts/common_tools/vtoon_profile_helper.py`](scripts/common_tools/vtoon_profile_helper.py) が lilToon `.mat`（`m_Parent` 継承含む）から UV 領域 LUT・MatCap 画像・`8×4` BC 境界整合ウォーターマーク（`char_id` `1..31`：主人公 `1..3`、ストーリーキャラ `4..31`）を `GTAVVToon.ini` + `vtoon_profiles/` へ生成。`D3D11CreateDevice*`・`ID3D11Device`・即時/遅延 `ID3D11DeviceContext`・`ID3D11DeviceContext1`・オーバーレイ安全な `ScriptHookV` Present コールバックをフックし、Half-Lambert 2 段階トゥーン陰影、暖色 SSS 境界、リムライト、半透明前髪・眼鏡レンズ用フォワードパス (`kVToonForwardAlphaHlsl`)、GTA V のぼやけ肌パス回避、**`F10` ホットリロード**、SHA-256 ASI 同期チェックを実行します。lilToon の 1影/2影/3影（AO・強度マスク付き）、リムライト、リムシェード、逆光ライト、MatCap / MatCap 2nd、反射、ピクセル単位の機能マスク、タイリングされたノーマルマップ 2nd、なめらかにした GTA の太陽影にも対応しています。全機能と `GTAVVToon.ini` のキーは **[VToon ガイド (`docs/VTOON.ja.md`)](docs/VTOON.ja.md)** を参照してください。
 - **lilToon アウトラインと GTA V ポリゴン予算**: 遅延オーバーレイが lilToon アウトライン（`*_o` アウトラインシェーダーを使うマテリアルの `_OutlineColor` / `_OutlineWidth`）をスクリーンスペースで描画します。`outline_distance=1`（既定）では lilToon 本来のメートル幅を毎フレーム描画カメラの FOV / ニアクリップで画素に換算するため、距離に応じて細くなり、1 画素未満ではフェードアウトします（`GTAVVToon.ini` の `[Global]` にある `outline`・`outline_scale`・`outline_px`・`outline_depth`）。オプションの実ジオメトリ反転ハル（Unity エクスポーターの Advanced settings にあるチェックボックス（リスク警告付き）、CLI の `--outline-hull 1`、または `configs/active_multi_slots.json` のスロット別 `outline_hull`。既定 `0` = 無効、`1` = lilToon 幅）は `_OutlineWidthMask` を反映して目にかからず、ポリゴン予算に含まれます。アバターが GTA V の ped 予算 約 `310,000` 三角形（出血デカール無効時 `420,000`、`.ydd` 1 つ `16 MiB` 未満）を超えると、エクスポーターが警告（Unity ウィンドウの三角形数ボックス + ビルドログ、`en`/`ja`/`pt`）して自動削減し、それでも収まらない場合は明確なエラーで停止します。VRChat 自体に三角形の上限はありません（`70,000` 超は *Very Poor*）。
 - **単一ミップ `2048px` `.ytd` 固定・無圧縮補助マップ・セカンダリ容量制御**: [`scripts/common_tools/universal_atlas_builder.py`](scripts/common_tools/universal_atlas_builder.py) が `--mips 1` で単一テクスチャ外部 `.ytd` を生成し、複数アバター登場カットシーン時のストリーミング解像度低下を防止します。法線/スペキュラは内蔵マテリアル向けの有効な `A8R8G8B8` DX9 DDS として安全に生成され、`--secondary-atlas-size`（`auto <3.7 GiB`、`512`、`1024`、`2048`）により `uppr_000` をフル 2K に保ったまま RPF7 `4.00 GiB` 上限内に収めます。
 - **選択的バニラ復元 (`--restore-peds` / `--restore-all`)**: [`scripts/common_tools/restore_vanilla_helper.py`](scripts/common_tools/restore_vanilla_helper.py) が他キャラクター・NPC の Mod を壊さず対象 Ped のバニラファイルのみを Rockstar 元 RPF から復元し、`GTAVPhysBones.ini`・`GTAVVToon.ini`・`configs/npc_registry.json` の該当項目のみを削除します。
@@ -82,6 +82,16 @@
 - **汎用 GTA V NPC・街中歩行者パイプライン**: [`scripts/common_tools/npc_registry_helper.py`](scripts/common_tools/npc_registry_helper.py) と [`scripts/common_tools/universal_gtav_builder.py`](scripts/common_tools/universal_gtav_builder.py) が `--npc` / `--all-npcs` / `--target-ped` 経由でストーリー/カットシーン NPC (`ig_*`, `cs_*`) や街中歩行者 (`a_f_*`, `a_m_*`) を直接変換し、最大 **32 Ped 同時追跡 (`kMaxTrackedPeds = 32`)** をサポートします。
 - **GTA V 出血・傷デカール (`ped.sps` + 6 ゾーン `UVMap 1`) & 自然なまばたき**: [`scripts/common_tools/ped_damage_helper.py`](scripts/common_tools/ped_damage_helper.py)（`--blood-decals` 既定有効 / `--no-blood-decals`）および [`scripts/common_tools/eye_blink_helper.py`](scripts/common_tools/eye_blink_helper.py)（`--eye-blink` `auto` / `--eye-blink-strength` / `--no-eye-blink`）。
 - **ログ・3 言語ローカライズ (`en`/`ja`/`pt`)・自動検証**: [`scripts/common_tools/error_handler_helper.py`](scripts/common_tools/error_handler_helper.py) による `logs/` 出力、[`scripts/common_tools/test_mod_suite.py`](scripts/common_tools/test_mod_suite.py) による **12** 項目のソース検証 (`--source-only`) と **15** 項目のフル検証スイートを収録。
+
+---
+
+## 2.0 の新機能
+
+- **GTA V 内で VRChat の Expression Menu。** アバターのメニュー（トグル・衣装・エモート・スライダー）が、マイケル・フランクリン・トレバー用のラジアルホイールとして表示されます。**`F7`**、マウスのサイドボタン（**`MOUSE4`**）、またはゲームパッドの **`L1` + `十字キー下`** で開きます。ホイールと画面の色調はキャラクターに合わせて変わり（マイケル＝青、フランクリン＝緑、トレバー＝オレンジ）、**`F8`** でスローモーションをオン/オフできます。キー設定はすべて `GTAVAnimatorControls.json` にあります。**[Expression Menu マニュアル](docs/EXPRESSION_MENU_MANUAL.ja.txt)** と **[操作ガイド](docs/ANIMATOR_CONTROLS_GUIDE.ja.md)** を参照してください。
+- **メインストーリーのキャラクター。** 24 人（ラマー、アマンダ、トレイシー、ジミー、レスター、デイヴ・ノートンなど）に、Unity ウィンドウの **`メインストーリーのキャラクター`** リストからアバターを割り当てられます。ゲーム用（`ig_*`）とカットシーン用（`cs_*`）の両方のモデルを置き換えます。アバターのループする小物（羽・リング・ヘイロー）は動きますが、メニューはありません。
+- **シェーダー上で最大 31 体の改造キャラを同時に**扱えます（ID `1..31`）。
+- **Unity ウィンドウ:** シーンファイルを選ぶと、その中のアバターを選ぶウィンドウが開きます。プロジェクトに NDMF か Modular Avatar が無い場合は、分かりやすいメッセージでビルドを停止します。
+- **互換性を壊す変更:** 1.x で作ったアバターは 2.0 パッケージで作り直してください。
 
 ---
 
@@ -100,6 +110,7 @@
 ## 動作要件
 
 - **アバターは VRC PhysBones が必須です。Dynamic Bone には対応していません:** VRChat で非推奨となったアセットのため、`DynamicBone` コンポーネントが残っているアバターはエクスポーター画面とビルダーの両方で拒否されます。先に `VRChat SDK > Utilities > Convert DynamicBones To PhysBones` で変換してください。
+- **Unity プロジェクトに NDMF (`nadena.dev.ndmf`) と Modular Avatar (`nadena.dev.modular-avatar`) を導入**（VRChat Creator Companion / `Packages` フォルダ、または `Assets/` 直下）: シーン・Prefab・プロジェクトフォルダからビルドするときに必要です。不足しているパッケージ名を示すメッセージでビルドを停止します。`.zip` / `.unitypackage` などの圧縮ファイルに入ったアバターはどちらも不要です。
 - **Grand Theft Auto V (Legacy)** のローカル環境
 - GTA V フォルダに **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)**（または `OpenIV.asi`）を導入済みであること（`mods/` 読み込みに必要）
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll` — `GTAVVToon.asi` のフレーム/`F10` フックおよび `GTAVPhysBones.asi` の Ped 追跡に推奨)
@@ -150,6 +161,14 @@
    python run_mod_manager.py --character all
    ```
 
+### ゲーム内で Expression Menu を使う
+
+1. Unity ウィンドウで **`VRChat Animator レイヤー・Expressions メニュー・パラメータを出力`** をオンにしたまま、主人公をエクスポートします。
+2. GTA V で **`F7`**（または **`MOUSE4`**、**`L1` + `十字キー下`**）を押します。マウス（または右スティック）でセクターを指し、**左クリック**（または **`R2`**）で決定、**右クリック**（または **`○`/`B`**）で戻る、**`ESC`** で閉じます。
+3. ホイールを開いている間は **`F8`** でスローモーションをオン/オフできます。`GTAVAnimatorControls.json` を編集したら **`F10`** で再読み込みします。詳しくは [`docs/EXPRESSION_MENU_MANUAL.ja.txt`](docs/EXPRESSION_MENU_MANUAL.ja.txt) を参照してください。
+
+---
+
 ---
 
 ## 設定とフォールバック仕様
@@ -188,6 +207,22 @@
 | `python scripts/common_tools/test_mod_suite.py --source-only` | 全 **12** 項目のソース/Unity/VToon/MA-Shape/Cross-Avatar/i18n/AST 検証を実行（クローン直後対応） |
 | `python scripts/common_tools/test_mod_suite.py` | 全 **15** 項目の統合検証を実行（ビルド・配置済み環境が必要） |
 
+## トラブルシューティングと FAQ
+
+| 質問 | 回答 |
+| :--- | :--- |
+| Expression Menu が開きません。 | アバターを *VRChat Animator レイヤー・Expressions メニュー・パラメータを出力* をオンにしてエクスポートしたか、GTA V フォルダに `ScriptHookV.dll` と `GTAVVToon.asi` があるか、GTA V のウィンドウにフォーカスがあるか、`GTAVAnimatorControls.json` が正しい JSON か（`F10` で再読み込み）を確認してください。ストーリーキャラにはメニューがありません。 |
+| 操作を変えたのに古いパッドの組み合わせのままです。 | 古いバージョンで作られた `GTAVAnimatorControls.json` は値をそのまま保持します（1.x の開き方は `□`/`B` + `R2`）。ファイルを削除してゲームを起動すると 2.0 の既定値（`L1` + `十字キー下`）になります。キーを手で編集しても構いません。 |
+| `L1` / `LB` を押したままにするとゲームのウェポンホイールが一瞬出ます。 | `GTAVAnimatorControls.json` で別の組み合わせにしてください。例: `"gamepad_combo_buttons": ["TRIANGLE"]` と `"gamepad_combo_trigger": "R2"`。 |
+| ビルド時に NDMF / Modular Avatar が未インストールと表示されます。 | 両方を Unity プロジェクトに導入し（VRChat Creator Companion、または `Assets/` 直下）、もう一度ビルドしてください。`.zip` / `.unitypackage` に入ったアバターはどちらも不要です。 |
+| `.unity` ファイルを選んだのにビルドが止まったままです。 | 開いたウィンドウでシーン内のアバターを選んでください。閉じてしまった場合は **`このシーンからアバターを選択...`** を押します。 |
+| エクスポーターがアバターを拒否します（`DynamicBone`）。 | `VRChat SDK > Utilities > Convert DynamicBones To PhysBones` で変換してください。 |
+| 同時に何体まで置き換えられますか？ | 主人公 3 人と、ストーリーキャラ最大 28 人です（シェーダー ID `1..31`）。 |
+| ログはどこですか？ | ゲーム内は GTA V フォルダの `GTAVVToon.log`、Unity ビルドは `VRCAvatar2GTAV_Work/logs/`（**Open Logs Folder** ボタン）です。 |
+| VToon のデバッグパネルが表示されました。 | 既定ではオフです。ゲーム内で `F11` を押すと表示/非表示を切り替えられます。 |
+
+---
+
 ---
 
 ## リポジトリ構成
@@ -197,7 +232,7 @@ vrcavatar2gtav/
 ├── VRCAvatar2GTAV.unitypackage      # Unity Editor プラグイン + バンドル Toolchain (.gitignore 対象 / build_unitypackage.py で生成)
 ├── unity_plugin/
 │   ├── Assets/VRCAvatar2GTAV/
-│   │   ├── Editor/                  # Unity Editor UI 用 C# スクリプト 9 本 (VRCAvatar2GTAV.Editor.asmdef)
+│   │   ├── Editor/                  # Unity Editor UI 用 C# スクリプト 15 本 (VRCAvatar2GTAV.Editor.asmdef)
 │   │   └── Toolchain/               # クリーンな自動化スクリプト＆ドキュメントのステージングミラー
 │   ├── build_unitypackage.py        # 完結型 .unitypackage ビルダー
 │   └── install_unity_plugin.py      # 既存 Unity プロジェクトへの非破壊インストーラー
@@ -208,6 +243,8 @@ vrcavatar2gtav/
 │   ├── DEPLOYMENT_GUIDE.pt-BR.md    # 技術・導入ガイド全文 (PT-BR)
 │   ├── DEPLOYMENT_GUIDE.ja.md       # 内部設計・Unity UI・VToon・Sollumz・RPF7 技術ガイド (JA)
 │   ├── UNITY_UI_GUIDE.md / .pt-BR.md / .ja.md # スクリーンショット付き Unity UI 操作ガイド
+│   ├── ANIMATOR_CONTROLS_GUIDE.md / .pt-BR.md / .ja.md # Expression Menu ホイールと `GTAVAnimatorControls.json` リファレンス (EN/PT-BR/JA)
+│   ├── EXPRESSION_MENU_MANUAL.txt / .pt-BR.txt / .ja.txt # Expression Menu のテキスト版マニュアル (EN/PT-BR/JA)
 │   ├── VTOON.md / .pt-BR.md / .ja.md          # GTAVVToon.asi の lilToon 機能と GTAVVToon.ini リファレンス
 │   └── images/                      # Unity Editor UI スクリーンショット
 ├── scripts/
@@ -232,6 +269,8 @@ Unity UI の詳細な操作手順、スケルトンボーンの軸合わせ、�
 ---
 
 ## クレジット — アセットおよびツール一覧
+
+> テストに使用した全アバター・衣装の制作者とBOOTHリンク: [docs/CREDITS_AVATARS.ja.md](docs/CREDITS_AVATARS.ja.md)。
 
 本プロジェクトで使用するすべての 3D モデル、衣装、ヘア、アイテクスチャ、Unity パッケージおよび外部ツールの著作権・知的財産権は、各制作者に帰属します。
 

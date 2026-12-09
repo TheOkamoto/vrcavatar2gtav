@@ -179,6 +179,7 @@ public:
         const bool slowToggleDown = allowUserInput && AnyVkPressed(bindings_.slowMotionToggleKeys);
 
         bool padComboDown = false;
+        bool padComboHeld = false;
         bool padConfirmDown = false;
         bool padBackDown = false;
         if (allowUserInput && bindings_.gamepadEnabled) {
@@ -191,6 +192,7 @@ public:
             }
             const bool trigDown = IsPadPressed(natives, bindings_.padComboTrigger);
             padComboDown = anyComboBtn && trigDown;
+            padComboHeld = anyComboBtn;
             padConfirmDown = IsPadPressed(natives, bindings_.padConfirmButton);
             padBackDown = IsPadPressed(natives, bindings_.padBackButton);
         }
@@ -222,6 +224,9 @@ public:
         if (!padConfirmDown) waitPadConfirmRelease_ = false;
 
         if (!IsOpen()) {
+            if (padComboHeld && bindings_.padComboTrigger >= 0) {
+                natives.Call(kNativeDisableControl, 0, bindings_.padComboTrigger, true);
+            }
             if (toggleJust) {
                 OpenWheel(natives, false);
             } else if (holdJustPressed) {
@@ -342,8 +347,10 @@ private:
         if (tok == "DPAD_LEFT") return 15;
         if (tok == "DPAD_RIGHT") return 14;
         if (tok == "CANCEL") return 202;
+        // Only a plain number is a control code: an empty or misspelled name must not turn into control 0
+        if (tok.empty() || tok.size() > 3u || tok.find_first_not_of("0123456789") != std::string::npos) return -1;
         const int numCode = std::atoi(tok.c_str());
-        return (numCode >= 0 && numCode <= 360) ? numCode : -1;
+        return (numCode <= 360) ? numCode : -1;
     }
 
     void WriteDefaultControlsJson(const std::string& jsonPath) const {
@@ -527,23 +534,41 @@ private:
         openedViaHold_ = false;
         hoveredSector_ = -1;
         VToonAnimatorRuntime::Instance().FlushPersistenceNow();
-        natives.Call(kNativeSetTimeScale, 1.0f);
-        natives.Call(kNativeClearTimecycle);
+        if (appliedTimeScale_) {
+            natives.Call(kNativeSetTimeScale, 1.0f);
+            appliedTimeScale_ = false;
+        }
+        if (appliedTint_) {
+            natives.Call(kNativeClearTimecycle);
+            appliedTint_ = false;
+        }
         PlayUiSound(natives, "BACK");
         PublishSnapshot();
     }
 
     void ApplyWeaponWheelEnvironment(VToonNativeInvoker& natives) const {
-        natives.Call(kNativeSetTimeScale, slowMotionLive_ ? bindings_.slowMotionScale : 1.0f);
+        if (slowMotionLive_) {
+            natives.Call(kNativeSetTimeScale, bindings_.slowMotionScale);
+            appliedTimeScale_ = true;
+        } else if (appliedTimeScale_) {
+            natives.Call(kNativeSetTimeScale, 1.0f);
+            appliedTimeScale_ = false;
+        }
         if (bindings_.greenTintStrength > 0.01f) {
             natives.Call(kNativeSetTimecycle, PaletteForActivePed().timecycle);
             natives.Call(kNativeSetTimecycleStr, bindings_.greenTintStrength);
+            appliedTint_ = true;
         }
         // Block camera look, weapon wheel, attack, aim, and melee while radial menu is active
-        static constexpr int kBlockedControls[12] = {1, 2, 16, 17, 24, 25, 37, 68, 69, 140, 141, 257};
+        static constexpr int kBlockedControls[13] = {1, 2, 16, 17, 19, 24, 25, 37, 68, 69, 140, 141, 257};
         for (int ctrlIdx : kBlockedControls) {
             natives.Call(kNativeDisableControl, 0, ctrlIdx, true);
         }
+        // Buttons bound in the config (combo, trigger, confirm, back) must not also act in the game (jump, reload...)
+        for (int ctrlCode : bindings_.padComboButtons) natives.Call(kNativeDisableControl, 0, ctrlCode, true);
+        natives.Call(kNativeDisableControl, 0, bindings_.padComboTrigger, true);
+        natives.Call(kNativeDisableControl, 0, bindings_.padConfirmButton, true);
+        natives.Call(kNativeDisableControl, 0, bindings_.padBackButton, true);
     }
 
     void UpdateCursorFromInput(VToonNativeInvoker& natives) {
@@ -883,6 +908,9 @@ private:
     float smoothDy_ = 0.0f;
     int64_t lastLookMs_ = 0;
     bool slowMotionLive_ = true;
+    // What the wheel changed in the game, so closing it undoes only that (never another mod's slow motion or tint)
+    mutable bool appliedTimeScale_ = false;
+    mutable bool appliedTint_ = false;
     bool prevSlowToggleDown_ = false;
     float cursorY_ = 0.0f;
     float puppetVal_ = 0.0f;

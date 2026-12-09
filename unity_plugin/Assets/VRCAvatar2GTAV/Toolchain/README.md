@@ -32,7 +32,7 @@
 
 `vrcavatar2gtav` automates converting rigged **VRChat (Unity / FBX)** anime avatars into playable **GTA V Legacy** ped replacements for **Michael De Santa (`player_zero`)**, **Franklin Clinton (`player_one`)**, and **Trevor Philips (`player_two`)**, as well as any **GTA V story/cutscene NPC or street pedestrian** (`ig_*`, `cs_*`, `a_f_*`, `a_m_*`, etc., directly from Scene GameObjects, `.prefab`, `.unity`, `.zip`, or `.unitypackage`).
 
-Beyond Blender **4.0.2**, **Sollumz v2.9.0**, and **`rage-cli` 0.28.1** automation, the `unity-ui` branch ships a **self-contained Unity Editor Exporter UI** ([`VRCAvatar2GTAV.unitypackage`](VRCAvatar2GTAV.unitypackage)) with tabbed per-protagonist export profiles, a real-time **D3D11 lilToon shader ASI (`GTAVVToon.asi`)**, **multi-ped VRChat PhysBones (`GTAVPhysBones.asi`)**, single-mip `2048px` `.ytd` locking, selective **Restore Vanilla**, and RPF7 `4.00 GiB` budget management.
+Beyond Blender **4.0.2**, **Sollumz v2.9.0**, and **`rage-cli` 0.28.1** automation, this repository ships a **self-contained Unity Editor Exporter UI** ([`VRCAvatar2GTAV.unitypackage`](VRCAvatar2GTAV.unitypackage)) with tabbed per-protagonist export profiles, a real-time **D3D11 lilToon shader ASI (`GTAVVToon.asi`)**, **multi-ped VRChat PhysBones (`GTAVPhysBones.asi`)**, single-mip `2048px` `.ytd` locking, selective **Restore Vanilla**, and RPF7 `4.00 GiB` budget management.
 
 ### Example Videos
 
@@ -70,7 +70,7 @@ Beyond Blender **4.0.2**, **Sollumz v2.9.0**, and **`rage-cli` 0.28.1** automati
 ### Key Features
 
 - **Unity Editor Exporter Plugin (`VRCAvatar2GTAV.unitypackage`)**: Open `Tools > VRCAvatar2GTAV > Export Avatar to GTA V` inside Unity ([`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`](unity_plugin/Assets/VRCAvatar2GTAV/Editor/)). Features **Shared Mode** and the 4th **Per-Protagonist Independent Mode (`PerProtagonistSlots`)** (`configs/active_multi_slots.json` + `--slots-json`) for configuring all slots independently or swapping a single protagonist without altering the other two modded characters, drag-and-drop scene/prefab/`.unitypackage`/`.zip` picking, per-material `_MainTex` overrides, atlas (`512`–`4096`), normal (`Auto`/`Off`/`256`–`1024`), and secondary outfit (`Auto <3.7 GiB` / `512` / `1024` / `2048`) RPF7 estimators, mouth opening (`0.70` default + quick reset button) and eye-blink sliders, `.anim` override (`--face-anim`), live GTA V runtime status pills (`dinput8.dll`, `PhysBones.asi`, `VToon.asi`, `ScriptHookV.dll`, `OpenIV.asi` / RageOpenV), **Auto / Windows Native / WSL** backend switching, proportional multi-slot progress tracking (`0–82%` per slot + `82–100%` repack via `[PROGRESS pct=...]`), resizable console logs, and **Restore Vanilla** buttons.
-- **Real-Time D3D11 lilToon Shader ASI (`GTAVVToon.asi`)**: [`scripts/vtoon_asi/`](scripts/vtoon_asi/gtav_vtoon.cpp) and [`scripts/common_tools/vtoon_profile_helper.py`](scripts/common_tools/vtoon_profile_helper.py) extract lilToon `.mat` parameters (including `m_Parent` inheritance), UV-region LUTs, MatCap textures, and `8×4` BC-aligned mip0 watermarks (`char_id` `1..15`, protagonist IDs `1..3`) into `GTAVVToon.ini` + `vtoon_profiles/`. Intercepts `D3D11CreateDevice*`, `ID3D11Device`, Immediate/Deferred `ID3D11DeviceContext`, `ID3D11DeviceContext1`, and overlay-safe `ScriptHookV` frame callbacks to deliver Half-Lambert dual-border cel shading, warm SSS terminator tints, rim light, forward-alpha hair/glass lens rendering (`kVToonForwardAlphaHlsl`), blurry GTA skin-pass bypass, and `F10` hot-reload with SHA-256 ASI sync verification. It also covers lilToon 1st/2nd/3rd shadows with AO and strength masks, Rim Light, Rim Shade, Backlight, MatCap / MatCap 2nd, Reflection, per-pixel feature masks, the tiled Normal Map 2nd and a softened GTA sun shadow — full list and `GTAVVToon.ini` keys in the **[VToon Guide (`docs/VTOON.md`)](docs/VTOON.md)**.
+- **Real-Time D3D11 lilToon Shader ASI (`GTAVVToon.asi`)**: [`scripts/vtoon_asi/`](scripts/vtoon_asi/gtav_vtoon.cpp) and [`scripts/common_tools/vtoon_profile_helper.py`](scripts/common_tools/vtoon_profile_helper.py) extract lilToon `.mat` parameters (including `m_Parent` inheritance), UV-region LUTs, MatCap textures, and `8×4` BC-aligned mip0 watermarks (`char_id` `1..31`: protagonists `1..3`, story characters `4..31`) into `GTAVVToon.ini` + `vtoon_profiles/`. Intercepts `D3D11CreateDevice*`, `ID3D11Device`, Immediate/Deferred `ID3D11DeviceContext`, `ID3D11DeviceContext1`, and overlay-safe `ScriptHookV` frame callbacks to deliver Half-Lambert dual-border cel shading, warm SSS terminator tints, rim light, forward-alpha hair/glass lens rendering (`kVToonForwardAlphaHlsl`), blurry GTA skin-pass bypass, and `F10` hot-reload with SHA-256 ASI sync verification. It also covers lilToon 1st/2nd/3rd shadows with AO and strength masks, Rim Light, Rim Shade, Backlight, MatCap / MatCap 2nd, Reflection, per-pixel feature masks, the tiled Normal Map 2nd and a softened GTA sun shadow — full list and `GTAVVToon.ini` keys in the **[VToon Guide (`docs/VTOON.md`)](docs/VTOON.md)**.
 - **lilToon Outline & GTA V Polygon Budget**: The deferred overlay draws the lilToon outline (`_OutlineColor` / `_OutlineWidth` of materials using an `*_o` outline shader) in screen space. With `outline_distance=1` (default) the width is lilToon's own width in metres, converted with the rendered camera FOV / near clip every frame, so it thins with distance and fades out below one pixel (`outline`, `outline_scale`, `outline_px`, `outline_depth` in `[Global]` of `GTAVVToon.ini`). An optional real-geometry inverted hull (checkbox in the Unity exporter's Advanced settings, with a risk warning; `--outline-hull 1` in the CLI or `outline_hull` per slot in `configs/active_multi_slots.json`; `0` = off by default, `1` = lilToon width) honours `_OutlineWidthMask`, so it stays off the eyes, and counts against the poly budget. The exporter warns (triangle box in the Unity window + build log, `en`/`ja`/`pt`) when an avatar is over GTA V's ped budget of about `310,000` triangles (`420,000` without blood decals; one `.ydd` must stay under `16 MiB`), trims it automatically, and stops with a clear error if it still does not fit. VRChat itself has no triangle cap (above `70,000` is *Very Poor*).
 - **Single-Mip `2048px` `.ytd`s, Clean Embedded Maps & Secondary Outfit Budgeting**: [`scripts/common_tools/universal_atlas_builder.py`](scripts/common_tools/universal_atlas_builder.py) writes single-texture external `.ytd`s locked at `--mips 1` so multi-character cutscenes never drop texture resolution under GTA V memory pressure, pairs them with valid `A8R8G8B8` neutral embedded bump/spec maps, and lets `--secondary-atlas-size` compact secondary `uppr_diff_001+` slots (`512`/`1024`/`auto`) while preserving full 2K primary `uppr_000` slots below RPF7's `4.00 GiB` ceiling.
 - **Selective Restore-Vanilla (`--restore-peds` / `--restore-all`)**: [`scripts/common_tools/restore_vanilla_helper.py`](scripts/common_tools/restore_vanilla_helper.py) extracts only the target ped's original files from Rockstar vanilla RPFs into staging while preserving all other modded protagonists/NPCs intact, and prunes only those ped entries from `GTAVPhysBones.ini`, `GTAVVToon.ini`, and `configs/npc_registry.json`.
@@ -83,6 +83,16 @@ Beyond Blender **4.0.2**, **Sollumz v2.9.0**, and **`rage-cli` 0.28.1** automati
 - **GTA V Blood & Wound Decals (`ped.sps` + 6-Zone `UVMap 1`)**: [`scripts/common_tools/ped_damage_helper.py`](scripts/common_tools/ped_damage_helper.py) enables gunshot wounds, slashes, and blood overlays (`--blood-decals`, enabled by default; `--no-blood-decals` for `ped_default.sps`) while excluding tails and long back hair.
 - **Optional Natural Eye Blinking (`GTAVPhysBones.asi`)**: [`scripts/common_tools/eye_blink_helper.py`](scripts/common_tools/eye_blink_helper.py) drives smooth asymmetrical eyelid blinking (`2.6–6.0s` random intervals, curved-lash downward filter, eyebrow protection) across the four native `FACIAL_*_eyelidUpper*` bones (`0` PhysBone slots used), skipping avatars with custom closed-eye/winking expressions (`eye_blink = auto`, adjustable via `--eye-blink-strength` / `--no-eye-blink`).
 - **Dedicated Error Handling, Trilingual i18n (`en`/`ja`/`pt`) & Automated Verification**: [`scripts/common_tools/error_handler_helper.py`](scripts/common_tools/error_handler_helper.py) writes timestamped `--verbose` logs under `logs/`; [`scripts/common_tools/test_mod_suite.py`](scripts/common_tools/test_mod_suite.py) runs **12** clean-clone source suites (`--source-only`) and **15** end-to-end validation suites. See also the [Unity Editor UI Guide (`docs/UNITY_UI_GUIDE.md`)](docs/UNITY_UI_GUIDE.md).
+
+---
+
+## What's New in 2.0
+
+- **VRChat Expression Menu inside GTA V.** The menu of the avatar (toggles, outfits, emotes, sliders) shows as a radial wheel for Michael, Franklin and Trevor. Open it with **`F7`**, the mouse side button (**`MOUSE4`**) or **`L1` + `D-pad Down`** on a gamepad. The wheel and the screen tint take the colour of the character (Michael blue, Franklin green, Trevor orange) and **`F8`** turns the slow motion off or on. Every key is in `GTAVAnimatorControls.json`; see the **[Expression Menu manual](docs/EXPRESSION_MENU_MANUAL.txt)** and the **[controls guide](docs/ANIMATOR_CONTROLS_GUIDE.md)**.
+- **Main story characters.** 24 characters (Lamar, Amanda, Tracey, Jimmy, Lester, Dave Norton, ...) can receive an avatar from the **`Main story characters`** list of the Unity window. Both the gameplay (`ig_*`) and the cutscene (`cs_*`) models are replaced. They keep the looping accessories of the avatar (wings, rings, halos) but have no menu.
+- **Up to 31 modded characters at once** in the shader (ids `1..31`).
+- **Unity window:** choosing a scene file opens a window to pick the avatar inside it, and the build is blocked with a clear message when NDMF or Modular Avatar is missing from the project.
+- **Breaking change:** avatars built with 1.x must be rebuilt with the 2.0 package.
 
 ---
 
@@ -101,6 +111,7 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
 ## Prerequisites
 
 - **Avatars must use VRC PhysBones. Dynamic Bone is not supported:** VRChat deprecated that asset, and an avatar that still carries a `DynamicBone` component is refused by the exporter window and by the builder. Convert it first with `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`.
+- **NDMF (`nadena.dev.ndmf`) and Modular Avatar (`nadena.dev.modular-avatar`) installed in the Unity project** (VRChat Creator Companion / the `Packages` folder, or loose in `Assets/`): required to build from a scene, a prefab or a project folder. The exporter blocks the build with a message that names the missing package. Avatars that come inside a `.zip` / `.unitypackage` / other compressed file need neither.
 - **Grand Theft Auto V (Legacy)** installed locally
 - **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)** (or `OpenIV.asi`) in the GTA V directory to load `mods/`
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll`, recommended for overlay-safe frame/hotkey hooks in `GTAVVToon.asi` and ped tracking in `GTAVPhysBones.asi`)
@@ -151,6 +162,14 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
    python run_mod_manager.py --character all
    ```
 
+### Using the Expression Menu in the game
+
+1. In the Unity window keep **`Export VRChat Animator Layers, Expressions Menu & Parameters`** checked, then export the protagonist.
+2. In GTA V press **`F7`** (or **`MOUSE4`**, or **`L1` + `D-pad Down`**). Point the mouse (or the right stick) at a sector, **left click** (or **`R2`**) to confirm, **right click** (or **`Circle`/`B`**) to go back, **`ESC`** to close.
+3. **`F8`** turns the slow motion off or on while the wheel is open. **`F10`** reloads `GTAVAnimatorControls.json` after you edit it. The full manual is [`docs/EXPRESSION_MENU_MANUAL.txt`](docs/EXPRESSION_MENU_MANUAL.txt).
+
+---
+
 ---
 
 ## Configuration & Fallback Behavior
@@ -190,6 +209,22 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
 | `python scripts/common_tools/test_mod_suite.py --source-only` | Run all **12** clean-clone source/config/Unity/VToon/MA-Shape/Cross-Avatar/i18n/AST suites |
 | `python scripts/common_tools/test_mod_suite.py` | Run all **15** end-to-end validation suites (requires built & deployed assets) |
 
+## Troubleshooting & FAQ
+
+| Question | Answer |
+| :--- | :--- |
+| The Expression Menu does not open. | Check that the avatar was exported with *Export VRChat Animator Layers, Expressions Menu & Parameters* checked, that `ScriptHookV.dll` and `GTAVVToon.asi` are in the GTA V folder, that the GTA V window has the focus and that `GTAVAnimatorControls.json` is valid JSON (press `F10` to reload). Story characters have no menu. |
+| I changed the controls but the old gamepad combo is still used. | A `GTAVAnimatorControls.json` written by an older version keeps its values (the 1.x opener was `Square`/`B` + `R2`). Delete it and start the game to get the 2.0 defaults (`L1` + `D-pad Down`), or edit the keys by hand. |
+| Holding `L1` / `LB` flashes the game's Weapon Wheel. | Choose another combo in `GTAVAnimatorControls.json`, for example `"gamepad_combo_buttons": ["TRIANGLE"]` with `"gamepad_combo_trigger": "R2"`. |
+| The build says NDMF / Modular Avatar are not installed. | Install both in the Unity project (VRChat Creator Companion, or loose in `Assets/`) and build again. Avatars that come in a `.zip` / `.unitypackage` need neither. |
+| I chose a `.unity` file and the build stays blocked. | Pick the avatar inside the scene in the window that opens. If you closed it, click **`Choose avatar from this scene...`**. |
+| The exporter refuses the avatar (`DynamicBone`). | Convert it with `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`. |
+| How many characters can I replace at once? | 3 protagonists plus up to 28 story characters (shader ids `1..31`). |
+| Where are the logs? | `GTAVVToon.log` in the GTA V folder (in game) and `VRCAvatar2GTAV_Work/logs/` (Unity builds, button **Open Logs Folder**). |
+| The VToon debug panel appeared. | It is off by default. `F11` shows or hides it in game. |
+
+---
+
 ---
 
 ## Repository Layout
@@ -199,7 +234,7 @@ vrcavatar2gtav/
 ├── VRCAvatar2GTAV.unitypackage      # Ready-to-import Unity Editor plugin + bundled Toolchain (.gitignore'd / built via build_unitypackage.py)
 ├── unity_plugin/
 │   ├── Assets/VRCAvatar2GTAV/
-│   │   ├── Editor/                  # 9 C# Unity Editor UI scripts (VRCAvatar2GTAV.Editor.asmdef)
+│   │   ├── Editor/                  # 15 C# Unity Editor UI scripts (VRCAvatar2GTAV.Editor.asmdef)
 │   │   └── Toolchain/               # Staged mirror of clean automation scripts & docs
 │   ├── build_unitypackage.py        # Self-contained .unitypackage builder
 │   └── install_unity_plugin.py      # Non-destructive Unity project installer
@@ -210,6 +245,8 @@ vrcavatar2gtav/
 │   ├── DEPLOYMENT_GUIDE.pt-BR.md    # Full technical guide (PT-BR)
 │   ├── DEPLOYMENT_GUIDE.ja.md       # Full technical guide (JA)
 │   ├── UNITY_UI_GUIDE.md / .pt-BR.md / .ja.md # Illustrated Unity Exporter UI guides (EN/PT-BR/JA)
+│   ├── ANIMATOR_CONTROLS_GUIDE.md / .pt-BR.md / .ja.md # Expression Menu wheel, `GTAVAnimatorControls.json` reference (EN/PT-BR/JA)
+│   ├── EXPRESSION_MENU_MANUAL.txt / .pt-BR.txt / .ja.txt # Plain-text manual of the Expression Menu (EN/PT-BR/JA)
 │   ├── VTOON.md / .pt-BR.md / .ja.md          # GTAVVToon.asi lilToon features & GTAVVToon.ini reference (EN/PT-BR/JA)
 │   └── images/                      # Unity Editor UI screenshots
 ├── scripts/
@@ -234,6 +271,8 @@ For in-depth documentation on the Unity UI, skeleton bone alignment, hand curl c
 ---
 
 ## Credits — Assets & Tools
+
+> Every avatar and outfit used in testing, with creators and BOOTH links: [docs/CREDITS_AVATARS.md](docs/CREDITS_AVATARS.md).
 
 All third-party 3D models, outfits, hair, eye textures, Unity packages, and conversion tools remain the intellectual property of their respective authors.
 

@@ -31,7 +31,7 @@ vrc2gtav/
 ├── npcs/                                            # 汎用 NPC / 街中歩行者のローカル作業フォルダ・出力 (.gitignore)
 ├── unity_plugin/
 │   ├── Assets/VRCAvatar2GTAV/
-│   │   ├── Editor/                                  # Unity Editor UI 用 C# スクリプト 9 本 (VRCAvatar2GTAV.Editor.asmdef)
+│   │   ├── Editor/                                  # Unity Editor UI 用 C# スクリプト 15 本 (VRCAvatar2GTAV.Editor.asmdef)
 │   │   └── Toolchain/                               # Unity 同梱用クリーン自動化スクリプト＆ガイドのステージングミラー
 │   ├── build_unitypackage.py                        # 著作権除外済み VRCAvatar2GTAV.unitypackage 生成スクリプト
 │   └── install_unity_plugin.py                      # 既存 Unity プロジェクトへの非破壊インストーラー
@@ -138,7 +138,7 @@ RAGE Engine は Jenkins One-at-a-Time (**JOAAT**) ハッシュで `.ytd` 内の�
 
 ### 5.3 リアルタイム D3D11 lilToon シェーダー `GTAVVToon.asi` (`scripts/vtoon_asi/`)
 GTA V の硬い PBR 陰影や肌のぼかし処理をアニメ調トゥーン描画へ置き換えるため、[`scripts/vtoon_asi/`](../scripts/vtoon_asi/gtav_vtoon.cpp) と [`scripts/common_tools/vtoon_profile_helper.py`](../scripts/common_tools/vtoon_profile_helper.py) が動作します:
-1. **`8×4` BC 境界整合ウォーターマーク & キャラクター ID (`MAX_VTOON_SLOTS = 16`, ids `1..31`)**: `stamp_vtoon_watermark_block` が mip0 右下に `8×4` シグネチャ (`char_id` `1..15`、主人公 ID `player_zero=1`, `player_one=2`, `player_two=3`) を埋め込み、Unity lilToon `.mat` 由来の UV 領域 LUT + MatCap PNG (`vtoon_profiles/` + `GTAVVToon.ini`) と対応付けます。
+1. **`8×4` BC 境界整合ウォーターマーク & キャラクター ID (ids `1..31`)**: `stamp_vtoon_watermark_block` が mip0 右下に `8×4` シグネチャ (`char_id` `1..31`、ストーリーキャラは `4..31`、主人公 ID `player_zero=1`, `player_one=2`, `player_two=3`) を埋め込み、Unity lilToon `.mat` 由来の UV 領域 LUT + MatCap PNG (`vtoon_profiles/` + `GTAVVToon.ini`) と対応付けます。
 2. **D3D11 / `DeviceContext1` / オーバーレイ安全フック**: `vtoon_detour.hpp` と `gtav_vtoon.cpp` が `D3D11CreateDevice*`、`ID3D11Device`、即時/遅延 `ID3D11DeviceContext`、`ID3D11DeviceContext1`、`IDXGISwapChain`、および `ScriptHookV` Present コールバックをフックし（オーバーレイ保護＋ **`F10` ホットリロード**対応）、`GTAVVToon.ini` を即時再読み込みできます。
 3. **組込 HLSL シェーダー (`vtoon_shaders_hlsl.hpp`)**: `kVToonPedGBufferHlsl` (MSAA A2C 対応、`targetAoEm.w = 1.0` で GTA V `PS_pedSkinPassNG` 肌ぼかしスキップ)、`kVToonDeferredOverlayHlsl` (Half-Lambert 二重陰影・暖色 SSS・リムライト・MatCap・キャラクターごとになめらかにした GTA のカスケード太陽影 `vtoon_csm_soft_hlsl.hpp` 対応)、および `kVToonForwardAlphaHlsl` (前髪/眼鏡レンズ向け `ped_alpha.sps` 上書き) を実行します。
    - **lilToon アウトライン (`vtoon_overlay_hlsl.hpp`) とオプションの反転ハル**: lilToon `*_o` シェーダーのマテリアルを持つスロットは `GTAVVToon.ini` に `outline_color` / `outline_width` を持ち、オーバーレイはより奥の面に隣接する画素（reversed-Z 深度比 `outline_depth`、既定 `0.04`）を lilToon と同様にアウトライン色で陰影付けします（MatCap・リム・スペキュラーなし）。`outline_distance=1` では ScriptHookV スレッドが毎フレーム `GET_FINAL_RENDERED_CAM_FOV` / `GET_FINAL_RENDERED_CAM_NEAR_CLIP` を保存し、幅は画素の距離での `_OutlineWidth` cm × `outline_scale`（上限 `2 × outline_px`、1 画素未満はカバレッジで合成）になります。レンズ情報がない場合は 1080p 基準の `outline_px` に戻ります。オプションのハル（`outline_hull_layer.py`、スロット設定 `outline_hull`）は `_OutlineWidth × 0.01 m × outline_hull` だけ押し出した裏向きジオメトリを追加し、頂点ごとに `_OutlineWidthMask` の赤チャンネル（`_OutlineVertexR2Width = 1` なら頂点カラーも）で幅を調整します。
@@ -175,7 +175,7 @@ python unity_plugin/install_unity_plugin.py --unity-project "/path/to/UnityProje
 # リポジトリから VRCAvatar2GTAV.unitypackage を再生成する場合:
 python unity_plugin/build_unitypackage.py
 ```
-9 本の C# エディタスクリプト (`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`) の主な機能:
+15 本の C# エディタスクリプト (`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`) の主な機能:
 - **共有モード vs 4 番目の主人公別個別設定 (`PerProtagonistSlots`)**: 一括設定のほか、4 番目の個別ボタンで他 2 人の導入済みキャラクターを残したまま **1 人だけ**（例: マイケルのみ）または `Michael`・`Franklin`・`Trevor` 個別タブでアバター（シーン GameObject/`.prefab`/`.unity`/`.zip`/`.unitypackage`、マテリアル別 `_MainTex` 上書き、blendshape/PhysBones、`.anim` 上書き、口の開き `0.70` 既定 + リセットボタン、まばたき強度）を設定し、`configs/active_multi_slots.json` + `--slots-json` で連続ビルド＆一括再パックします。
 - **テクスチャ & RPF7 予測パネル (`Vrc2GtavTexturesPanel`)**: プライマリアトラス (`512`–`4096`)、法線 (`Auto`, `Off (64 px)`, `256`–`1024`)、セカンダリ衣装 (`Auto <3.7 GiB`, `512`, `1024`, `2048`) 選択と想定 RPF 容量表示。
 - **バンドル Toolchain・比例進捗バー & ランタイム表示 (`Vrc2GtavConfigDiscovery`, `Vrc2GtavProcessRunner`)**: 既定で `Assets/VRCAvatar2GTAV/Toolchain` を使用し作業生成物を `<ProjectRoot>/VRCAvatar2GTAV_Work/` へ分離。`[PROGRESS pct=...]`（`CultureInfo.InvariantCulture`）解析により `1–3` スロットの全体進捗（0–82% ビルド + 82–100% RPF7 配置）と簡潔な工程ラベルを表示し、`[VToon]` や `INFO:` で進捗表示が滞留しないようにします。`dinput8.dll`・`PhysBones.asi`・`VToon.asi`・`ScriptHookV.dll`・`OpenIV.asi`/RageOpenV 状態バッジ、`Auto`/`Windows Native`/`WSL` 切替、リサイズ可能なログ、**バニラ復元ボタン**を装備。

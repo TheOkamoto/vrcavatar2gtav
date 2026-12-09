@@ -51,6 +51,16 @@ A janela **`VRCAvatar2GTAV Exporter`** integra todo o pipeline de conversão de 
 - **Troca Individual Sem Apagar os Outros:** Ao marcar apenas 1 protagonista (deixando a 4ª opção desmarcada), somente aquele personagem é atualizado — os outros dois protagonistas já moddados permanecem intactos no GTA V.
 - **`Per-Protagonist Tabs (Batch export 2-3 different avatars at once)`:** Abre abas independentes (`[OK]` configurado / `[!]` sem avatar) para Michael, Franklin e Trevor, com botão **`Copy From...`** para copiar ajustes entre abas. Ao clicar em **`Start`**, a UI grava `configs/active_multi_slots.json` e executa o [`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) `--slots-json` em sequência com empacotamento RPF7 único.
 
+### Personagens da História Principal (NPCs)
+- Abra a seção **`Personagens da história principal`** abaixo dos protagonistas e marque os personagens que quiser (Lamar, Amanda, Tracey, Jimmy, Lester, Dave Norton, ... 24 na lista). Cada personagem marcado ganha uma aba própria para escolher o avatar; os modelos do jogo (`ig_*`) e da cutscene (`cs_*`) são trocados.
+- Personagens da história **não têm Expression Menu**: só os acessórios em laço do avatar (asas, argolas, halos...) são exportados, e peças de roupa escondidas na scene nunca chegam ao jogo. A seção do animator mostra um aviso sobre isso.
+
+### Escolher o Avatar Dentro de um Arquivo de Scene
+Ao escolher um arquivo de scene `.unity` (arrastando ou pelo botão de procurar), abre a janela **`Escolha o avatar da scene`** com os avatares encontrados nela (caixa de filtro e lista com rolagem). Clique em um para usá-lo. O exportador fica bloqueado, com um aviso, até você escolher o avatar; se fechar a janela, clique em **`Escolher avatar desta scene...`** para abrir de novo.
+
+### Pacotes Unity Obrigatórios: NDMF e Modular Avatar
+Gerar a partir de uma scene, de um prefab ou de uma pasta de projeto exige **NDMF** (`nadena.dev.ndmf`) e **Modular Avatar** (`nadena.dev.modular-avatar`) no projeto Unity, como pacotes (VRChat Creator Companion / pasta `Packages`) ou soltos em `Assets/`. Quando falta um deles a build é bloqueada com uma mensagem que diz qual. Avatares que vêm dentro de um `.zip`, `.unitypackage` ou outro arquivo compactado são exportados como foram entregues e não precisam de nenhum dos dois.
+
 ---
 
 ## 3. Texturas, Orçamento RPF7 e Opções de Exportação

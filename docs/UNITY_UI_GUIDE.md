@@ -51,6 +51,16 @@ The **`VRCAvatar2GTAV Exporter`** window integrates the entire Booth / VRChat av
 - **Single-Slot Replacement:** Checking only one protagonist (while leaving the 4th option unchecked) exports into that slot **without overwriting or reverting the other two modded protagonists** in GTA V.
 - **`Per-Protagonist Tabs (Batch export 2-3 different avatars at once)`:** Enables independent configuration tabs (`[OK]` assigned / `[!]` needs avatar) for Michael, Franklin, and Trevor, plus **`Copy From...`** to clone settings between slots. When started, the UI writes `configs/active_multi_slots.json` and runs [`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) `--slots-json` in one batch with a single RPF7 repack.
 
+### Main Story Characters (NPCs)
+- Open the foldout **`Main story characters`** under the protagonists and tick the characters you want (Lamar, Amanda, Tracey, Jimmy, Lester, Dave Norton, ... 24 in the list). Each ticked character gets its own tab to choose an avatar; both the gameplay (`ig_*`) and the cutscene (`cs_*`) models are replaced.
+- Story characters have **no Expression Menu**: only the looping accessories of the avatar (wings, rings, halos...) are exported, and outfit pieces hidden in the scene never reach the game. The animator section shows a note about it.
+
+### Picking an Avatar Inside a Scene File
+When you choose a `.unity` scene file (drag it in or use the browse button), the window **`Choose the avatar in the scene`** opens with the avatars found in it (filter box and scroll list). Click one to use it. The exporter stays blocked, with a note, until an avatar is chosen; if you close the window, click **`Choose avatar from this scene...`** to open it again.
+
+### Required Unity Packages: NDMF and Modular Avatar
+Building from a scene, a prefab or a project folder needs **NDMF** (`nadena.dev.ndmf`) and **Modular Avatar** (`nadena.dev.modular-avatar`) in the Unity project, either as packages (VRChat Creator Companion / `Packages` folder) or loose in `Assets/`. When one is missing the build is blocked with a message that names it. Avatars that come inside a `.zip`, `.unitypackage` or other compressed file are exported as shipped and need neither.
+
 ---
 
 ## 3. Textures, RPF7 Budget & Export Options

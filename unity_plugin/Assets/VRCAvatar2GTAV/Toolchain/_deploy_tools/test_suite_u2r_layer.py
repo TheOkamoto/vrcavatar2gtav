@@ -738,9 +738,19 @@ def _radial_menu_feel_checks(print_status_result) -> bool:
             for guide in ("ANIMATOR_CONTROLS_GUIDE.md", "ANIMATOR_CONTROLS_GUIDE.pt-BR.md", "ANIMATOR_CONTROLS_GUIDE.ja.md")
         )
     )
-    detail = f"in_code={in_code} slow_gate={slow_gate} smoothing={smoothing} guides={guides} stick_gate={stick_gate} hints={hints} combo={combo} manuals={manuals} palette={palette}"
+    # a missing or misspelled gamepad button keeps the default (never control 0); the character wheel and the bound
+    # buttons are blocked while the wheel is open; closing undoes only what the wheel changed
+    pad_safety = (
+        'tok.find_first_not_of("0123456789")' in menu
+        and "{1, 2, 16, 17, 19, 24, 25, 37, 68, 69, 140, 141, 257}" in menu
+        and "bindings_.padConfirmButton, true" in menu
+        and "padComboHeld" in menu
+        and "appliedTimeScale_" in menu and "appliedTint_" in menu
+        and "natives.Call(kNativeSetTimeScale, 1.0f);\n        natives.Call(kNativeClearTimecycle);" not in menu.replace("\r\n", "\n")
+    )
+    detail = f"in_code={in_code} slow_gate={slow_gate} smoothing={smoothing} guides={guides} stick_gate={stick_gate} hints={hints} combo={combo} manuals={manuals} palette={palette} pad_safety={pad_safety}"
     return print_status_result(
-        i18n.translate("tests.u2r_radial_feel"), in_code and slow_gate and smoothing and guides and stick_gate and hints and combo and manuals and palette, detail
+        i18n.translate("tests.u2r_radial_feel"), in_code and slow_gate and smoothing and guides and stick_gate and hints and combo and manuals and palette and pad_safety, detail
     )
 
 

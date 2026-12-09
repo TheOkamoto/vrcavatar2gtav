@@ -31,7 +31,7 @@ vrc2gtav/
 ├── npcs/                                            # Local NPC & street ped workspaces / compiled models (gitignored)
 ├── unity_plugin/
 │   ├── Assets/VRCAvatar2GTAV/
-│   │   ├── Editor/                                  # 9 C# Editor scripts (VRCAvatar2GTAV.Editor.asmdef)
+│   │   ├── Editor/                                  # 15 C# Editor scripts (VRCAvatar2GTAV.Editor.asmdef)
 │   │   └── Toolchain/                               # Staged clean copy of scripts, launchers & docs for portable Unity installs
 │   ├── build_unitypackage.py                        # Packages Editor UI + Toolchain into VRCAvatar2GTAV.unitypackage
 │   └── install_unity_plugin.py                      # Non-destructive installer for existing Unity projects
@@ -146,7 +146,7 @@ The RAGE Engine looks up `.ytd` textures using Jenkins One-at-a-Time (**JOAAT**)
 
 ### 5.3 Real-Time `GTAVVToon.asi` D3D11 lilToon Shader Engine (`scripts/vtoon_asi/`)
 To overcome GTA V's harsh Lambertian PBR lighting and skin blur on anime characters, [`scripts/vtoon_asi/`](../scripts/vtoon_asi/gtav_vtoon.cpp) paired with [`scripts/common_tools/vtoon_profile_helper.py`](../scripts/common_tools/vtoon_profile_helper.py) runs a native Direct3D 11 shader override:
-1. **8×4 BC-Aligned Watermark & Profile IDs (`MAX_VTOON_SLOTS = 16`, ids `1..31`)**: `stamp_vtoon_watermark_block` stamps a mip0 8×4 DXT-safe bottom-right signature (`char_id` `1..15`; protagonist IDs `player_zero=1`, `player_one=2`, `player_two=3`), matched against per-character UV-region LUTs and MatCap PNGs (`vtoon_profiles/` + `GTAVVToon.ini`) baked from Unity lilToon `.mat` files.
+1. **8×4 BC-Aligned Watermark & Profile IDs (ids `1..31`)**: `stamp_vtoon_watermark_block` stamps a mip0 8×4 DXT-safe bottom-right signature (`char_id` `1..31`, story characters use `4..31`; protagonist IDs `player_zero=1`, `player_one=2`, `player_two=3`), matched against per-character UV-region LUTs and MatCap PNGs (`vtoon_profiles/` + `GTAVVToon.ini`) baked from Unity lilToon `.mat` files.
 2. **D3D11, `DeviceContext1` & Overlay-Safe Hooking**: `vtoon_detour.hpp` and `gtav_vtoon.cpp` hook `D3D11CreateDevice*`, `ID3D11Device`, Immediate/Deferred `ID3D11DeviceContext`, `ID3D11DeviceContext1`, `IDXGISwapChain`, and `ScriptHookV`'s present callback (supporting overlays cleanly and **`F10` hot-reload** of `GTAVVToon.ini`).
 3. **Custom HLSL Shaders (`vtoon_shaders_hlsl.hpp`)**:
    - `kVToonPedGBufferHlsl` (plus MSAA `SV_Coverage` alpha-to-coverage variants) writes calibrated GBuffer outputs with `targetAoEm.w = 1.0` to bypass GTA V's blurry `PS_pedSkinPassNG` skin pass while outputting `SV_Target4` VToon character metadata.
@@ -190,7 +190,7 @@ python unity_plugin/install_unity_plugin.py --unity-project "/path/to/UnityProje
 # To rebuild VRCAvatar2GTAV.unitypackage from repo source after edits:
 python unity_plugin/build_unitypackage.py
 ```
-Key capabilities across the 9 C# Editor scripts (`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`):
+Key capabilities across the 15 C# Editor scripts (`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`):
 - **Shared vs. 4th Per-Protagonist Independent Mode (`PerProtagonistSlots`)**: Configure all selected protagonists together or use the 4th independent mode (`Michael`, `Franklin`, `Trevor` tabs) to swap either all three characters or just a single protagonist (leaving the other two modded protagonists untouched in `mods/` and `.ini`s) with independent avatars (Scene `GameObject`, `.prefab`, `.unity`, `.zip`, `.unitypackage`), textures, blendshape/PhysBone settings, `.anim` overrides, mouth opening (`0.70` default + reset button), and eye blink sliders—serialized to `configs/active_multi_slots.json` and executed sequentially in one RPF7 repack (`--slots-json`).
 - **Textures & Live RPF7 Estimator (`Vrc2GtavTexturesPanel`)**: Configure Primary Atlas (`512`, `1024`, `2048`, `4096`), Normal Map (`Auto`, `Off (64 px)`, `256`, `512`, `1024`), Secondary Outfit (`Auto <3.7 GiB Safe RPF`, `512`, `1024`, `2048`), global (`*`) or per-material `_MainTex` overrides, and inspect projected `.ytd` / RPF7 footprint before building.
 - **Bundled Toolchain Isolation, Proportional Progress Bar & Runtime Pills (`Vrc2GtavConfigDiscovery`, `Vrc2GtavProcessRunner`)**: Defaults to `Assets/VRCAvatar2GTAV/Toolchain` while redirecting generated outputs into `<ProjectRoot>/VRCAvatar2GTAV_Work/`. Parses structured `[PROGRESS pct=...]` markers with `CultureInfo.InvariantCulture` for proportional 1–3 slot progress (`0–82%` builds + `82–100%` repack) and concise stage status captions (instead of stalling on intermediate `[VToon]` or `INFO:` log lines). Displays live runtime badges for `dinput8.dll`, `PhysBones.asi`, `VToon.asi`, `ScriptHookV.dll`, and `OpenIV.asi`/RageOpenV, switches `Auto` / `Windows Native` / `WSL`, provides a resizable console log, and includes one-click **Restore Vanilla** buttons (`Michael`, `Franklin`, `Trevor`, `All`).
