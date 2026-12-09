@@ -1,5 +1,7 @@
 # エクスプレッション・ラジアルホイール操作ガイド (`GTAVAnimatorControls.json`)
 
+メニューのテキスト版マニュアル（操作、スローモーション、マウスの操作感、困ったとき）は [`EXPRESSION_MENU_MANUAL.ja.txt`](EXPRESSION_MENU_MANUAL.ja.txt) にあります。
+
 GTA V 内の VRChat Animator ランタイムは、**GTA V のウェポンホイール風**（スローモーション＋緑色のエフェクト）の **8セクター・ラジアルホイール** を提供し、**VRChat の Expressions Menu** と同様にサブメニュー・トグル・ボタン・ラジアルパペット・2D/4Dパペットを操作できます。
 
 `GTAVVToon.asi` を読み込んでゲームを初回起動すると、GTA V ルートフォルダ（`GTA5.exe` と同じ場所）に **`GTAVAnimatorControls.json`** が自動生成されます。テキストエディタで編集し、ゲーム中に **`F10`** を押すだけで再起動せずに即時反映できます。
@@ -10,8 +12,9 @@ GTA V 内の VRChat Animator ランタイムは、**GTA V のウェポンホイ�
 
 | 操作 | キーボード＋マウス | コントローラー (PS / Xbox) |
 |---|---|---|
-| **ホイールを開く / 閉じる** | **`F7`**（トグル）または **`MOUSE4`**（サイドボタン） | **`□` + `R2`** *(PS)* / **`B` + `RT`** または **`X` + `RT`** *(Xbox)* |
+| **ホイールを開く / 閉じる** | **`F7`**（トグル）または **`MOUSE4`**（サイドボタン） | **`L1` + `十字キー下`** *(PS)* / **`LB` + `十字キー下`** *(Xbox)* |
 | **セクター選択 / パペット調整** | **マウス移動** | **アナログスティック**（右スティック） |
+| **スローモーションのオン/オフ（ホイール表示中）** | **`F8`** | 既定なし（`wheel_slow_motion_toggle_keys` で追加） |
 | **決定 / 確定** | **左クリック (`MOUSE1`)** または `ENTER` | **`R2`** *(PS)* / **`RT`** *(Xbox)* |
 | **戻る / 閉じる** | **右クリック (`MOUSE2`)**、`BACKSPACE`、または中央の `BACK`/`CLOSE` | **`○`** *(PS)* / **`B`** *(Xbox)* |
 | **設定リロード** | **`F10`** | — |
@@ -28,18 +31,27 @@ GTA V 内の VRChat Animator ランタイムは、**GTA V のウェポンホイ�
   "back_keys": ["MOUSE2", "BACKSPACE"],
   "close_keys": ["ESC"],
   "gamepad_enabled": true,
-  "gamepad_combo_buttons": ["SQUARE", "B"],
-  "gamepad_combo_trigger": "R2",
+  "gamepad_combo_buttons": ["L1"],
+  "gamepad_combo_trigger": "DPAD_DOWN",
   "gamepad_confirm_button": "R2",
   "gamepad_back_button": "CANCEL",
+  "wheel_color_follows_character": true,
+  "wheel_slow_motion_enabled": true,
+  "wheel_slow_motion_toggle_keys": ["F8"],
   "wheel_slow_motion_scale": 0.18,
   "wheel_green_tint_strength": 0.55,
   "wheel_sound_enabled": true,
   "enable_base_layer": false,
   "mouse_sensitivity": 0.16,
+  "mouse_smoothing_ms": 70,
+  "hover_hysteresis_deg": 6,
   "stick_sensitivity": 0.075
 }
 ```
+
+**色:** ホイールと画面の色調は、ウェポンホイールと同じようにキャラクターに合わせて変わります（マイケルは青、フランクリンは緑、トレバーはオレンジ）。`wheel_color_follows_character` を `false` にすると全員が緑のままです（色調の強さは `wheel_green_tint_strength`）。
+
+**スローモーションとマウスの操作感:** `wheel_slow_motion_enabled` はホイールを開いている間のスローモーションのオン/オフです（`wheel_slow_motion_toggle_keys`、既定 `F8` で、ホイールを開いたままその場で切り替えられます）。`mouse_smoothing_ms`（`0`〜`300`、既定 `70`）はVRChatのラジアルメニューのようにポインターを滑らかに動かし（`0` = 生のマウス）、`hover_hysteresis_deg`（`0`〜`20`、既定 `6`）はセクターの境界でハイライトがちらつくのを防ぎます。
 
 ### 使用可能なキー・ボタン名
 - **キーボード・マウス:** `"A"`–`"Z"`、`"0"`–`"9"`、`"F1"`–`"F12"`、`"MOUSE1"`–`"MOUSE5"`（`"XBUTTON1"`/`"XBUTTON2"`）、`"ESC"`、`"ENTER"`、`"BACKSPACE"`、`"TAB"`、`"SPACE"`、`"SHIFT"`、`"CTRL"`、`"ALT"`、または Windows 仮想キーコード（`1`–`255`）。

@@ -293,7 +293,8 @@ public:
             uint8_t blk1G = pxData[5];
             uint8_t blk1B = pxData[6];
             if (blk0R >= 210 && blk0G <= 45 && blk0B >= 210 && blk1G >= 210 && blk1B <= 48) {
-                int decoded = static_cast<int>((blk1R + 8) / 16);
+                // Low 4 bits in red (steps of 16), 5th bit in blue (BC keeps 16 as 24 and 40 as 41: split at 32)
+                int decoded = static_cast<int>((blk1R + 8) / 16) % 16 + (blk1B >= 32 ? 16 : 0);
                 if (decoded >= 1 && decoded < kMaxVToonCharacters) {
                     outCharId = decoded;
                     LogVToonMessage("Detected VToon texture watermark char_id=" + std::to_string(outCharId));

@@ -470,7 +470,7 @@ def save_npc_registry(
 
 
 FIRST_NPC_VTOON_ID = 4  # 1-3 are the protagonists
-LAST_NPC_VTOON_ID = 15  # GTAVVToon.asi holds 16 profiles (kMaxVToonCharacters), 0 meaning none
+LAST_NPC_VTOON_ID = 31  # GTAVVToon.asi holds 32 profiles (kMaxVToonCharacters), 0 meaning none
 
 
 def _story_character_key(ped_name: str) -> str:

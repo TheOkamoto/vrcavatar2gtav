@@ -11,7 +11,7 @@
 ## 1. 仕組み
 
 1. **エクスポート** — [`vtoon_profile_helper.py`](../scripts/common_tools/vtoon_profile_helper.py) が各 lilToon マテリアル（`m_Parent` の継承を含む）とアトラス上のタイルを解析します。機能ごとに専用モジュールがあります（`scripts/common_tools/` の `vtoon_<feature>.py`、`scripts/vtoon_asi/` のシェーダー断片 `vtoon_<feature>_hlsl.hpp`）。
-2. **識別** — ペッドのディフューズ `.ytd` の mip 0 に、キャラクター ID（`1..15`、主人公は `player_zero=1`、`player_one=2`、`player_two=3`）を持つ 8×4 の小さな透かしが入っています。ASI がこれを読み取り、対応する `[Char_N]` プロファイルを選びます。
+2. **識別** — ペッドのディフューズ `.ytd` の mip 0 に、キャラクター ID（`1..31`、主人公は `player_zero=1`、`player_one=2`、`player_two=3`）を持つ 8×4 の小さな透かしが入っています。ASI がこれを読み取り、対応する `[Char_N]` プロファイルを選びます。
 3. **G バッファパス** — ペッドのディファード描画を VToon シェーダーに置き換え、マテリアルスロットと法線（lilToon の Normal Map 2nd を含む）を書き込み、GTA のぼやけたスキンパスを無効にします。
 4. **オーバーレイパス** — GTA のライティングの後、フルスクリーンのパスでキャラクターのピクセルを lilToon のシェーディング（影、リム、MatCap、反射、輪郭線…）で照らし直します。半透明の `ped_alpha` 描画（髪先、メガネ）には対応するフォワードシェーダーを使います。
 5. **ホットリロード** — ゲーム内で `F10` を押すと `GTAVVToon.ini` と PNG を再読み込みし、`F11` でデバッグパネルを表示・非表示にします。

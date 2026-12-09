@@ -57,6 +57,22 @@ namespace Vrc2Gtav.Editor
                 "Dynamic Bone não é suportado: '{0}' usa em {1}. O VRChat descontinuou esse asset; converta em VRChat SDK > Utilities > Convert DynamicBones To PhysBones. Build bloqueado.",
                 "Dynamic Bone には対応していません：'{0}' の {1} で使われています。VRChat では非推奨です。VRChat SDK > Utilities > Convert DynamicBones To PhysBones で変換してください。ビルドできません。"
             },
+            ["avatar.scene_pick_title"] = new[] { "Choose the avatar in the scene", "Escolha o avatar da scene", "シーン内のアバターを選択" },
+            ["avatar.scene_pick_header"] = new[] { "Avatars found in this scene:", "Avatares encontrados nesta scene:", "このシーンのアバター:" },
+            ["avatar.scene_pick_filter"] = new[] { "Filter", "Filtrar", "絞り込み" },
+            ["avatar.scene_pick_empty"] = new[]
+            {
+                "No avatar found in this scene.",
+                "Nenhum avatar encontrado nesta scene.",
+                "このシーンにアバターが見つかりません。"
+            },
+            ["avatar.scene_pick_pending"] = new[]
+            {
+                "A scene file was given: choose the avatar inside it before starting.",
+                "Foi escolhido um arquivo de scene: escolha o avatar dentro dela antes de iniciar.",
+                "シーンファイルが指定されました。開始前にその中のアバターを選んでください。"
+            },
+            ["avatar.scene_pick_button"] = new[] { "Choose avatar from this scene...", "Escolher avatar desta scene...", "このシーンからアバターを選択..." },
             ["avatar.ndmf_missing"] = new[]
             {
                 "Not installed in this project: {0}. NDMF and Modular Avatar are required, in the Packages folder (VRChat Creator Companion) or in the Assets folder. Build blocked.",
@@ -401,9 +417,9 @@ namespace Vrc2Gtav.Editor
             },
             ["npc.hint"] = new[]
             {
-                "Each marked character gets its own tab to choose the avatar. Both the gameplay and the cutscene model are replaced (up to 12).",
-                "Cada personagem marcado ganha uma aba para escolher o avatar. O modelo do jogo e o da cutscene são trocados (até 12).",
-                "チェックしたキャラクターごとにアバターを選ぶタブが追加されます。ゲーム用とカットシーン用の両方のモデルを置き換えます（最大12）。"
+                "Each marked character gets its own tab to choose the avatar. Both the gameplay and the cutscene model are replaced (up to 28).",
+                "Cada personagem marcado ganha uma aba para escolher o avatar. O modelo do jogo e o da cutscene são trocados (até 28).",
+                "チェックしたキャラクターごとにアバターを選ぶタブが追加されます。ゲーム用とカットシーン用の両方のモデルを置き換えます（最大28）。"
             },
             ["target.per_slot_hint"] = new[]
             {

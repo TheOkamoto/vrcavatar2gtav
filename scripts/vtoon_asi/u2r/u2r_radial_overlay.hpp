@@ -247,7 +247,9 @@ private:
     static std::string BuildTextSignature(const RadialRenderSnapshot& snapData) {
         std::string sigStr = std::to_string(static_cast<int>(snapData.wheelMode)) + "|" +
             std::to_string(snapData.hoveredSector) + "|" + std::to_string(snapData.sectorCount) + "|" +
-            snapData.centerTitle + "|" + snapData.centerSubtitle + "|";
+            snapData.centerTitle + "|" + snapData.centerSubtitle + "|" + snapData.slowMotionHint + "|" +
+            std::to_string(static_cast<int>(snapData.accent[0] * 255.0f)) + "," + std::to_string(static_cast<int>(snapData.accent[1] * 255.0f)) + "," +
+            std::to_string(static_cast<int>(snapData.accent[2] * 255.0f)) + "|";
         for (int secIdx = 0; secIdx < 8; ++secIdx) {
             sigStr += snapData.sectors[secIdx].labelText;
             sigStr += snapData.sectors[secIdx].isToggleOn ? ":1|" : ":0|";
@@ -296,7 +298,7 @@ private:
         HFONT sectorFont = CreateFontW(42, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                        DEFAULT_PITCH | FF_SWISS, fontFace.c_str());
-        HFONT hintFont = CreateFontW(32, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        HFONT hintFont = CreateFontW(40, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                      DEFAULT_PITCH | FF_SWISS, fontFace.c_str());
 
@@ -318,10 +320,15 @@ private:
             DrawTextW(memDc, wideTxt.c_str(), -1, &mainRect, drawFlags);
         };
 
+        // Label colours follow the wheel accent (the character's colour): the accent mixed toward white
+        auto tone = [&](float whiteMix) {
+            auto chan = [&](float accentChan) { return static_cast<int>((accentChan + (1.0f - accentChan) * whiteMix) * 255.0f); };
+            return RGB(chan(snapData.accent[0]), chan(snapData.accent[1]), chan(snapData.accent[2]));
+        };
         const int halfDim = kTexDim / 2;
-        drawLabelBox(titleFont, snapData.centerTitle, halfDim, halfDim - 24, 224, 48, RGB(175, 255, 198), false);
+        drawLabelBox(titleFont, snapData.centerTitle, halfDim, halfDim - 24, 224, 48, tone(0.45f), false);
         drawLabelBox(subFont, snapData.centerSubtitle, halfDim, halfDim + 26, 204, 44,
-                     snapData.hoveredSector < 0 ? RGB(110, 255, 155) : RGB(232, 242, 235), false);
+                     snapData.hoveredSector < 0 ? tone(0.0f) : RGB(232, 242, 235), false);
 
         if (snapData.wheelMode == RadialWheelMode::MenuWheelMode) {
             // Mapped onto [-kTextSpan, +kTextSpan] where outerRad = 0.46 -> ~420px in 1024px texture
@@ -334,11 +341,13 @@ private:
                 const int lblX = halfDim + static_cast<int>(std::sin(angRad) * labelRingPx);
                 const int lblY = halfDim - static_cast<int>(std::cos(angRad) * labelRingPx) + (secInfo.hasIcon ? 62 : -20);
                 const bool isHot = (secIdx == snapData.hoveredSector);
-                const COLORREF textCol = isHot ? RGB(255, 255, 255) : (secInfo.isToggleOn ? RGB(125, 255, 170) : RGB(238, 246, 240));
+                const COLORREF textCol = isHot ? RGB(255, 255, 255) : (secInfo.isToggleOn ? tone(0.2f) : RGB(238, 246, 240));
                 drawLabelBox(sectorFont, secInfo.labelText, lblX, lblY, 248, 88, textCol, true);
             }
         }
-        drawLabelBox(hintFont, "F7/M4: Wheel  |  Click/R2: OK  |  RMB/B: Back", halfDim, kTexDim - 32, kTexDim - 16, 48, RGB(210, 248, 220), false);
+        // Button hints, two rows: the wheel and confirm/back keys, then the slow-motion switch with its state
+        drawLabelBox(hintFont, "F7/M4: Wheel  |  Click/R2: OK  |  RMB/B: Back", halfDim, kTexDim - 84, kTexDim - 16, 54, tone(0.75f), false);
+        drawLabelBox(hintFont, snapData.slowMotionHint, halfDim, kTexDim - 32, kTexDim - 16, 54, tone(0.75f), false);
 
         // Convert GDI premultiplied BGR0 (with black=0 transparent background) -> crisp RGBA8
         std::vector<uint8_t> rgbaBuf(static_cast<size_t>(kTexDim) * kTexDim * 4u, 0u);
@@ -521,10 +530,13 @@ private:
         std::vector<RadialOverlayVert> geomVerts;
         geomVerts.reserve(2048u);
 
-        // Subtle GTA V Weapon Wheel green tint across screen
+        // The wheel colours come from one accent (the character's colour, green by default)
+        const float* acc = snapData.accent;
+        const float bgR = 0.025f + acc[0] * 0.065f, bgG = 0.025f + acc[1] * 0.065f, bgB = 0.025f + acc[2] * 0.065f;
+        // Subtle GTA V Weapon Wheel tint across screen
         const float tintAlp = 0.14f * snapData.greenStrength;
         if (tintAlp > 0.005f) {
-            PushQuad(geomVerts, -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.06f, 0.24f, 0.11f, tintAlp);
+            PushQuad(geomVerts, -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, acc[0] * 0.24f, acc[1] * 0.24f, acc[2] * 0.24f, tintAlp);
         }
 
         // Compact VRChat-style bottom-left placement (leaves center/right 65% clear for the avatar!)
@@ -546,29 +558,29 @@ private:
                 const bool isHot = (secIdx == snapData.hoveredSector);
                 const RadialSectorSnap& secInfo = snapData.sectors[secIdx];
                 if (isHot) {
-                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, startDeg, endDeg, arcSegs, 0.14f, 0.72f, 0.34f, 0.80f);
-                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, outerRad, outerRad + 0.018f, startDeg, endDeg, arcSegs, 0.35f, 1.0f, 0.55f, 0.96f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, startDeg, endDeg, arcSegs, acc[0] * 0.72f, acc[1] * 0.72f, acc[2] * 0.72f, 0.80f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, outerRad, outerRad + 0.018f, startDeg, endDeg, arcSegs, acc[0], acc[1], acc[2], 0.96f);
                 } else {
-                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, startDeg, endDeg, arcSegs, 0.05f, 0.08f, 0.07f, 0.78f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, startDeg, endDeg, arcSegs, bgR, bgG, bgB, 0.78f);
                 }
                 if (secInfo.isToggleOn) {
-                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad - 0.010f, innerRad + 0.014f, startDeg, endDeg, arcSegs, 0.25f, 0.96f, 0.58f, 0.96f);
+                    PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad - 0.010f, innerRad + 0.014f, startDeg, endDeg, arcSegs, acc[0] * 0.96f, acc[1] * 0.96f, acc[2] * 0.96f, 0.96f);
                 }
             }
             // Center Back/Close hub
             const bool hubHot = (snapData.hoveredSector < 0);
             PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, 0.0f, innerRad - 0.014f, 0.0f, 360.0f, 28,
-                        hubHot ? 0.11f : 0.04f, hubHot ? 0.36f : 0.07f, hubHot ? 0.19f : 0.06f, 0.86f);
+                        hubHot ? acc[0] * 0.34f : bgR * 0.8f, hubHot ? acc[1] * 0.34f : bgG * 0.8f, hubHot ? acc[2] * 0.34f : bgB * 0.8f, 0.86f);
             PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad - 0.019f, innerRad - 0.009f, 0.0f, 360.0f, 28,
-                        0.28f, 0.88f, 0.46f, hubHot ? 0.96f : 0.55f);
+                        acc[0] * 0.88f, acc[1] * 0.88f, acc[2] * 0.88f, hubHot ? 0.96f : 0.55f);
         } else if (snapData.wheelMode == RadialWheelMode::RadialPuppetMode) {
-            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, 0.0f, 360.0f, 48, 0.04f, 0.08f, 0.06f, 0.78f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad, outerRad, 0.0f, 360.0f, 48, bgR, bgG, bgB, 0.78f);
             const float fillDeg = (std::max)(2.0f, snapData.puppetValue * 360.0f);
-            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad + 0.014f, outerRad - 0.014f, 0.0f, fillDeg, 48, 0.18f, 0.84f, 0.40f, 0.88f);
-            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, 0.0f, innerRad - 0.008f, 0.0f, 360.0f, 28, 0.04f, 0.07f, 0.06f, 0.88f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, innerRad + 0.014f, outerRad - 0.014f, 0.0f, fillDeg, 48, acc[0] * 0.84f, acc[1] * 0.84f, acc[2] * 0.84f, 0.88f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, 0.0f, innerRad - 0.008f, 0.0f, 360.0f, 28, bgR * 0.8f, bgG * 0.8f, bgB * 0.8f, 0.88f);
         } else {
-            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, 0.0f, outerRad, 0.0f, 360.0f, 48, 0.04f, 0.08f, 0.06f, 0.80f);
-            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, outerRad - 0.012f, outerRad + 0.008f, 0.0f, 360.0f, 48, 0.28f, 0.90f, 0.48f, 0.90f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, 0.0f, outerRad, 0.0f, 360.0f, 48, bgR, bgG, bgB, 0.80f);
+            PushRingArc(geomVerts, wheelCtrX, wheelCtrY, aspectRatio, outerRad - 0.012f, outerRad + 0.008f, 0.0f, 360.0f, 48, acc[0] * 0.9f, acc[1] * 0.9f, acc[2] * 0.9f, 0.90f);
         }
 
         // Draw a sleek pointer reticle only in puppet modes or when deflected past the center hub
@@ -580,7 +592,7 @@ private:
             const float dotRadX = 0.010f / aspectRatio;
             const float dotRadY = 0.010f;
             PushQuad(geomVerts, dotX - dotRadX, dotY - dotRadY, dotX + dotRadX, dotY + dotRadY,
-                     0.0f, 0.0f, 1.0f, 1.0f, 0.55f, 1.0f, 0.70f, 0.95f);
+                     0.0f, 0.0f, 1.0f, 1.0f, 0.5f + acc[0] * 0.5f, 0.5f + acc[1] * 0.5f, 0.5f + acc[2] * 0.5f, 0.95f);
         }
 
         FlushBatch(immCtx, geomVerts, false);

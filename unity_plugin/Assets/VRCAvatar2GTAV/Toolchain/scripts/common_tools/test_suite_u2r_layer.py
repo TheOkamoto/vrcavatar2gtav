@@ -636,6 +636,150 @@ def _ndmf_dependency_checks(print_status_result) -> bool:
     return print_status_result(i18n.translate("tests.u2r_ndmf_dependencies"), found and refused and skipped and installed_ok, detail)
 
 
+def _vtoon_id_range_checks(print_status_result) -> bool:
+    import numpy
+    from PIL import Image
+
+    import npc_registry_helper
+    import vtoon_profile_helper as helper
+
+    def block_compressed(image: Image.Image) -> Image.Image:
+        # BC1/BC3 keep 5 bits of red and blue and 6 of green, and expand them back
+        arr = numpy.array(image, dtype=numpy.uint8)
+        for channel, bits in ((0, 5), (1, 6), (2, 5)):
+            shift = 8 - bits
+            top = arr[..., channel] >> shift
+            arr[..., channel] = (top << shift) | (top >> (bits - shift if bits - shift > 0 else 0))
+        return Image.fromarray(arr, mode="RGBA")
+
+    blank = Image.new("RGBA", (64, 64), (90, 100, 110, 255))
+    ids = range(1, helper.MAX_VTOON_CHAR_ID + 1)
+    plain = all(helper.decode_vtoon_watermark_block(helper.stamp_vtoon_watermark_block(blank, ident)) == ident for ident in ids)
+    packed = all(
+        helper.decode_vtoon_watermark_block(block_compressed(helper.stamp_vtoon_watermark_block(blank, ident))) == ident for ident in ids
+    )
+    # a texture stamped before the range grew (id 1..15: blue 16) still reads the same
+    legacy = all(
+        helper.decode_vtoon_watermark_block(_legacy_stamp(blank, ident)) == ident for ident in range(1, 16)
+    )
+    rejects = all(_raises(lambda ident=ident: helper.stamp_vtoon_watermark_block(blank, ident)) for ident in (0, helper.MAX_VTOON_CHAR_ID + 1))
+    capacity = npc_registry_helper.LAST_NPC_VTOON_ID == helper.MAX_VTOON_CHAR_ID
+    detail = f"plain={plain} packed={packed} legacy={legacy} rejects={rejects} capacity={capacity}"
+    return print_status_result(i18n.translate("tests.u2r_vtoon_id_range"), plain and packed and legacy and rejects and capacity, detail)
+
+
+def _scene_picker_checks(print_status_result) -> bool:
+    editor = Path(__file__).resolve().parents[2] / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
+    if not editor.is_dir():
+        return print_status_result(i18n.translate("tests.u2r_scene_picker"), True, "no Unity plugin folder in this checkout")
+    resolver = (editor / "Vrc2GtavAvatarResolver.cs").read_text(encoding="utf-8")
+    window = (editor / "Vrc2GtavExporterWindow.cs").read_text(encoding="utf-8")
+    loc = (editor / "Vrc2GtavLocalization.cs").read_text(encoding="utf-8")
+    keys = ("scene_pick_title", "scene_pick_header", "scene_pick_filter", "scene_pick_empty", "scene_pick_pending", "scene_pick_button")
+    keys_ok = all(f'["avatar.{key}"]' in loc for key in keys)
+    # a scene file never reaches the builder without an avatar name: invalid until picked, picked in a Unity window
+    blocked = "NeedsAvatarChoice" in resolver and "&& !NeedsAvatarChoice" in resolver
+    picker = "class U2RSceneAvatarPickerWindow : EditorWindow" in resolver and "AvatarChosen = true" in resolver
+    wired = "U2RSceneAvatarPickerWindow.ShowOnce(" in window and "scene_pick_pending" in window
+    # the file-stem name is only given to compressed archives and folders now, never to a scene file
+    name_empty = resolver.count("AvatarName = Path.GetFileNameWithoutExtension(fullPath),") == 1
+    detail = f"keys={keys_ok} blocked={blocked} picker={picker} wired={wired} name_empty={name_empty}"
+    return print_status_result(i18n.translate("tests.u2r_scene_picker"), keys_ok and blocked and picker and wired and name_empty, detail)
+
+
+def _radial_menu_feel_checks(print_status_result) -> bool:
+    repo = Path(__file__).resolve().parents[2]
+    menu_file = repo / "scripts" / "vtoon_asi" / "u2r" / "u2r_radial_menu.hpp"
+    if not menu_file.is_file():
+        return print_status_result(i18n.translate("tests.u2r_radial_feel"), True, "no ASI sources in this checkout")
+    menu = menu_file.read_text(encoding="utf-8")
+    keys = ("wheel_slow_motion_enabled", "wheel_slow_motion_toggle_keys", "mouse_smoothing_ms", "hover_hysteresis_deg")
+    # each option is written into the default file, read back, and used: slow motion off means the normal time scale
+    in_code = all(menu.count(key) >= 2 for key in keys)
+    slow_gate = "slowMotionLive_ ? bindings_.slowMotionScale : 1.0f" in menu and "CurrentTimeScale() const { return IsOpen() && slowMotionLive_" in menu
+    smoothing = "std::exp(-dtMs / bindings_.mouseSmoothingMs)" in menu and "hoverHysteresisDeg" in menu
+    guides = all(
+        all(key in (repo / "docs" / guide).read_text(encoding="utf-8") for key in keys)
+        for guide in ("ANIMATOR_CONTROLS_GUIDE.md", "ANIMATOR_CONTROLS_GUIDE.pt-BR.md", "ANIMATOR_CONTROLS_GUIDE.ja.md")
+    )
+    # the stick axes follow the mouse on keyboard and mouse, so they only set the pointer for a gamepad in use
+    stick_gate = "!usingKeyboardMouse" in menu and "0xA571D46727E2B718ull" in menu
+    # the slow-motion key is shown with the other button hints, in a bigger font, and redraws when it flips
+    overlay_file = menu_file.with_name("u2r_radial_overlay.hpp")
+    overlay = overlay_file.read_text(encoding="utf-8")
+    hints = "slowMotionHint" in overlay and "CreateFontW(40, 0," in overlay and "snapData.slowMotionHint + " in overlay and "slowMotionHint = VkLabel(" in menu
+    # the default gamepad combo is L1 + D-pad down, in the code, the written file, the guides and the manuals
+    combo = (
+        "padComboButtons = {37}" in menu
+        and "padComboTrigger = 19" in menu
+        and 'gamepad_combo_buttons\\": [\\"L1\\"]' in menu
+        and 'gamepad_combo_trigger\\": \\"DPAD_DOWN\\"' in menu
+        and all(
+            '"gamepad_combo_trigger": "DPAD_DOWN"' in (repo / "docs" / guide).read_text(encoding="utf-8")
+            for guide in ("ANIMATOR_CONTROLS_GUIDE.md", "ANIMATOR_CONTROLS_GUIDE.pt-BR.md", "ANIMATOR_CONTROLS_GUIDE.ja.md")
+        )
+    )
+    manuals = all(
+        (repo / "docs" / manual).is_file()
+        and all(key in (repo / "docs" / manual).read_text(encoding="utf-8") for key in ("F8", "DPAD_DOWN", "mouse_smoothing_ms"))
+        for manual in ("EXPRESSION_MENU_MANUAL.txt", "EXPRESSION_MENU_MANUAL.pt-BR.txt", "EXPRESSION_MENU_MANUAL.ja.txt")
+    )
+    guides = guides and all(
+        f"EXPRESSION_MENU_MANUAL{suffix}.txt" in (repo / "docs" / guide).read_text(encoding="utf-8")
+        for suffix, guide in ((".pt-BR", "ANIMATOR_CONTROLS_GUIDE.pt-BR.md"), (".ja", "ANIMATOR_CONTROLS_GUIDE.ja.md"), ("", "ANIMATOR_CONTROLS_GUIDE.md"))
+    )
+    # the wheel colour follows the character (blue / green / orange) in the screen tint, the geometry and the labels
+    palette = (
+        "hud_def_desat_Michael" in menu and "hud_def_desat_Trevor" in menu and "PaletteForActivePed().timecycle" in menu
+        and "wheel_color_follows_character" in menu
+        and "const float* acc = snapData.accent;" in overlay and "tone(0.45f)" in overlay and "RGB(175, 255, 198)" not in overlay
+        and all(
+            "wheel_color_follows_character" in (repo / "docs" / guide).read_text(encoding="utf-8")
+            for guide in ("ANIMATOR_CONTROLS_GUIDE.md", "ANIMATOR_CONTROLS_GUIDE.pt-BR.md", "ANIMATOR_CONTROLS_GUIDE.ja.md")
+        )
+    )
+    detail = f"in_code={in_code} slow_gate={slow_gate} smoothing={smoothing} guides={guides} stick_gate={stick_gate} hints={hints} combo={combo} manuals={manuals} palette={palette}"
+    return print_status_result(
+        i18n.translate("tests.u2r_radial_feel"), in_code and slow_gate and smoothing and guides and stick_gate and hints and combo and manuals and palette, detail
+    )
+
+
+def _debug_hud_off_check(print_status_result) -> bool:
+    import tempfile
+
+    import vtoon_profile_helper as helper
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ini = Path(tmp) / "GTAVVToon.ini"
+        ini.write_text("[Global]\nenabled = 1\ndebug_hud = 1\n", encoding="utf-8")
+        global_cfg, chars = helper._parse_existing_ini(ini)
+        written = helper._format_vtoon_ini(global_cfg, chars)
+    off_default = helper.DEFAULT_GLOBAL_CONFIG.get("debug_hud") == "0"
+    off_written = "debug_hud = 0" in written and "debug_hud = 1" not in written
+    kept_other = "enabled = 1" in written
+    detail = f"default={off_default} written={off_written} kept_other={kept_other}"
+    return print_status_result(i18n.translate("tests.u2r_debug_hud_off"), off_default and off_written and kept_other, detail)
+
+
+def _legacy_stamp(image, char_id: int):
+    import numpy
+    from PIL import Image
+
+    arr = numpy.array(image.convert("RGBA"), dtype=numpy.uint8)
+    height, width = arr.shape[:2]
+    arr[height - 4 : height, width - 8 : width - 4] = [255, 0, 255, 255]
+    arr[height - 4 : height, width - 4 : width] = [min(255, char_id * 16), 255, 16, 255]
+    return Image.fromarray(arr, mode="RGBA")
+
+
+def _raises(call) -> bool:
+    try:
+        call()
+    except ValueError:
+        return True
+    return False
+
+
 def run_u2r_checks(print_status_result) -> bool:
     return (
         _wrapped_string_checks(print_status_result)
@@ -657,4 +801,8 @@ def run_u2r_checks(print_status_result) -> bool:
         & _overlay_hidden_checks(print_status_result)
         & _npc_loop_checks(print_status_result)
         & _ndmf_dependency_checks(print_status_result)
+        & _vtoon_id_range_checks(print_status_result)
+        & _scene_picker_checks(print_status_result)
+        & _radial_menu_feel_checks(print_status_result)
+        & _debug_hud_off_check(print_status_result)
     )

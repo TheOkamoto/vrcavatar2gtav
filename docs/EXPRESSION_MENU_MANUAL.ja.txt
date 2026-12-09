@@ -1,0 +1,117 @@
+VRCAvatar2GTAV - 表情メニュー（Expression Menu）マニュアル
+==========================================================
+
+表情メニューは、VRChat のアバターメニュー（トグル、衣装、エモート、スライダー）を、
+GTA V 内で最大8セクターのラジアルホイールとして表示するものです。アニメーター
+レイヤー付きでビルドした主人公で使えます。ストーリーキャラ（NPC）にはメニューは
+ありません。ループする小物（蝶、指輪、ヘイローなど）が動き続けるだけです。
+
+
+1. 開く / 閉じる
+----------------
+                         キーボード + マウス           ゲームパッド
+  開く / 閉じる          F7（トグル）または MOUSE4     L1 + 十字キー下（PlayStation）
+                         （マウスのサイドボタン）      LB + 十字キー下（Xbox）
+  すぐに閉じる           ESC または F7                 同じ組み合わせをもう一度
+
+ホイールを開いている間、ゲームはスローモーションになり色調がかかります
+（ウェポンホイールと同じ）。ホイールと色調はキャラクターに合わせて変わります:
+マイケルは青、フランクリンは緑、トレバーはオレンジ。
+（"wheel_color_follows_character": false にすると全員が緑のままです。）閉じるまで、視点操作・武器・照準・近接攻撃はロックされます。
+
+
+2. ホイールの使い方
+-------------------
+  ポインターを動かす     マウスを動かす                右アナログスティック
+  セクターを選ぶ         セクターに向ける（光る）      セクターに向ける
+  決定                   左クリックまたは ENTER        R2 / RT
+  ひとつ戻る             右クリックまたは BACKSPACE    ○ / B
+  戻る / 閉じる          中央の BACK/CLOSE をクリック  最初のページで ○ / B
+
+  - 「[ON]」が付いたセクターは、現在オンのトグルです。「>」で終わるセクターは
+    サブメニューを開きます。
+  - スライダーやジョイスティック（パペット）: セクターを決定してからポインターを動かすと、
+    値がポインターに追従します。戻るとパペットを抜けます。
+  - ホイールの下部に、ボタンのヒントとスローモーションの状態が表示されます。
+
+
+3. スローモーションのオン / オフ
+--------------------------------
+  - ホイールを開いている間に F8 を押すと、スローモーションをオフ/オンにできます。
+    ホイール下部のヒントに「Slow motion ON」または「OFF」と表示されます。ホイールを
+    開くたびに、設定ファイルの値（wheel_slow_motion_enabled）から始まります。
+  - 常にオフにする: "wheel_slow_motion_enabled": false
+  - 遅さを変える: "wheel_slow_motion_scale"（0.05〜1.0、既定 0.18。1.0 は通常速度）
+  - 別のキーやパッドのボタンを使う: "wheel_slow_motion_toggle_keys": ["F8"]
+    （キー名は第6章）
+
+
+4. マウスの操作感
+-----------------
+ポインターは VRChat のラジアルメニューのように滑らかに動き、次のセクターの内側にはっきり
+入るまでハイライトはそのセクターに留まります。
+  - mouse_sensitivity     0.03〜1.0     マウス移動1回あたりのポインターの移動量（0.16）
+  - mouse_smoothing_ms    0〜300        滑らかさの時間。0 で生のマウス（70）
+  - hover_hysteresis_deg  0〜20         ハイライトが切り替わるまでの余分な角度（6）
+  - stick_sensitivity     0.02〜0.5     アナログスティック用の同じ設定（0.075）
+
+
+5. 設定ファイル
+---------------
+GTAVAnimatorControls.json は、GTAVVToon.asi 付きで初めてゲームを起動したときに GTA5.exe の
+隣に作られます。テキストエディタで編集して保存し、ゲーム内で F10 を押すとすぐ反映されます。
+無いキーは既定値になります。ファイルを削除すると既定値に戻ります（古いバージョンで作られた
+ファイルは、編集または削除するまで古いパッドの組み合わせのままです）。
+
+  既定値:
+    "toggle_keys": ["F7"],  "hold_keys": ["MOUSE4"],
+    "confirm_keys": ["MOUSE1", "ENTER"],  "back_keys": ["MOUSE2", "BACKSPACE"],
+    "close_keys": ["ESC"],
+    "gamepad_enabled": true,
+    "gamepad_combo_buttons": ["L1"],  "gamepad_combo_trigger": "DPAD_DOWN",
+    "gamepad_confirm_button": "R2",   "gamepad_back_button": "CANCEL",
+    "wheel_color_follows_character": true,
+    "wheel_slow_motion_enabled": true,  "wheel_slow_motion_toggle_keys": ["F8"],
+    "wheel_slow_motion_scale": 0.18,    "wheel_green_tint_strength": 0.55,
+    "wheel_sound_enabled": true,        "enable_base_layer": false,
+    "mouse_sensitivity": 0.16,  "mouse_smoothing_ms": 70,
+    "hover_hysteresis_deg": 6,  "stick_sensitivity": 0.075
+
+  ホイールは GTA V のウィンドウにフォーカスがあるときだけ反応します。
+
+
+6. キーとボタンの名前
+---------------------
+  キーボードとマウス: "A"〜"Z"、"0"〜"9"、"F1"〜"F12"、"MOUSE1"〜"MOUSE5"、
+                      "ESC"、"ENTER"、"BACKSPACE"、"TAB"、"SPACE"、"SHIFT"、"CTRL"、"ALT"、
+                      または Windows の仮想キー番号（1〜255）。
+  ゲームパッド:       "SQUARE"/"X"、"CIRCLE"/"B"、"CROSS"/"A"、"TRIANGLE"/"Y"、
+                      "R2"/"RT"、"L2"/"LT"、"R1"/"RB"、"L1"/"LB"、
+                      "DPAD_UP"、"DPAD_DOWN"、"DPAD_LEFT"、"DPAD_RIGHT"、"CANCEL"、
+                      または GTA V のコントロール番号（0〜360）。
+  パッドの組み合わせは「gamepad_combo_buttons のどれかを押したまま、
+  gamepad_combo_trigger を押す」です。
+
+  例
+    パッドで △ + R2 で開く（従来の方式）:
+      "gamepad_combo_buttons": ["TRIANGLE"],  "gamepad_combo_trigger": "R2"
+    スローモーションも緑色の色調もなし:
+      "wheel_slow_motion_enabled": false,  "wheel_green_tint_strength": 0.0
+    生のマウス（滑らかさなし）:
+      "mouse_smoothing_ms": 0
+
+
+7. おかしいと思ったら
+---------------------
+  - L1/LB を押すと、メニューが開く前にゲーム本来のウェポンホイールが一瞬出ることがあります。
+    気になる場合は別の組み合わせを選んでください（第6章）。例:
+    "gamepad_combo_buttons": ["TRIANGLE"] と "gamepad_combo_trigger": "R2"。
+  - 十字キー下だけを押すと、ストーリーモードではゲームのキャラクターホイールが開きます。
+    先に L1/LB を押したまま、組み合わせで使ってください。
+  - ホイールが開かない: GTAVAnimatorControls.json が正しい JSON か確認し（カンマ抜けが
+    よくある原因）、F10 を押し、そのキャラのアバターがアニメーターレイヤー付きで
+    ビルドされているか確認してください（NPC にメニューはありません）。
+  - マウスをドラッグするとポインターが中央に戻ってしまう問題は修正されました
+    （キーボードとマウスの使用中は、アナログスティックが優先されなくなりました）。
+  - VToon シェーダーのデバッグパネルは既定でオフです。ゲーム内で F11 を押すと表示/非表示
+    を切り替えられます。ツールがオンで書き出すことはありません。

@@ -11,7 +11,7 @@ Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEP
 ## 1. Como funciona
 
 1. **Exportação** — [`vtoon_profile_helper.py`](../scripts/common_tools/vtoon_profile_helper.py) lê cada material lilToon (incluindo herança `m_Parent`) e o seu bloco no atlas. Cada feature tem o próprio módulo (`vtoon_<feature>.py` em `scripts/common_tools/`, trecho de shader `vtoon_<feature>_hlsl.hpp` em `scripts/vtoon_asi/`).
-2. **Reconhecimento** — o `.ytd` difuso do ped leva uma pequena marca 8×4 no mip 0 com o id do personagem (`1..15`; protagonistas `player_zero=1`, `player_one=2`, `player_two=3`). O ASI lê essa marca e escolhe o perfil `[Char_N]` correspondente.
+2. **Reconhecimento** — o `.ytd` difuso do ped leva uma pequena marca 8×4 no mip 0 com o id do personagem (`1..31`; protagonistas `player_zero=1`, `player_one=2`, `player_two=3`). O ASI lê essa marca e escolhe o perfil `[Char_N]` correspondente.
 3. **Passe de G-buffer** — o desenho deferred do ped é trocado por um shader VToon que grava o slot do material e a normal (com o Normal Map 2nd do lilToon) e desliga o passe de pele borrado do GTA.
 4. **Passe de overlay** — depois da iluminação do GTA, um passe de tela cheia reilumina os pixels do personagem com o sombreamento do lilToon (sombras, rim, MatCap, reflexo, contorno…). Os desenhos translúcidos `ped_alpha` (pontas de cabelo, óculos) ganham um shader forward equivalente.
 5. **Recarga a quente** — `F10` no jogo recarrega o `GTAVVToon.ini` e os PNGs; `F11` mostra ou esconde o painel de depuração.

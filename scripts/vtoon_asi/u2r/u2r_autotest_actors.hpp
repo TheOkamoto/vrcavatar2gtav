@@ -5,6 +5,7 @@
  * Test-only helpers for the in-game autotest: a throwaway NPC spawned in front of the player
  * (`npc=<model>` on a shot) and a story cutscene (`cutscene=<name>`). Both stay idle unless a
  * shot asks for them. The NPC is deleted before every spawn, so a model is recreated each time.
+ * `npc=a,b,c` spawns a row of peds side by side (`spacing=` metres apart) for lineup shots.
  */
 
 #include <windows.h>
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "../vtoon_native_call.hpp"
 
@@ -44,7 +46,52 @@ public:
         return npcHandle_ != 0 ? Step::kReady : Step::kFailed;
     }
 
+    // A row of peds side by side in front of the player, all facing it; the middle one is the camera's target
+    Step SpawnRow(VToonNativeInvoker& natives, const std::vector<uint32_t>& models, float spacing, uint64_t nowMs) {
+        if (!rowBuilding_) {
+            RemoveNpc(natives);
+            rowBuilding_ = true;
+        }
+        while (rowHandles_.size() < models.size()) {
+            const uint32_t modelHash = models[rowHandles_.size()];
+            if (requestMs_ == 0) requestMs_ = nowMs;
+            natives.Call(kRequestModel, modelHash);
+            if (natives.CallInt(kHasModelLoaded, modelHash) == 0) {
+                if (nowMs - requestMs_ <= kModelTimeoutMs) return Step::kWaiting;
+                requestMs_ = 0;
+                rowBuilding_ = false;
+                return Step::kFailed;
+            }
+            const int playerPed = natives.CallInt(kPlayerPedId);
+            const VToonNativeVec3 fromPos = natives.CallVec3(kGetEntityCoords, playerPed, true);
+            const float heading = natives.CallFloat(kGetEntityHeading, playerPed);
+            const float headRad = heading * 0.0174533f;
+            const float offset = (static_cast<float>(rowHandles_.size()) - 0.5f * static_cast<float>(models.size() - 1)) * spacing;
+            const int handle = natives.CallInt(kCreatePed, kMissionPedType, modelHash,
+                                               fromPos.posX - std::sin(headRad) * kSpawnMeters + std::cos(headRad) * offset,
+                                               fromPos.posY + std::cos(headRad) * kSpawnMeters + std::sin(headRad) * offset,
+                                               fromPos.posZ - 1.0f, heading + 180.0f, false, true);
+            natives.Call(kModelNoLongerNeeded, modelHash);
+            requestMs_ = 0;
+            if (handle == 0) {
+                rowBuilding_ = false;
+                return Step::kFailed;
+            }
+            natives.Call(kSetInvincible, handle, true);
+            natives.Call(kFreezePosition, handle, true);
+            rowHandles_.push_back(handle);
+        }
+        npcHandle_ = rowHandles_[rowHandles_.size() / 2];
+        rowBuilding_ = false;
+        return Step::kReady;
+    }
+
     void RemoveNpc(VToonNativeInvoker& natives) {
+        for (int handle : rowHandles_) {
+            if (handle != 0 && natives.CallInt(kEntityExists, handle) != 0) natives.Call(kDeletePed, &handle);
+        }
+        rowHandles_.clear();
+        rowBuilding_ = false;
         if (npcHandle_ != 0 && natives.CallInt(kEntityExists, npcHandle_) != 0) natives.Call(kDeletePed, &npcHandle_);
         npcHandle_ = 0;
     }
@@ -95,6 +142,8 @@ private:
     static constexpr uint64_t kIsCutscenePlaying = 0xD3C2E180A40F031Eull;
     static constexpr uint64_t kStopCutsceneNow = 0xD220BDD222AC4A1Eull;
     static constexpr uint64_t kRemoveCutscene = 0x440AF51A3462B86Full;
+    static constexpr uint64_t kFreezePosition = 0x428CA6DBD1094446ull;
+    static constexpr uint64_t kSetInvincible = 0x3882114BDE571AD4ull;
     static constexpr int kMissionPedType = 26;
     static constexpr float kSpawnMeters = 4.0f;
     static constexpr uint64_t kModelTimeoutMs = 20000;
@@ -103,6 +152,8 @@ private:
     std::string playingScene_;
     uint64_t requestMs_ = 0;
     int npcHandle_ = 0;
+    std::vector<int> rowHandles_;
+    bool rowBuilding_ = false;
 };
 
 }  // namespace gtav_vtoon

@@ -106,7 +106,8 @@ private:
         std::string placeSpec;
         bool followCam = false;
         float aimHeight = 0.0f;  // raises or lowers what the camera looks at (negative: feet)
-        std::string npcModel;
+        std::string npcModel;  // one model, or a comma list for a row of peds side by side
+        float rowSpacing = 1.1f;
         std::string cutsceneName;
     };
 
@@ -212,6 +213,7 @@ private:
         shotSpec.followCam = IniInt(iniPath, secName.c_str(), Wide("follow"), 0) != 0;
         shotSpec.aimHeight = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("height"), Wide("0")).c_str(), nullptr);
         shotSpec.npcModel = Narrow(ReadText(iniPath, secName.c_str(), Wide("npc"), Wide("")));
+        shotSpec.rowSpacing = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("spacing"), Wide("1.1")).c_str(), nullptr);
         shotSpec.cutsceneName = Narrow(ReadText(iniPath, secName.c_str(), Wide("cutscene"), Wide("")));
         return shotSpec;
     }
@@ -288,7 +290,7 @@ private:
             if (isScene) ReleaseCamera(natives);  // the cutscene brings its own camera
             const U2RAutotestActors::Step step = isScene
                 ? actors_.PlayCutscene(natives, shotSpec.cutsceneName, nowMs)
-                : actors_.SpawnNpc(natives, JoaatHash(shotSpec.npcModel), nowMs);
+                : SpawnShotNpc(natives, shotSpec, nowMs);
             if (step == U2RAutotestActors::Step::kWaiting) return;
             const std::string what = isScene ? "cutscene " + shotSpec.cutsceneName : "npc " + shotSpec.npcModel;
             AppendStatus(what + (step == U2RAutotestActors::Step::kReady ? " ready" : " FAILED"));
@@ -297,6 +299,22 @@ private:
             return;
         }
         testStage_ = kStageFrame;
+    }
+
+    U2RAutotestActors::Step SpawnShotNpc(VToonNativeInvoker& natives, const AnimShotSpec& shotSpec, uint64_t nowMs) {
+        if (shotSpec.npcModel.find(',') == std::string::npos) return actors_.SpawnNpc(natives, JoaatHash(shotSpec.npcModel), nowMs);
+        std::vector<uint32_t> models;
+        size_t start = 0;
+        while (start <= shotSpec.npcModel.size()) {
+            size_t end = shotSpec.npcModel.find(',', start);
+            if (end == std::string::npos) end = shotSpec.npcModel.size();
+            std::string name = shotSpec.npcModel.substr(start, end - start);
+            name.erase(0, name.find_first_not_of(' '));
+            name.erase(name.find_last_not_of(' ') + 1);
+            if (!name.empty()) models.push_back(JoaatHash(name));
+            start = end + 1;
+        }
+        return actors_.SpawnRow(natives, models, shotSpec.rowSpacing, nowMs);
     }
 
     void ReleaseCamera(VToonNativeInvoker& natives) {

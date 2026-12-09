@@ -26,7 +26,7 @@ namespace Vrc2Gtav.Editor
     internal static class Vrc2GtavStoryNpcs
     {
         /// <summary>GTAVVToon.asi has one shader profile per character left after the three protagonists.</summary>
-        public const int MaxSelected = 12;
+        public const int MaxSelected = 28;
 
         private const string FoldoutKey = "Vrc2Gtav.StoryNpcFoldout";
 

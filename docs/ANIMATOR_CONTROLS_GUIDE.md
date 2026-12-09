@@ -1,5 +1,7 @@
 # Expressions Radial Wheel Controls Guide (`GTAVAnimatorControls.json`)
 
+A plain-text manual of the menu (controls, slow motion, mouse feel, troubleshooting) is in [`EXPRESSION_MENU_MANUAL.txt`](EXPRESSION_MENU_MANUAL.txt).
+
 The VRChat Animator runtime in GTA V provides an **8-sector Radial Wheel** styled after the **GTA V Weapon Wheel** (with slow motion and the signature green visual effect) and behaving like the **VRChat Expressions Menu** (submenus, toggles, buttons, Radial Puppets, and 2D/4D Puppets with avatar icons).
 
 The first time GTA V launches with `GTAVVToon.asi`, **`GTAVAnimatorControls.json`** is automatically created in your GTA V root folder (next to `GTA5.exe`). You can edit it in any text editor and hot-reload it in-game without restarting by pressing **`F10`**.
@@ -10,8 +12,9 @@ The first time GTA V launches with `GTAVVToon.asi`, **`GTAVAnimatorControls.json
 
 | Action | Keyboard + Mouse | Gamepad (PlayStation / Xbox) |
 |---|---|---|
-| **Open / Close Wheel** | **`F7`** (toggle) or **`MOUSE4`** (side mouse button) | **`Square` + `R2`** *(PS)* / **`B` + `RT`** or **`X` + `RT`** *(Xbox)* |
+| **Open / Close Wheel** | **`F7`** (toggle) or **`MOUSE4`** (side mouse button) | **`L1` + `D-pad Down`** *(PS)* / **`LB` + `D-pad Down`** *(Xbox)* |
 | **Navigate 8 Sectors / Adjust Puppet** | **Move mouse** | **Analog stick** (right stick) |
+| **Slow motion on / off (wheel open)** | **`F8`** | none by default (add one with `wheel_slow_motion_toggle_keys`) |
 | **Select / Confirm** | **Left click (`MOUSE1`)** or `ENTER` | **`R2`** *(PS)* / **`RT`** *(Xbox)* |
 | **Back / Close** | **Right click (`MOUSE2`)**, `BACKSPACE`, or center `BACK`/`CLOSE` | **`Circle`** *(PS)* / **`B`** *(Xbox)* |
 | **Close Immediately** | **`ESC`** or **`F7`** | Repeat combo or **`Circle`/`B`** on root |
@@ -29,18 +32,27 @@ The first time GTA V launches with `GTAVVToon.asi`, **`GTAVAnimatorControls.json
   "back_keys": ["MOUSE2", "BACKSPACE"],
   "close_keys": ["ESC"],
   "gamepad_enabled": true,
-  "gamepad_combo_buttons": ["SQUARE", "B"],
-  "gamepad_combo_trigger": "R2",
+  "gamepad_combo_buttons": ["L1"],
+  "gamepad_combo_trigger": "DPAD_DOWN",
   "gamepad_confirm_button": "R2",
   "gamepad_back_button": "CANCEL",
+  "wheel_color_follows_character": true,
+  "wheel_slow_motion_enabled": true,
+  "wheel_slow_motion_toggle_keys": ["F8"],
   "wheel_slow_motion_scale": 0.18,
   "wheel_green_tint_strength": 0.55,
   "wheel_sound_enabled": true,
   "enable_base_layer": false,
   "mouse_sensitivity": 0.16,
+  "mouse_smoothing_ms": 70,
+  "hover_hysteresis_deg": 6,
   "stick_sensitivity": 0.075
 }
 ```
+
+**Colours:** the wheel and the screen tint follow the character, like the Weapon Wheel: Michael blue, Franklin green, Trevor orange (`wheel_color_follows_character`; `false` keeps the green for everyone, `wheel_green_tint_strength` still sets how strong the tint is).
+
+**Slow motion and mouse feel:** `wheel_slow_motion_enabled` turns the slow motion on or off while the wheel is open (`wheel_slow_motion_toggle_keys`, `F8` by default, flips it on the spot with the wheel open). `mouse_smoothing_ms` (`0`-`300`, default `70`) makes the pointer glide like VRChat's radial menu (`0` = raw mouse) and `hover_hysteresis_deg` (`0`-`20`, default `6`) keeps the highlight from flickering at a sector edge.
 
 ### Supported Key & Button Names
 - **Keyboard & Mouse:** `"A"`–`"Z"`, `"0"`–`"9"`, `"F1"`–`"F12"`, `"MOUSE1"`–`"MOUSE5"` (`"XBUTTON1"`, `"XBUTTON2"`), `"ESC"`, `"ENTER"`, `"BACKSPACE"`, `"TAB"`, `"SPACE"`, `"SHIFT"`, `"CTRL"`, `"ALT"`, or any Windows Virtual-Key code (`1`–`255`).

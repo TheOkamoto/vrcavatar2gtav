@@ -1,0 +1,119 @@
+VRCAvatar2GTAV - MANUAL DO EXPRESSION MENU
+==========================================
+
+O Expression Menu é o menu do avatar do VRChat (toggles, roupas, emotes, sliders) mostrado
+no GTA V como uma roda com até 8 setores. Funciona para os protagonistas cujo avatar foi
+gerado com as camadas do animator. Personagens da história (NPCs) não têm menu: só mantêm
+em movimento os acessórios em laço (uma borboleta, um anel, um halo).
+
+
+1. ABRIR E FECHAR
+-----------------
+                         Teclado + mouse               Controle
+  Abrir / fechar         F7 (abre/fecha) ou MOUSE4     L1 + D-pad para baixo (PlayStation)
+                         (botão lateral do mouse)      LB + D-pad para baixo (Xbox)
+  Fechar na hora         ESC ou F7                     Repetir o combo
+
+Com a roda aberta o jogo fica em câmera lenta e ganha um tom de cor, como a Roda de Armas.
+A roda e o tom seguem o personagem: Michael azul, Franklin verde, Trevor laranja.
+("wheel_color_follows_character": false mantém o verde para todos.)
+Olhar com a câmera, armas, mira e corpo a corpo ficam travados até você fechar.
+
+
+2. USAR A RODA
+--------------
+  Mover o ponteiro       Mexer o mouse                 Analógico direito
+  Escolher um setor      Apontar para ele (acende)     Apontar para ele
+  Confirmar              Clique esquerdo ou ENTER      R2 / RT
+  Voltar um nível        Clique direito ou BACKSPACE   Círculo / B
+  Voltar ou fechar       Clicar no BACK/CLOSE central  Círculo / B na primeira página
+
+  - Um setor marcado com "[ON]" é um toggle ligado. Um setor terminado em ">" abre um
+    submenu.
+  - Sliders e joysticks (puppets): confirme o setor e mova o ponteiro; o valor acompanha
+    o ponteiro. Voltar sai do puppet.
+  - A parte de baixo da roda mostra as dicas de botões e o estado do slow-motion.
+
+
+3. SLOW-MOTION LIGADO / DESLIGADO
+---------------------------------
+  - Aperte F8 com a roda aberta para desligar ou ligar o slow-motion. A dica na parte de
+    baixo da roda mostra "Slow motion ON" ou "OFF". A cada abertura a roda começa pelo
+    valor do arquivo de configuração (wheel_slow_motion_enabled).
+  - Para deixar sempre desligado: "wheel_slow_motion_enabled": false
+  - Para mudar o quão lento fica: "wheel_slow_motion_scale" (0.05 a 1.0, padrão 0.18;
+    1.0 é velocidade normal).
+  - Para usar outra tecla, ou um botão do controle: "wheel_slow_motion_toggle_keys": ["F8"]
+    (os nomes das teclas estão na seção 6).
+
+
+4. JEITO DO MOUSE
+-----------------
+O ponteiro desliza como no menu radial do VRChat, e o destaque fica no setor até o ponteiro
+entrar claramente no seguinte.
+  - mouse_sensitivity     0.03 a 1.0     quanto o ponteiro anda por movimento do mouse (0.16)
+  - mouse_smoothing_ms    0 a 300        tempo de deslize; 0 é o mouse cru (70)
+  - hover_hysteresis_deg  0 a 20         graus extras antes de o destaque trocar de setor (6)
+  - stick_sensitivity     0.02 a 0.5     o mesmo, para o analógico (0.075)
+
+
+5. O ARQUIVO DE CONFIGURAÇÃO
+----------------------------
+O GTAVAnimatorControls.json é criado ao lado do GTA5.exe na primeira vez que o jogo abre
+com o GTAVVToon.asi. Edite com qualquer editor de texto, salve e aperte F10 no jogo para
+aplicar na hora. Uma chave ausente usa o padrão. Apague o arquivo para voltar aos padrões
+(arquivos criados por uma versão antiga mantêm o combo antigo do controle até você
+editar ou apagar).
+
+  Padrões:
+    "toggle_keys": ["F7"],  "hold_keys": ["MOUSE4"],
+    "confirm_keys": ["MOUSE1", "ENTER"],  "back_keys": ["MOUSE2", "BACKSPACE"],
+    "close_keys": ["ESC"],
+    "gamepad_enabled": true,
+    "gamepad_combo_buttons": ["L1"],  "gamepad_combo_trigger": "DPAD_DOWN",
+    "gamepad_confirm_button": "R2",   "gamepad_back_button": "CANCEL",
+    "wheel_color_follows_character": true,
+    "wheel_slow_motion_enabled": true,  "wheel_slow_motion_toggle_keys": ["F8"],
+    "wheel_slow_motion_scale": 0.18,    "wheel_green_tint_strength": 0.55,
+    "wheel_sound_enabled": true,        "enable_base_layer": false,
+    "mouse_sensitivity": 0.16,  "mouse_smoothing_ms": 70,
+    "hover_hysteresis_deg": 6,  "stick_sensitivity": 0.075
+
+  A roda só responde enquanto a janela do GTA V está em foco.
+
+
+6. NOMES DE TECLAS E BOTÕES
+---------------------------
+  Teclado e mouse:    "A" a "Z", "0" a "9", "F1" a "F12", "MOUSE1" a "MOUSE5",
+                      "ESC", "ENTER", "BACKSPACE", "TAB", "SPACE", "SHIFT", "CTRL", "ALT",
+                      ou um número de virtual-key do Windows (1 a 255).
+  Controle:           "SQUARE"/"X", "CIRCLE"/"B", "CROSS"/"A", "TRIANGLE"/"Y",
+                      "R2"/"RT", "L2"/"LT", "R1"/"RB", "L1"/"LB",
+                      "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "CANCEL",
+                      ou um número de controle do GTA V (0 a 360).
+  O combo do controle é "segure qualquer botão de gamepad_combo_buttons e aperte
+  gamepad_combo_trigger".
+
+  Exemplos
+    Controle, abrir com Triângulo + R2 (o estilo antigo):
+      "gamepad_combo_buttons": ["TRIANGLE"],  "gamepad_combo_trigger": "R2"
+    Sem slow-motion e sem filtro verde:
+      "wheel_slow_motion_enabled": false,  "wheel_green_tint_strength": 0.0
+    Mouse cru, sem deslizar:
+      "mouse_smoothing_ms": 0
+
+
+7. SE ALGO PARECER ERRADO
+-------------------------
+  - Segurar L1/LB pode fazer a Roda de Armas do próprio jogo piscar por um instante antes
+    de o menu abrir. Se incomodar, escolha outro combo (seção 6), por exemplo
+    "gamepad_combo_buttons": ["TRIANGLE"] com "gamepad_combo_trigger": "R2".
+  - Apertar só o D-pad para baixo abre a roda de personagens do jogo no modo história; use
+    o combo, segurando L1/LB primeiro.
+  - A roda não abre: confira se o GTAVAnimatorControls.json é um JSON válido (a causa
+    comum é uma vírgula faltando), aperte F10 e confirme que o avatar daquele personagem
+    foi gerado com as camadas do animator (NPCs não têm menu).
+  - O ponteiro costumava voltar ao centro ao arrastar o mouse; isso foi corrigido (o
+    analógico não assume mais enquanto teclado e mouse estão em uso).
+  - O painel de debug do shader VToon vem desligado. F11 mostra ou esconde no jogo; as
+    ferramentas nunca o gravam como ligado.

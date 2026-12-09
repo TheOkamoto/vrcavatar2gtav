@@ -11,7 +11,7 @@ Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_
 ## 1. How it works
 
 1. **Export** — [`vtoon_profile_helper.py`](../scripts/common_tools/vtoon_profile_helper.py) parses each lilToon material (including `m_Parent` inheritance) and its atlas tile. Each feature has its own module (`vtoon_<feature>.py` in `scripts/common_tools/`, shader piece `vtoon_<feature>_hlsl.hpp` in `scripts/vtoon_asi/`).
-2. **Recognition** — the ped's diffuse `.ytd` carries a small 8×4 watermark in mip 0 with the character id (`1..15`; protagonists `player_zero=1`, `player_one=2`, `player_two=3`). The ASI reads it and picks the matching `[Char_N]` profile.
+2. **Recognition** — the ped's diffuse `.ytd` carries a small 8×4 watermark in mip 0 with the character id (`1..31`; protagonists `player_zero=1`, `player_one=2`, `player_two=3`). The ASI reads it and picks the matching `[Char_N]` profile.
 3. **G-buffer pass** — the ped's deferred draw is replaced by a VToon shader that writes the material slot, the normal (with lilToon Normal Map 2nd) and turns off GTA's blurry skin pass.
 4. **Overlay pass** — after GTA's lighting, a full-screen pass relights the character pixels with lilToon's shading (shadows, rim, MatCap, reflection, outline…). Translucent `ped_alpha` draws (hair tips, glasses) get a matching forward shader.
 5. **Hot reload** — `F10` in game reloads `GTAVVToon.ini` and the PNGs; `F11` shows or hides the debug panel.

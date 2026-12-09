@@ -1068,6 +1068,26 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "NDMFとModular AvatarはPackagesかAssetsに必要(圧縮ファイル内のアバターは除く)",
         "pt": "NDMF e Modular Avatar exigidos em Packages ou Assets, exceto avatar dentro de arquivo compactado",
     },
+    "tests.u2r_debug_hud_off": {
+        "en": "The VToon debug panel is always off in a GTAVVToon.ini the tools write, even if an older file had it on",
+        "ja": "ツールが書くGTAVVToon.iniでは、古いファイルで有効でもVToonデバッグパネルは常にオフ",
+        "pt": "O painel de debug do VToon fica sempre desligado no GTAVVToon.ini que as ferramentas escrevem, mesmo se o antigo estava ligado",
+    },
+    "tests.u2r_radial_feel": {
+        "en": "Expression menu: smooth mouse like VRChat and a slow-motion option (config and live key), all documented",
+        "ja": "表情メニュー: VRChat風のなめらかなマウスとスローモーション設定（設定ファイルと操作キー）、すべて文書化",
+        "pt": "Expression menu: mouse suave como no VRChat e opção de slow-motion (configuração e tecla ao vivo), tudo documentado",
+    },
+    "tests.u2r_scene_picker": {
+        "en": "A scene file chosen in the Unity window asks for its avatar in a Unity window, never in a text menu",
+        "ja": "Unityウィンドウで選んだシーンファイルは、テキストメニューではなくUnityウィンドウでアバターを選ぶ",
+        "pt": "Arquivo de scene escolhido na janela do Unity pede o avatar numa janela do Unity, nunca num menu de texto",
+    },
+    "tests.u2r_vtoon_id_range": {
+        "en": "Shader profile ids 1..31 survive texture compression, and textures stamped before the change still read",
+        "ja": "シェーダープロファイルID 1..31 がテクスチャ圧縮後も読め、変更前のテクスチャも読める",
+        "pt": "Ids de perfil de shader 1..31 sobrevivem à compressão de textura, e texturas marcadas antes ainda são lidas",
+    },
     "tests.u2r_npc_loops": {
         "en": "Story characters ship only their looping accessories, and those move without being the player",
         "ja": "ストーリーキャラはループする小物だけを持ち、操作キャラでなくても動く",

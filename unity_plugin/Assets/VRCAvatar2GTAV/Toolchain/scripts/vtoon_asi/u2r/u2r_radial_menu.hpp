@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -58,6 +59,8 @@ struct RadialRenderSnapshot {
     std::string centerTitle;
     std::string centerSubtitle;
     std::string footerHint;
+    float accent[3] = {0.35f, 1.0f, 0.55f};  // wheel colour: follows the character, like the Weapon Wheel
+    std::string slowMotionHint;  // e.g. "F8: Slow motion ON": shown with the other button hints
     RadialSectorSnap sectors[8]{};
 };
 
@@ -68,9 +71,9 @@ struct AnimatorControlBindings {
     std::vector<int> backKeys = {VK_RBUTTON, VK_BACK};
     std::vector<int> closeKeys = {VK_ESCAPE};
     bool gamepadEnabled = true;
-    // GTA V control indices: 22=JUMP (PS Square / Xbox X), 45=RELOAD (PS Circle / Xbox B), 24=ATTACK (R2 / RT)
-    std::vector<int> padComboButtons = {22, 45};
-    int padComboTrigger = 24;
+    // GTA V control indices: 37=SELECT_WEAPON (PS L1 / Xbox LB) held, then 19=CHARACTER_WHEEL (D-pad down) pressed
+    std::vector<int> padComboButtons = {37};
+    int padComboTrigger = 19;
     int padConfirmButton = 24;
     int padBackButton = 202;  // INPUT_FRONTEND_CANCEL (PS Circle / Xbox B)
     float slowMotionScale = 0.18f;
@@ -79,6 +82,14 @@ struct AnimatorControlBindings {
     bool enableBaseLayer = false;
     float mouseSensitivity = 0.16f;
     float stickSensitivity = 0.075f;
+    // Slow motion while the wheel is open: on by default; the toggle key flips it while the wheel is open
+    bool slowMotionEnabled = true;
+    bool colorFollowsCharacter = true;  // Michael blue, Franklin green, Trevor orange (false: always green)
+    std::vector<int> slowMotionToggleKeys = {VK_F8};
+    // Mouse feel like VRChat's radial menu: the pointer glides (time constant, ms; 0 = raw) and keeps its sector until
+    // it is clearly inside the next one (extra degrees past the sector edge)
+    float mouseSmoothingMs = 70.0f;
+    float hoverHysteresisDeg = 6.0f;
 };
 
 class VToonRadialMenu {
@@ -105,7 +116,7 @@ public:
     bool IsOpen() const { return wheelMode_ != RadialWheelMode::ClosedMode; }
 
     // Game clock scale the wheel applies while open (the animator and PhysBones follow the same scale)
-    float CurrentTimeScale() const { return IsOpen() ? bindings_.slowMotionScale : 1.0f; }
+    float CurrentTimeScale() const { return IsOpen() && slowMotionLive_ ? bindings_.slowMotionScale : 1.0f; }
 
     RadialRenderSnapshot GetRenderSnapshot() const {
         std::lock_guard<std::mutex> lockGuard(snapMutex_);
@@ -165,6 +176,7 @@ public:
         const bool confirmDown = allowUserInput && AnyVkPressed(bindings_.confirmKeys);
         const bool backDown = allowUserInput && AnyVkPressed(bindings_.backKeys);
         const bool closeDown = allowUserInput && AnyVkPressed(bindings_.closeKeys);
+        const bool slowToggleDown = allowUserInput && AnyVkPressed(bindings_.slowMotionToggleKeys);
 
         bool padComboDown = false;
         bool padConfirmDown = false;
@@ -198,6 +210,11 @@ public:
         prevConfirmDown_ = confirmDown;
         prevBackDown_ = backDown;
         prevCloseDown_ = closeDown;
+        if (slowToggleDown && !prevSlowToggleDown_ && IsOpen()) {
+            slowMotionLive_ = !slowMotionLive_;
+            PublishSnapshot();
+        }
+        prevSlowToggleDown_ = slowToggleDown;
         prevPadComboDown_ = padComboDown;
         prevPadConfirmDown_ = padConfirmDown;
         prevPadBackDown_ = padBackDown;
@@ -262,6 +279,7 @@ private:
     static constexpr uint64_t kNativeSetTimeScale = 0x1D408577D440E81Eull;
     static constexpr uint64_t kNativeDisableControl = 0xFE99B66D079CF6BCull;
     static constexpr uint64_t kNativeGetDisabledNormal = 0x11E65974A982637Cull;
+    static constexpr uint64_t kNativeIsUsingKeyboardMouse = 0xA571D46727E2B718ull;  // IS_USING_KEYBOARD_AND_MOUSE(padIndex)
     static constexpr uint64_t kNativeIsControlPressed = 0xF3A21BCD95725A4Aull;
     static constexpr uint64_t kNativeSetTimecycle = 0x2C933ABF17A1DF41ull;
     static constexpr uint64_t kNativeSetTimecycleStr = 0x82E7FFCD5B2326B3ull;
@@ -338,15 +356,20 @@ private:
                 << "  \"back_keys\": [\"MOUSE2\", \"BACKSPACE\"],\n"
                 << "  \"close_keys\": [\"ESC\"],\n"
                 << "  \"gamepad_enabled\": true,\n"
-                << "  \"gamepad_combo_buttons\": [\"SQUARE\", \"B\"],\n"
-                << "  \"gamepad_combo_trigger\": \"R2\",\n"
+                << "  \"gamepad_combo_buttons\": [\"L1\"],\n"
+                << "  \"gamepad_combo_trigger\": \"DPAD_DOWN\",\n"
                 << "  \"gamepad_confirm_button\": \"R2\",\n"
                 << "  \"gamepad_back_button\": \"CANCEL\",\n"
+                << "  \"wheel_color_follows_character\": true,\n"
+                << "  \"wheel_slow_motion_enabled\": true,\n"
+                << "  \"wheel_slow_motion_toggle_keys\": [\"F8\"],\n"
                 << "  \"wheel_slow_motion_scale\": 0.18,\n"
                 << "  \"wheel_green_tint_strength\": 0.55,\n"
                 << "  \"wheel_sound_enabled\": true,\n"
                 << "  \"enable_base_layer\": false,\n"
                 << "  \"mouse_sensitivity\": 0.16,\n"
+                << "  \"mouse_smoothing_ms\": 70,\n"
+                << "  \"hover_hysteresis_deg\": 6,\n"
                 << "  \"stick_sensitivity\": 0.075\n"
                 << "}\n";
     }
@@ -398,6 +421,11 @@ private:
         const int backCode = ResolveGamepadControlId(cfgRoot.Str("gamepad_back_button"));
         if (backCode >= 0) bindings_.padBackButton = backCode;
 
+        bindings_.slowMotionEnabled = cfgRoot.Bool("wheel_slow_motion_enabled", true);
+        bindings_.colorFollowsCharacter = cfgRoot.Bool("wheel_color_follows_character", true);
+        ParseVkArray(cfgRoot.Find("wheel_slow_motion_toggle_keys"), bindings_.slowMotionToggleKeys);
+        bindings_.mouseSmoothingMs = (std::max)(0.0f, (std::min)(300.0f, cfgRoot.Flt("mouse_smoothing_ms", 70.0f)));
+        bindings_.hoverHysteresisDeg = (std::max)(0.0f, (std::min)(20.0f, cfgRoot.Flt("hover_hysteresis_deg", 6.0f)));
         bindings_.slowMotionScale = (std::max)(0.05f, (std::min)(1.0f, cfgRoot.Flt("wheel_slow_motion_scale", 0.18f)));
         bindings_.greenTintStrength = (std::max)(0.0f, (std::min)(1.0f, cfgRoot.Flt("wheel_green_tint_strength", 0.55f)));
         bindings_.soundEnabled = cfgRoot.Bool("wheel_sound_enabled", true);
@@ -482,6 +510,9 @@ private:
         hoveredSector_ = -1;
         cursorX_ = 0.0f;
         cursorY_ = 0.0f;
+        smoothDx_ = smoothDy_ = 0.0f;
+        lastLookMs_ = 0;
+        slowMotionLive_ = bindings_.slowMotionEnabled;
         ApplyWeaponWheelEnvironment(natives);
         PlayUiSound(natives, "NAV_UP_DOWN");
         PublishSnapshot();
@@ -503,9 +534,9 @@ private:
     }
 
     void ApplyWeaponWheelEnvironment(VToonNativeInvoker& natives) const {
-        natives.Call(kNativeSetTimeScale, bindings_.slowMotionScale);
+        natives.Call(kNativeSetTimeScale, slowMotionLive_ ? bindings_.slowMotionScale : 1.0f);
         if (bindings_.greenTintStrength > 0.01f) {
-            natives.Call(kNativeSetTimecycle, "hud_def_desat_Franklin");
+            natives.Call(kNativeSetTimecycle, PaletteForActivePed().timecycle);
             natives.Call(kNativeSetTimecycleStr, bindings_.greenTintStrength);
         }
         // Block camera look, weapon wheel, attack, aim, and melee while radial menu is active
@@ -518,10 +549,22 @@ private:
     void UpdateCursorFromInput(VToonNativeInvoker& natives) {
         const float lookDx = natives.CallFloat(kNativeGetDisabledNormal, 0, 1);
         const float lookDy = natives.CallFloat(kNativeGetDisabledNormal, 0, 2);
-        cursorX_ += lookDx * bindings_.mouseSensitivity;
-        cursorY_ += lookDy * bindings_.mouseSensitivity;
+        // Low-pass the mouse movement (real time, not game time: the world is slowed down) so the pointer glides
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        int64_t elapsedMs = nowMs - lastLookMs_;
+        if (elapsedMs > 100) elapsedMs = 100;
+        const float dtMs = lastLookMs_ == 0 ? 16.0f : static_cast<float>(elapsedMs);
+        lastLookMs_ = nowMs;
+        const float blend = bindings_.mouseSmoothingMs <= 0.0f ? 1.0f : 1.0f - std::exp(-dtMs / bindings_.mouseSmoothingMs);
+        smoothDx_ += (lookDx - smoothDx_) * blend;
+        smoothDy_ += (lookDy - smoothDy_) * blend;
+        cursorX_ += smoothDx_ * bindings_.mouseSensitivity;
+        cursorY_ += smoothDy_ * bindings_.mouseSensitivity;
 
-        if (bindings_.gamepadEnabled) {
+        // The script stick axes also follow the mouse on keyboard and mouse: taking them as the pointer position sent
+        // it back to the middle while the mouse was dragged. Only a gamepad in use may set the pointer that way.
+        const bool usingKeyboardMouse = natives.CallInt(kNativeIsUsingKeyboardMouse, 2) != 0 || natives.CallInt(kNativeIsUsingKeyboardMouse, 0) != 0;
+        if (bindings_.gamepadEnabled && !usingKeyboardMouse) {
             const float stickX = natives.CallFloat(kNativeGetDisabledNormal, 2, 220);
             const float stickY = natives.CallFloat(kNativeGetDisabledNormal, 2, 221);
             if (std::fabs(stickX) > 0.14f || std::fabs(stickY) > 0.14f) {
@@ -538,13 +581,21 @@ private:
         if (wheelMode_ == RadialWheelMode::MenuWheelMode) {
             int nextSector = -1;
             const int liveCount = SectorCount();
-            if (radLen >= 0.24f && liveCount > 0) {
+            // Leaving the dead centre needs a little less than entering it: no flicker at the rim of it
+            const float innerRadius = hoveredSector_ >= 0 ? 0.20f : 0.24f;
+            if (radLen >= innerRadius && liveCount > 0) {
                 // Sector 0 centered at the top (-90 deg), clockwise, 360/N deg per live sector
                 const float sectorDeg = 360.0f / static_cast<float>(liveCount);
                 float degVal = std::atan2(cursorY_, cursorX_) * 57.29578f + 90.0f + sectorDeg * 0.5f;
                 while (degVal < 0.0f) degVal += 360.0f;
                 while (degVal >= 360.0f) degVal -= 360.0f;
                 nextSector = static_cast<int>(degVal / sectorDeg) % liveCount;
+                if (hoveredSector_ >= 0 && hoveredSector_ < liveCount && nextSector != hoveredSector_) {
+                    // Stay on the current sector until the pointer is clearly past its edge
+                    float fromCenter = std::fabs(degVal - (static_cast<float>(hoveredSector_) + 0.5f) * sectorDeg);
+                    if (fromCenter > 180.0f) fromCenter = 360.0f - fromCenter;
+                    if (fromCenter < sectorDeg * 0.5f + bindings_.hoverHysteresisDeg) nextSector = hoveredSector_;
+                }
             }
             if (nextSector != hoveredSector_) {
                 hoveredSector_ = nextSector;
@@ -738,6 +789,35 @@ private:
         );
     }
 
+    struct WheelPalette {
+        const char* timecycle;  // the screen tint the Weapon Wheel uses for this character
+        float accent[3];
+    };
+
+    // Michael blue, Franklin green, Trevor orange (any other ped keeps the Franklin green)
+    WheelPalette PaletteForActivePed() const {
+        static constexpr WheelPalette kMichael = {"hud_def_desat_Michael", {0.35f, 0.68f, 1.0f}};
+        static constexpr WheelPalette kFranklin = {"hud_def_desat_Franklin", {0.35f, 1.0f, 0.55f}};
+        static constexpr WheelPalette kTrevor = {"hud_def_desat_Trevor", {1.0f, 0.62f, 0.22f}};
+        if (!bindings_.colorFollowsCharacter) return kFranklin;
+        const std::string pedName = VToonAnimatorRuntime::Instance().GetActivePedName();
+        if (pedName == "player_zero") return kMichael;
+        if (pedName == "player_two") return kTrevor;
+        return kFranklin;
+    }
+
+    // Short key name for the on-screen hints (F-keys, letters, digits, the common mouse buttons)
+    static std::string VkLabel(int vkCode) {
+        if (vkCode >= VK_F1 && vkCode <= VK_F12) return "F" + std::to_string(vkCode - VK_F1 + 1);
+        if ((vkCode >= 'A' && vkCode <= 'Z') || (vkCode >= '0' && vkCode <= '9')) return std::string(1, static_cast<char>(vkCode));
+        if (vkCode == VK_XBUTTON1) return "M4";
+        if (vkCode == VK_XBUTTON2) return "M5";
+        if (vkCode == VK_MBUTTON) return "M3";
+        if (vkCode == VK_TAB) return "Tab";
+        if (vkCode == VK_SPACE) return "Space";
+        return "Key";
+    }
+
     void PublishSnapshot() {
         VToonAnimatorRuntime& animInst = VToonAnimatorRuntime::Instance();
         RadialRenderSnapshot nextSnap;
@@ -751,6 +831,10 @@ private:
         nextSnap.puppetValue = puppetVal_;
         nextSnap.greenStrength = bindings_.greenTintStrength;
         nextSnap.iconAtlasPath = animInst.GetIconAtlasPath();
+        const WheelPalette palette = PaletteForActivePed();
+        for (int chan = 0; chan < 3; ++chan) nextSnap.accent[chan] = palette.accent[chan];
+        nextSnap.slowMotionHint = VkLabel(bindings_.slowMotionToggleKeys.empty() ? 0 : bindings_.slowMotionToggleKeys[0]) +
+                                  ": Slow motion " + (slowMotionLive_ ? "ON" : "OFF");
         nextSnap.footerHint = "Mouse/Stick: Select  |  Click/R2: Confirm  |  RMB/Back: Return  |  F7/Mouse4/ESC: Close";
 
         if (nextSnap.isVisible && wheelMode_ == RadialWheelMode::MenuWheelMode) {
@@ -795,6 +879,11 @@ private:
     bool waitPadConfirmRelease_ = false;
     int hoveredSector_ = -1;
     float cursorX_ = 0.0f;
+    float smoothDx_ = 0.0f;
+    float smoothDy_ = 0.0f;
+    int64_t lastLookMs_ = 0;
+    bool slowMotionLive_ = true;
+    bool prevSlowToggleDown_ = false;
     float cursorY_ = 0.0f;
     float puppetVal_ = 0.0f;
     std::vector<std::string> pageStack_;

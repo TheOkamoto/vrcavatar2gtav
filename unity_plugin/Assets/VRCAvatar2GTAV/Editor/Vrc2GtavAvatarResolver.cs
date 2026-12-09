@@ -24,9 +24,19 @@ namespace Vrc2Gtav.Editor
         public string SceneAssetPath = string.Empty;
         public bool IsSceneDirty;
         public UnityEngine.Object ObjectRef;
+        /// <summary>True once the avatar inside a scene file was picked in the window (the builder never asks for it).</summary>
+        public bool AvatarChosen;
+
+        /// <summary>A whole .unity file was given: the avatar in it must be picked in the window before the build.</summary>
+        public bool NeedsAvatarChoice =>
+            Kind == AvatarSourceKind.ArchiveOrFile
+            && !AvatarChosen
+            && !string.IsNullOrWhiteSpace(SourcePath)
+            && SourcePath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase);
 
         public bool IsValid =>
             Kind != AvatarSourceKind.None
+            && !NeedsAvatarChoice
             && !string.IsNullOrWhiteSpace(SourcePath)
             && (File.Exists(SourcePath) || Directory.Exists(SourcePath));
     }
@@ -119,7 +129,7 @@ namespace Vrc2Gtav.Editor
                 return new ResolvedAvatarSource
                 {
                     Kind = AvatarSourceKind.ArchiveOrFile,
-                    AvatarName = Path.GetFileNameWithoutExtension(fullPath),
+                    AvatarName = string.Empty,
                     SourcePath = fullPath,
                     SceneAssetPath = ToAssetRelativePath(fullPath),
                     ObjectRef = loadedScene
@@ -284,6 +294,44 @@ namespace Vrc2Gtav.Editor
             }
             evt.Use();
             return updated;
+        }
+
+        /// <summary>
+        /// Avatars of a scene file for the picker window: the loaded scene as it is, or the file opened additively just to
+        /// read it (and closed again; nothing is ever saved).
+        /// </summary>
+        public static List<GameObject> ListSceneFileAvatars(string sceneAssetPath, out bool wasLoaded)
+        {
+            wasLoaded = false;
+            var found = new List<GameObject>();
+            if (string.IsNullOrEmpty(sceneAssetPath)) return found;
+            Scene scene = SceneManager.GetSceneByPath(sceneAssetPath);
+            wasLoaded = scene.IsValid() && scene.isLoaded;
+            foreach (GameObject go in FindAvatarsInActiveScenes())
+            {
+                if (go.scene.path == sceneAssetPath) found.Add(go);
+            }
+            return found;
+        }
+
+        /// <summary>Names of the avatars in a scene file that is not loaded (opened additively, read, closed; never saved).</summary>
+        public static List<string> ReadUnloadedSceneAvatarNames(string sceneAssetPath)
+        {
+            var names = new List<string>();
+            if (string.IsNullOrEmpty(sceneAssetPath)) return names;
+            Scene scene = EditorSceneManager.OpenScene(sceneAssetPath, OpenSceneMode.Additive);
+            try
+            {
+                foreach (GameObject go in FindAvatarsInActiveScenes())
+                {
+                    if (go.scene == scene) names.Add(go.name);
+                }
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(scene, true);
+            }
+            return names;
         }
 
         public static void ShowSceneAvatarMenu(string emptyLabel, Action<ResolvedAvatarSource> onSelected)
@@ -717,6 +765,100 @@ namespace Vrc2Gtav.Editor
                     });
             }
             menu.ShowAsContext();
+        }
+    }
+
+    /// <summary>
+    /// Window that lists the avatars of a scene file (with a filter and a scroll bar), so choosing a scene never leaves the
+    /// builder to ask in a text menu. The chosen avatar goes back as a resolved source with its name set.
+    /// </summary>
+    internal sealed class U2RSceneAvatarPickerWindow : EditorWindow
+    {
+        private sealed class Entry
+        {
+            public string Name;
+            public GameObject Loaded;
+        }
+
+        private static string _shownFor = string.Empty;
+        private readonly List<Entry> _entries = new List<Entry>();
+        private ResolvedAvatarSource _scene;
+        private Action<ResolvedAvatarSource> _onPicked;
+        private UiLanguageMode _langMode;
+        private string _filter = string.Empty;
+        private Vector2 _scroll;
+
+        /// <summary>Opens the window once per scene file (until the avatar is chosen or another file is given).</summary>
+        public static void ShowOnce(ResolvedAvatarSource scene, UiLanguageMode langMode, Action<ResolvedAvatarSource> onPicked)
+        {
+            if (scene == null || !scene.NeedsAvatarChoice || _shownFor == scene.SourcePath) return;
+            _shownFor = scene.SourcePath;
+            Open(scene, langMode, onPicked);
+        }
+
+        public static void Open(ResolvedAvatarSource scene, UiLanguageMode langMode, Action<ResolvedAvatarSource> onPicked)
+        {
+            // After the current GUI pass: reading a scene file (additive open) must not happen inside OnGUI
+            EditorApplication.delayCall += () => OpenNow(scene, langMode, onPicked);
+        }
+
+        private static void OpenNow(ResolvedAvatarSource scene, UiLanguageMode langMode, Action<ResolvedAvatarSource> onPicked)
+        {
+            var win = CreateInstance<U2RSceneAvatarPickerWindow>();
+            win._scene = scene;
+            win._onPicked = onPicked;
+            win._langMode = langMode;
+            win.titleContent = new GUIContent(Vrc2GtavLocalization.Get(langMode, "avatar.scene_pick_title"));
+            win.minSize = new Vector2(360f, 260f);
+            List<GameObject> loaded = Vrc2GtavAvatarResolver.ListSceneFileAvatars(scene.SceneAssetPath, out bool wasLoaded);
+            if (wasLoaded)
+            {
+                foreach (GameObject go in loaded) win._entries.Add(new Entry { Name = go.name, Loaded = go });
+            }
+            else
+            {
+                foreach (string name in Vrc2GtavAvatarResolver.ReadUnloadedSceneAvatarNames(scene.SceneAssetPath))
+                    win._entries.Add(new Entry { Name = name });
+            }
+            win.ShowUtility();
+        }
+
+        public static void ForgetShown() { _shownFor = string.Empty; }
+
+        private void OnGUI()
+        {
+            EditorGUILayout.LabelField(Vrc2GtavLocalization.Get(_langMode, "avatar.scene_pick_header"), EditorStyles.boldLabel);
+            EditorGUILayout.LabelField(Path.GetFileName(_scene?.SourcePath ?? string.Empty), EditorStyles.miniLabel);
+            _filter = EditorGUILayout.TextField(Vrc2GtavLocalization.Get(_langMode, "avatar.scene_pick_filter"), _filter);
+            if (_entries.Count == 0)
+            {
+                EditorGUILayout.HelpBox(Vrc2GtavLocalization.Get(_langMode, "avatar.scene_pick_empty"), MessageType.Warning);
+                return;
+            }
+            _scroll = EditorGUILayout.BeginScrollView(_scroll);
+            foreach (Entry entry in _entries)
+            {
+                if (_filter.Length > 0 && entry.Name.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (!GUILayout.Button(entry.Name, GUILayout.Height(24f))) continue;
+                _onPicked?.Invoke(Resolve(entry));
+                Close();
+                GUIUtility.ExitGUI();
+            }
+            EditorGUILayout.EndScrollView();
+        }
+
+        private ResolvedAvatarSource Resolve(Entry entry)
+        {
+            if (entry.Loaded != null) return Vrc2GtavAvatarResolver.ResolveObject(entry.Loaded);
+            return new ResolvedAvatarSource
+            {
+                Kind = AvatarSourceKind.ArchiveOrFile,
+                AvatarName = entry.Name,
+                AvatarChosen = true,
+                SourcePath = _scene.SourcePath,
+                SceneAssetPath = _scene.SceneAssetPath,
+                ObjectRef = _scene.ObjectRef
+            };
         }
     }
 }

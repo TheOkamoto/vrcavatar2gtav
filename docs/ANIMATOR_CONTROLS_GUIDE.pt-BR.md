@@ -1,5 +1,7 @@
 # Manual de Controles da Roda de Expressões (`GTAVAnimatorControls.json`)
 
+Há um manual do menu em texto simples (controles, slow-motion, jeito do mouse, problemas comuns) em [`EXPRESSION_MENU_MANUAL.pt-BR.txt`](EXPRESSION_MENU_MANUAL.pt-BR.txt).
+
 O runtime do Animator do VRChat no GTA V abre uma **Roda Radial de 8 setores** inspirada na **Roda de Armas do GTA V** (com slow-motion e o efeito verde característico) e funcionando **como o Expressions Menu do VRChat** (submenus, toggles, botões, Radial Puppets e 2D/4D Puppets com ícones do avatar).
 
 Na primeira vez que o jogo abrir com o `GTAVVToon.asi`, o arquivo **`GTAVAnimatorControls.json`** é criado automaticamente na pasta raiz do GTA V (ao lado de `GTA5.exe` e `GTAVVToon.asi`). Você pode editá-lo em qualquer editor de texto (Bloco de Notas / VS Code) e recarregar **sem fechar o jogo** apertando **`F10`**.
@@ -10,8 +12,9 @@ Na primeira vez que o jogo abrir com o `GTAVVToon.asi`, o arquivo **`GTAVAnimato
 
 | Ação | Teclado + Mouse | Controle (PlayStation / Xbox) |
 |---|---|---|
-| **Abrir / Fechar a Roda** | **`F7`** (abre/fecha) ou **`MOUSE4`** (botão lateral do mouse) | **`Quadrado` + `R2`** *(PS)* / **`B` + `RT`** ou **`X` + `RT`** *(Xbox)* |
+| **Abrir / Fechar a Roda** | **`F7`** (abre/fecha) ou **`MOUSE4`** (botão lateral do mouse) | **`L1` + `D-pad para baixo`** *(PS)* / **`LB` + `D-pad para baixo`** *(Xbox)* |
 | **Navegar entre os 8 setores / ajustar Puppet** | **Mover o mouse** | **Analógico** (direito) |
+| **Slow-motion ligado / desligado (com a roda aberta)** | **`F8`** | nenhum por padrão (adicione com `wheel_slow_motion_toggle_keys`) |
 | **Selecionar / Confirmar** | **Clique esquerdo (`MOUSE1`)** ou `ENTER` | **`R2`** *(PS)* / **`RT`** *(Xbox)* |
 | **Voltar submenu / Fechar** | **Clique direito (`MOUSE2`)**, `BACKSPACE` ou centro `BACK`/`CLOSE` | **`Círculo`** *(PS)* / **`B`** *(Xbox)* |
 | **Fechar imediatamente** | **`ESC`** ou **`F7`** | Repetir combo ou **`Círculo`/`B`** na raiz |
@@ -31,18 +34,27 @@ Abra `GTAVAnimatorControls.json` na pasta do GTA V. Estrutura padrão:
   "back_keys": ["MOUSE2", "BACKSPACE"],
   "close_keys": ["ESC"],
   "gamepad_enabled": true,
-  "gamepad_combo_buttons": ["SQUARE", "B"],
-  "gamepad_combo_trigger": "R2",
+  "gamepad_combo_buttons": ["L1"],
+  "gamepad_combo_trigger": "DPAD_DOWN",
   "gamepad_confirm_button": "R2",
   "gamepad_back_button": "CANCEL",
+  "wheel_color_follows_character": true,
+  "wheel_slow_motion_enabled": true,
+  "wheel_slow_motion_toggle_keys": ["F8"],
   "wheel_slow_motion_scale": 0.18,
   "wheel_green_tint_strength": 0.55,
   "wheel_sound_enabled": true,
   "enable_base_layer": false,
   "mouse_sensitivity": 0.16,
+  "mouse_smoothing_ms": 70,
+  "hover_hysteresis_deg": 6,
   "stick_sensitivity": 0.075
 }
 ```
+
+**Cores:** a roda e o tom da tela seguem o personagem, como a Roda de Armas: Michael azul, Franklin verde, Trevor laranja (`wheel_color_follows_character`; `false` mantém o verde para todos, e `wheel_green_tint_strength` continua definindo a força do tom).
+
+**Slow-motion e jeito do mouse:** `wheel_slow_motion_enabled` liga ou desliga o slow-motion com a roda aberta (`wheel_slow_motion_toggle_keys`, `F8` por padrão, alterna na hora com a roda aberta). `mouse_smoothing_ms` (`0` a `300`, padrão `70`) faz o cursor deslizar como na roda do VRChat (`0` = mouse cru) e `hover_hysteresis_deg` (`0` a `20`, padrão `6`) evita o destaque tremer na borda de um setor.
 
 ### Explicação de cada campo
 
@@ -54,15 +66,20 @@ Abra `GTAVAnimatorControls.json` na pasta do GTA V. Estrutura padrão:
 | `back_keys` | Lista de teclas | Volta um submenu ou fecha se estiver na página raiz (padrão: `["MOUSE2", "BACKSPACE"]`). |
 | `close_keys` | Lista de teclas | Fecha a roda imediatamente (padrão: `["ESC"]`). |
 | `gamepad_enabled` | `true` / `false` | Liga ou desliga o suporte a controle. |
-| `gamepad_combo_buttons` | Lista de botões | Botão segurado junto com o gatilho para abrir a roda (padrão: `["SQUARE", "B"]`). |
-| `gamepad_combo_trigger` | Botão | Gatilho combinado para abrir a roda (padrão: `"R2"` / `"RT"`). |
+| `gamepad_combo_buttons` | Lista de botões | Botão segurado junto com o gatilho para abrir a roda (padrão: `["L1"]`). |
+| `gamepad_combo_trigger` | Botão | Botão apertado junto, para abrir a roda (padrão: `"DPAD_DOWN"`). |
 | `gamepad_confirm_button` | Botão | Botão para confirmar/ativar o setor (padrão: `"R2"` / `"RT"`). |
 | `gamepad_back_button` | Botão | Botão para voltar submenu / sair de Puppet (padrão: `"CANCEL"`, equivalente a Círculo / B). |
+| `wheel_color_follows_character` | `true` / `false` | A roda e o tom da tela seguem a cor do personagem (Michael azul, Franklin verde, Trevor laranja). `false` = verde para todos. |
+| `wheel_slow_motion_enabled` | `true` / `false` | Liga ou desliga o slow-motion ao abrir a roda (`false` = o jogo segue em velocidade normal). |
+| `wheel_slow_motion_toggle_keys` | Lista de teclas | Tecla que liga/desliga o slow-motion com a roda aberta, na hora (padrão: `"F8"`). |
 | `wheel_slow_motion_scale` | `0.05` a `1.0` | Velocidade do jogo com a roda aberta (`0.18` = slow-motion estilo Roda de Armas; `1.0` = velocidade normal). |
 | `wheel_green_tint_strength` | `0.0` a `1.0` | Intensidade do efeito verde estilo Roda de Armas (`0.0` desliga o filtro verde). |
 | `wheel_sound_enabled` | `true` / `false` | Ativa os sons nativos do menu do GTA V ao navegar/confirmar. |
 | `enable_base_layer` | `true` / `false` | Ativa a camada `Base` (locomoção do VRChat). Padrão `false`; mesmo ativada, cede automaticamente ao GTA ao mirar, entrar em veículo, ragdoll, combate, escalar ou nadar. |
 | `mouse_sensitivity` | `0.03` a `1.0` | Sensibilidade do mouse ao mover o cursor dentro da roda. |
+| `mouse_smoothing_ms` | `0` a `300` | Suavidade do mouse, como na roda do VRChat: o cursor desliza em vez de pular (`0` = mouse cru; padrão `70`). |
+| `hover_hysteresis_deg` | `0` a `20` | Graus extras além da borda do setor antes de trocar de setor, para o destaque não ficar tremendo (padrão `6`). |
 | `stick_sensitivity` | `0.02` a `0.5` | Sensibilidade do analógico no controle. |
 
 ---

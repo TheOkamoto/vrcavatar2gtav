@@ -207,6 +207,10 @@ namespace Vrc2Gtav.Editor
             }
             EditorGUILayout.EndHorizontal();
 
+            // A whole scene file was given: the avatar is chosen in a window of its own, never in the builder's text menu.
+            if (av.NeedsAvatarChoice) U2RSceneAvatarPickerWindow.ShowOnce(av, _langMode, onScenePicked);
+            else U2RSceneAvatarPickerWindow.ForgetShown();
+
             if (av.Kind == AvatarSourceKind.SceneGameObject && av.ObjectRef is GameObject go)
                 av.IsSceneDirty = go.scene.IsValid() && go.scene.isDirty;
 
@@ -219,6 +223,11 @@ namespace Vrc2Gtav.Editor
                 if (dynamicBone != null) EditorGUILayout.HelpBox(dynamicBone, MessageType.Error);
                 string dependencies = U2RNdmfDependencyGuard.Describe(_langMode, av);
                 if (dependencies != null) EditorGUILayout.HelpBox(dependencies, MessageType.Error);
+            }
+            else if (av.NeedsAvatarChoice)
+            {
+                EditorGUILayout.HelpBox(T("avatar.scene_pick_pending"), MessageType.Warning);
+                if (GUILayout.Button(T("avatar.scene_pick_button"))) U2RSceneAvatarPickerWindow.Open(av, _langMode, onScenePicked);
             }
             else
             {

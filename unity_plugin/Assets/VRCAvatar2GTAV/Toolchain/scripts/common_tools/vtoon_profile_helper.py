@@ -27,6 +27,15 @@ import vtoon_rimshade
 
 MAX_VTOON_SLOTS = 16
 
+# Character ids 1..31. The low 4 bits travel in the red channel (steps of 16, as before); the 5th bit in the blue
+# channel (16 = low half, 40 = high half). BC1/BC3 keep 5 bits of blue (16 -> 24, 40 -> 41), so a threshold of 32
+# tells them apart, and every texture stamped with an id up to 15 keeps decoding to the same id.
+MAX_VTOON_CHAR_ID = 31
+_WATERMARK_BLUE_LOW = 16
+_WATERMARK_BLUE_HIGH = 40
+_WATERMARK_BLUE_SPLIT = 32
+_WATERMARK_BLUE_MAX = 48
+
 SLOT_CLOTH = 0
 SLOT_SKIN = 1
 SLOT_FACE = 2
@@ -58,9 +67,9 @@ def _srgb_to_linear_channel(val: float) -> float:
 
 
 def stamp_vtoon_watermark_block(rgba_image: Image.Image, char_id: int) -> Image.Image:
-    """Stamp an 8x4 DXT-safe bottom-right signature identifying char_id (1..15)."""
-    if char_id < 1 or char_id > 15:
-        raise ValueError(f"VToon char_id must be in 1..15, got {char_id}")
+    """Stamp an 8x4 DXT-safe bottom-right signature identifying char_id (1..31)."""
+    if char_id < 1 or char_id > MAX_VTOON_CHAR_ID:
+        raise ValueError(f"VToon char_id must be in 1..{MAX_VTOON_CHAR_ID}, got {char_id}")
     out_img = rgba_image.convert("RGBA") if rgba_image.mode != "RGBA" else rgba_image.copy()
     width, height = out_img.size
     if width < 16 or height < 16:
@@ -69,7 +78,8 @@ def stamp_vtoon_watermark_block(rgba_image: Image.Image, char_id: int) -> Image.
     arr = numpy_mod.array(out_img, dtype=numpy_mod.uint8)
     # Two adjacent 4x4 BC-aligned solid blocks so DXT1/DXT5 encodes exact signature
     arr[height - 4 : height, width - 8 : width - 4] = [255, 0, 255, 255]
-    arr[height - 4 : height, width - 4 : width] = [min(255, char_id * 16), 255, 16, 255]
+    blue_level = _WATERMARK_BLUE_HIGH if char_id > 15 else _WATERMARK_BLUE_LOW
+    arr[height - 4 : height, width - 4 : width] = [(char_id & 15) * 16, 255, blue_level, 255]
     return Image.fromarray(arr, mode="RGBA")
 
 
@@ -82,9 +92,9 @@ def decode_vtoon_watermark_block(rgba_image: Image.Image) -> int:
     arr = numpy_mod.array(img, dtype=numpy_mod.uint8)
     blk0 = arr[height - 2, width - 6]
     blk1 = arr[height - 2, width - 2]
-    if blk0[0] >= 210 and blk0[1] <= 45 and blk0[2] >= 210 and blk1[1] >= 210 and blk1[2] <= 48:
-        decoded = int((int(blk1[0]) + 8) // 16)
-        if 1 <= decoded <= 15:
+    if blk0[0] >= 210 and blk0[1] <= 45 and blk0[2] >= 210 and blk1[1] >= 210 and blk1[2] <= _WATERMARK_BLUE_MAX:
+        decoded = int((int(blk1[0]) + 8) // 16) % 16 + (16 if int(blk1[2]) >= _WATERMARK_BLUE_SPLIT else 0)
+        if 1 <= decoded <= MAX_VTOON_CHAR_ID:
             return decoded
     return 0
 
@@ -704,7 +714,11 @@ DEFAULT_GLOBAL_CONFIG = {
     "ambient_boost": "1.00",
     "shadow_scale": "0.85",
     "alpha_boost": "1.00",
+    "debug_hud": "0",
 }
+
+# The test panel is always off in an INI this tool writes: a build never leaves it on (F11 shows it in game)
+ALWAYS_OFF_GLOBALS = frozenset({"debug_hud"})
 
 LEGACY_UNCALIBRATED_GLOBALS = {
     "daylight_scale": "1.00",
@@ -751,7 +765,9 @@ def _parse_existing_ini(ini_path: Path) -> tuple[dict[str, str], dict[int, dict]
         key, val = [part.strip() for part in line.split("=", 1)]
         if cur_sec.lower() == "global":
             low_key = key.lower()
-            if LEGACY_UNCALIBRATED_GLOBALS.get(low_key) == val:
+            if low_key in ALWAYS_OFF_GLOBALS:
+                global_cfg[low_key] = DEFAULT_GLOBAL_CONFIG[low_key]
+            elif LEGACY_UNCALIBRATED_GLOBALS.get(low_key) == val:
                 global_cfg[low_key] = DEFAULT_GLOBAL_CONFIG[low_key]
             else:
                 global_cfg[low_key] = val

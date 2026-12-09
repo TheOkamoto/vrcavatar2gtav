@@ -26,7 +26,7 @@
 
 namespace gtav_vtoon {
 
-constexpr int kMaxVToonCharacters = 16;
+constexpr int kMaxVToonCharacters = 32;  // ids 1..31: the 'seen' mask of the draw hook is one bit per id
 constexpr int kMaxVToonMaterialSlots = 16;
 constexpr float kMinLumDefault = 0.25f;
 constexpr float kMaxLumDefault = 0.86f;
