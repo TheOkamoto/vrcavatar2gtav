@@ -14,6 +14,7 @@ Ensures that:
      animation rotations.
 """
 
+import re
 import struct
 import sys
 import zlib
@@ -188,11 +189,45 @@ def resolve_finger_or_arm_bone(source_bone_name: str) -> Optional[str]:
     return f"SKEL_{side_code}_Finger{matched_finger_idx}{segment_idx}"
 
 
+def load_unity_humanoid_names(fbx_path: Union[str, Path]) -> Dict[str, str]:
+    """`humanName -> boneName` of the humanoid rig Unity stored beside the FBX; empty when there is none."""
+    import modular_avatar_yaml_layer
+
+    meta_path = Path(f"{fbx_path}.meta")
+    if not meta_path.is_file():
+        return {}
+    meta_text = meta_path.read_text(encoding="utf-8", errors="replace")
+    pairs = re.findall(r"boneName:[ \t]*(.*?)\r?\n[ \t]*humanName:[ \t]*(.*?)\r?\n", meta_text)
+    decode = modular_avatar_yaml_layer._decode_scalar
+    return {decode(human_name): decode(bone_name) for bone_name, human_name in pairs}
+
+
+def match_source_bone(
+    pose_bones: Any,
+    candidate_names: Sequence[str],
+    pose_by_key: Dict[str, Any],
+    norm_key: Callable[[str], str],
+    humanoid_names: Dict[str, str],
+) -> Any:
+    """Exact name, then normalized name, then whatever the avatar's own humanoid rig assigns to that body part."""
+    for candidate_name in candidate_names:
+        if pose_bones.get(candidate_name) is not None:
+            return pose_bones.get(candidate_name)
+    for candidate_name in candidate_names:
+        if norm_key(candidate_name) in pose_by_key:
+            return pose_by_key[norm_key(candidate_name)]
+    for candidate_name in candidate_names:
+        if candidate_name in humanoid_names and pose_bones.get(humanoid_names[candidate_name]) is not None:
+            return pose_bones.get(humanoid_names[candidate_name])
+    return None
+
+
 def extract_avatar_arm_hand_targets(
     fbx_armature_obj,
     scale_factor: float,
     z_offset: float,
     world_offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    humanoid_names: Optional[Dict[str, str]] = None,
 ) -> Dict[str, "mathutils.Vector"]:
     """
     Extract post-pose (-55 deg) world-space coordinates of clavicle, upper arm,
@@ -218,13 +253,9 @@ def extract_avatar_arm_hand_targets(
     for pose_bone in fbx_armature_obj.pose.bones:
         pose_by_key.setdefault(norm_key(pose_bone.name), pose_bone)
     for gtav_bone_name, candidate_names in {**VRC_ARM_HAND_BONE_CANDIDATES, **VRC_LEG_BONE_CANDIDATES}.items():
-        matched_pose_bone = None
-        for candidate_name in candidate_names:
-            matched_pose_bone = fbx_armature_obj.pose.bones.get(candidate_name)
-            if matched_pose_bone is not None:
-                break
-        if matched_pose_bone is None:
-            matched_pose_bone = next((pose_by_key[norm_key(name)] for name in candidate_names if norm_key(name) in pose_by_key), None)
+        matched_pose_bone = match_source_bone(
+            fbx_armature_obj.pose.bones, candidate_names, pose_by_key, norm_key, humanoid_names or {}
+        )
         if matched_pose_bone is None:
             continue
 

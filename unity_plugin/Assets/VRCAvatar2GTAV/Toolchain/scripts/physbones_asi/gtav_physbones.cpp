@@ -447,12 +447,7 @@ void ScriptMain() {
             slot.pedHandle = candHandles[cand_idx];
             slot.pedAddr = candAddrs[cand_idx];
             slot.modelHash = candModels[cand_idx];
-            slot.chains.clear();
-            for (const PhysBoneChain& cfgChain : g_cfg.chains) {
-                if (cfgChain.modelHash == 0U || cfgChain.modelHash == slot.modelHash) {
-                    slot.chains.push_back(cfgChain);
-                }
-            }
+            slot.chains = SelectChainsForModel(g_cfg.chains, slot.modelHash);
             slot.blinkProfiles = g_cfg.blinkProfiles;
             matchedSlotIdx[cand_idx] = targetIdx;
         }

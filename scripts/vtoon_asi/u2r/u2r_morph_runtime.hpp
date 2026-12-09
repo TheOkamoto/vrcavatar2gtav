@@ -275,7 +275,17 @@ public:
                 continue;
             }
             ++index;
-            if (!context || tracked.set->pedName != activePed) continue;
+            if (!context) continue;
+            if (tracked.set->pedName != activePed) {
+                // another character on screen: its looping accessories keep moving, the rest stays as it was
+                if (tracked.loopEnd <= tracked.loopBegin) continue;
+                const std::vector<float> kept = tracked.applied.empty() ? Factors(*tracked.set, U2RShapeValues{}) : tracked.applied;
+                const std::vector<float> offsets = Offsets(*tracked.set, kept);
+                const std::vector<char> off = U2RHiddenVertices(*tracked.set, kept);
+                if (tracked.dynamic) Upload(context, tracked, offsets, off, seconds);
+                else UploadLoopStretch(context, tracked, offsets, off, seconds);
+                continue;
+            }
             if (summed != tracked.set) {
                 summed = tracked.set;
                 factors = Factors(*summed, values);

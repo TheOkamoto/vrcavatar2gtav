@@ -60,6 +60,17 @@ def _plain_name(raw: Any) -> str:
     return re.sub(r"(__inst\d+|\.\d{3})+$", "", str(raw or "")).strip().lower()
 
 
+def is_loops_only(animator_options: Any) -> bool:
+    """
+    Animator export explicitly off but a bake given: only the looping accessories of that bake are shipped. This is
+    what a story character takes, with no menu and none of the items the menu would bring along hidden.
+    """
+    options = animator_options if isinstance(animator_options, dict) else {}
+    overrides = options.get("layer_overrides") if isinstance(options.get("layer_overrides"), dict) else {}
+    given = {key for key, value in overrides.items() if str(value or "").strip()}
+    return options.get("export") is False and given == {"ndmf_bake"}
+
+
 def load_loop_items(bake_path: Any) -> List[Dict[str, Any]]:
     """Reads animated loop-motion accessory records from NDMF bake JSON."""
     if not bake_path or not getattr(bake_path, "is_file", lambda: False)():

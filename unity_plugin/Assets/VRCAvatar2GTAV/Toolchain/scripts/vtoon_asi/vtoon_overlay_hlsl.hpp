@@ -128,6 +128,11 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
     float4 encSpec   = hasSpecTex ? VTOON_TAP(gBufSpecTex, pxCoord) : float4(0.0, 0.0, 0.0, 0.0);
     float4 encAoEm   = VTOON_TAP(gBufAoEmTex, pxCoord);
     uint stencilVal  = hasStencilTex ? VTOON_TAP(gBufStencilTex, pxCoord).y : 0u;
+    // The tag survives where scenery is drawn over the character afterwards, and this pass often has no depth to
+    // tell. The game's material bits say what ended up on top: peds are `stencil & 7 == 1` (debug_mode=13 shows them).
+    if (hasStencilTex && (stencilVal & 7u) != 1u && !(extraParams.w > 12.5 && extraParams.w < 13.5)) {
+        discard;
+    }
 
     float rawByteW = round(encNormal.w * 255.0);
     float fracX = floor(rawByteW / 32.0);

@@ -11,6 +11,7 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -418,6 +419,28 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
         if (blink_prof.maxBlink > 1.5f) blink_prof.maxBlink = 1.5f;
     }
     return !outCfg.chains.empty() || !outCfg.blinkProfiles.empty();
+}
+
+/**
+ * Chains that drive a model: its own, plus the ownerless ones. Custom bone tags are short hashes, so a leftover
+ * chain with no owner can resolve to a bone of this model; it never takes a tag the model's own chains use.
+ */
+inline std::vector<PhysBoneChain> SelectChainsForModel(const std::vector<PhysBoneChain>& all, uint32_t pedModelHash) {
+    std::set<int> ownTags;
+    for (const PhysBoneChain& chain_ref : all) {
+        if (pedModelHash == 0U || chain_ref.modelHash != pedModelHash) continue;
+        for (const BoneNodeCfg& bone_node : chain_ref.bones) ownTags.insert(bone_node.tag);
+    }
+    std::vector<PhysBoneChain> picked;
+    for (const PhysBoneChain& chain_ref : all) {
+        bool wanted = chain_ref.modelHash == pedModelHash;
+        if (!wanted && chain_ref.modelHash == 0U) {
+            wanted = true;
+            for (const BoneNodeCfg& bone_node : chain_ref.bones) wanted = wanted && ownTags.count(bone_node.tag) == 0;
+        }
+        if (wanted) picked.push_back(chain_ref);
+    }
+    return picked;
 }
 
 }  // namespace gtav_physbones

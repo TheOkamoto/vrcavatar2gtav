@@ -1082,6 +1082,11 @@ ANIMATOR_BUNDLE_FILES = (
 )
 
 
+def _is_runtime_bundle(anim_src: Path) -> bool:
+    """A full animator bundle, or just the vertex file of a character that only has looping accessories."""
+    return (anim_src / "animator_manifest.json").is_file() or (anim_src / "u2r_morph.bin").is_file()
+
+
 def _deploy_animator_bundle(anim_src: Path, anim_dst: Path) -> None:
     """Copy one avatar's runtime bundle and drop the files of an older build that this one no longer has
     (a stale pose pack or icon atlas would otherwise be loaded for the new avatar)."""
@@ -1186,7 +1191,7 @@ def sync_gtav_runtime_mods(
             npc_work_root / pkg_name / "5_rpf_package" / "animator_runtime",
         )
         for anim_src in anim_src_candidates:
-            if anim_src.is_dir() and (anim_src / "animator_manifest.json").is_file():
+            if anim_src.is_dir() and _is_runtime_bundle(anim_src):
                 _deploy_animator_bundle(anim_src, gtav_root / "animator_profiles" / pkg_name)
                 if "animator_profiles/" not in installed_files:
                     installed_files.append("animator_profiles/")
@@ -1198,7 +1203,7 @@ def sync_gtav_runtime_mods(
             if not npc_dir.is_dir():
                 continue
             npc_anim_src = npc_dir / "5_rpf_package" / "animator_runtime"
-            if npc_anim_src.is_dir() and (npc_anim_src / "animator_manifest.json").is_file():
+            if npc_anim_src.is_dir() and _is_runtime_bundle(npc_anim_src):
                 _deploy_animator_bundle(npc_anim_src, gtav_root / "animator_profiles" / npc_dir.name)
                 if "animator_profiles/" not in installed_files:
                     installed_files.append("animator_profiles/")

@@ -525,12 +525,13 @@ def prepare_universal_npc_build(
     )
 
     ma_plan: Dict[str, Any] = {"loaded": False}
+    loops_only = u2r_loop_motion.is_loops_only(animator_options)
     if selected_scene_or_prefab is not None and selected_scene_or_prefab.is_file():
         ndmf_bake = str(((animator_options or {}).get("layer_overrides") or {}).get("ndmf_bake", "") or "").strip()
         bake_host_path = project_paths.to_host_path(ndmf_bake) if ndmf_bake else None
         ma_plan = modular_avatar_helper.build_modular_avatar_bake_plan(
             selected_scene_or_prefab,
-            toggle_items=u2r_morph_export.load_toggle_items(bake_host_path) if bake_host_path else [],
+            toggle_items=u2r_morph_export.load_toggle_items(bake_host_path) if bake_host_path and not loops_only else [],
             loop_items=u2r_loop_motion.load_loop_items(bake_host_path) if bake_host_path else [],
             avatar_name=effective_avatar_name,
             assets_root=assets_root,
@@ -801,7 +802,14 @@ def prepare_universal_npc_build(
     anim_opts = animator_options if isinstance(animator_options, dict) else {}
     raw_anim_overrides = anim_opts.get("layer_overrides") if isinstance(anim_opts.get("layer_overrides"), dict) else {}
     has_manual_anim_override = any(str(val or "").strip() for val in raw_anim_overrides.values())
-    should_export_animator = bool(anim_opts.get("export")) or has_manual_anim_override
+    should_export_animator = (bool(anim_opts.get("export")) or has_manual_anim_override) and not loops_only
+    if loops_only:
+        loops_dir = package_dir / "animator_runtime"
+        loops_dir.mkdir(parents=True, exist_ok=True)
+        for old_file in loops_dir.iterdir():  # a fuller bundle of an earlier build must not come along
+            if old_file.is_file():
+                old_file.unlink()
+        animator_runtime_info = {"bundle_dir": str(loops_dir), "loops_only": True}
     if should_export_animator and selected_scene_or_prefab is not None and selected_scene_or_prefab.is_file():
         emit_slot_progress(
             0.38,

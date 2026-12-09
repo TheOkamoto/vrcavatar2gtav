@@ -1043,6 +1043,31 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "streamed / componentpeds 構造、スカート個別追従、まばたき範囲、モデル別 INI",
         "pt": "layout streamed/componentpeds, saia separada, piscar suave e INI por modelo",
     },
+    "tests.u2r_humanoid_fingers": {
+        "en": "Joints with any naming are found through the humanoid rig stored beside the FBX",
+        "ja": "どんな命名のボーンでも、FBX に保存された Humanoid 設定から見つける",
+        "pt": "Juntas com qualquer nome são achadas pelo mapa humanoide salvo junto do FBX",
+    },
+    "tests.u2r_ownerless_chains": {
+        "en": "A leftover physics chain with no owner never takes a bone the model's own chains drive",
+        "ja": "持ち主のない古い揺れ物チェーンは、そのモデル自身のチェーンが動かすボーンを奪わない",
+        "pt": "Cadeia de física antiga sem dono nunca toma um osso que as cadeias do próprio modelo movem",
+    },
+    "tests.u2r_hanging_chains": {
+        "en": "A chain hanging from another chain follows it (child of its bone, simulated after it)",
+        "ja": "他のチェーンにぶら下がるチェーンは親に追従する（親のボーンの子になり、後で計算される）",
+        "pt": "Cadeia pendurada em outra cadeia acompanha a mãe (filha do osso dela, calculada depois)",
+    },
+    "tests.vtoon_hidden_behind": {
+        "en": "The toon overlay never paints scenery drawn over a character (only pixels the game marks as ped)",
+        "ja": "キャラクターより手前に描かれた背景をトゥーンで塗らない（ゲームがペッドと示す画素だけ）",
+        "pt": "O toon não pinta cenário desenhado na frente do personagem (só o que o jogo marca como ped)",
+    },
+    "tests.u2r_npc_loops": {
+        "en": "Story characters ship only their looping accessories, and those move without being the player",
+        "ja": "ストーリーキャラはループする小物だけを持ち、操作キャラでなくても動く",
+        "pt": "NPC leva só os acessórios em laço, e eles se mexem sem ser o personagem do jogador",
+    },
     "tests.u2r_wrapped_strings": {
         "en": "Unity strings wrapped over two lines are read whole (clip paths, shape names, prefab names, quoted names)",
         "ja": "2行に折り返された Unity の文字列を丸ごと読み取る（クリップのパス、シェイプ名、プレハブ名、引用符付きの名前）",

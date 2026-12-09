@@ -5,7 +5,7 @@ joint, so branches are folded into their host before the custom-bone budget is d
 """
 
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Container, Dict, List, Optional, Sequence, Tuple
 
 
 def _bone_key(name: Any) -> str:
@@ -103,3 +103,50 @@ def pivot_tier(spoke_index: int, spoke_list: Sequence[str], pivots: Sequence[str
     """Index of the last chosen joint at or above this bone."""
     positions = [spoke_list.index(bone) for bone in pivots if bone in spoke_list]
     return max(0, sum(1 for position in positions if position <= spoke_index) - 1)
+
+
+def nest_hanging_chains(
+    chains: Dict[str, Dict[str, Any]],
+    bone_map: Dict[str, str],
+    records: Sequence[Dict[str, Any]],
+    skeleton_names: Container[str],
+    bone_tag: Callable[[str], int],
+) -> Dict[str, Dict[str, Any]]:
+    """
+    A chain that hangs from a bone another chain moves (a leaf on a tail, a charm on a strap) becomes a child of
+    that game bone, so it follows it. Every strand packed into the chain has to hang from the same bone. Returns
+    the chains with each parent chain ahead of its children, the order they are built and simulated in.
+    """
+    owner = {bone: key for key, chain in chains.items() for bone in chain["chain_bones"]}
+    hosts: Dict[str, set] = {}
+    for record in records:
+        spokes = record.get("spoke_bones") or [record.get("root_bone")]
+        key = owner.get(bone_map.get(_bone_key(spokes[0]), ""))
+        if key is None:
+            continue
+        found = ""
+        for ancestor in record.get("ancestor_bones") or ():
+            if _bone_key(ancestor) in skeleton_names:
+                break
+            target = bone_map.get(_bone_key(ancestor), "")
+            if owner.get(target, key) != key:
+                found = target
+                break
+        hosts.setdefault(key, set()).add(found)
+
+    ordered: Dict[str, Dict[str, Any]] = {}
+
+    def place(key: str, pending: Tuple[str, ...]) -> None:
+        if key in ordered:
+            return
+        found = hosts.get(key) or set()
+        host_bone = next(iter(found)) if len(found) == 1 else ""
+        chain = chains[key]
+        if host_bone and owner[host_bone] not in (*pending, key):
+            place(owner[host_bone], (*pending, key))
+            chain = {**chain, "parent_bone": host_bone, "parent_bone_tag": bone_tag(host_bone)}
+        ordered[key] = chain
+
+    for key in chains:
+        place(key, ())
+    return ordered

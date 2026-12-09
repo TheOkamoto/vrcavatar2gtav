@@ -496,6 +496,78 @@ def _particle_checks(print_status_result) -> bool:
     return result & print_status_result(i18n.translate("tests.u2r_stepped_keys"), bool(passed))
 
 
+def _humanoid_finger_checks(print_status_result) -> bool:
+    import tempfile
+    import hand_skeleton_helper as hands
+
+    meta = ("    human:\n    - boneName: ProximalThumb_L\n      humanName: Left Thumb Proximal\n      limit:\n"
+            "        modified: 0\n    - boneName: 'Hand L'\n      humanName: LeftHand\n      limit:\n")
+    with tempfile.TemporaryDirectory() as temp_dir:
+        fbx_path = Path(temp_dir) / "avatar.fbx"
+        Path(f"{fbx_path}.meta").write_text(meta, encoding="utf-8")
+        names = hands.load_unity_humanoid_names(fbx_path)
+        missing = hands.load_unity_humanoid_names(Path(temp_dir) / "other.fbx")
+    pose_bones = {"ProximalThumb_L": "thumb", "Hand L": "hand"}
+    candidates = hands.VRC_ARM_HAND_BONE_CANDIDATES
+    found = [hands.match_source_bone(pose_bones, candidates[key], {}, str.lower, names)
+             for key in ("SKEL_L_Finger00", "SKEL_L_Hand", "SKEL_L_Finger10")]
+    passed = found == ["thumb", "hand", None] and missing == {}
+    return print_status_result(i18n.translate("tests.u2r_humanoid_fingers"), passed)
+
+
+def _ownerless_chain_checks(print_status_result) -> bool:
+    asi_dir = Path(__file__).resolve().parent.parent / "physbones_asi"
+    if not asi_dir.is_dir():
+        return True
+    config = (asi_dir / "gtav_physbones_config.hpp").read_text(encoding="utf-8")
+    plugin = (asi_dir / "gtav_physbones.cpp").read_text(encoding="utf-8")
+    passed = ("ownTags.count(bone_node.tag) == 0" in config
+              and "slot.chains = SelectChainsForModel(g_cfg.chains, slot.modelHash);" in plugin)
+    return print_status_result(i18n.translate("tests.u2r_ownerless_chains"), passed)
+
+
+def _hanging_chain_checks(print_status_result) -> bool:
+    from physbone_branch_layer import nest_hanging_chains
+
+    chains = {key: {"chain_bones": [f"PB_{key}_0", f"PB_{key}_1"], "parent_bone": "SKEL_Pelvis"} for key in ("leaf", "tail", "mix")}
+    bone_map = {"leaf": "PB_leaf_0", "tail": "PB_tail_0", "tail.001": "PB_tail_1", "mix": "PB_mix_0", "mix2": "PB_mix_0"}
+    records = [
+        {"spoke_bones": ["Leaf"], "ancestor_bones": ["Tail.001", "Tail", "Hips"]},
+        {"spoke_bones": ["Tail"], "ancestor_bones": ["Hips"]},
+        # two strands packed together but hanging from different bones stay on the skeleton
+        {"spoke_bones": ["Mix"], "ancestor_bones": ["Tail", "Hips"]},
+        {"spoke_bones": ["Mix2"], "ancestor_bones": ["Hips"]},
+    ]
+    out = nest_hanging_chains(chains, bone_map, records, {"hips"}, len)
+    passed = (list(out) == ["tail", "leaf", "mix"]
+              and out["leaf"]["parent_bone"] == "PB_tail_1" and out["leaf"]["parent_bone_tag"] == len("PB_tail_1")
+              and out["mix"]["parent_bone"] == "SKEL_Pelvis" and out["tail"]["parent_bone"] == "SKEL_Pelvis")
+    return print_status_result(i18n.translate("tests.u2r_hanging_chains"), passed)
+
+
+def _overlay_hidden_checks(print_status_result) -> bool:
+    source = Path(__file__).resolve().parent.parent / "vtoon_asi" / "vtoon_overlay_hlsl.hpp"
+    if not source.is_file():
+        return True
+    text = source.read_text(encoding="utf-8")
+    passed = "if (hasStencilTex && (stencilVal & 7u) != 1u" in text
+    return print_status_result(i18n.translate("tests.vtoon_hidden_behind"), passed)
+
+
+def _npc_loop_checks(print_status_result) -> bool:
+    from u2r_loop_motion import is_loops_only
+
+    bake = {"ndmf_bake": "bake.json"}
+    passed = (is_loops_only({"export": False, "layer_overrides": bake})
+              and not is_loops_only({"export": True, "layer_overrides": bake})
+              and not is_loops_only({"layer_overrides": bake})
+              and not is_loops_only({"export": False, "layer_overrides": {**bake, "fx": "a.controller"}}))
+    runtime = Path(__file__).resolve().parent.parent / "vtoon_asi" / "u2r" / "u2r_morph_runtime.hpp"
+    if runtime.is_file():
+        passed = passed and "its looping accessories keep moving" in runtime.read_text(encoding="utf-8")
+    return print_status_result(i18n.translate("tests.u2r_npc_loops"), passed)
+
+
 def run_u2r_checks(print_status_result) -> bool:
     return (
         _wrapped_string_checks(print_status_result)
@@ -511,4 +583,9 @@ def run_u2r_checks(print_status_result) -> bool:
         & _morph_position_key_checks(print_status_result)
         & _prop_rig_checks(print_status_result)
         & _particle_checks(print_status_result)
+        & _humanoid_finger_checks(print_status_result)
+        & _ownerless_chain_checks(print_status_result)
+        & _hanging_chain_checks(print_status_result)
+        & _overlay_hidden_checks(print_status_result)
+        & _npc_loop_checks(print_status_result)
     )

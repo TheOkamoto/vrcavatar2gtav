@@ -281,9 +281,9 @@ except ImportError:
     )
 
 try:
-    from physbone_branch_layer import fold_branch_records, mirrored_parent_key, pivot_tier
+    from physbone_branch_layer import fold_branch_records, mirrored_parent_key, nest_hanging_chains, pivot_tier
 except ImportError:
-    from common_tools.physbone_branch_layer import fold_branch_records, mirrored_parent_key, pivot_tier
+    from common_tools.physbone_branch_layer import fold_branch_records, mirrored_parent_key, nest_hanging_chains, pivot_tier
 
 def _mark_stiff_stubs(extracted_spokes: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
@@ -771,6 +771,10 @@ def pack_physbone_chains_to_gtav_budget(
             }
         )
 
+    chains_out = nest_hanging_chains(
+        chains_out, bone_map_out, extracted_spokes, UNITY_ANCESTOR_TO_GTAV_PARENT, compute_gtav_bone_tag
+    )
+    custom_bones_out = [bone_name for chain in chains_out.values() for bone_name in chain["chain_bones"]]
     priority_report = build_physbone_priority_report_from_chains(
         chains_out,
         discarded_chains=discarded_report,
@@ -1331,7 +1335,13 @@ def build_dynamic_physbone_chains(
         total_len = sum(seg_lengths) or 1e-6
 
         root_parent_name = parent_map.get(gtav_chain_bones[0], "SKEL_Pelvis")
-        if ped_world_matrices and root_parent_name in ped_world_matrices:
+        # a chain hanging from another chain sits on a bone built just above, not yet in the armature
+        built_worlds = {item["name"]: item["world_matrix"] for item in custom_bones_out}
+        while root_parent_name.startswith("PB_") and root_parent_name not in built_worlds and root_parent_name in parent_map:
+            root_parent_name = parent_map[root_parent_name]  # the host chain was pruned: climb to what remains
+        if root_parent_name in built_worlds:
+            root_parent_world = built_worlds[root_parent_name]
+        elif ped_world_matrices and root_parent_name in ped_world_matrices:
             root_parent_world = ped_world_matrices[root_parent_name]
         else:
             parent_pose = ped_armature.pose.bones.get(root_parent_name)
@@ -1351,10 +1361,7 @@ def build_dynamic_physbone_chains(
                 if node_idx + 1 < len(mapped_mats)
                 else None
             )
-            parent_name = parent_map.get(
-                gtav_bone_name,
-                root_parent_name if node_idx == 0 else gtav_chain_bones[node_idx - 1],
-            )
+            parent_name = root_parent_name if node_idx == 0 else parent_map.get(gtav_bone_name, gtav_chain_bones[node_idx - 1])
             bone_tag = compute_gtav_bone_tag(gtav_bone_name)
             if node_idx < len(seg_lengths):
                 seg_len = seg_lengths[node_idx]
@@ -1405,11 +1412,11 @@ def build_dynamic_physbone_chains(
         chain_records_out.append(
             {
                 "name": gtav_chain_name,
-                "parent_bone_tag": int(
-                    cfg_entry.get(
-                        "parent_bone_tag",
-                        PARENT_BONE_TAGS.get(root_parent_name, SKEL_PELVIS_TAG),
-                    )
+                "parent_bone_tag": (
+                    compute_gtav_bone_tag(root_parent_name) if root_parent_name.startswith("PB_")
+                    else int(cfg_entry.get("parent_bone_tag", PARENT_BONE_TAGS.get(root_parent_name, SKEL_PELVIS_TAG)))
+                    if root_parent_name == parent_map.get(gtav_chain_bones[0], "SKEL_Pelvis")
+                    else PARENT_BONE_TAGS.get(root_parent_name, SKEL_PELVIS_TAG)
                 ),
                 "config": cfg_entry,
                 "bones": chain_bone_records,

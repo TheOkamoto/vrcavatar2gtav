@@ -731,7 +731,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
     # 5. Relocate arm/hand/finger/leg bones + inject custom PhysBones & Blink bones
     hand_targets = hand_skeleton_helper.extract_avatar_arm_hand_targets(
-        src_armature, scale_factor, z_offset
+        src_armature, scale_factor, z_offset,
+        humanoid_names=hand_skeleton_helper.load_unity_humanoid_names(source_fbx),
     )
     relocated_arms = hand_skeleton_helper.relocate_blender_armature_bones(
         ped_armature, hand_targets
