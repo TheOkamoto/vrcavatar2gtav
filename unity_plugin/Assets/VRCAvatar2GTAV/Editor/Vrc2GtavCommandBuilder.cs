@@ -613,6 +613,8 @@ namespace Vrc2Gtav.Editor
         public Vrc2GtavLoopObjectInfo[] loop_items = new Vrc2GtavLoopObjectInfo[0];
         public Vrc2GtavToggleObjectInfo[] toggle_items = new Vrc2GtavToggleObjectInfo[0];
         public U2RParticleInfo[] particle_items = new U2RParticleInfo[0];
+        public U2RColliderInfo[] collider_items = new U2RColliderInfo[0];   // VRCPhysBoneCollider shapes
+        public U2RColliderLink[] collider_links = new U2RColliderLink[0];   // which PhysBone root collides with which of them
         public string error = string.Empty;
     }
 
@@ -724,6 +726,14 @@ namespace Vrc2Gtav.Editor
                 catch (Exception particleEx)
                 {
                     Debug.LogWarning("[Vrc2Gtav] Particle export skipped: " + particleEx.Message);
+                }
+                try
+                {
+                    U2RColliderExport.Collect(clone, out info.collider_items, out info.collider_links);
+                }
+                catch (Exception colliderEx)
+                {
+                    Debug.LogWarning("[Vrc2Gtav] PhysBone collider export skipped: " + colliderEx.Message);
                 }
                 try  // last: it leaves the clone posed
                 {
@@ -882,6 +892,7 @@ namespace Vrc2Gtav.Editor
         private sealed class BatchJob
         {
             public string scene = string.Empty;
+            public string prefab = string.Empty;   // instead of a scene: a prefab put into a new empty scene (nothing is saved)
             public string avatar = string.Empty;
             public string output = string.Empty;
         }
@@ -895,6 +906,7 @@ namespace Vrc2Gtav.Editor
         /// <summary>
         /// Headless entry: -executeMethod Vrc2Gtav.Editor.Vrc2GtavNdmfBake.BatchRun -vrc2gtavJobs jobs.json
         /// (jobs.json = {"jobs": [{"scene": "Assets/X.unity", "avatar": "Name", "output": "bake.json"}, ...]}; UTF-8, so avatar names may be Japanese).
+        /// A job may carry "prefab": "Assets/X.prefab" instead of "scene": the prefab is instantiated alone into a new empty scene.
         /// </summary>
         public static void BatchRun()
         {
@@ -905,11 +917,21 @@ namespace Vrc2Gtav.Editor
                 BatchJobList list = JsonUtility.FromJson<BatchJobList>(File.ReadAllText(ArgValue(args, "-vrc2gtavJobs")));
                 foreach (BatchJob job in list.jobs)
                 {
-                    UnityEditor.SceneManagement.EditorSceneManager.OpenScene(job.scene);
                     GameObject avatar = null;
-                    foreach (GameObject root in UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects())
+                    if (!string.IsNullOrEmpty(job.prefab))
                     {
-                        if (root.name == job.avatar) { avatar = root; break; }
+                        UnityEditor.SceneManagement.EditorSceneManager.NewScene(
+                            UnityEditor.SceneManagement.NewSceneSetup.EmptyScene, UnityEditor.SceneManagement.NewSceneMode.Single);
+                        var asset = AssetDatabase.LoadAssetAtPath<GameObject>(job.prefab);
+                        if (asset != null) avatar = PrefabUtility.InstantiatePrefab(asset) as GameObject;
+                    }
+                    else
+                    {
+                        UnityEditor.SceneManagement.EditorSceneManager.OpenScene(job.scene);
+                        foreach (GameObject root in UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects())
+                        {
+                            if (root.name == job.avatar) { avatar = root; break; }
+                        }
                     }
                     bool ok = Bake(avatar, job.output, out string message);
                     Debug.Log("[Vrc2Gtav] NDMF bake '" + job.avatar + "' " + (ok ? "ok" : "failed: " + message) + " -> " + job.output);
@@ -919,6 +941,41 @@ namespace Vrc2Gtav.Editor
             catch (Exception ex)
             {
                 Debug.LogError("[Vrc2Gtav] NDMF bake crashed: " + ex);
+                code = 1;
+            }
+            EditorApplication.Exit(code);
+        }
+
+        /// <summary>
+        /// Headless entry: -executeMethod Vrc2Gtav.Editor.Vrc2GtavNdmfBake.BuildPrefabScene -vrc2gtavScene Assets/New.unity
+        /// -vrc2gtavPrefabs "Assets/A.prefab|Assets/B.prefab". A NEW scene is made with every prefab placed in it (1.5 m apart, unpacked) and saved;
+        /// existing scenes are never opened or changed. The builders read scenes, so this is how an avatar prefab is taken "from scratch".
+        /// </summary>
+        public static void BuildPrefabScene()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            int code = 0;
+            try
+            {
+                string scenePath = ArgValue(args, "-vrc2gtavScene");
+                string[] prefabs = ArgValue(args, "-vrc2gtavPrefabs").Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
+                if (string.IsNullOrEmpty(scenePath) || prefabs.Length == 0 || File.Exists(scenePath)) throw new InvalidOperationException("needs a new scene path and prefabs");
+                var scene = UnityEditor.SceneManagement.EditorSceneManager.NewScene(
+                    UnityEditor.SceneManagement.NewSceneSetup.EmptyScene, UnityEditor.SceneManagement.NewSceneMode.Single);
+                for (int index = 0; index < prefabs.Length; index++)
+                {
+                    var asset = AssetDatabase.LoadAssetAtPath<GameObject>(prefabs[index]);
+                    if (asset == null) throw new FileNotFoundException(prefabs[index]);
+                    var instance = PrefabUtility.InstantiatePrefab(asset) as GameObject;
+                    instance.transform.position = new Vector3(index * 1.5f, 0f, 0f);
+                    PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);   // as the avatars of the project's scenes: the builders look for a root GameObject
+                }
+                if (!UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene, scenePath)) throw new IOException("could not save " + scenePath);
+                Debug.Log("[Vrc2Gtav] Prefab scene saved: " + scenePath + " (" + prefabs.Length + " prefab(s))");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[Vrc2Gtav] Prefab scene failed: " + ex);
                 code = 1;
             }
             EditorApplication.Exit(code);

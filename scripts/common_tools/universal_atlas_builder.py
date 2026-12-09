@@ -871,6 +871,7 @@ def build_universal_avatar_atlas(
     ma_plan: Optional[Dict[str, Any]] = None,
     avatar_name: Optional[str] = None,
     outline_hull: float = 0.0,
+    texture_stem: str = "",
 ) -> Dict[str, Any]:
     """
     Build a combined diffuse atlas (512..4096px), normal map, black spec map,
@@ -1206,7 +1207,8 @@ def build_universal_avatar_atlas(
                     pass
 
     safe_prefix = re.sub(r"[^a-zA-Z0-9_]+", "_", ped_name.strip().lower()).strip("_") or "npc_avatar"
-    atlas_png_path = textures_dir / f"{safe_prefix}_atlas_2k.png"
+    # Texture (and so shader parameter) name; component peds need the vanilla variation name the game looks up.
+    atlas_png_path = textures_dir / f"{texture_stem or safe_prefix + '_atlas_2k'}.png"
     normal_png_path = textures_dir / f"{safe_prefix}_flat_normal.png"
     spec_png_path = textures_dir / f"{safe_prefix}_black_spec.png"
     ytd_path = output_dir / f"{safe_prefix}_atlas.ytd"

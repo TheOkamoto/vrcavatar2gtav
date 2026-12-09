@@ -619,6 +619,24 @@ UNITY_ANCESTOR_TO_GTAV_PARENT: Dict[str, str] = {
     "righthand": "SKEL_R_Hand",
     "right_hand": "SKEL_R_Hand",
     "wrist.r": "SKEL_R_Hand",
+    # VRChat/Booth avatars name the humanoid joints by body part ("Left leg" = thigh, "Left knee" = calf,
+    # "Left ankle" = foot, "Left arm" = upper arm, "Left elbow" = forearm, "Left wrist" = hand).
+    "left leg": "SKEL_L_Thigh",
+    "left knee": "SKEL_L_Calf",
+    "left ankle": "SKEL_L_Foot",
+    "left toe": "SKEL_L_Foot",
+    "right leg": "SKEL_R_Thigh",
+    "right knee": "SKEL_R_Calf",
+    "right ankle": "SKEL_R_Foot",
+    "right toe": "SKEL_R_Foot",
+    "left shoulder": "SKEL_L_Clavicle",
+    "left arm": "SKEL_L_UpperArm",
+    "left elbow": "SKEL_L_Forearm",
+    "left wrist": "SKEL_L_Hand",
+    "right shoulder": "SKEL_R_Clavicle",
+    "right arm": "SKEL_R_UpperArm",
+    "right elbow": "SKEL_R_Forearm",
+    "right wrist": "SKEL_R_Hand",
 }
 
 

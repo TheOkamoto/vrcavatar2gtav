@@ -343,6 +343,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
     import u2r_morph_export  # menu items that load hidden are exported but must not count for height
     import u2r_particle_export
+    import u2r_collider_export
 
     anim_info = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
     anim_manifest_file = str(anim_info.get("manifest_path") or "")
@@ -815,6 +816,18 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 bone_rec["joints"] = u2r_chain_joints.count_joints(source_bones_lower, upper, lower)
     for chain_rec in physbone_chain_records:
         chain_rec["model"] = ped_name
+    if physbone_chain_records:
+        try:
+            collider_bake = bake_file or anim_info.get("collider_bake")
+            placed_colliders, collider_links = u2r_collider_export.place_on_blender_rig(
+                project_paths.to_host_path(collider_bake) if collider_bake else None,
+                src_armature, source_bones_lower, ped_armature, scale_factor, z_offset,
+            )
+            colliding = u2r_collider_export.attach_to_chains(physbone_chain_records, pb_chain_specs, placed_colliders, collider_links)
+            if colliding:
+                print(f"[Colliders] {colliding} of {len(physbone_chain_records)} PhysBone chain(s) collide with the avatar's colliders.", flush=True)
+        except Exception as collider_error:  # colliders are an extra: the chains keep working without them
+            print(f"[Colliders] Skipped: {collider_error}", flush=True)
 
     if custom_physbones:
         hand_skeleton_helper.inject_custom_bones_into_blender_armature(
@@ -1372,6 +1385,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         yft_output_path,
         hand_targets,
         custom_child_bones=all_custom_yft_bones or None,
+        vanilla_indices_first=(ped_format == "componentpeds"),
     )
     ped_damage_helper.validate_rpf7_resource_file(yft_output_path)
     _emit_blender(0.90, "yft_patch")

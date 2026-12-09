@@ -1456,7 +1456,7 @@ def _check_phase2_binary_pack_links_atlas_and_overrides(print_status_result) -> 
         runner_src = (editor_dir / "Vrc2GtavProcessRunner.cs").read_text(encoding="utf-8") if csharp_files else ""
         builder_src = (editor_dir / "Vrc2GtavCommandBuilder.cs").read_text(encoding="utf-8") if csharp_files else ""
         csharp_ui_ok = (
-            len(csharp_files) == 15
+            len(csharp_files) == 16
             and all(len(csharp_file.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_file in csharp_files)
             and "ImportAnimatorLayersFromDescriptor" in resolver_src
             and "using VRC." not in resolver_src

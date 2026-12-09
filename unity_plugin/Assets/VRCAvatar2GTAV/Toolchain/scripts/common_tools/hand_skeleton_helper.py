@@ -618,6 +618,7 @@ def patch_yft_skeleton(
     output_yft_path: Path,
     bone_world_targets: Dict[str, "mathutils.Vector"],
     custom_child_bones: Optional[Sequence[Dict[str, object]]] = None,
+    vanilla_indices_first: bool = False,
 ) -> Tuple[int, int, float]:
     """
     Update `default_translation` entries in the .yft fragment skeleton via PyMateria,
@@ -626,6 +627,10 @@ def patch_yft_skeleton(
     bones (e.g., articulated PhysBone ear chains under SKEL_Head).
 
     Also re-imports the exported .yft to verify exact round-trip target coordinates.
+
+    `vanilla_indices_first`: the file lists bones depth first, so a custom bone under the pelvis pushes every later
+    vanilla bone to a new index. Component (street) peds bind their meshes by those indices, so their custom chains
+    hang from the skeleton root instead (listed last); the runtime places them from the chain's parent tag.
     """
     import mathutils
     import pymateria as pymateria_root
@@ -742,6 +747,8 @@ def patch_yft_skeleton(
         for bone_desc in custom_child_bones:
             bone_name = str(bone_desc["name"])
             parent_name = str(bone_desc["parent_name"])
+            if vanilla_indices_first and parent_name not in custom_names:
+                parent_name = skeleton_obj.root_bone.name
             parent_bone = bones_by_name.get(parent_name)
             parent_world = world_matrices.get(parent_name)
             if parent_bone is None or parent_world is None:

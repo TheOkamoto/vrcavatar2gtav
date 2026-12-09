@@ -941,6 +941,18 @@ def apply_npc_slot_replacement(
         if yld_file.is_file():
             yld_file.unlink()
         summary["patched_dirs"].append({"dir": str(inner_dir), "componentped": True})
+        # A DLC pack that carries its own copy of the ped (mppatchesng has ig_tanisha) wins over the base archive.
+        for ovr_spec in info["dlc_override_specs"]:
+            ovr_models_dir = Path(ovr_spec["models_extracted_dir"])
+            if not (ovr_models_dir / f"{norm_ped}.yft").is_file():
+                continue
+            shutil.copyfile(skeleton_yft, ovr_models_dir / f"{norm_ped}.yft")
+            shutil.copyfile(comp_ydd, ovr_models_dir / f"{norm_ped}.ydd")
+            shutil.copyfile(texture_ytd, ovr_models_dir / f"{norm_ped}.ytd")
+            ovr_yld = ovr_models_dir / f"{norm_ped}.yld"
+            if ovr_yld.is_file():
+                ovr_yld.unlink()
+            summary["patched_dirs"].append({"dir": str(ovr_models_dir), "componentped": True, "dlc": str(ovr_spec["dlc_name"])})
 
     if location.get("prop_targets") and prop_dummy_path.is_file():
         rpf_paths_cfg = project_paths.get_rpf_paths()

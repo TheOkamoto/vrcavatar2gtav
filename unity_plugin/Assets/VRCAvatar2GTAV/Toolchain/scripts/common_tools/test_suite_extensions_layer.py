@@ -1047,6 +1047,21 @@ def test_universal_npc_pipeline() -> bool:
         parent_shoe, _tag_shoe = physbone_helper.resolve_parent_bone_from_unity_chain(
             ["RightFoot", "RightLowerLeg"]
         )
+        parent_ribbon, _tag_ribbon = physbone_helper.resolve_parent_bone_from_unity_chain(
+            ["Shoes ribbon.L", "Left knee", "Left leg", "Hips"]
+        )
+        parent_lace, _tag_lace = physbone_helper.resolve_parent_bone_from_unity_chain(
+            ["Lace_R.000", "Right arm", "Right shoulder", "Chest", "Hips"]
+        )
+        far_hips = {"SKEL_Pelvis": (0.0, 0.0, 0.0), "SKEL_L_Foot": (0.0, 0.0, -0.95), "SKEL_Spine2": (0.0, 0.0, 0.4)}
+        parent_far = physbone_helper.nearest_ped_parent_bone((0.0, 0.05, -0.9), "SKEL_Pelvis", far_hips)
+        parent_near = physbone_helper.nearest_ped_parent_bone((0.0, 0.2, -0.1), "SKEL_Pelvis", far_hips)
+        import universal_gtav_rigging_layer
+
+        stem_file = tmp_root / "vanilla_component.ytd"
+        stem_file.write_bytes(b"\x00junk\x00ead_diff_000_a_bla\x00uppr_diff_000_a_uni\x00")
+        stem_found = universal_gtav_rigging_layer.vanilla_component_texture_stem("ig_x", "uppr", [stem_file])
+        stem_default = universal_gtav_rigging_layer.vanilla_component_texture_stem("ig_x", "lowr", [tmp_root / "missing.ytd"])
 
         ini_path = tmp_root / "GTAVPhysBones.ini"
         lamar_chain = {
@@ -1089,6 +1104,12 @@ def test_universal_npc_pipeline() -> bool:
                 chain_first != chain_second
                 and parent_hand == "SKEL_L_Hand"
                 and parent_shoe == "SKEL_R_Foot"
+                and parent_ribbon == "SKEL_L_Calf"
+                and parent_lace == "SKEL_R_UpperArm"
+                and parent_far == "SKEL_L_Foot"
+                and parent_near == "SKEL_Pelvis"
+                and stem_found == "uppr_diff_000_a_uni"
+                and stem_default == "lowr_diff_000_a_uni"
                 and models_found == {"player_one", "ig_lamardavis"}
             ),
             f"rings={chain_first}/{chain_second} models={sorted(models_found)}",
@@ -1535,7 +1556,7 @@ def test_universal_npc_pipeline() -> bool:
         )
         suite_passed &= print_status_result(
             "Prefab scoped ingest, protagonist VToon IDs & non-destructive Unity plugin install",
-            unity_plugin_ok and budget_ok and workspace_redirect_ok and atlas_res_ok and sec_budget_ok and pkg_paths_ok and bundled_first_ok and len(editor_csharp_files) == 15,
+            unity_plugin_ok and budget_ok and workspace_redirect_ok and atlas_res_ok and sec_budget_ok and pkg_paths_ok and bundled_first_ok and len(editor_csharp_files) == 16,
             f"kind={ingested_prefab.get('source_kind')} cs_files={len(editor_csharp_files)} pkg_entries={len(packed_asset_paths)} bundled_first={bundled_first_ok} mismatches={len(toolchain_mismatches)}",
         )
         from types import SimpleNamespace as _SimpleNamespace

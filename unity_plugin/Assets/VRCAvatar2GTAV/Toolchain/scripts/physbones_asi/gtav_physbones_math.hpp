@@ -41,6 +41,7 @@ constexpr uint64_t kNativeGetEntityCoords = 0x3FEF770D40960D5AULL;
 constexpr uint64_t kNativeDoesEntityExist = 0x7239B21A38F536BAULL;
 constexpr uint64_t kNativeIsEntityDead = 0x5F9532F3B5CC2551ULL;
 constexpr uint64_t kNativeGetPedBoneIndex = 0x3F428D08BE5AAE31ULL;
+constexpr uint64_t kNativeDrawLine = 0x6B7256074AE34680ULL;
 constexpr uint64_t kNativeGetPedBoneCoords = 0x17C07FC640E86B4EULL;
 constexpr uint64_t kNativeGetEntityBoneIndexByName = 0xFB71170B7E76ACBAULL;
 constexpr uint64_t kNativeGetWorldPositionOfEntityBone = 0x44A8FCB8ED227738ULL;

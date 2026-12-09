@@ -754,6 +754,90 @@ def _radial_menu_feel_checks(print_status_result) -> bool:
     )
 
 
+def _collider_checks(print_status_result) -> bool:
+    import tempfile
+
+    import numpy
+
+    import physbone_cfg_ini_layer as ini
+    import u2r_collider_export as colliders
+
+    repo = Path(__file__).resolve().parents[2]
+    joints = {"Palm_X": (0.0, 0.0, 1.0), "Index_X": (0.02, 0.09, 1.01), "Thumb_X": (-0.03, 0.03, 1.02)}
+    frame = {"anchor": "Palm_X", "human_bone": "RightHand", "joint_names": ["Index_X", "Thumb_X"],
+             "joint_points": [{"x": 0.02, "y": 0.09, "z": 0.01}, {"x": -0.03, "y": 0.03, "z": 0.02}]}
+    items = [dict(frame, key="Hand#0", path="Hand", shape=1, radius=0.04, height=0.2, position={"x": 0.0, "y": 0.05, "z": 0.0},
+                  axis={"x": 0.0, "y": 2.0, "z": 0.0}, inside=False, bones_as_spheres=True),
+             dict(frame, key="Broken#0", path="Broken", shape=0, radius=0.1, anchor="Missing_X")]
+    placed = colliders.place_colliders(items, joints.get, {"SKEL_R_Hand": (numpy.eye(4), 28422)}, 1.0, 0.0)
+    shape = placed.get("Hand#0", {})
+    placed_ok = (
+        set(placed) == {"Hand#0"} and shape.get("bone_tag") == 28422 and shape.get("shape") == 1
+        and abs(shape.get("radius", 0.0) - 0.04 * shape.get("unity_to_gta", 0.0)) < 1e-4
+        and abs(sum(value * value for value in shape.get("axis", (0, 0, 0))) - 1.0) < 1e-3
+        and shape.get("bones_as_spheres") is True
+    )
+
+    def _link(bones, allowed=True, keys=("Hand#0",)):
+        return {"root": bones[0], "bones": list(bones), "colliders": list(keys), "allow_collision": allowed,
+                "radius": 0.03, "radius_curve": [1.0, 0.5]}
+    records = [{"name": "PB_Hair", "config": {}, "bones": []}, {"name": "PB_Tail", "config": {}, "bones": []},
+               {"name": "PB_Skirt", "config": {}, "bones": []}]
+    specs = [("hair", "PB_Hair", ("Hair_Root", "Hair_1"), ()), ("tail", "PB_Tail", ("Tail_Root", "Tail_1"), ()),
+             ("skirt", "PB_Skirt", ("Skirt_Root", "Skirt_1"), ())]
+    links = [_link(["Hair_Root", "Hair_1"]), _link(["Tail_Root"], allowed=False), _link(["Other_Root"]),
+             _link(["Skirt_Root", "Skirt_1"], keys=("Missing#0",))]
+    attached = colliders.attach_to_chains(records, specs, placed, links)
+    collision = records[0].get("collision", {})
+    attach_ok = (
+        attached == 1 and "collision" not in records[1] and "collision" not in records[2]
+        and len(collision.get("colliders", ())) == 1 and collision.get("radius", 0.0) > 0.0
+        and "unity_to_gta" not in collision["colliders"][0] and len(collision.get("radius_curve", ())) == 2
+    )
+
+    scratch = Path(tempfile.mkdtemp(prefix="u2r_collider_")) / "GTAVPhysBones.ini"
+    bone = {"name": "PB_A", "tag": 1, "local_pos": (0.0, 0.0, 0.0), "local_rot": (0.0, 0.0, 0.0, 1.0)}
+    tip = dict(bone, name="PB_B", tag=2, local_pos=(0.0, 0.0, 0.1))
+    record = {"name": "PB_Hair", "model": "m", "parent_bone_tag": 31086, "config": {}, "bones": [bone, tip],
+              "collision": collision}
+    ini.export_physbone_asi_ini(scratch, [record, {"name": "PB_Plain", "model": "m", "config": {}, "bones": [bone, tip]}], "m")
+    text = scratch.read_text(encoding="utf-8")
+    loaded = ini._load_ini_chain_records(scratch)
+    back = loaded[0].get("collision", {}) if loaded else {}
+    first = back.get("colliders", [{}])[0] if back.get("colliders") else {}
+    ini_ok = (
+        "collider_count = 1" in text and text.count("collider_count") == 1 and len(loaded) == 2 and "collision" not in loaded[1]
+        and abs(back.get("radius", 0.0) - collision["radius"]) < 1e-5 and back.get("radius_curve") == [1.0, 0.5]
+        and first.get("bone_tag") == 28422 and first.get("shape") == 1 and first.get("bones_as_spheres") is True
+        and abs(first.get("radius", 0.0) - collision["colliders"][0]["radius"]) < 1e-5
+    )
+
+    def _source(*parts: str) -> str:
+        return repo.joinpath(*parts).read_text(encoding="utf-8").replace(chr(13), "")
+
+    asi = repo / "scripts" / "physbones_asi"
+    hook = _source("scripts", "physbones_asi", "gtav_physbones_collision.hpp")
+    cfg = _source("scripts", "physbones_asi", "gtav_physbones_config.hpp")
+    solver = _source("scripts", "physbones_asi", "gtav_physbones_solver.hpp")
+    runtime = _source("scripts", "physbones_asi", "gtav_physbones.cpp")
+    unity = _source("unity_plugin", "Assets", "VRCAvatar2GTAV", "Editor", "U2RColliderExport.cs")
+    bake = _source("unity_plugin", "Assets", "VRCAvatar2GTAV", "Editor", "Vrc2GtavCommandBuilder.cs")
+    builder = _source("scripts", "common_tools", "universal_gtav_builder.py")
+    code_ok = (
+        asi.is_dir() and "PushOutOfCollider" in hook and "CollideChain" in hook and "inside" in hook and "bonesAsSpheres" in hook
+        and 'key == "collider_count"' in cfg and 'key == "collisions"' in cfg and "kMaxCollidersPerChain" in cfg
+        and "CollideChain(" in solver and "g_cfg.collisionsEnabled" in solver and "PlaceCollider(" in solver
+        and "collider_cfg.skelIndex" in runtime
+        and 'GetType().Name != "VRCPhysBoneCollider"' in unity and "U2RColliderExport.Collect" in bake
+        and "u2r_collider_export.attach_to_chains" in builder
+        and repo.joinpath("unity_plugin", "Assets", "VRCAvatar2GTAV", "Toolchain", "scripts", "common_tools", "u2r_collider_export.py").is_file()
+        and repo.joinpath("unity_plugin", "Assets", "VRCAvatar2GTAV", "Toolchain", "scripts", "physbones_asi", "gtav_physbones_collision.hpp").is_file()
+        and repo.joinpath("unity_plugin", "Assets", "VRCAvatar2GTAV", "Toolchain", "scripts", "physbones_asi", "gtav_physbones_gizmos.hpp").is_file()
+    )
+    detail = f"placed={placed_ok} attach={attach_ok} ini={ini_ok} code={code_ok}"
+    return print_status_result(i18n.translate("tests.u2r_colliders"), placed_ok and attach_ok and ini_ok and code_ok, detail)
+
+
 def _audit_fix_checks(print_status_result) -> bool:
     import struct
     import tempfile
@@ -879,5 +963,6 @@ def run_u2r_checks(print_status_result) -> bool:
         & _scene_picker_checks(print_status_result)
         & _radial_menu_feel_checks(print_status_result)
         & _audit_fix_checks(print_status_result)
+        & _collider_checks(print_status_result)
         & _debug_hud_off_check(print_status_result)
     )

@@ -281,6 +281,10 @@ def repack_and_deploy_built_peds(
     )
     deployed_set = {str(pth.resolve()) for pth in deployed_list}
     rage_cli = project_paths.get_rage_cli()
+    # Peds of one outer archive can live in different inner archives (componentpeds_ig vs streamedpeds_ig in x64e):
+    # an inner archive is repacked once, and its outer is redone when the inner changed after the outer was installed.
+    last_info = npc_registry_helper.get_npc_staging_paths(last_ped, reg_npcs[last_ped]["location"])
+    repacked_inners = {str(Path(last_info["inner_rpf_file"]).resolve())}
 
     for earlier_ped in unique_peds[:-1]:
         entry_earlier = reg_npcs[earlier_ped]
@@ -288,13 +292,16 @@ def repack_and_deploy_built_peds(
             earlier_ped, entry_earlier["location"]
         )
         outer_game = Path(info_earlier["outer_game_rpf"])
-        if str(outer_game.resolve()) not in deployed_set:
-            repack_helper.repack_single_rpf_stage(
-                Path(info_earlier["inner_rpf_file"]),
-                Path(info_earlier["inner_extracted_dir"]),
-                f"NPC inner {Path(info_earlier['inner_rpf_file']).name}",
-                rage_cli,
-            )
+        inner_key = str(Path(info_earlier["inner_rpf_file"]).resolve())
+        if str(outer_game.resolve()) not in deployed_set or inner_key not in repacked_inners:
+            if inner_key not in repacked_inners:
+                repack_helper.repack_single_rpf_stage(
+                    Path(info_earlier["inner_rpf_file"]),
+                    Path(info_earlier["inner_extracted_dir"]),
+                    f"NPC inner {Path(info_earlier['inner_rpf_file']).name}",
+                    rage_cli,
+                )
+                repacked_inners.add(inner_key)
             repack_helper.repack_single_rpf_stage(
                 Path(info_earlier["outer_modded_rpf"]),
                 Path(info_earlier["outer_extracted_dir"]),
@@ -306,7 +313,8 @@ def repack_and_deploy_built_peds(
                 outer_game,
                 f"Deploy {outer_game.name}",
             )
-            deployed_list.append(outer_game)
+            if str(outer_game.resolve()) not in deployed_set:
+                deployed_list.append(outer_game)
             deployed_set.add(str(outer_game.resolve()))
 
         for ovr_spec in info_earlier.get("dlc_override_specs") or ():

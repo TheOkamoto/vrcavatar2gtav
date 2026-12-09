@@ -8,12 +8,16 @@
  * blink curve evaluation, and sync snapshot assembly.
  */
 
+#include "gtav_physbones_collision.hpp"
+#include "gtav_physbones_gizmos.hpp"
 #include "gtav_physbones_skeleton.hpp"
 #include "u2r_head_chain.hpp"
 
 #include <cmath>
 #include <cstdint>
+#include <set>
 #include <sstream>
+#include <string>
 #include <vector>
 
 namespace gtav_physbones {
@@ -54,7 +58,9 @@ inline void ComputeChainMatrices(
     Mat34V* outLocalMatrices,
     Mat34V* outObjectMatrices,
     Quat* outLocalQuats,
-    size_t& outCount
+    size_t& outCount,
+    const ColliderWorld* colliders = nullptr,
+    size_t colliderCount = 0
 ) {
     outCount = 0;
     const size_t node_count = chain.bones.size();
@@ -135,6 +141,7 @@ inline void ComputeChainMatrices(
         // Each step sees the pose of its own instant: handing a whole frame of movement to one step and none to
         // the next one shook the chains while the ped walked
         int stepNum = 0;
+        bool touchedNow = false;
         Vec3 stepPose[kMaxBonesPerChain]{};
         while (chain.stepAccum >= kFixedPhysDt) {
             chain.stepAccum -= kFixedPhysDt;
@@ -232,9 +239,24 @@ inline void ComputeChainMatrices(
                 Quat aimDelta = QuatFromTwoVectors(restSegDir, curDir);
                 stepRotOut[idx] = QuatNorm(QuatMul(aimDelta, restNodeRot));
             }
+            // VRCPhysBoneCollider: push the bones out of the colliders, then give the segments their length back
+            if (colliderCount > 0u && chain.collisionRadius > 0.0f && node_count <= static_cast<size_t>(kMaxBonesPerChain)) {
+                Vec3 pushed[kMaxBonesPerChain]{};
+                for (size_t idx = 0; idx < node_count; ++idx) pushed[idx] = chain.worldPos[idx];
+                if (CollideChain(chain, colliders, colliderCount, pushed, node_count)) {
+                    touchedNow = true;
+                    for (size_t idx = 0; idx + 1 < node_count; ++idx) {
+                        const Vec3 along = VecSub(pushed[idx + 1], pushed[idx]);
+                        const Vec3 dir = VecLen(along) > 1e-6f ? VecNorm(along) : VecNorm(VecSub(chain.worldPos[idx + 1], chain.worldPos[idx]));
+                        pushed[idx + 1] = VecAdd(pushed[idx], VecScale(dir, simLen[idx]));
+                    }
+                    for (size_t idx = 1; idx < node_count; ++idx) chain.worldPos[idx] = pushed[idx];
+                }
+            }
             chain.prevStepOffset = chain.curStepOffset;
             for (size_t idx = 0; idx < node_count; ++idx) chain.curStepOffset[idx] = VecSub(chain.worldPos[idx], stepPose[0]);
         }
+        if (stepNum > 0) chain.collidedLast = touchedNow;
         chain.lastFramePose.assign(posePos, posePos + node_count);
         chain.lastFrameEnt = entWorldPos;
     }
@@ -398,6 +420,8 @@ inline void UpdatePedChainsAndBuildSync(
     SyncSnapshot& outSnap
 ) {
     outSnap = SyncSnapshot{};
+    slot.debugColliders.clear();
+    std::set<std::string> debugSeen;
     outSnap.crSkeleton = reinterpret_cast<uint64_t>(slot.skel.crSkeleton);
     outSnap.skelDataPtr = slot.skel.skelDataPtr;
     outSnap.localMatrices = reinterpret_cast<uint64_t>(slot.skel.localMatrices);
@@ -447,9 +471,36 @@ inline void UpdatePedChainsAndBuildSync(
         Mat34V objMats[kMaxBonesPerChain]{};
         Quat localQuats[kMaxBonesPerChain]{};
         size_t outCount = 0;
+        ColliderWorld colliderWorld[kMaxCollidersPerChain]{};
+        size_t colliderCount = 0;
+        if (g_cfg.collisionsEnabled && chain_ref.collisionRadius > 0.0f) {
+            for (const ColliderCfg& collider_cfg : chain_ref.colliders) {
+                if (colliderCount >= static_cast<size_t>(kMaxCollidersPerChain)) break;
+                if (collider_cfg.skelIndex < 0 ||
+                    static_cast<uint32_t>(collider_cfg.skelIndex) >= slot.skel.numBones) {
+                    continue;
+                }
+                Mat34V boneObj{};
+                if (!TryReadVrcAnimParentObj(
+                        reinterpret_cast<uint64_t>(slot.skel.crSkeleton), collider_cfg.skelIndex, boneObj) &&
+                    !SafeReadMat34(
+                        reinterpret_cast<uint64_t>(slot.skel.objectMatrices) +
+                            static_cast<uint64_t>(collider_cfg.skelIndex) * sizeof(Mat34V),
+                        boneObj)) {
+                    continue;
+                }
+                if (!IsValidMat34(boneObj)) continue;
+                if (PlaceCollider(collider_cfg, MulMat34(entityWorldMtx, boneObj), colliderWorld[colliderCount])) {
+                    if (g_cfg.debugGizmos && debugSeen.insert(collider_cfg.name + "#" + std::to_string(collider_cfg.boneTag)).second) {
+                        slot.debugColliders.push_back(colliderWorld[colliderCount]);
+                    }
+                    ++colliderCount;
+                }
+            }
+        }
         ComputeChainMatrices(
             chain_ref, entityWorldMtx, parentObjMtx, deltaTime,
-            localMats, objMats, localQuats, outCount);
+            localMats, objMats, localQuats, outCount, colliderWorld, colliderCount);
         if (outCount == 0) continue;
 
         bool finiteMatrices = true;

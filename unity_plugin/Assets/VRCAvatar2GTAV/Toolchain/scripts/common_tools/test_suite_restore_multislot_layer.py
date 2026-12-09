@@ -1816,7 +1816,7 @@ def test_restore_and_multislot_regressions() -> bool:
     editor_dir = PROJECT_ROOT_DIR / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
     csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
     csharp_ok = (not csharp_files) or (
-        len(csharp_files) == 15
+        len(csharp_files) == 16
         and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in csharp_files)
     )
 

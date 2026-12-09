@@ -1083,6 +1083,11 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "監査の修正が維持される: 同名の音声クリップは両方残り、大きなWAVヘッダーも読め、サブエミッターの循環は切られ、不正な数値や壊れたパックは拒否される",
         "pt": "Correções da auditoria valem: áudios com o mesmo nome mantêm os dois arquivos, cabeçalho WAV grande é lido, laços de sub-emissor são cortados, números ruins e pacotes corrompidos são rejeitados",
     },
+    "tests.u2r_colliders": {
+        "en": "PhysBone colliders reach the game: exported from Unity, placed on the ped bone, matched to their chains, written to the ini and pushed out of by the solver",
+        "ja": "PhysBoneコライダーがゲームに届く: Unityから書き出し、ペドの骨に配置し、チェーンと対応付け、iniに書き込み、ソルバーが押し出す",
+        "pt": "Colliders de PhysBone chegam ao jogo: exportados do Unity, colocados no osso do ped, ligados às suas chains, gravados no ini e empurrados pelo solver",
+    },
     "tests.u2r_scene_picker": {
         "en": "A scene file chosen in the Unity window asks for its avatar in a Unity window, never in a text menu",
         "ja": "Unityウィンドウで選んだシーンファイルは、テキストメニューではなくUnityウィンドウでアバターを選ぶ",

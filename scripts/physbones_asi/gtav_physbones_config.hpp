@@ -33,6 +33,33 @@ struct BoneNodeCfg {
     Vec3 limitAxisLocal{0.0f, 1.0f, 0.0f};
 };
 
+/** One VRCPhysBoneCollider a chain collides with, placed in the frame of the skeleton bone `boneTag`. */
+struct ColliderCfg {
+    std::string name;
+    int boneTag = 0;
+    int skelIndex = -1;
+    int shape = 0;  // 0 sphere, 1 capsule, 2 plane (a half space, normal along `axis`)
+    float radius = 0.0f;
+    float height = 0.0f;
+    Vec3 pos{};
+    Vec3 axis{0.0f, 0.0f, 1.0f};
+    bool inside = false;  // keeps the chain inside the shape instead of outside
+    bool bonesAsSpheres = false;
+};
+
+/** A collider placed in GTA world space for one rendered frame. */
+struct ColliderWorld {
+    int shape = 0;
+    Vec3 pointA{};  // sphere centre, capsule end, plane point
+    Vec3 pointB{};  // capsule end, plane normal
+    float radius = 0.0f;
+    bool inside = false;
+    bool bonesAsSpheres = false;
+};
+
+constexpr int kMaxCollidersPerChain = 24;
+constexpr int kMaxRadiusCurveSamples = 16;
+
 /** Full VRChat VRCPhysBone chain parameters and live Verlet integration buffers. */
 struct PhysBoneChain {
     std::string name;
@@ -53,6 +80,10 @@ struct PhysBoneChain {
     float maxAngleX = 50.0f;
     float maxAngleZ = 45.0f;
     int isAnimated = 1;
+    float collisionRadius = 0.0f;  // PhysBone radius in GTA metres (0: the bones are points)
+    std::vector<float> collisionCurve;  // multiplier along the chain, evenly spaced (empty: constant)
+    std::vector<ColliderCfg> colliders;
+    bool collidedLast = false;  // a collider pushed the chain during the latest fixed steps (debug gizmos)
     std::vector<BoneNodeCfg> bones;
 
     // Runtime Verlet state in GTA world coordinates
@@ -115,6 +146,8 @@ struct PluginConfig {
     uint32_t targetModelHash = 0;
     float velocityScale = 1.0f;
     float maxDeltaTime = 0.05f;
+    bool debugGizmos = false;  // draws colliders and colliding chains in the world (F9 or `debug_gizmos = 1`)
+    bool collisionsEnabled = true;  // `collisions = 0` in [General] switches the VRCPhysBoneCollider push-out off
     std::vector<PhysBoneChain> chains;
     std::vector<BlinkProfile> blinkProfiles;
 };
@@ -187,6 +220,7 @@ struct TrackedPedSlot {
     ProbeRefBone refA{};
     ProbeRefBone refB{};
     std::vector<PhysBoneChain> chains;
+    std::vector<ColliderWorld> debugColliders;  // placed colliders of the latest frame, only filled while gizmos are on
     std::vector<BlinkProfile> blinkProfiles;
     BlinkRuntimeState blinkState{};
     uint8_t* lastLoggedCrSkeleton = nullptr;
@@ -285,6 +319,10 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 outCfg.velocityScale = static_cast<float>(std::atof(val.c_str()));
             } else if (key == "max_delta_time") {
                 outCfg.maxDeltaTime = static_cast<float>(std::atof(val.c_str()));
+            } else if (key == "debug_gizmos") {
+                outCfg.debugGizmos = (std::atoi(val.c_str()) != 0);
+            } else if (key == "collisions") {
+                outCfg.collisionsEnabled = (std::atoi(val.c_str()) != 0);
             }
         } else if (activeChainIdx >= 0) {
             PhysBoneChain& chain_ref = outCfg.chains[activeChainIdx];
@@ -320,6 +358,40 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 chain_ref.maxAngleZ = static_cast<float>(std::atof(val.c_str()));
             } else if (key == "is_animated") {
                 chain_ref.isAnimated = std::atoi(val.c_str());
+            } else if (key == "collision_radius") {
+                const float radius_val = static_cast<float>(std::atof(val.c_str()));
+                chain_ref.collisionRadius = (radius_val > 0.0f && radius_val < 10.0f) ? radius_val : 0.0f;
+            } else if (key == "collision_radius_curve") {
+                std::stringstream curve_in(val);
+                std::string token;
+                chain_ref.collisionCurve.clear();
+                while (std::getline(curve_in, token, ',') &&
+                       chain_ref.collisionCurve.size() < static_cast<size_t>(kMaxRadiusCurveSamples)) {
+                    const float sample = static_cast<float>(std::atof(Trim(token).c_str()));
+                    chain_ref.collisionCurve.push_back(sample > 0.0f && sample < 100.0f ? sample : 0.0f);
+                }
+            } else if (key == "collider_count") {
+                const int count = std::atoi(val.c_str());
+                if (count > 0 && count <= kMaxCollidersPerChain) chain_ref.colliders.resize(count);
+            } else if (key.rfind("collider_", 0) == 0) {
+                const size_t under = key.find('_', 9);
+                if (under != std::string::npos) {
+                    const int cIdx = std::atoi(key.substr(9, under - 9).c_str());
+                    const std::string subKey = key.substr(under + 1);
+                    if (cIdx >= 0 && cIdx < kMaxCollidersPerChain) {
+                        if (cIdx >= static_cast<int>(chain_ref.colliders.size())) chain_ref.colliders.resize(cIdx + 1);
+                        ColliderCfg& collider = chain_ref.colliders[cIdx];
+                        if (subKey == "name") collider.name = val;
+                        else if (subKey == "bone_tag") collider.boneTag = std::atoi(val.c_str());
+                        else if (subKey == "shape") collider.shape = std::atoi(val.c_str());
+                        else if (subKey == "radius") collider.radius = static_cast<float>(std::atof(val.c_str()));
+                        else if (subKey == "height") collider.height = static_cast<float>(std::atof(val.c_str()));
+                        else if (subKey == "pos") collider.pos = ParseVec3(val, {0.0f, 0.0f, 0.0f});
+                        else if (subKey == "axis") collider.axis = VecNorm(ParseVec3(val, {0.0f, 0.0f, 1.0f}));
+                        else if (subKey == "inside") collider.inside = std::atoi(val.c_str()) != 0;
+                        else if (subKey == "bones_as_spheres") collider.bonesAsSpheres = std::atoi(val.c_str()) != 0;
+                    }
+                }
             } else if (key.rfind("bone_", 0) == 0) {
                 size_t under = key.find('_', 5);
                 if (under != std::string::npos) {

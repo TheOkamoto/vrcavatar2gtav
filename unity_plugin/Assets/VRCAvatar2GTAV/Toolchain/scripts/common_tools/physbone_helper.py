@@ -1273,6 +1273,29 @@ def compute_safe_local_limit_axis(
     return (float(raw_axis.x), float(raw_axis.y), float(raw_axis.z))
 
 
+FAR_PARENT_DISTANCE = 0.5
+
+
+def nearest_ped_parent_bone(
+    root_pos: Tuple[float, float, float],
+    parent_name: str,
+    candidate_worlds: Dict[str, Tuple[float, float, float]],
+) -> str:
+    """The ped bone a chain root should hang from: the resolved parent, unless it is farther than 0.5 m from the root
+    and another ped bone is less than half as far (names do not always say which joint an accessory follows)."""
+    def dist_to(name: str) -> float:
+        pos = candidate_worlds[name]
+        return sum((pos[axis] - root_pos[axis]) ** 2 for axis in range(3)) ** 0.5
+
+    if parent_name not in candidate_worlds:
+        return parent_name
+    current = dist_to(parent_name)
+    if current <= FAR_PARENT_DISTANCE:
+        return parent_name
+    best = min(candidate_worlds, key=dist_to)
+    return best if dist_to(best) < current * 0.5 else parent_name
+
+
 def build_dynamic_physbone_chains(
     ped_armature: Any,
     chain_specs: Sequence[Tuple[str, str, Tuple[str, ...], Tuple[str, ...]]],
@@ -1350,6 +1373,31 @@ def build_dynamic_physbone_chains(
                 if parent_pose is not None
                 else mathutils.Matrix.Identity(4)
             )
+
+        if not root_parent_name.startswith("PB_"):
+            # The avatar's own hierarchy can hang a chain from a joint far from where it sits (a constraint follows the
+            # foot while the bone is parented to the hips): the chain then follows the wrong joint at runtime.
+            candidate_worlds: Dict[str, Tuple[float, float, float]] = {}
+            for cand_name in PARENT_BONE_TAGS:
+                cand_mat = (ped_world_matrices or {}).get(cand_name)
+                if cand_mat is None:
+                    cand_pose = ped_armature.pose.bones.get(cand_name)
+                    cand_mat = (ped_armature.matrix_world @ cand_pose.matrix) if cand_pose is not None else None
+                if cand_mat is not None:
+                    cand_pos = cand_mat.translation
+                    candidate_worlds[cand_name] = (float(cand_pos.x), float(cand_pos.y), float(cand_pos.z))
+            root_pos = mapped_mats[0].translation
+            nearest_parent = nearest_ped_parent_bone(
+                (float(root_pos.x), float(root_pos.y), float(root_pos.z)), root_parent_name, candidate_worlds
+            )
+            if nearest_parent != root_parent_name:
+                print(f"[PhysBones] {gtav_chain_name}: parent {root_parent_name} is far from the chain, using {nearest_parent}", flush=True)
+                root_parent_name = nearest_parent
+                parent_pose_near = ped_armature.pose.bones.get(root_parent_name)
+                root_parent_world = (
+                    ped_world_matrices[root_parent_name] if ped_world_matrices and root_parent_name in ped_world_matrices
+                    else (ped_armature.matrix_world @ parent_pose_near.matrix) if parent_pose_near is not None else root_parent_world
+                )
 
         parent_world_mat = root_parent_world
         chain_bone_records: List[Dict[str, object]] = []

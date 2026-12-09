@@ -380,6 +380,56 @@ def _parse_quat_string(raw_val: str) -> Tuple[float, float, float, float]:
     return (0.0, 0.0, 0.0, 1.0)
 
 
+def _load_ini_collision(sec: Any) -> Dict[str, object]:
+    """`collision_*` / `collider_*` keys of a [Chain_*] section (empty dict: the chain collides with nothing)."""
+    count = sec.getint("collider_count", 0)
+    if count <= 0:
+        return {}
+    colliders: List[Dict[str, object]] = []
+    for idx in range(count):
+        prefix = f"collider_{idx}_"
+        colliders.append(
+            {
+                "name": sec.get(prefix + "name", ""),
+                "bone_tag": sec.getint(prefix + "bone_tag", 0),
+                "shape": sec.getint(prefix + "shape", 0),
+                "radius": sec.getfloat(prefix + "radius", 0.0),
+                "height": sec.getfloat(prefix + "height", 0.0),
+                "position": parse_vec3_string(sec.get(prefix + "pos", "0, 0, 0")),
+                "axis": parse_vec3_string(sec.get(prefix + "axis", "0, 0, 1"), (0.0, 0.0, 1.0)),
+                "inside": bool(sec.getint(prefix + "inside", 0)),
+                "bones_as_spheres": bool(sec.getint(prefix + "bones_as_spheres", 0)),
+            }
+        )
+    curve_text = sec.get("collision_radius_curve", "").strip()
+    curve = [float(token) for token in curve_text.split(",") if token.strip()] if curve_text else []
+    return {"radius": sec.getfloat("collision_radius", 0.0), "radius_curve": curve, "colliders": colliders}
+
+
+def _write_ini_collision(lines: List[str], collision: Dict[str, object]) -> None:
+    """Append the `collision_*` / `collider_*` keys of one chain."""
+    colliders = list(collision.get("colliders") or ())
+    if not colliders:
+        return
+    lines.append(f"collision_radius = {float(collision.get('radius', 0.0)):.6f}")
+    curve = [float(value) for value in collision.get("radius_curve") or ()]
+    if curve:
+        lines.append("collision_radius_curve = " + ", ".join(f"{value:.5f}" for value in curve))
+    lines.append(f"collider_count = {len(colliders)}")
+    for idx, shape in enumerate(colliders):
+        pos = shape.get("position", (0.0, 0.0, 0.0))
+        axis = shape.get("axis", (0.0, 0.0, 1.0))
+        lines.append(f"collider_{idx}_name = {str(shape.get('name', '')).replace(chr(10), ' ').strip()}")
+        lines.append(f"collider_{idx}_bone_tag = {int(shape.get('bone_tag', 0))}")
+        lines.append(f"collider_{idx}_shape = {int(shape.get('shape', 0))}")
+        lines.append(f"collider_{idx}_radius = {float(shape.get('radius', 0.0)):.6f}")
+        lines.append(f"collider_{idx}_height = {float(shape.get('height', 0.0)):.6f}")
+        lines.append(f"collider_{idx}_pos = {pos[0]:.6f}, {pos[1]:.6f}, {pos[2]:.6f}")
+        lines.append(f"collider_{idx}_axis = {axis[0]:.6f}, {axis[1]:.6f}, {axis[2]:.6f}")
+        lines.append(f"collider_{idx}_inside = {int(bool(shape.get('inside', False)))}")
+        lines.append(f"collider_{idx}_bones_as_spheres = {int(bool(shape.get('bones_as_spheres', False)))}")
+
+
 def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
     """Parse existing [Chain_*] sections from GTAVPhysBones.ini into record dicts."""
     if not ini_path.is_file():
@@ -412,6 +462,7 @@ def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
                     "limit_axis_local": lim_axis,
                 }
             )
+        collision = _load_ini_collision(sec)
         records.append(
             {
                 "name": sec.get("name", sec_name),
@@ -433,6 +484,7 @@ def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
                     "is_animated": sec.getint("is_animated", 1),
                 },
                 "bones": bones,
+                **({"collision": collision} if collision else {}),
             }
         )
     return records
@@ -676,6 +728,8 @@ def export_physbone_asi_ini(
         f"target_ped_model = {target_ped_model}",
         "velocity_scale = 1.0",
         "max_delta_time = 0.05",
+        "collisions = 1",
+        "debug_gizmos = 0",
         f"chain_count = {len(chain_records)}",
         f"blink_count = {len(blink_profiles)}",
     ]
@@ -705,6 +759,8 @@ def export_physbone_asi_ini(
         lines.append(f"max_angle_x = {float(cfg_data.get('max_angle_x', 50.0)):.6f}")
         lines.append(f"max_angle_z = {float(cfg_data.get('max_angle_z', 45.0)):.6f}")
         lines.append(f"is_animated = {int(cfg_data.get('is_animated', 1))}")
+        if isinstance(record.get("collision"), dict):
+            _write_ini_collision(lines, record["collision"])
 
         seg_lengths = []
         for bone_idx in range(len(bone_list) - 1):

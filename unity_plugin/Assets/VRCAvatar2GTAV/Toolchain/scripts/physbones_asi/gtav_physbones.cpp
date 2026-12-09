@@ -52,6 +52,13 @@ bool ResolveChainBoneIndices(
             changed = true;
             chain_ref.parentSkelIndex = nextParent;
         }
+        for (ColliderCfg& collider_cfg : chain_ref.colliders) {
+            const int resolvedCollider = CallGetPedBoneIndex(ped, collider_cfg.boneTag);
+            if (resolvedCollider != collider_cfg.skelIndex) {
+                changed = true;
+                collider_cfg.skelIndex = resolvedCollider;
+            }
+        }
         bool isModelMatch = (pedModelHash != 0U && chain_ref.modelHash == pedModelHash);
         for (size_t node_idx = 0; node_idx < chain_ref.bones.size(); ++node_idx) {
             BoneNodeCfg& bone_node = chain_ref.bones[node_idx];
@@ -342,11 +349,13 @@ void ScriptMain() {
                 << std::dec << " chains=" << g_cfg.chains.size()
                 << " blinks=" << g_cfg.blinkProfiles.size()
                 << " velScale=" << g_cfg.velocityScale
+                << " collisions=" << (g_cfg.collisionsEnabled ? 1 : 0)
                 << " worldScan=" << (g_shv.worldGetAllPeds ? 1 : 0);
         WriteLog(initOss.str());
     }
 
     std::vector<TrackedPedSlot> slots(kMaxTrackedPeds);
+    bool gizmoKeyWasDown = false;
 
     LARGE_INTEGER freq{}, lastTime{}, curTime{};
     QueryPerformanceFrequency(&freq);
@@ -354,6 +363,12 @@ void ScriptMain() {
 
     while (true) {
         g_shv.scriptWait(0);
+        const bool gizmoKeyDown = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+        if (gizmoKeyDown && !gizmoKeyWasDown) {
+            g_cfg.debugGizmos = !g_cfg.debugGizmos;
+            WriteLog(std::string("[INFO] Debug gizmos ") + (g_cfg.debugGizmos ? "on" : "off"));
+        }
+        gizmoKeyWasDown = gizmoKeyDown;
         if (g_iniChanged.exchange(false)) {
             PluginConfig nextCfg;
             if (LoadIniConfig(iniPath, nextCfg) && nextCfg.enabled) {
@@ -536,6 +551,7 @@ void ScriptMain() {
             if (nextSyncList.slotCount < kMaxTrackedPeds) {
                 SyncSnapshot& outSnap = nextSyncList.slots[nextSyncList.slotCount];
                 UpdatePedChainsAndBuildSync(slot, entMtx, delta_time, outSnap);
+                if (g_cfg.debugGizmos) DrawPedGizmos(slot);
                 if (outSnap.active) {
                     nextSyncList.slotCount++;
                 }

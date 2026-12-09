@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import re
+import zlib
 import shutil
 import subprocess
 import sys
@@ -584,13 +585,18 @@ def prepare_universal_npc_build(
     skeleton_yft = Path(staging_info["blender_dir"]) / f"{norm_ped}.yft"
     vanilla_ped_ydd = ""
     if npc_location["ped_format"] == "componentpeds":
-        cand_comp_ydd = Path(staging_info["inner_extracted_dir"]) / f"{norm_ped}.ydd"
-        if cand_comp_ydd.is_file():
-            vanilla_ped_ydd = str(cand_comp_ydd)
-        else:
-            backup_comp_ydd = Path(staging_info["npc_backup_dir"]) / f"{norm_ped}.ydd"
-            if backup_comp_ydd.is_file():
-                vanilla_ped_ydd = str(backup_comp_ydd)
+        # The backup is the untouched vanilla file; the extracted copy is overwritten by every earlier build of the ped.
+        for cand_comp_ydd in (Path(staging_info["npc_backup_dir"]) / f"{norm_ped}.ydd", Path(staging_info["inner_extracted_dir"]) / f"{norm_ped}.ydd"):
+            if cand_comp_ydd.is_file():
+                vanilla_ped_ydd = str(cand_comp_ydd)
+                break
+
+    atlas_texture_stem = ""
+    if npc_location["ped_format"] == "componentpeds":
+        atlas_texture_stem = vanilla_component_texture_stem(
+            norm_ped, str(npc_location["primary_component"]),
+            (Path(staging_info["npc_backup_dir"]) / f"{norm_ped}.ytd", Path(staging_info["inner_extracted_dir"]) / f"{norm_ped}.ytd"),
+        )
 
     resolved_vtoon_id = int(vtoon_char_id) if vtoon_char_id is not None else PROTAGONIST_VTOON_CHAR_IDS.get(norm_ped, 0)
     if not resolved_vtoon_id:
@@ -620,6 +626,7 @@ def prepare_universal_npc_build(
                 isinstance(loaded_manifest, dict)
                 and loaded_manifest.get("atlas_png")
                 and Path(str(loaded_manifest["atlas_png"])).is_file()
+                and (not atlas_texture_stem or Path(str(loaded_manifest["atlas_png"])).stem == atlas_texture_stem)
                 and loaded_manifest.get("ytd_file")
                 and Path(str(loaded_manifest["ytd_file"])).is_file()
             ):
@@ -653,6 +660,7 @@ def prepare_universal_npc_build(
             vtoon_char_id=resolved_vtoon_id,
             sync_to_game=bool(deploy),
             outline_hull=float(outline_hull or 0.0),
+            texture_stem=atlas_texture_stem,
         )
 
     anim_search_dir = (
@@ -812,7 +820,9 @@ def prepare_universal_npc_build(
         for old_file in loops_dir.iterdir():  # a fuller bundle of an earlier build must not come along
             if old_file.is_file():
                 old_file.unlink()
-        animator_runtime_info = {"bundle_dir": str(loops_dir), "loops_only": True}
+        # the PhysBone colliders come from the same bake as the loops, so the path is kept for the builder
+        animator_runtime_info = {"bundle_dir": str(loops_dir), "loops_only": True,
+                                 "collider_bake": str(raw_anim_overrides.get("ndmf_bake", "") or "")}
     if should_export_animator:
         # A bundle of an earlier build must never be deployed when this build's export fails or is skipped below.
         shutil.rmtree(package_dir / "animator_runtime", ignore_errors=True)
@@ -1466,11 +1476,69 @@ def _inspect_componentped_drawable_keys(
     for arm_blk in list(bpy.data.armatures):
         bpy.data.armatures.remove(arm_blk)
 
+    # The importer only names the drawables that carry their own skeleton (a street ped shows just `head_000_r`),
+    # so the dictionary's own joaat hash list is the complete set of keys the game expects.
+    known_names: Dict[int, str] = {}
+    for part_name in ("head", "berd", "hair", "uppr", "lowr", "hand", "feet", "teef", "accs", "task", "decl", "jbib"):
+        for var_idx in range(16):
+            for race_suf in ("u", "r", "whi", "bla", "uni"):
+                part_key = f"{part_name}_{var_idx:03d}_{race_suf}"
+                known_names[_joaat(part_key)] = part_key
+    hash_by_key = {key_item: (int(key_item[5:], 16) if key_item.lower().startswith("hash_") else _joaat(key_item)) for key_item in all_keys}
+    for dict_hash in read_ydd_drawable_hashes(vanilla_ydd_path):
+        if dict_hash in hash_by_key.values():
+            continue
+        dict_key = known_names.get(dict_hash, f"hash_{dict_hash:08X}")
+        all_keys.append(dict_key)
+        hash_by_key[dict_key] = dict_hash
+        if dict_key.lower().startswith(f"{primary_component.lower()}_") or dict_key.lower() in primary_hashes:
+            primary_keys.append(dict_key)
+
     if not all_keys:
         return [f"{primary_component}_000_u"], [f"{primary_component}_000_u"]
     if not primary_keys:
         primary_keys = [all_keys[0]]
     return all_keys, primary_keys
+
+
+def vanilla_component_texture_stem(ped_name: str, primary_component: str, ytd_candidates: Sequence[Path]) -> str:
+    """
+    Texture name a component ped's primary drawable is bound to (e.g. `uppr_diff_000_a_uni`).
+
+    Street peds do not use the name stored in the shader: the game picks the component texture by variation name from
+    the ped's `.ytd`, so a differently named atlas would be replaced by an unrelated texture from the base game.
+    Read from the untouched vanilla `.ytd`; falls back to the standard `<component>_diff_000_a_uni`.
+    """
+    pattern = re.compile(rb"%s_diff_000_[a-z]_[a-z]{3}" % re.escape(primary_component.lower().encode("ascii")))
+    for ytd_path in ytd_candidates:
+        try:
+            raw = Path(ytd_path).read_bytes()
+            payload = zlib.decompress(raw[16:], -15) if raw[:4] == b"RSC7" else raw
+        except (OSError, zlib.error):
+            continue
+        found = pattern.search(payload)
+        if found:
+            return found.group(0).decode("ascii")
+    return f"{primary_component.lower()}_diff_000_a_uni"
+
+
+def read_ydd_drawable_hashes(ydd_path: Path) -> List[int]:
+    """The joaat hash of every drawable of a `.ydd` drawable dictionary, read from its RSC7 header (empty when unreadable)."""
+    import struct
+    import zlib
+
+    try:
+        blob = Path(ydd_path).read_bytes()
+        if blob[:4] != b"RSC7":
+            return []
+        head = zlib.decompressobj(-15).decompress(blob[16:], 0x1000)
+        hash_ptr = struct.unpack_from("<Q", head, 0x20)[0]
+        hash_count = struct.unpack_from("<H", head, 0x28)[0]
+        # decompress far enough to reach the hash array that the pointer addresses (virtual segment offset)
+        body = zlib.decompressobj(-15).decompress(blob[16:], (hash_ptr & 0x0FFFFFFF) + 4 * hash_count)
+        return list(struct.unpack_from(f"<{hash_count}I", body, hash_ptr & 0x0FFFFFFF))
+    except Exception:
+        return []
 
 
 _NON_TORSO_CLOTH_TOKENS = (
