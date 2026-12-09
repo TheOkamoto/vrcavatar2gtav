@@ -67,6 +67,16 @@ namespace Vrc2Gtav.Editor
             return null;
         }
 
+        /// <summary>True for a gameplay or cutscene model of a story character (never for a protagonist).</summary>
+        public static bool IsStoryModel(string model)
+        {
+            for (int i = 0; i < Catalog.Length; i++)
+            {
+                if (System.Array.IndexOf(Catalog[i].Models, model) >= 0) return true;
+            }
+            return false;
+        }
+
         /// <summary>Models a slot builds: both of a story character, or the protagonist itself.</summary>
         public static string[] ModelsFor(string pedModel)
         {

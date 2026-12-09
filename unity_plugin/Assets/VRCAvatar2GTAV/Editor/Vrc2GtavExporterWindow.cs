@@ -132,7 +132,8 @@ namespace Vrc2Gtav.Editor
                         activeSlot.Avatar,
                         _langMode,
                         _wrapMiniLabelStyle,
-                        Vrc2GtavLocalization.Format(_langMode, "sec.animator_layers_for", shortPed));
+                        Vrc2GtavLocalization.Format(_langMode, "sec.animator_layers_for", shortPed),
+                        Vrc2GtavStoryNpcs.IsStoryModel(activeSlot.PedModel));
                     EditorGUILayout.Space(6f);
                     DrawOptionsSection(
                         activeSlot.Profile,
@@ -159,7 +160,8 @@ namespace Vrc2Gtav.Editor
             bool hasExportError = sourceOk && previewSpec.HasValidationError;
             string blocked = _runner.IsRunning
                 ? null
-                : U2RDynamicBoneGuard.DescribeFirstBlocked(_langMode, _options, _avatar, _protagonistSlots);
+                : U2RDynamicBoneGuard.DescribeFirstBlocked(_langMode, _options, _avatar, _protagonistSlots)
+                  ?? U2RNdmfDependencyGuard.DescribeFirstBlocked(_langMode, _options, _avatar, _protagonistSlots);
             bool canStart = !_runner.IsRunning
                 && blocked == null
                 && sourceOk
@@ -215,6 +217,8 @@ namespace Vrc2Gtav.Editor
                 Vrc2GtavAvatarResolver.DrawTriangleBudget(av.ObjectRef as GameObject, _langMode);
                 string dynamicBone = U2RDynamicBoneGuard.Describe(_langMode, av);
                 if (dynamicBone != null) EditorGUILayout.HelpBox(dynamicBone, MessageType.Error);
+                string dependencies = U2RNdmfDependencyGuard.Describe(_langMode, av);
+                if (dependencies != null) EditorGUILayout.HelpBox(dependencies, MessageType.Error);
             }
             else
             {

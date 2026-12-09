@@ -475,6 +475,7 @@ def prepare_universal_npc_build(
     import npc_registry_helper
     import physbone_helper
     import u2r_dynamic_bone_check
+    import u2r_ndmf_dependencies
     import u2r_loop_motion
     import u2r_morph_export
     import u2r_parallel_build
@@ -514,6 +515,8 @@ def prepare_universal_npc_build(
     unity_proj_root = Path(scan_info["unity_project_root"])
     assets_root = Path(scan_info["assets_root"])
     effective_avatar_name = avatar_name or resolved_avatar_name or unity_proj_root.name
+    # Only a loose scene/prefab/project needs them: a compressed avatar is the shipped one, with no MA or NDMF step.
+    u2r_ndmf_dependencies.require_dependencies(resolved_src, unity_proj_root, active_lang)
     if selected_scene_or_prefab is not None:
         u2r_dynamic_bone_check.refuse_dynamic_bones(selected_scene_or_prefab, effective_avatar_name, active_lang)
     hints = tuple(

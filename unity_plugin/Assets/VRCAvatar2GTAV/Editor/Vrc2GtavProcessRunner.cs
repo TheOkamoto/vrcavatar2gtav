@@ -491,11 +491,18 @@ namespace Vrc2Gtav.Editor
             ResolvedAvatarSource avatar,
             UiLanguageMode langMode,
             GUIStyle wrapMiniLabelStyle,
-            string sectionTitle = null)
+            string sectionTitle = null,
+            bool storyCharacter = false)
         {
             if (profile == null) return;
             string T(string k) => Vrc2GtavLocalization.Get(langMode, k);
             string title = string.IsNullOrEmpty(sectionTitle) ? T("sec.animator_layers") : sectionTitle;
+
+            if (storyCharacter)
+            {
+                EditorGUILayout.HelpBox(T("anim.story_character_note"), MessageType.Info);
+                return;
+            }
 
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             profile.AnimatorFoldout = EditorGUILayout.Foldout(profile.AnimatorFoldout, title, true);

@@ -1087,6 +1087,20 @@ def _is_runtime_bundle(anim_src: Path) -> bool:
     return (anim_src / "animator_manifest.json").is_file() or (anim_src / "u2r_morph.bin").is_file()
 
 
+def _sync_npc_animator_bundle(anim_src: Path, anim_dst: Path) -> bool:
+    """
+    Install a story character's runtime bundle. A character built with no looping accessory leaves an empty folder:
+    the bundle of an older, fuller build is then removed from the game, never left to run an old menu.
+    """
+    if not anim_src.is_dir():
+        return False
+    if _is_runtime_bundle(anim_src):
+        _deploy_animator_bundle(anim_src, anim_dst)
+        return True
+    shutil.rmtree(anim_dst, ignore_errors=True)
+    return False
+
+
 def _deploy_animator_bundle(anim_src: Path, anim_dst: Path) -> None:
     """Copy one avatar's runtime bundle and drop the files of an older build that this one no longer has
     (a stale pose pack or icon atlas would otherwise be loaded for the new avatar)."""
@@ -1203,8 +1217,7 @@ def sync_gtav_runtime_mods(
             if not npc_dir.is_dir():
                 continue
             npc_anim_src = npc_dir / "5_rpf_package" / "animator_runtime"
-            if npc_anim_src.is_dir() and _is_runtime_bundle(npc_anim_src):
-                _deploy_animator_bundle(npc_anim_src, gtav_root / "animator_profiles" / npc_dir.name)
+            if _sync_npc_animator_bundle(npc_anim_src, gtav_root / "animator_profiles" / npc_dir.name):
                 if "animator_profiles/" not in installed_files:
                     installed_files.append("animator_profiles/")
 

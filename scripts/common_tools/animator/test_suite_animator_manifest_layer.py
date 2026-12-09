@@ -1449,14 +1449,14 @@ def _check_phase2_binary_pack_links_atlas_and_overrides(print_status_result) -> 
         root_ctrls = slim_manifest["menus"]["nodes"]["menu_root"]["controls"]
         params_by_name = {item["name"]: item for item in slim_manifest["parameters"]}
 
-        # Verify Unity Editor C# Animator UI contract (14 files <= 1000 lines, zero compile-time VRChat SDK import)
+        # Verify Unity Editor C# Animator UI contract (15 files <= 1000 lines, zero compile-time VRChat SDK import)
         editor_dir = _repo_root() / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
         csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
         resolver_src = (editor_dir / "Vrc2GtavAvatarResolver.cs").read_text(encoding="utf-8") if csharp_files else ""
         runner_src = (editor_dir / "Vrc2GtavProcessRunner.cs").read_text(encoding="utf-8") if csharp_files else ""
         builder_src = (editor_dir / "Vrc2GtavCommandBuilder.cs").read_text(encoding="utf-8") if csharp_files else ""
         csharp_ui_ok = (
-            len(csharp_files) == 14
+            len(csharp_files) == 15
             and all(len(csharp_file.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_file in csharp_files)
             and "ImportAnimatorLayersFromDescriptor" in resolver_src
             and "using VRC." not in resolver_src

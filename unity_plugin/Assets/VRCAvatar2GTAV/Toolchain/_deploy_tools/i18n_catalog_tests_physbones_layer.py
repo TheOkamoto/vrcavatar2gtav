@@ -1063,6 +1063,11 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "キャラクターより手前に描かれた背景をトゥーンで塗らない（ゲームがペッドと示す画素だけ）",
         "pt": "O toon não pinta cenário desenhado na frente do personagem (só o que o jogo marca como ped)",
     },
+    "tests.u2r_ndmf_dependencies": {
+        "en": "NDMF and Modular Avatar are required in Packages or Assets, except for avatars inside a compressed file",
+        "ja": "NDMFとModular AvatarはPackagesかAssetsに必要(圧縮ファイル内のアバターは除く)",
+        "pt": "NDMF e Modular Avatar exigidos em Packages ou Assets, exceto avatar dentro de arquivo compactado",
+    },
     "tests.u2r_npc_loops": {
         "en": "Story characters ship only their looping accessories, and those move without being the player",
         "ja": "ストーリーキャラはループする小物だけを持ち、操作キャラでなくても動く",

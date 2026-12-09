@@ -565,7 +565,75 @@ def _npc_loop_checks(print_status_result) -> bool:
     runtime = Path(__file__).resolve().parent.parent / "vtoon_asi" / "u2r" / "u2r_morph_runtime.hpp"
     if runtime.is_file():
         passed = passed and "its looping accessories keep moving" in runtime.read_text(encoding="utf-8")
+    passed = passed and _npc_bundle_swap_check()
     return print_status_result(i18n.translate("tests.u2r_npc_loops"), passed)
+
+
+def _npc_bundle_swap_check() -> bool:
+    import tempfile
+
+    import repack_and_deploy_everything as deploy
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "src_empty").mkdir()
+        (root / "dst_old").mkdir()
+        (root / "dst_old" / "animator_manifest.json").write_text("{}", encoding="utf-8")
+        removed = not deploy._sync_npc_animator_bundle(root / "src_empty", root / "dst_old") and not (root / "dst_old").exists()
+        (root / "src_loop").mkdir()
+        (root / "src_loop" / "u2r_morph.bin").write_bytes(b"loop")
+        kept = deploy._sync_npc_animator_bundle(root / "src_loop", root / "dst_new") and (root / "dst_new" / "u2r_morph.bin").is_file()
+        missing = not deploy._sync_npc_animator_bundle(root / "no_such_folder", root / "dst_none")
+    return removed and kept and missing
+
+
+def _ndmf_dependency_checks(print_status_result) -> bool:
+    import json
+    import tempfile
+
+    import u2r_ndmf_dependencies as deps
+
+    def project(root: Path, packages: tuple = (), assets: tuple = (), manifest: tuple = ()) -> Path:
+        (root / "Assets" / "Tools").mkdir(parents=True)
+        (root / "Packages").mkdir()
+        for name in packages:
+            (root / "Packages" / name).mkdir()
+        for name in assets:
+            folder = root / "Assets" / "Tools" / name
+            folder.mkdir()
+            (folder / "package.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+        (root / "Packages" / "manifest.json").write_text(json.dumps({"dependencies": {pkg_name: "1.0.0" for pkg_name in manifest}}), encoding="utf-8")
+        return root
+
+    both = deps.REQUIRED_PACKAGES
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        in_packages = project(base / "pk", packages=both)
+        in_assets = project(base / "as", assets=both)
+        mixed = project(base / "mx", packages=(both[0],), assets=(both[1],))
+        listed = project(base / "ls", manifest=both)
+        bare = project(base / "bare")
+        scene = base / "bare" / "Assets" / "Avatar.unity"
+        scene.write_text("%YAML 1.1", encoding="utf-8")
+        archives = [base / ("avatar" + suffix) for suffix in (".zip", ".7z", ".rar", ".unitypackage", ".tar.gz")]
+        for archive in archives:
+            archive.write_bytes(b"x")
+        found = (
+            not deps.missing_packages(in_packages) and not deps.missing_packages(in_assets)
+            and not deps.missing_packages(mixed) and not deps.missing_packages(listed)
+            and deps.locate_package(in_packages, both[0]) == deps.LOCATION_PACKAGES
+            and deps.locate_package(in_assets, both[0]) == deps.LOCATION_ASSETS
+            and deps.missing_packages(bare) == list(both)
+        )
+        refused = False
+        try:
+            deps.require_dependencies(scene, bare, "pt")
+        except deps.U2RDependencyError as error:
+            refused = both[0] in str(error) and "Faltando" in str(error)
+        skipped = all(deps.require_dependencies(archive, bare, "en") is None for archive in archives)
+        installed_ok = deps.require_dependencies(scene, in_assets, "en") is None
+    detail = f"found={found} refused={refused} compressed_skipped={skipped} installed_ok={installed_ok}"
+    return print_status_result(i18n.translate("tests.u2r_ndmf_dependencies"), found and refused and skipped and installed_ok, detail)
 
 
 def run_u2r_checks(print_status_result) -> bool:
@@ -588,4 +656,5 @@ def run_u2r_checks(print_status_result) -> bool:
         & _hanging_chain_checks(print_status_result)
         & _overlay_hidden_checks(print_status_result)
         & _npc_loop_checks(print_status_result)
+        & _ndmf_dependency_checks(print_status_result)
     )

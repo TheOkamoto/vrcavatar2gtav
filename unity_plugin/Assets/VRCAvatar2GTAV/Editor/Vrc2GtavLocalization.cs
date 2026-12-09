@@ -57,6 +57,12 @@ namespace Vrc2Gtav.Editor
                 "Dynamic Bone não é suportado: '{0}' usa em {1}. O VRChat descontinuou esse asset; converta em VRChat SDK > Utilities > Convert DynamicBones To PhysBones. Build bloqueado.",
                 "Dynamic Bone には対応していません：'{0}' の {1} で使われています。VRChat では非推奨です。VRChat SDK > Utilities > Convert DynamicBones To PhysBones で変換してください。ビルドできません。"
             },
+            ["avatar.ndmf_missing"] = new[]
+            {
+                "Not installed in this project: {0}. NDMF and Modular Avatar are required, in the Packages folder (VRChat Creator Companion) or in the Assets folder. Build blocked.",
+                "Não instalado neste projeto: {0}. NDMF e Modular Avatar são necessários, na pasta Packages (VRChat Creator Companion) ou na pasta Assets. Build bloqueado.",
+                "このプロジェクトに未インストール: {0}。NDMF と Modular Avatar が必要です。Packages フォルダ (VRChat Creator Companion) または Assets フォルダに入れてください。ビルドを停止しました。"
+            },
             ["avatar.dirty_warning"] = new[]
             {
                 "The active scene has unsaved changes. Save it so Python/Blender reads the latest Hierarchy setup.",
@@ -449,6 +455,12 @@ namespace Vrc2Gtav.Editor
                 "Animator Playable Layers - {0}",
                 "Camadas do Animator - {0}",
                 "Animator レイヤー - {0}"
+            },
+            ["anim.story_character_note"] = new[]
+            {
+                "Story characters have no Expression Menu: only the looping accessories of this avatar (wings, rings...) are exported, so hidden outfit pieces never reach the game.",
+                "Personagens da história não têm Expression Menu: só os acessórios em laço deste avatar (asas, argolas...) são exportados, e peças de roupa escondidas não chegam ao jogo.",
+                "ストーリーキャラにはExpression Menuがありません。このアバターのループする小物(羽・リングなど)だけを出力し、非表示の衣装パーツはゲームに入りません。"
             },
             ["anim.export_toggle"] = new[]
             {

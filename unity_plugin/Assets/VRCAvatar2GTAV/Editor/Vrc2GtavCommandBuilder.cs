@@ -264,6 +264,13 @@ namespace Vrc2Gtav.Editor
                 if (texItems.Count > 0) fields.Add("\"texture_overrides\": {" + string.Join(", ", texItems) + "}");
             }
             var animOverrides = new List<string>();
+            if (Vrc2GtavStoryNpcs.IsStoryModel(targetPed))
+            {
+                // No menu for a story character: only its looping accessories travel, so hidden outfit pieces stay out.
+                AddJsonPathPair(animOverrides, "ndmf_bake", Vrc2GtavNdmfBake.BakeForExport(slot.Avatar, prof, true), useWsl);
+                fields.Add("\"animator_layers\": {\"export\": false, \"layer_overrides\": {" + string.Join(", ", animOverrides) + "}}");
+                return "    {" + string.Join(", ", fields) + "}";
+            }
             AddJsonPathPair(animOverrides, "fx", ResolveAnimatorPath(prof.FxControllerObj, prof.FxControllerPath), useWsl);
             AddJsonPathPair(animOverrides, "gesture", ResolveAnimatorPath(prof.GestureControllerObj, prof.GestureControllerPath), useWsl);
             AddJsonPathPair(animOverrides, "action", ResolveAnimatorPath(prof.ActionControllerObj, prof.ActionControllerPath), useWsl);
@@ -635,9 +642,9 @@ namespace Vrc2Gtav.Editor
         }
 
         /// <summary>Bakes the exported avatar when the profile asks for it; returns the info JSON path or "" (offline emulation is used then).</summary>
-        public static string BakeForExport(ResolvedAvatarSource avatar, Vrc2GtavSlotProfile prof)
+        public static string BakeForExport(ResolvedAvatarSource avatar, Vrc2GtavSlotProfile prof, bool loopsOnly = false)
         {
-            if (prof == null || !prof.ExportAnimatorLayers || !prof.BakeWithNdmf || !IsAvailable()) return string.Empty;
+            if (prof == null || (!loopsOnly && !prof.ExportAnimatorLayers) || !prof.BakeWithNdmf || !IsAvailable()) return string.Empty;
             GameObject source = avatar != null ? avatar.ObjectRef as GameObject : null;
             if (source == null) return string.Empty;
             string dir = Path.Combine(Path.GetDirectoryName(Application.dataPath) ?? string.Empty, "Temp", "Vrc2GtavNdmfBake");
