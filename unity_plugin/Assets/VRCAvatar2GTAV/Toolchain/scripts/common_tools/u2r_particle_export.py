@@ -64,7 +64,7 @@ def load_particle_items(bake_path: Any) -> List[Dict[str, Any]]:
 
 def _vec(raw: Any, keys: str = "xyz") -> List[float]:
     source = raw if isinstance(raw, dict) else {}
-    return [float(source.get(key, 0.0)) for key in keys]
+    return [float(source.get(key) if source.get(key) is not None else 0.0) for key in keys]  # a JSON null reads as 0
 
 
 def _rounded(values: Sequence[float]) -> List[float]:
@@ -119,7 +119,8 @@ def place_emitters(
             continue
         rotation, unity_scale = fit
         matrix = numpy.asarray(target[0], dtype=float)
-        axes = matrix[:3, :3] / numpy.linalg.norm(matrix[:3, :3], axis=0)
+        axis_lengths = numpy.linalg.norm(matrix[:3, :3], axis=0)
+        axes = matrix[:3, :3] / numpy.where(axis_lengths > 1e-9, axis_lengths, 1.0)  # a zero-scale bone must not give NaN
         to_bone = axes.T @ rotation
         total = unity_scale * float(scale_factor)
         world = (anchor + rotation @ (numpy.array(_vec(item.get("position"))) * unity_scale)) * float(scale_factor)
@@ -176,6 +177,15 @@ def place_emitters(
     index_by_path = {record["path"]: index for index, (record, _) in enumerate(kept)}
     for record, parent in kept:
         record["parent"] = index_by_path.get(parent, -1) if parent else -1
+    for index, (record, _) in enumerate(kept):  # a sub-emitter chain that loops back on itself (or onto itself) has no root
+        seen = {index}
+        above = record["parent"]
+        while above >= 0:
+            if above in seen:
+                record["parent"] = -1
+                break
+            seen.add(above)
+            above = kept[above][0]["parent"]
     return [record for record, _ in kept]
 
 

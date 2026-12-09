@@ -95,7 +95,8 @@ public:
 
     ~VToonAnimatorSkeleton() {
         Shutdown();
-        DeleteCriticalSection(&syncLock_);
+        // A worker that outlived the wait below still uses the lock: leaking one lock beats a crash on unload
+        if (!workerLeaked_) DeleteCriticalSection(&syncLock_);
     }
 
     bool LoadPosePack(const std::string& poseBinPath) {
@@ -151,9 +152,10 @@ public:
     void Shutdown() {
         ClearActivePose();
         sharedPoseWriter_.Close();
+        U2RPoseHook::Instance().Detach(this);
         InterlockedExchange(&stopWorker_, 1);
         if (workerThread_) {
-            WaitForSingleObject(workerThread_, 250);
+            if (WaitForSingleObject(workerThread_, 2000) == WAIT_TIMEOUT) workerLeaked_ = true;
             CloseHandle(workerThread_);
             workerThread_ = nullptr;
         }
@@ -702,7 +704,8 @@ private:
                 restLocalPos_[slotIdx] = {allRestLoc[boneIdx].col3[0], allRestLoc[boneIdx].col3[1], allRestLoc[boneIdx].col3[2]};
                 restObjQuat_[slotIdx] = AnimQuatFromMat34(allRestObj[boneIdx]);
                 restObjPos[slotIdx] = {allRestObj[boneIdx].col3[0], allRestObj[boneIdx].col3[1], allRestObj[boneIdx].col3[2]};
-                restInterParentObj_[slotIdx] = (hasParentIndices_ && parentIndices_[boneIdx] >= 0)
+                restInterParentObj_[slotIdx] = (hasParentIndices_ && parentIndices_[boneIdx] >= 0 &&
+                                                static_cast<uint32_t>(parentIndices_[boneIdx]) < resolvedNumBones_)
                     ? AnimQuatFromMat34(allRestObj[parentIndices_[boneIdx]])
                     : AnimQuat{0.0f, 0.0f, 0.0f, 1.0f};
             } else {
@@ -748,10 +751,24 @@ private:
         }
     }
 
+    // A ped whose skeleton cannot be found is retried once a second, not on every frame: the search reads a lot of memory
+    // and calls a dozen natives, which stalled the script thread each time.
     bool EnsurePedSkeletonResolved(VToonNativeInvoker& natives, int pedHandle) {
         uint8_t* pedPtr = ResolvePedBaseAddress(pedHandle);
         if (!pedPtr) return false;
         const uint64_t pedBase = reinterpret_cast<uint64_t>(pedPtr);
+        const ULONGLONG nowTick = GetTickCount64();
+        if (pedBase == failedPedAddr_ && nowTick - failedTick_ < 1000u) return false;
+        if (TryResolvePedSkeleton(natives, pedHandle, pedBase)) {
+            failedPedAddr_ = 0u;
+            return true;
+        }
+        failedPedAddr_ = pedBase;
+        failedTick_ = nowTick;
+        return false;
+    }
+
+    bool TryResolvePedSkeleton(VToonNativeInvoker& natives, int pedHandle, uint64_t pedBase) {
         if (pedBase == resolvedPedAddr_ && resolvedCrSkel_ != 0u) {
             uint64_t curData = 0u;
             uint16_t curCount = 0u;
@@ -824,8 +841,11 @@ private:
     U2RGamePoseCache gameCache_;
     HANDLE workerThread_ = nullptr;
     volatile LONG stopWorker_ = 0;
+    bool workerLeaked_ = false;  // the worker did not stop in time: its lock must stay alive
 
     uint64_t resolvedPedAddr_ = 0u;
+    uint64_t failedPedAddr_ = 0u;  // last ped whose skeleton search failed, and when
+    ULONGLONG failedTick_ = 0u;
     uint64_t resolvedCrSkel_ = 0u;
     uint64_t resolvedSkelData_ = 0u;
     uint64_t resolvedLocalPtr_ = 0u;

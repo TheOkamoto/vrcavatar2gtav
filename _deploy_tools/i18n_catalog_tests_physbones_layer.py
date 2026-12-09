@@ -1078,6 +1078,11 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "表情メニュー: VRChat風のなめらかなマウスとスローモーション設定（設定ファイルと操作キー）、すべて文書化",
         "pt": "Expression menu: mouse suave como no VRChat e opção de slow-motion (configuração e tecla ao vivo), tudo documentado",
     },
+    "tests.u2r_audit_fixes": {
+        "en": "Audit fixes hold: same-named audio clips keep both files, big WAV headers read, sub-emitter loops are cut, bad numbers and corrupt packs are rejected",
+        "ja": "監査の修正が維持される: 同名の音声クリップは両方残り、大きなWAVヘッダーも読め、サブエミッターの循環は切られ、不正な数値や壊れたパックは拒否される",
+        "pt": "Correções da auditoria valem: áudios com o mesmo nome mantêm os dois arquivos, cabeçalho WAV grande é lido, laços de sub-emissor são cortados, números ruins e pacotes corrompidos são rejeitados",
+    },
     "tests.u2r_scene_picker": {
         "en": "A scene file chosen in the Unity window asks for its avatar in a Unity window, never in a text menu",
         "ja": "Unityウィンドウで選んだシーンファイルは、テキストメニューではなくUnityウィンドウでアバターを選ぶ",

@@ -194,6 +194,6 @@ def cached_docs(
         try:
             packed = zlib.compress(json.dumps(docs).encode("utf-8"), 1)
             database.execute("INSERT OR REPLACE INTO docs VALUES (?, ?, ?)", (digest, now, packed))
-        except sqlite3.Error:
+        except (sqlite3.Error, TypeError, ValueError):  # the cache is an optimisation: a doc it cannot serialise is simply not cached
             pass
     return docs

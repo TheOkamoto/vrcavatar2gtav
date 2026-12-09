@@ -251,9 +251,11 @@ public:
             for (float factor : tracked.applied) count += factor != 0.0f ? 1u : 0u;
             moving = (std::max)(moving, count);
         }
+        // sets_ is filled by the loader thread: it may only be read once ready_ says the loader is done
+        if (!ready_.load(std::memory_order_acquire) || activePed.empty()) return std::string();
         const std::string line = "[U2R morph] ped=" + activePed + " files=" + std::to_string(sets_.size()) +
             " buffers=" + std::to_string(buffers) + " shapes_moved=" + std::to_string(moving);
-        if (line == lastStatus_ || (!ready_.load(std::memory_order_acquire)) || activePed.empty()) return std::string();
+        if (line == lastStatus_) return std::string();
         lastStatus_ = line;
         ++reports_;
         return line + " animator_values=" + std::to_string(values.size());

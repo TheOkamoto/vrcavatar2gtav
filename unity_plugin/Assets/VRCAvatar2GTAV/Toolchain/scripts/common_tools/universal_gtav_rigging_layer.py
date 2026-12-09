@@ -813,6 +813,9 @@ def prepare_universal_npc_build(
             if old_file.is_file():
                 old_file.unlink()
         animator_runtime_info = {"bundle_dir": str(loops_dir), "loops_only": True}
+    if should_export_animator:
+        # A bundle of an earlier build must never be deployed when this build's export fails or is skipped below.
+        shutil.rmtree(package_dir / "animator_runtime", ignore_errors=True)
     if should_export_animator and selected_scene_or_prefab is not None and selected_scene_or_prefab.is_file():
         emit_slot_progress(
             0.38,
@@ -883,6 +886,8 @@ def prepare_universal_npc_build(
             )
         except Exception as anim_exc:
             print(f"[Animator] Skipped runtime bundle for '{effective_avatar_name}': {anim_exc}", flush=True)
+            shutil.rmtree(package_dir / "animator_runtime", ignore_errors=True)  # no half-written bundle either
+            animator_runtime_info = {}
 
     manifest_data: Dict[str, Any] = {
         "ped_name": norm_ped,

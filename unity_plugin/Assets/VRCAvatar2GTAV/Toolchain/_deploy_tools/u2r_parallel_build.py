@@ -111,7 +111,10 @@ class ProgressBoard:
         if not found:
             return f"[{label}] {line}"
         # Inverse of universal_gtav_rigging_layer.compute_overall_progress_pct.
-        fraction = float(found.group(1)) / (self.build_share * 100.0) * self.slot_total - slot_index
+        try:
+            fraction = float(found.group(1)) / (self.build_share * 100.0) * self.slot_total - slot_index
+        except ValueError:  # the pattern also accepts text such as "1.2.3": show the line as it came
+            return f"[{label}] {line}"
         with self.gate:
             self.fractions[slot_index] = max(self.fractions[slot_index], min(1.0, max(0.0, fraction)))
             overall = sum(self.fractions) / self.slot_total * self.build_share * 100.0

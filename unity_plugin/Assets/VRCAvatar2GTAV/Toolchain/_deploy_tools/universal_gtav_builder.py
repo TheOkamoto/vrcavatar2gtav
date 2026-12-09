@@ -905,6 +905,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
             bpy.data.objects.remove(obj_item, do_unlink=True)
 
     uv_regions_lower = {key.lower(): val for key, val in uv_regions_by_mat.items()}
+    resolved_mat_paths: Dict[str, str] = {}  # Path.resolve() hits the disk, and it ran for every polygon of every material
 
     def _resolve_mat_region(mat_obj: Any) -> Dict[str, Any]:
         if mat_obj is not None:
@@ -913,12 +914,15 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 found_path = uv_regions_by_mat_path.get(u_path)
                 if found_path is not None:
                     return found_path
-                try:
-                    resolved_u = str(Path(u_path).resolve()).replace("\\", "/").lower()
-                    if resolved_u in uv_regions_by_mat_path:
-                        return uv_regions_by_mat_path[resolved_u]
-                except OSError:
-                    pass
+                resolved_u = resolved_mat_paths.get(u_path)
+                if resolved_u is None:
+                    try:
+                        resolved_u = str(Path(u_path).resolve()).replace("\\", "/").lower()
+                    except (OSError, ValueError):  # ValueError: embedded NUL or an invalid path on Windows
+                        resolved_u = ""
+                    resolved_mat_paths[u_path] = resolved_u
+                if resolved_u and resolved_u in uv_regions_by_mat_path:
+                    return uv_regions_by_mat_path[resolved_u]
             u_name = str(mat_obj.get("vrc2gtav_mat_name", "") or "").strip()
             if u_name:
                 found_u = uv_regions_by_mat.get(u_name) or uv_regions_lower.get(u_name.lower())
@@ -997,6 +1001,10 @@ def run_in_blender_build(manifest_path: Path) -> None:
         bpy, mesh_objs, blendshape_helper.is_body_or_face_skin_mesh, _unity_layer_queue, tight_names=skin_tight_names,
     )
 
+    if not processed_objs:
+        raise RuntimeError(
+            f"[Rigging] No mesh with geometry is left to export for {ped_name}: every avatar mesh was skipped (zero vertices)."
+        )
     bpy.ops.object.select_all(action="DESELECT")
     for proc_obj in processed_objs:
         proc_obj.select_set(True)
@@ -1266,6 +1274,10 @@ def run_in_blender_build(manifest_path: Path) -> None:
         drawable_dict_empty = create_empty_object(SollumType.DRAWABLE_DICTIONARY)
         drawable_dict_empty.name = ped_name
         primary_set = set(comp_primary_keys)
+        if not comp_primary_keys and not comp_all_keys:
+            raise RuntimeError(
+                f"[ComponentPed] No drawable key found for {ped_name}: the vanilla ped has no 'vanilla_ped_ydd' drawable list to mirror."
+            )
         first_primary = comp_primary_keys[0] if comp_primary_keys else comp_all_keys[0]
         exported_primary_meshes: List[Any] = []
 
@@ -1446,6 +1458,14 @@ def run_in_blender_build(manifest_path: Path) -> None:
                     print(f"[Animator Link Warning] {link_warn}", flush=True)
         except Exception as link_exc:
             print(f"[Animator] Skipped export target linking: {link_exc}", flush=True)
+            # A links file left by an older build points at meshes and morphs of that build: drop it so the runtime never trusts it.
+            try:
+                stale_links = project_paths.to_host_path(anim_runtime["links_path"])
+                if stale_links.is_file():
+                    stale_links.unlink()
+                    print("[Animator] Removed the stale animator_links.json (targets will not resolve until the link step succeeds).", flush=True)
+            except Exception as stale_exc:  # best effort only: the build itself must not fail here
+                print(f"[Animator] Could not remove the stale links file: {stale_exc}", flush=True)
 
 
 def build_and_deploy_npc_from_source(

@@ -124,8 +124,8 @@ inline std::vector<U2REmitterDef> U2RReadEmitters(const JsonValue& root) {
         def.maxParticles = (std::min)(1000, (std::max)(0, row.Int("max_particles", 100)));
         def.shape = row.Int("shape", -1);
         def.renderMode = row.Int("render_mode");
-        def.tilesX = (std::max)(1, row.Int("tiles_x", 1));
-        def.tilesY = (std::max)(1, row.Int("tiles_y", 1));
+        def.tilesX = (std::min)(64, (std::max)(1, row.Int("tiles_x", 1)));  // the product below must not overflow an int
+        def.tilesY = (std::min)(64, (std::max)(1, row.Int("tiles_y", 1)));
         def.parent = row.Int("parent", -1);
         def.parentTrigger = row.Int("parent_trigger");
         if (const JsonValue* bursts = row.Find("bursts")) {
@@ -144,9 +144,26 @@ inline std::vector<U2REmitterDef> U2RReadEmitters(const JsonValue& root) {
     }
     const int total = static_cast<int>(defs.size());
     for (U2REmitterDef& def : defs) {
-        if (def.parent >= total) def.parent = -1;
+        if (def.parent >= total || def.parent < -1) def.parent = -1;
+    }
+    // A sub-emitter must lead to a root: its own index, or a loop of parents, would make Step spawn into the list it iterates.
+    for (int idx = 0; idx < total; ++idx) {
+        int above = defs[static_cast<size_t>(idx)].parent;
+        for (int hops = 0; above >= 0; ++hops) {
+            if (above == idx || hops > total) {
+                defs[static_cast<size_t>(idx)].parent = -1;
+                break;
+            }
+            above = defs[static_cast<size_t>(above)].parent;
+        }
     }
     return defs;
+}
+
+// Particle count from a float that may be negative, NaN or huge: 0 .. `limit` (a plain cast of those values is undefined)
+inline int U2RClampCount(float value, int limit = 1000) {
+    if (!(value > 0.0f)) return 0;
+    return value >= static_cast<float>(limit) ? limit : static_cast<int>(value);
 }
 
 // Half-size RGBA8 image; colors are weighted by alpha so see-through texels do not darken the edges
@@ -238,15 +255,15 @@ public:
             if (!source.active) continue;
             const U2REmitterDef& above = (*defs_)[static_cast<size_t>(def.parent)];
             int burst = 0;
-            for (const auto& entry : def.bursts) burst += static_cast<int>(entry[1]);
+            for (const auto& entry : def.bursts) burst += U2RClampCount(entry[1]);
             if (def.parentTrigger == 0) {  // follows each living parent particle
                 for (const Particle& part : source.parts) {
-                    const int count = static_cast<int>(def.rate * step + Random());
+                    const int count = U2RClampCount(def.rate * step + Random());
                     Spawn(def, state, frame, count, alive, true, WorldOf(above, part, frames));
                 }
                 for (const U2RVec3& where : source.births) Spawn(def, state, frame, burst, alive, true, where);
             } else {
-                const int count = burst > 0 ? burst : static_cast<int>(def.rate * (std::min)(def.duration, 0.25f));
+                const int count = burst > 0 ? burst : U2RClampCount(def.rate * (std::min)(def.duration, 0.25f));
                 for (const U2RVec3& where : source.deaths) Spawn(def, state, frame, count, alive, true, where);
             }
         }
@@ -388,7 +405,7 @@ private:
         const float before = (std::max)(0.0f, now - step);
         if (!def.looping && before >= def.duration) return;
         state.carry += def.rate * (now - before);
-        const int steady = static_cast<int>(state.carry);
+        const int steady = U2RClampCount(state.carry);
         state.carry -= static_cast<float>(steady);
         int count = steady;
         for (const auto& burst : def.bursts) {
@@ -396,7 +413,7 @@ private:
                 if (!def.looping) return moment > burst[0] ? 1 : 0;
                 return (std::max)(0, static_cast<int>(std::ceil((moment - burst[0]) / def.duration)));
             };
-            if (passed(now) > passed(before)) count += static_cast<int>(burst[1]);
+            if (passed(now) > passed(before)) count += U2RClampCount(burst[1]);
         }
         Spawn(def, state, frame, count, alive, false, U2RVec3{});
     }

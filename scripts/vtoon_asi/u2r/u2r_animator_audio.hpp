@@ -13,6 +13,7 @@
  * (sounds that VRChat triggers by contact cannot fire here) and GTAVVToon.log records the device, each voice and the peak.
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -116,7 +117,7 @@ public:
             if (enabledIt != floats.end()) enabled = enabledIt->second >= 0.5f;
             float volume = def.volume;
             const auto volumeIt = floats.find(def.path + "|AudioSource.m_Volume");
-            if (volumeIt != floats.end()) volume = volumeIt->second;
+            if (volumeIt != floats.end()) volume = ClampVolume(volumeIt->second);  // curve overshoot or NaN must not become noise
             const bool want = active && enabled && !def.mute && def.playOnAwake;
 
             if (def.playing && !mixer.IsPlaying(def.key)) {
@@ -158,6 +159,11 @@ private:
         std::vector<std::string> chainPaths;
         std::vector<bool> chainActive;
     };
+
+    static float ClampVolume(float value) {
+        if (!(value == value)) return 0.0f;
+        return (std::min)(1.0f, (std::max)(0.0f, value));
+    }
 
     U2RAudioBuffer BufferFor(const std::string& relFile) {
         auto foundIt = bufferByFile_.find(relFile);
@@ -222,7 +228,7 @@ private:
             if (fileIt == fileByAsset_.end()) continue;
             const U2RAudioBuffer buffer = BufferFor(fileIt->second);
             const float unitRand = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
-            const float volume = behav.volumeMin + unitRand * (behav.volumeMax - behav.volumeMin);
+            const float volume = ClampVolume(behav.volumeMin + unitRand * (behav.volumeMax - behav.volumeMin));
             if (buffer) {
                 U2RAudioMixer::Get().Start(voiceKey, buffer, volume, behav.audioLoop, behav.audioDelaySec);
                 LogVToonMessage("[U2R audio] start behaviour " + voiceKey + " vol=" + std::to_string(volume));

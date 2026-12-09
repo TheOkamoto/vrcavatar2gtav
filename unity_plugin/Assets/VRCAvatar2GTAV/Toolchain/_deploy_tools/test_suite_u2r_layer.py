@@ -754,6 +754,70 @@ def _radial_menu_feel_checks(print_status_result) -> bool:
     )
 
 
+def _audit_fix_checks(print_status_result) -> bool:
+    import struct
+    import tempfile
+
+    import animator_audio_layer as audio
+    import u2r_particle_export as export
+
+    repo = Path(__file__).resolve().parents[2]
+    scratch = Path(tempfile.mkdtemp(prefix="u2r_audit_"))
+
+    def _wav(path: Path, junk: int = 0, bits: int = 16) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fmt = struct.pack("<HHIIHH", 1, 1, 22050, 44100, 2, bits)
+        chunks = (b"JUNK" + struct.pack("<I", junk) + b"\x00" * junk if junk else b"")
+        body = b"WAVE" + chunks + b"fmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", 4) + b"\x00\x00\x00\x00"
+        path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+    first, second, eight = scratch / "a" / "hit.wav", scratch / "b" / "hit.wav", scratch / "c.wav"
+    _wav(first)
+    _wav(second, junk=200)  # a LIST/JUNK chunk larger than the old 64-byte peek
+    _wav(eight, bits=8)
+    packed = audio.package_audio({"sources": [{"wav": str(first)}, {"wav": str(second)}], "files": {}}, scratch / "bundle")
+    names = [row["file"] for row in packed["sources"]]
+    audio_ok = audio.is_pcm16_wav(first) and audio.is_pcm16_wav(second) and not audio.is_pcm16_wav(eight)
+    audio_ok = audio_ok and len(set(names)) == 2 and all((scratch / "bundle" / name).is_file() for name in names)
+
+    def _emitter(path: str, parent: str) -> dict:
+        return {"path": path, "anchor": "Palm_X", "human_bone": "RightHand", "chain_active": [False, True], "parent_system": parent,
+                "position": None}
+    joints = {"Palm_X": (0.0, 0.0, 1.0), "Index_X": (0.02, 0.09, 1.01), "Thumb_X": (-0.03, 0.03, 1.02)}
+    matrix = __import__("numpy").eye(4)
+    rows = [dict(_emitter("a", "a"), joint_names=["Index_X", "Thumb_X"],
+                 joint_points=[{"x": 0.02, "y": 0.09, "z": 0.01}, {"x": -0.03, "y": 0.03, "z": 0.02}]),
+            dict(_emitter("b", "c"), joint_names=["Index_X", "Thumb_X"],
+                 joint_points=[{"x": 0.02, "y": 0.09, "z": 0.01}, {"x": -0.03, "y": 0.03, "z": 0.02}]),
+            dict(_emitter("c", "b"), joint_names=["Index_X", "Thumb_X"],
+                 joint_points=[{"x": 0.02, "y": 0.09, "z": 0.01}, {"x": -0.03, "y": 0.03, "z": 0.02}])]
+    placed = export.place_emitters(rows, joints.get, {"SKEL_R_Hand": (matrix, 1)}, 1.0, 0.0)
+    loops_ok = len(placed) == 3 and all(
+        row["parent"] == -1 or (0 <= row["parent"] < len(placed) and placed[row["parent"]]["path"] != row["path"]) for row in placed
+    ) and placed[0]["parent"] == -1 and any(row["parent"] == -1 for row in placed[1:])
+
+    def _source(*parts: str) -> str:
+        return repo.joinpath(*parts).read_text(encoding="utf-8").replace(chr(13), "")
+
+    sim = _source("scripts", "vtoon_asi", "u2r", "u2r_particle_sim.hpp")
+    jsn = _source("scripts", "vtoon_asi", "u2r", "u2r_animator_json.hpp")
+    pack = _source("scripts", "vtoon_asi", "u2r", "u2r_animator_pose_pack.hpp")
+    skeleton = _source("scripts", "vtoon_asi", "u2r", "u2r_animator_skeleton.hpp")
+    mixer = _source("scripts", "vtoon_asi", "u2r", "u2r_audio_mixer.hpp")
+    sound = _source("scripts", "vtoon_asi", "u2r", "u2r_animator_audio.hpp")
+    persist = _source("scripts", "vtoon_asi", "u2r", "u2r_animator_persist.hpp")
+    code_ok = (
+        "U2RClampCount" in sim and "hops > total" in sim and "def.parent < -1" in sim
+        and "uint64_t U64(" in jsn and "raw >= 2147483647.0" in jsn and "0xFFFDu" in jsn
+        and "parVal >= slotIdx" in pack
+        and "failedTick_" in skeleton and "workerLeaked_" in skeleton and "Detach(this)" in skeleton
+        and "static_cast<size_t>(chunkSize)" in mixer and "dstFramesExact" in mixer
+        and "ClampVolume" in sound and "std::isfinite" in persist
+    )
+    detail = f"audio={audio_ok} loops={loops_ok} code={code_ok}"
+    return print_status_result(i18n.translate("tests.u2r_audit_fixes"), audio_ok and loops_ok and code_ok, detail)
+
+
 def _debug_hud_off_check(print_status_result) -> bool:
     import tempfile
 
@@ -814,5 +878,6 @@ def run_u2r_checks(print_status_result) -> bool:
         & _vtoon_id_range_checks(print_status_result)
         & _scene_picker_checks(print_status_result)
         & _radial_menu_feel_checks(print_status_result)
+        & _audit_fix_checks(print_status_result)
         & _debug_hud_off_check(print_status_result)
     )

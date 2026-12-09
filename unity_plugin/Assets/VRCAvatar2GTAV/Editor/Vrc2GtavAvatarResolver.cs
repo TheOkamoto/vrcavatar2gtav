@@ -777,6 +777,7 @@ namespace Vrc2Gtav.Editor
         private sealed class Entry
         {
             public string Name;
+            public string Label;
             public GameObject Loaded;
         }
 
@@ -820,6 +821,15 @@ namespace Vrc2Gtav.Editor
                 foreach (string name in Vrc2GtavAvatarResolver.ReadUnloadedSceneAvatarNames(scene.SceneAssetPath))
                     win._entries.Add(new Entry { Name = name });
             }
+            // Avatars that share a name get a number, so the buttons can be told apart
+            var total = new Dictionary<string, int>();
+            foreach (Entry entry in win._entries) total[entry.Name] = total.TryGetValue(entry.Name, out int count) ? count + 1 : 1;
+            var seen = new Dictionary<string, int>();
+            foreach (Entry entry in win._entries)
+            {
+                seen[entry.Name] = seen.TryGetValue(entry.Name, out int index) ? index + 1 : 1;
+                entry.Label = total[entry.Name] > 1 ? entry.Name + " (" + seen[entry.Name] + ")" : entry.Name;
+            }
             win.ShowUtility();
         }
 
@@ -827,6 +837,14 @@ namespace Vrc2Gtav.Editor
 
         private void OnGUI()
         {
+            // After a script recompile the window comes back with no scene and no callback (neither survives a domain
+            // reload): it can do nothing useful, so it closes and the "choose avatar" button opens a fresh one
+            if (_scene == null || _onPicked == null)
+            {
+                Close();
+                GUIUtility.ExitGUI();
+                return;
+            }
             EditorGUILayout.LabelField(Vrc2GtavLocalization.Get(_langMode, "avatar.scene_pick_header"), EditorStyles.boldLabel);
             EditorGUILayout.LabelField(Path.GetFileName(_scene?.SourcePath ?? string.Empty), EditorStyles.miniLabel);
             _filter = EditorGUILayout.TextField(Vrc2GtavLocalization.Get(_langMode, "avatar.scene_pick_filter"), _filter);
@@ -839,7 +857,7 @@ namespace Vrc2Gtav.Editor
             foreach (Entry entry in _entries)
             {
                 if (_filter.Length > 0 && entry.Name.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                if (!GUILayout.Button(entry.Name, GUILayout.Height(24f))) continue;
+                if (!GUILayout.Button(entry.Label ?? entry.Name, GUILayout.Height(24f))) continue;
                 _onPicked?.Invoke(Resolve(entry));
                 Close();
                 GUIUtility.ExitGUI();

@@ -46,12 +46,16 @@ public:
         skeletonDriver_.EnsurePoseHook();
         VToonAnimatorRuntime& animRuntime = VToonAnimatorRuntime::Instance();
         if (!animRuntime.IsLoaded()) {
-            StopAllAnimations(natives, 0);
+            // the ped is needed to stop a looping vanilla animation that was playing when the runtime went away
+            StopAllAnimations(natives, isPlayingVanilla_ ? natives.CallInt(kNativePlayerPedId) : 0);
             skeletonDriver_.LoadPosePack("");  // forget the pose pack so a reload (F10) or another ped re-reads it
             return;
         }
         const int pedHandle = natives.CallInt(kNativePlayerPedId);
-        if (pedHandle == 0 || natives.CallInt(kNativeEntityExists, pedHandle) == 0) return;
+        if (pedHandle == 0 || natives.CallInt(kNativeEntityExists, pedHandle) == 0) {
+            if (isPlayingVrcPose_ || isPlayingVanilla_) StopAllAnimations(natives, 0);  // no pose may stay active for a ped that is gone
+            return;
+        }
 
         skeletonDriver_.LoadPosePack(animRuntime.GetPosePackPath());
 

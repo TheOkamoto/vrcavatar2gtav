@@ -27,22 +27,29 @@ MAX_WAV_BYTES = 96 * 1024 * 1024  # a longer clip would bloat the bundle and the
 
 
 def is_pcm16_wav(wav_path: Path) -> bool:
-    """True when the file is a RIFF/WAVE container holding 16-bit integer PCM (what the runtime mixer reads)."""
+    """True when the file is a RIFF/WAVE container holding 16-bit integer PCM (what the runtime mixer reads).
+
+    The chunk list is walked with seeks, so a LIST/JUNK chunk of any size in front of `fmt ` does not hide the format."""
     try:
         with open(wav_path, "rb") as handle:
-            head = handle.read(64)
-    except OSError:
+            head = handle.read(12)
+            if len(head) < 12 or head[0:4] != b"RIFF" or head[8:12] != b"WAVE":
+                return False
+            for _ in range(64):  # a real file has a handful of chunks before `fmt `; the cap stops a malformed chain
+                chunk_head = handle.read(8)
+                if len(chunk_head) < 8:
+                    return False
+                chunk_id = chunk_head[0:4]
+                chunk_size = struct.unpack_from("<I", chunk_head, 4)[0]
+                if chunk_id == b"fmt ":
+                    body = handle.read(16)
+                    if len(body) < 16:
+                        return False
+                    audio_format, _channels, _rate, _bytes_sec, _align, bits = struct.unpack_from("<HHIIHH", body, 0)
+                    return audio_format == 1 and bits == 16
+                handle.seek(chunk_size + (chunk_size & 1), 1)
+    except (OSError, OverflowError):
         return False
-    if len(head) < 36 or head[0:4] != b"RIFF" or head[8:12] != b"WAVE":
-        return False
-    cursor = 12
-    while cursor + 8 <= len(head):
-        chunk_id = head[cursor : cursor + 4]
-        chunk_size = struct.unpack_from("<I", head, cursor + 4)[0]
-        if chunk_id == b"fmt " and cursor + 24 <= len(head):
-            audio_format, _channels, _rate, _bytes_sec, _align, bits = struct.unpack_from("<HHIIHH", head, cursor + 8)
-            return audio_format == 1 and bits == 16
-        cursor += 8 + chunk_size + (chunk_size & 1)
     return False
 
 
@@ -87,13 +94,24 @@ def package_audio(audio_info: Dict[str, Any], bundle_dir: Path) -> Dict[str, Any
     audio_dir = Path(bundle_dir) / AUDIO_DIR_NAME
     shutil.rmtree(audio_dir, ignore_errors=True)  # stale clips of an older build must not linger in the bundle
     copied: Dict[str, str] = {}
+    taken_names: Dict[str, str] = {}  # bundle file name (lower case) -> source path that owns it
 
     def place(wav_abs: str) -> str:
         known = copied.get(wav_abs)
         if known is not None:
             return known
         audio_dir.mkdir(parents=True, exist_ok=True)
-        rel_name = f"{AUDIO_DIR_NAME}/{Path(wav_abs).name}"
+        file_name = Path(wav_abs).name
+        owner = taken_names.get(file_name.lower())
+        if owner is not None and owner != wav_abs:
+            # Two different clips share a base name (`A/hit.wav` and `B/hit.wav`): keep both under distinct names.
+            stem, suffix = Path(file_name).stem, Path(file_name).suffix
+            counter = 2
+            while f"{stem}_{counter}{suffix}".lower() in taken_names:
+                counter += 1
+            file_name = f"{stem}_{counter}{suffix}"
+        taken_names[file_name.lower()] = wav_abs
+        rel_name = f"{AUDIO_DIR_NAME}/{file_name}"
         shutil.copyfile(wav_abs, Path(bundle_dir) / rel_name)
         copied[wav_abs] = rel_name
         return rel_name

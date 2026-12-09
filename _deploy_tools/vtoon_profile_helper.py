@@ -25,8 +25,6 @@ import vtoon_reflection
 import vtoon_rimshade
 
 
-MAX_VTOON_SLOTS = 16
-
 # Character ids 1..31. The low 4 bits travel in the red channel (steps of 16, as before); the 5th bit in the blue
 # channel (16 = low half, 40 = high half). BC1/BC3 keep 5 bits of blue (16 -> 24, 40 -> 41), so a threshold of 32
 # tells them apart, and every texture stamped with an id up to 15 keeps decoding to the same id.

@@ -105,7 +105,8 @@ inline bool SaveAnimatorPersistFile(
     bool firstEntry = true;
     for (const auto& paramPair : nonDefaultParams) {
         if (IsVrcBuiltinVolatileParam(paramPair.first)) continue;
-        char numBuf[32] = {};
+        if (!std::isfinite(paramPair.second)) continue;  // "nan" / "inf" are not JSON: one bad value would lose the whole file
+        char numBuf[64] = {};
         std::snprintf(numBuf, sizeof(numBuf), "%.4f", paramPair.second);
         outBuf << (firstEntry ? "\n" : ",\n");
         outBuf << "    \"" << EscapeAnimJsonString(paramPair.first) << "\": " << numBuf;
@@ -116,8 +117,8 @@ inline bool SaveAnimatorPersistFile(
     outBuf << "  \"blendshapes\": {";
     firstEntry = true;
     for (const auto& shapePair : evalBlendshapes) {
-        if (std::fabs(shapePair.second) < 1e-3f) continue;
-        char numBuf[32] = {};
+        if (!std::isfinite(shapePair.second) || std::fabs(shapePair.second) < 1e-3f) continue;
+        char numBuf[64] = {};
         std::snprintf(numBuf, sizeof(numBuf), "%.3f", shapePair.second);
         outBuf << (firstEntry ? "\n" : ",\n");
         outBuf << "    \"" << EscapeAnimJsonString(shapePair.first) << "\": " << numBuf;

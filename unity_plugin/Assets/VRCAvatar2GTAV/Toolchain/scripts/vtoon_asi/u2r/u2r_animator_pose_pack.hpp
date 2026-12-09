@@ -426,6 +426,12 @@ public:
                 std::memcpy(&tagVal, rawData_.data() + boneOff + static_cast<size_t>(slotIdx) * 4u, 2u);
                 std::memcpy(&parVal, rawData_.data() + boneOff + static_cast<size_t>(slotIdx) * 4u + 2u, 2u);
             }
+            // The pose is accumulated slot by slot, so a parent must be an earlier slot (the writer emits strict
+            // topological order); anything else is a corrupt pack and would read a slot that is not computed yet.
+            if (parVal < -1 || parVal >= slotIdx) {
+                Clear();
+                return false;
+            }
             boneTags_[slotIdx] = tagVal;
             parentSlots_[slotIdx] = parVal;
         }

@@ -377,8 +377,8 @@ private:
                 clipMeta.clipLength = clipPair.second.Flt("length", 0.0f);
                 clipMeta.loopTime = clipPair.second.Bool("loop_time", false);
                 clipMeta.hasMuscles = clipPair.second.Bool("has_body_muscles", clipPair.second.Bool("has_humanoid_muscles", false));
-                clipMeta.packOffset = static_cast<uint64_t>(clipPair.second.Num("pack_offset", 0.0));
-                clipMeta.packSize = static_cast<uint32_t>(clipPair.second.Num("pack_size", 0.0));
+                clipMeta.packOffset = clipPair.second.U64("pack_offset");
+                clipMeta.packSize = static_cast<uint32_t>(clipPair.second.U64("pack_size", 0xFFFFFFFFull));
                 clipsMeta_[clipPair.first] = std::move(clipMeta);
             }
         }
@@ -642,7 +642,10 @@ private:
             if (entry.isMute || !CheckConditionsLocked(entry.conds)) continue;
             const auto stateIter = layerRef.stateIndexById.find(entry.dstStateId);
             if (stateIter != layerRef.stateIndexById.end()) return static_cast<int>(stateIter->second);
-            if (!entry.dstMachineId.empty()) return ResolveEntryLocked(layerRef, entry.dstMachineId, depth + 1);
+            if (!entry.dstMachineId.empty()) {
+                const int nested = ResolveEntryLocked(layerRef, entry.dstMachineId, depth + 1);
+                if (nested >= 0) return nested;  // a sub machine that resolves to nothing lets the next entry transition try
+            }
         }
         const auto defIter = layerRef.stateIndexById.find(defaultId);
         if (defIter != layerRef.stateIndexById.end()) return static_cast<int>(defIter->second);

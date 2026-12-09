@@ -68,13 +68,15 @@ static U2RAudioBuffer LoadU2RWav(const std::string& filePath) {
             pcmBytes = (std::min)(static_cast<size_t>(chunkSize), avail);
             break;
         }
-        cursor += 8u + chunkSize + (chunkSize & 1u);
+        cursor += 8u + static_cast<size_t>(chunkSize) + (chunkSize & 1u);  // size_t: a 32-bit sum wrapped for sizes near 4 GiB
     }
     if (!pcmPtr || formatTag != 1u || bitDepth != 16u || channelCount == 0u || srcRate == 0u) return nullptr;
 
     const size_t srcFrames = pcmBytes / (2u * channelCount);
     if (srcFrames == 0u) return nullptr;
-    const size_t dstFrames = static_cast<size_t>(static_cast<double>(srcFrames) * kU2RMixRate / srcRate);
+    const double dstFramesExact = static_cast<double>(srcFrames) * kU2RMixRate / srcRate;
+    if (!(dstFramesExact >= 1.0) || dstFramesExact > static_cast<double>(kU2RMixRate) * 900.0) return nullptr;  // empty, or over 15 minutes
+    const size_t dstFrames = static_cast<size_t>(dstFramesExact);
     auto outBuf = std::make_shared<std::vector<int16_t>>(dstFrames * 2u);
     const int16_t* srcSamples = reinterpret_cast<const int16_t*>(pcmPtr);
     for (size_t frame = 0u; frame < dstFrames; ++frame) {

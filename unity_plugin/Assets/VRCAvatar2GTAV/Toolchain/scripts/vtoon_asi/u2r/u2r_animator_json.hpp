@@ -63,8 +63,21 @@ struct JsonValue {
         return static_cast<float>(Num(keyName, static_cast<double>(fallbackVal)));
     }
 
+    // Out-of-range, NaN or infinite numbers fall back or saturate: a plain cast of them is undefined behaviour.
     int Int(const char* keyName, int fallbackVal = 0) const {
-        return static_cast<int>(std::llround(Num(keyName, static_cast<double>(fallbackVal))));
+        const double raw = Num(keyName, static_cast<double>(fallbackVal));
+        if (!(raw == raw)) return fallbackVal;
+        if (raw >= 2147483647.0) return 2147483647;
+        if (raw <= -2147483648.0) return (-2147483647 - 1);
+        return static_cast<int>(std::llround(raw));
+    }
+
+    // Non-negative whole number (file offsets and sizes); negative, NaN and huge values read as 0 / the limit.
+    uint64_t U64(const char* keyName, uint64_t limit = 9007199254740992ull) const {
+        const double raw = Num(keyName, 0.0);
+        if (!(raw > 0.0)) return 0u;
+        if (raw >= static_cast<double>(limit)) return limit;
+        return static_cast<uint64_t>(raw);
     }
 
     bool Bool(const char* keyName, bool fallbackVal = false) const {
@@ -174,7 +187,12 @@ private:
                             if (unitTwo >= 0xDC00u && unitTwo <= 0xDFFFu) {
                                 const uint32_t fullCode = 0x10000u + (((unitOne - 0xD800u) << 10) | (unitTwo - 0xDC00u));
                                 AppendUtf8Codepoint(outStr, fullCode);
+                            } else {  // a high surrogate that no low one follows is U+FFFD; the second escape stands on its own
+                                AppendUtf8Codepoint(outStr, 0xFFFDu);
+                                AppendUtf8Codepoint(outStr, (unitTwo >= 0xD800u && unitTwo <= 0xDFFFu) ? 0xFFFDu : unitTwo);
                             }
+                        } else if (unitOne >= 0xD800u && unitOne <= 0xDFFFu) {  // lone surrogate: not a character
+                            AppendUtf8Codepoint(outStr, 0xFFFDu);
                         } else {
                             AppendUtf8Codepoint(outStr, unitOne);
                         }

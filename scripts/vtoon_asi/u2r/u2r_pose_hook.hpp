@@ -39,6 +39,13 @@ public:
         if (target) Patch(target);
     }
 
+    // The owner is going away: the hooked pass must stop calling into it (the patch itself stays, it only forwards)
+    void Detach(void* owner) {
+        if (owner_.load() != owner) return;
+        applyBody_.store(nullptr);
+        owner_.store(nullptr);
+    }
+
     // True while the game keeps calling the hooked pass: the sync threads must stay out of the way.
     // The window outlasts ordinary hitches (screenshots, streaming): waking the threads during one made them
     // race the game for a frame or two when it resumed.
