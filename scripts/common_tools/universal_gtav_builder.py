@@ -311,8 +311,9 @@ def run_in_blender_build(manifest_path: Path) -> None:
         raise RuntimeError(f"Could not find imported avatar armature in {source_fbx}")
 
     _emit_blender(0.45, "blender_import")
+    ma_summary: Dict[str, Any] = {}
     if ma_plan.get("loaded"):
-        modular_avatar_helper.apply_modular_avatar_plan_in_blender(
+        ma_summary = modular_avatar_helper.apply_modular_avatar_plan_in_blender(
             bpy,
             src_armature,
             ma_plan,
@@ -841,7 +842,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         view_unity = u2r_view_point.resolve_view_position(manifest)
         if view_unity is not None:
             view_profile = u2r_view_point.compute_for_blender_rig(
-                view_unity, src_armature, ped_armature, scale_factor, z_offset, _find_humanoid_bone,
+                view_unity, src_armature, ped_armature, scale_factor, z_offset, _find_humanoid_bone, ma_summary.get("scene_fit"),
             )
         if view_profile is not None:
             print(f"[View] First-person viewpoint {view_profile['view']} in the head frame (descriptor {list(view_unity)}).", flush=True)

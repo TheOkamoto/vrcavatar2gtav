@@ -1652,6 +1652,7 @@ def apply_modular_avatar_plan_in_blender(
             posed_pts = {pbone.name: tuple(float(val) for val in (base_arm_obj.matrix_world @ pbone.head)) for pbone in base_arm_obj.pose.bones}
             scene_fit = fit_scene_to_base_similarity(posed_pts, base_inst["bone_matrices"])
             if scene_fit:
+                summary["scene_fit"] = scene_fit  # the viewpoint is measured on the scaled scene avatar too
                 active_logger.info(f"[MA] Base avatar scene scale {scene_fit[0]:.4f} -> mapping outfit/hair scene poses onto the base FBX rest.", always=True)
 
         primary_meshes = [obj for obj in bpy_mod.data.objects if obj.type == "MESH"]

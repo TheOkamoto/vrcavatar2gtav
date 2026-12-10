@@ -1577,6 +1577,10 @@ def test_universal_npc_pipeline() -> bool:
         eye_turned = _view_point.place_view_point(
             [0.0, 1.3, 0.1], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 2.0, 0.1, turned
         )  # twice the size, 0.1 m higher floor
+        # an avatar scaled x1.25 in the scene is built at its model size: the viewpoint measured on it follows
+        eye_fitted = _view_point.place_view_point(
+            [0.0, 1.5, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 1.0, 0.0, head_rest, (0.8, (0.0, 0.0, 0.04))
+        )  # 1.5 m in the scene = 1.5 x 0.8 + 0.04 on the model, 0.24 m above the head bone
         scene_text = "  ViewPosition: {x: 0, y: 1.34, z: 0.075}\n"
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
@@ -1605,6 +1609,9 @@ def test_universal_npc_pipeline() -> bool:
         suite_passed &= print_status_result(
             "Avatar Descriptor ViewPosition: scene lookup, head-frame placement and GTAVView.ini round trip",
             one_found == [0.0, 1.34, 0.075]
+            and abs(float(eye_fitted[2]) - 0.24) < 1e-6
+            and 'ma_summary.get("scene_fit")' in (CURRENT_SCRIPT_DIR / "universal_gtav_builder.py").read_text(encoding="utf-8")
+            and 'summary["scene_fit"] = scene_fit' in (CURRENT_SCRIPT_DIR / "modular_avatar_helper.py").read_text(encoding="utf-8")
             and own_ok
             and same_found == [0.0, 1.34, 0.075]
             and two_found is None

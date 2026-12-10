@@ -94,6 +94,7 @@ def place_view_point(
     scale_factor: float,
     z_offset: float,
     head_matrix: Any,
+    scene_fit: Optional[Sequence[Any]] = None,
 ) -> numpy.ndarray:
     """Eye point in the frame of the ped's head bone (GTA metres).
 
@@ -106,12 +107,14 @@ def place_view_point(
     right_vec = right_vec - up_vec * float(numpy.dot(right_vec, up_vec))
     right_vec = right_vec / max(numpy.linalg.norm(right_vec), 1e-9)
     forward_vec = numpy.cross(up_vec, right_vec)  # right-handed world: up x right = forward
-    point = (
-        numpy.asarray(origin, dtype=float)
-        + float(view_unity[0]) * right_vec
-        + float(view_unity[1]) * up_vec
-        + float(view_unity[2]) * forward_vec
-    ) * float(scale_factor)
+    offset_vec = float(view_unity[0]) * right_vec + float(view_unity[1]) * up_vec + float(view_unity[2]) * forward_vec
+    # The viewpoint is measured on the avatar as placed in the scene; an avatar scaled there (`Armature` x1.125) is built
+    # at its model size, so the viewpoint follows the same scene -> model mapping as the rest (`scene_fit`)
+    if scene_fit:
+        base_point = numpy.asarray(scene_fit[1], dtype=float) + float(scene_fit[0]) * offset_vec
+    else:
+        base_point = numpy.asarray(origin, dtype=float) + offset_vec
+    point = base_point * float(scale_factor)
     point[2] += float(z_offset)
     matrix = numpy.asarray(head_matrix, dtype=float)
     axis_lengths = numpy.linalg.norm(matrix[:3, :3], axis=0)
@@ -126,6 +129,7 @@ def compute_for_blender_rig(
     scale_factor: float,
     z_offset: float,
     find_bone: Callable[[Any, Sequence[str]], Any],
+    scene_fit: Optional[Sequence[Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Viewpoint of the build's avatar in the head-bone frame of its ped, or None when the rig does not give enough."""
     names = {
@@ -153,7 +157,8 @@ def compute_for_blender_rig(
         print("[View] The ped has no head bone, viewpoint skipped.", flush=True)
         return None
     root_origin = numpy.array(world.translation)
-    eye_ratio = float(view_unity[1]) / max(head[2] - root_origin[2], 1e-6)
+    eye_height = float(view_unity[1]) * float(scene_fit[0]) + float(scene_fit[1][2]) if scene_fit else float(view_unity[1])
+    eye_ratio = eye_height / max(head[2] - root_origin[2], 1e-6)
     if not PLAUSIBLE_EYE_RATIO[0] <= eye_ratio <= PLAUSIBLE_EYE_RATIO[1]:
         print(f"[View] Viewpoint height {view_unity[1]:.3f} does not fit the avatar (ratio {eye_ratio:.2f}), skipped.", flush=True)
         return None
@@ -165,10 +170,11 @@ def compute_for_blender_rig(
         scale_factor,
         z_offset,
         head_matrix,
+        scene_fit,
     )
     print(
         f"[View] source (m): root {root_origin.round(3).tolist()}, hips {hips.round(3).tolist()}, head z {head[2]:.3f}, "
-        f"viewpoint {float(view_unity[1]):.3f} (eye / head above the root {eye_ratio:.2f})",
+        f"viewpoint {eye_height:.3f} (eye / head above the root {eye_ratio:.2f}, scene fit {scene_fit if scene_fit else 'none'})",
         flush=True,
     )
     return {"view": [round(float(value), 5) for value in offset], "near_clip": DEFAULT_NEAR_CLIP}
