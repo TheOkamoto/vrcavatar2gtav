@@ -1194,13 +1194,25 @@ def build_rpf7_open_streaming(
     data_start = ((16 + toc_len + names_len + 511) // 512) * 512
     cur_sector = data_start // 512
     total_payload_bytes = 0
+    # Identical files are stored once and their entries share the data: a protagonist has the same mesh and atlas on
+    # every outfit slot, so each slot keeps full quality without growing the archive towards its 4 GiB limit
+    size_counts: Dict[int, int] = {}
+    for node_rec in nodes:
+        if not node_rec["is_dir"]:
+            node_rec["size"] = node_rec["path"].stat().st_size
+            size_counts[node_rec["size"]] = size_counts.get(node_rec["size"], 0) + 1
+    stored_sectors: Dict[Tuple[int, str], int] = {}
+    shared_count = 0
+    shared_bytes = 0
 
     for node_rec in nodes:
         if node_rec["is_dir"]:
             continue
-        file_size = node_rec["path"].stat().st_size
-        node_rec["size"] = file_size
-        node_rec["sector"] = cur_sector
+        file_size = node_rec["size"]
+        shared_key = None
+        if file_size and size_counts[file_size] > 1:
+            shared_key = (file_size, repack_helper._compute_file_sha256(node_rec["path"]))
+        node_rec["sector"] = stored_sectors.get(shared_key, cur_sector)
         with open(node_rec["path"], "rb") as probe_handle:
             head16 = probe_handle.read(16)
         if len(head16) >= 16 and head16[:4] == b"RSC7":
@@ -1217,6 +1229,13 @@ def build_rpf7_open_streaming(
                 raise ValueError(f"Binary entry exceeds 4 GiB: {node_rec['path']}")
             node_rec["d2_val"] = file_size & 0xFFFFFFFF
             node_rec["d3_val"] = 0
+        if shared_key in stored_sectors:
+            node_rec["is_shared"] = True
+            shared_count += 1
+            shared_bytes += file_size
+            continue
+        if shared_key:
+            stored_sectors[shared_key] = cur_sector
         sectors_needed = max(1, (file_size + 511) // 512) if file_size > 0 else 0
         if (cur_sector + sectors_needed) >= 0x7FFFFF:
             raise ValueError(
@@ -1228,6 +1247,8 @@ def build_rpf7_open_streaming(
     label = task_description or out_path.name
     total_mb = total_payload_bytes / (1024.0 * 1024.0)
     print(f"--- {label} (streaming RPF7 OPEN, {total_mb:.1f} MB input) ---", flush=True)
+    if shared_count:
+        print(f"  [RPF7 Share] {shared_count} identical file(s) stored once ({shared_bytes / (1024.0 * 1024.0):.1f} MB not repeated).", flush=True)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}")
@@ -1268,7 +1289,7 @@ def build_rpf7_open_streaming(
                 out_handle.write(b"\x00" * hdr_pad)
 
             for node_rec in nodes:
-                if node_rec["is_dir"] or node_rec["size"] == 0:
+                if node_rec["is_dir"] or node_rec["size"] == 0 or node_rec.get("is_shared"):
                     continue
                 with open(node_rec["path"], "rb") as src_handle:
                     while True:

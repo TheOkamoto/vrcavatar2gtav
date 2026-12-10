@@ -104,6 +104,7 @@ private:
         std::string selectPath;
         std::string moveGait;
         std::string placeSpec;
+        std::string outfitSpec;  // `outfit = component,drawable,texture`: a clothing variation (3 = torso), as missions force
         bool followCam = false;
         float lookSpinDegPerSec = 0.0f;  // first person: the view turns around this fast (a full circle every 360/spin seconds)
         float lookPitchDeg = 0.0f;       // first person: how far the spinning view tips up and down (sine of the heading)
@@ -121,6 +122,8 @@ private:
     static constexpr uint64_t kHasModelLoaded = 0x98A4EB5D89A0C952ull;
     static constexpr uint64_t kModelNoLongerNeeded = 0xE532F5D78798DAABull;
     static constexpr uint64_t kDefaultComponents = 0x45EEE61580806D63ull;
+    static constexpr uint64_t kSetComponentVariation = 0x262B14F48D29DE80ull;
+    static constexpr uint64_t kGetDrawableVariation = 0x67F3780DD425D4FCull;
     static constexpr uint64_t kGetEntityHeading = 0xE83D4F9BA2A38914ull;
     static constexpr uint64_t kGetEntityCoords = 0x3FEF770D40960D5Aull;
     static constexpr uint64_t kGetPedBoneCoords = 0x17C07FC640E86B4Eull;
@@ -216,6 +219,7 @@ private:
         shotSpec.selectPath = Narrow(ReadText(iniPath, secName.c_str(), Wide("select_path"), Wide("")));
         shotSpec.moveGait = Narrow(ReadText(iniPath, secName.c_str(), Wide("move"), Wide("")));
         shotSpec.placeSpec = Narrow(ReadText(iniPath, secName.c_str(), Wide("place"), Wide("")));
+        shotSpec.outfitSpec = Narrow(ReadText(iniPath, secName.c_str(), Wide("outfit"), Wide("")));
         shotSpec.followCam = IniInt(iniPath, secName.c_str(), Wide("follow"), 0) != 0;
         shotSpec.lookSpinDegPerSec = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("look_spin"), Wide("0")).c_str(), nullptr);
         shotSpec.lookPitchDeg = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("look_pitch"), Wide("0")).c_str(), nullptr);
@@ -349,6 +353,7 @@ private:
             natives.Call(kClearTasksNow, pedHandle);
         }
         PlacePed(natives, pedHandle, shotSpec.placeSpec);
+        WearOutfit(natives, pedHandle, shotSpec.outfitSpec);
 
         if (shotSpec.firstPerson) {
             ReleaseCamera(natives);
@@ -429,6 +434,13 @@ private:
         const uint64_t shotWait = (shotSpec.waitMs > 0) ? static_cast<uint64_t>(shotSpec.waitMs) : settleMs_;
         waitUntilMs_ = nowMs + shotWait;
         testStage_ = kStageSettle;
+    }
+
+    void WearOutfit(VToonNativeInvoker& natives, int pedHandle, const std::string& outfitSpec) {
+        int component = 0, drawable = 0, texture = 0;
+        if (std::sscanf(outfitSpec.c_str(), "%d,%d,%d", &component, &drawable, &texture) < 2) return;
+        natives.Call(kSetComponentVariation, pedHandle, component, drawable, texture, 0);
+        AppendStatus("outfit " + outfitSpec + " -> drawable now " + std::to_string(natives.CallInt(kGetDrawableVariation, pedHandle, component)));
     }
 
     void PlacePed(VToonNativeInvoker& natives, int pedHandle, const std::string& placeSpec) {

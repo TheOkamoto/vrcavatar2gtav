@@ -173,7 +173,7 @@ Para substituir a iluminação PBR dura e o filtro borrado de pele do GTA V por 
 1. **Flag `b'OPEN'` (Offset 12)** após verificar `b'7FPR'`.
 2. **Zeramento de `f_size` na TOC** em binários não comprimidos aninhados (impedindo **`ERR_GEN_ZLIB_2`**).
 3. **Limites de 16 MiB (`0xFFFFFF`) e 4.00 GiB ([`ped_damage_helper.py`](../scripts/common_tools/ped_damage_helper.py)):** `enforce_ped_rpf7_poly_budget`, `validate_rpf7_resource_file`, `enforce_ytd_rpf7_size_budget`, `assert_directory_rpf7_resources_valid` e auditoria `inspect_rpf7_archive_limits`.
-4. **Orçamento Secundário (`ensure_x64v_streamed_budget` e `--secondary-atlas-size`)**: Mantém o slot primário `uppr_000` sempre em qualidade total enquanto compacta opcionalmente duplicatas secundárias `uppr_diff_001+` (`0` = automático abaixo de `3.7 GiB`, ou explícito `512` / `1024` / `2048`).
+4. **Orçamento Secundário (`ensure_x64v_streamed_budget` e `--secondary-atlas-size`)**: Mantém o slot primário `uppr_000` sempre em qualidade total enquanto compacta opcionalmente duplicatas secundárias `uppr_diff_001+` (`0` = automático, ou explícito `512` / `1024` / `2048`). Os arquivos grandes são gravados pelo empacotador em fluxo, que guarda cada arquivo idêntico uma só vez (o protagonista leva a mesma malha e o mesmo atlas em todas as roupas), então a compactação automática só começa se o arquivo ainda passar de cerca de 2,6 GiB.
 
 ---
 

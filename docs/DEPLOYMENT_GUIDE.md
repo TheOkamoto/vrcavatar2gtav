@@ -177,7 +177,7 @@ GTA V ped components vary between `streamed` multi-slot characters (protagonists
 1. **`b'OPEN'` Header Flag (Offset 12):** sets offset 12 to `b'OPEN'` after verifying `b'7FPR'`.
 2. **TOC `f_size` Zeroing:** zeroes compressed-size fields on uncompressed nested binary entries (preventing **`ERR_GEN_ZLIB_2`**).
 3. **16 MiB (`0xFFFFFF`) Resource & 4.00 GiB Sector Offset Guards ([`ped_damage_helper.py`](../scripts/common_tools/ped_damage_helper.py)):** enforces polygon budgets (`enforce_ped_rpf7_poly_budget`), `.ydd`/`.yft` size limits (`validate_rpf7_resource_file`), `.ytd` single-entry limits (`enforce_ytd_rpf7_size_budget`), pre-pack directory scans (`assert_directory_rpf7_resources_valid`), and outer + nested RPF TOC audits (`inspect_rpf7_archive_limits`).
-4. **Secondary Outfit Resolution Budgeting (`ensure_x64v_streamed_budget` & `--secondary-atlas-size`)**: Controls duplicate secondary outfit `.ytd`s (`uppr_diff_001+`) while always keeping primary `uppr_000` slots at full quality (`0` auto compacts safely below `3.7 GiB`; explicit `512`, `1024`, or `2048` lets users trade disk/RPF headroom for secondary slot fidelity).
+4. **Secondary Outfit Resolution Budgeting (`ensure_x64v_streamed_budget` & `--secondary-atlas-size`)**: Controls duplicate secondary outfit `.ytd`s (`uppr_diff_001+`) while always keeping primary `uppr_000` slots at full quality (`0` auto compacts safely below `3.7 GiB`; explicit `512`, `1024`, or `2048` lets users trade disk/RPF headroom for secondary slot fidelity). Large archives are written by the streaming packer, which stores identical files once (a protagonist carries the same mesh and atlas on every outfit slot), so automatic compaction only starts if the archive is still above about 2.6 GiB.
 
 ---
 

@@ -1326,6 +1326,22 @@ def _directory_content_bytes(target_dir: Path) -> int:
     return total_bytes
 
 
+def _packed_content_bytes(target_dir: Path) -> int:
+    """Bytes an archive of `target_dir` takes: the streaming writer used for large inputs stores identical files once."""
+    raw_bytes = _directory_content_bytes(target_dir)
+    if raw_bytes < RPF7_STREAMING_THRESHOLD_BYTES:  # packed by `rage create`, every copy included
+        return raw_bytes
+    size_groups: Dict[int, List[Path]] = {}
+    for walk_root, _dir_names, file_names in os.walk(target_dir):
+        for file_name in file_names:
+            file_path = Path(walk_root) / file_name
+            size_groups.setdefault(file_path.stat().st_size, []).append(file_path)
+    return sum(
+        file_size * (len({_compute_file_sha256(item) for item in paths}) if len(paths) > 1 else 1)
+        for file_size, paths in size_groups.items()
+    )
+
+
 def _compute_file_sha256(file_path: Path) -> str:
     """Compute SHA-256 hex digest for `file_path`."""
     digest = hashlib.sha256()
@@ -1616,7 +1632,7 @@ def ensure_x64v_streamed_budget(
     inner_rpf_in_x64v = x64v_extracted_dir / "models" / "cdimages" / "streamedpeds_players.rpf"
     existing_inner_bytes = inner_rpf_in_x64v.stat().st_size if inner_rpf_in_x64v.is_file() else 0
     other_x64v_bytes = max(0, _directory_content_bytes(x64v_extracted_dir) - existing_inner_bytes)
-    streamed_bytes = _directory_content_bytes(streamedpeds_extracted_dir)
+    streamed_bytes = _packed_content_bytes(streamedpeds_extracted_dir)
     projected_bytes = other_x64v_bytes + streamed_bytes
 
     resolved_compact = compact_builder or _build_compacted_ytd_via_rage
@@ -1641,7 +1657,7 @@ def ensure_x64v_streamed_budget(
             include_000_alt_variants=False,
             compact_builder=resolved_compact,
         )
-        streamed_bytes = _directory_content_bytes(streamedpeds_extracted_dir)
+        streamed_bytes = _packed_content_bytes(streamedpeds_extracted_dir)
         projected_bytes = other_x64v_bytes + streamed_bytes
 
     if secondary_atlas_size == 2048:
@@ -1649,7 +1665,7 @@ def ensure_x64v_streamed_budget(
             total_replaced += _compact_unused_dummy_component_ytds(
                 streamedpeds_extracted_dir, dummy_builder=resolved_dummy
             )
-            streamed_bytes = _directory_content_bytes(streamedpeds_extracted_dir)
+            streamed_bytes = _packed_content_bytes(streamedpeds_extracted_dir)
             projected_bytes = other_x64v_bytes + streamed_bytes
         safe_max_bytes = max(int(safe_max_bytes), SAFE_X64V_FULL_SECONDARY_BYTES)
 
@@ -1676,7 +1692,7 @@ def ensure_x64v_streamed_budget(
         include_000_alt_variants=False,
         compact_builder=resolved_compact,
     )
-    streamed_bytes = _directory_content_bytes(streamedpeds_extracted_dir)
+    streamed_bytes = _packed_content_bytes(streamedpeds_extracted_dir)
     projected_bytes = other_x64v_bytes + streamed_bytes
 
     if projected_bytes > safe_max_bytes:
@@ -1684,7 +1700,7 @@ def ensure_x64v_streamed_budget(
             streamedpeds_extracted_dir,
             dummy_builder=resolved_dummy,
         )
-        streamed_bytes = _directory_content_bytes(streamedpeds_extracted_dir)
+        streamed_bytes = _packed_content_bytes(streamedpeds_extracted_dir)
         projected_bytes = other_x64v_bytes + streamed_bytes
 
     if projected_bytes > safe_max_bytes:
@@ -1696,7 +1712,7 @@ def ensure_x64v_streamed_budget(
             include_000_alt_variants=True,
             compact_builder=resolved_compact,
         )
-        streamed_bytes = _directory_content_bytes(streamedpeds_extracted_dir)
+        streamed_bytes = _packed_content_bytes(streamedpeds_extracted_dir)
         projected_bytes = other_x64v_bytes + streamed_bytes
 
     print(
