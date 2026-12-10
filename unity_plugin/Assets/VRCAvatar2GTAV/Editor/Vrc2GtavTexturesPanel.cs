@@ -174,7 +174,7 @@ namespace Vrc2Gtav.Editor
         private static void DrawResolutionControls(
             Vrc2GtavSlotProfile profile, Vrc2GtavExportOptions globalOpts, UiLanguageMode lang, IList<ProtagonistAvatarSlot> allSlots)
         {
-            string[] atlasLabels = { "512 px (Low / Smallest RPF)", "1024 px (Medium / Safe)", "2048 px (Standard 2K)", "4096 px (4K Ultra)" };
+            string[] atlasLabels = { "512 px (Low / Smallest RPF)", "1024 px (Medium / Safe)", "2048 px (Standard 2K)", "4096 px (4K Ultra)", "8192 px (8K, heavy)" };
             EditorGUILayout.BeginHorizontal();
             profile.AtlasResolutionIdx = EditorGUILayout.Popup(
                 Vrc2GtavLocalization.Get(lang, "tex.atlas_res"),
@@ -189,6 +189,10 @@ namespace Vrc2Gtav.Editor
                 if (GUILayout.Button("+", GUILayout.Width(26f))) profile.AtlasResolutionIdx++;
             }
             EditorGUILayout.EndHorizontal();
+            if (Vrc2GtavCommandBuilder.GetAtlasResolution(profile) >= 8192)
+            {
+                EditorGUILayout.HelpBox(Vrc2GtavLocalization.Get(lang, "tex.atlas_8k_ram"), MessageType.Warning);
+            }
 
             string[] normalLabels = { "Auto", "Off (64 px)", "256 px", "512 px", "1024 px" };
             profile.NormalResolutionIdx = EditorGUILayout.Popup(
@@ -196,7 +200,7 @@ namespace Vrc2Gtav.Editor
                 Mathf.Clamp(profile.NormalResolutionIdx, 0, normalLabels.Length - 1),
                 normalLabels);
 
-            string[] secLabels = { "Auto (<3.7 GiB Safe RPF)", "512 px (Max RPF Savings)", "1024 px (Balanced)", "2048 px (Full Secondary)" };
+            string[] secLabels = { "Auto (1024 px)", "512 px", "1024 px", "2048 px (only near 4 GiB)" };
             string secKey = globalOpts.PerProtagonistSlots ? "tex.secondary_res_shared" : "tex.secondary_res";
             globalOpts.Shared.SecondaryResolutionIdx = EditorGUILayout.Popup(
                 Vrc2GtavLocalization.Get(lang, secKey),
@@ -208,7 +212,7 @@ namespace Vrc2Gtav.Editor
 
         private static float CalcPrimaryYtdMb(int atlasPx, int normPx)
         {
-            float estYtdMb = atlasPx <= 512 ? 0.35f : (atlasPx <= 1024 ? 0.90f : (atlasPx <= 2048 ? 2.10f : 6.80f));
+            float estYtdMb = atlasPx <= 512 ? 0.35f : (atlasPx <= 1024 ? 0.90f : (atlasPx <= 2048 ? 2.10f : (atlasPx <= 4096 ? 6.80f : 12.0f)));
             if (normPx > 0 && normPx <= 64) estYtdMb *= 0.60f;
             else if (normPx >= 1024) estYtdMb += 0.60f;
             return estYtdMb;
@@ -219,37 +223,28 @@ namespace Vrc2Gtav.Editor
         {
             int atlasPx = Vrc2GtavCommandBuilder.GetAtlasResolution(profile);
             float estYtdMb = CalcPrimaryYtdMb(atlasPx, Vrc2GtavCommandBuilder.GetNormalResolution(profile));
-            int secPx = Vrc2GtavCommandBuilder.GetSecondaryResolution(globalOpts.Shared);
             float estTotalMb = 0f;
-            bool heavyRisk = atlasPx >= 4096;
 
+            // The packer stores identical files once: a protagonist costs one atlas, however many outfit slots it has
             if (globalOpts.PerProtagonistSlots && allSlots != null)
             {
                 List<ProtagonistAvatarSlot> enabled = Vrc2GtavMultiSlotUi.GetEnabledSlots(allSlots, globalOpts);
                 for (int i = 0; i < enabled.Count; i++)
                 {
                     Vrc2GtavSlotProfile sp = enabled[i].Profile;
-                    int sAtlas = Vrc2GtavCommandBuilder.GetAtlasResolution(sp);
-                    float sYtd = CalcPrimaryYtdMb(sAtlas, Vrc2GtavCommandBuilder.GetNormalResolution(sp));
-                    float sSec = secPx == 512 ? 0.30f : (secPx == 1024 ? 0.70f : (secPx == 2048 ? sYtd : Math.Min(sYtd, 0.70f)));
-                    int slots = enabled[i].PedModel == "player_zero" ? 181 : (enabled[i].PedModel == "player_one" ? 318 : 242);
-                    estTotalMb += 5f * sYtd + Mathf.Max(0, slots - 5) * sSec;
-                    if (sAtlas >= 4096) heavyRisk = true;
+                    estTotalMb += CalcPrimaryYtdMb(
+                        Vrc2GtavCommandBuilder.GetAtlasResolution(sp), Vrc2GtavCommandBuilder.GetNormalResolution(sp));
                 }
             }
             else
             {
-                int ytdSlots = (globalOpts.TargetMichael ? 181 : 0) + (globalOpts.TargetFranklin ? 318 : 0) + (globalOpts.TargetTrevor ? 242 : 0);
-                float secYtdMb = secPx == 512 ? 0.30f : (secPx == 1024 ? 0.70f : (secPx == 2048 ? estYtdMb : Math.Min(estYtdMb, 0.70f)));
-                estTotalMb = ytdSlots > 0 ? (16 * estYtdMb + Mathf.Max(0, ytdSlots - 16) * secYtdMb) : 0f;
+                int peds = (globalOpts.TargetMichael ? 1 : 0) + (globalOpts.TargetFranklin ? 1 : 0) + (globalOpts.TargetTrevor ? 1 : 0);
+                estTotalMb = peds * estYtdMb;
             }
-            if ((secPx >= 2048 && estTotalMb > 1400f) || estTotalMb > 3200f) heavyRisk = true;
 
             string msg = string.Format(
-                Vrc2GtavLocalization.Get(lang, heavyRisk ? "tex.rpf_warn" : "tex.rpf_safe"),
-                estYtdMb.ToString("0.0"),
-                estTotalMb.ToString("0"));
-            EditorGUILayout.HelpBox(msg, heavyRisk ? MessageType.Warning : MessageType.Info);
+                Vrc2GtavLocalization.Get(lang, "tex.rpf_safe"), estYtdMb.ToString("0.0"), estTotalMb.ToString("0"));
+            EditorGUILayout.HelpBox(msg, MessageType.Info);
         }
 
         private void DrawAvatarTextureSlots(UiLanguageMode lang, ResolvedAvatarSource avatar)

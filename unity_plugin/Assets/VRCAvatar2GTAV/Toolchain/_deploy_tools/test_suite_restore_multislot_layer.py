@@ -262,6 +262,27 @@ def _test_ma_fbx_pruning_and_scoped_atlas() -> tuple[bool, bool]:
             and atlas_tile_layout.plan_atlas_layout([False] * 20, 2048)["atlas_size"] == 8192
             and atlas_tile_layout.plan_atlas_layout([False] * 3, 2048)["atlas_size"] == 2048
         )
+        # An explicit 8192 survives the builder's clamp, and the Unity window offers exactly that range
+        command_source = Path(__file__).resolve().parents[2] / (
+            "unity_plugin/Assets/VRCAvatar2GTAV/Editor/Vrc2GtavCommandBuilder.cs")
+        atlas_ok = atlas_ok and (
+            atlas_tile_layout.clamp_atlas_size(8192) == 8192
+            and atlas_tile_layout.clamp_atlas_size(16384) == 8192
+            and atlas_tile_layout.clamp_atlas_size(0) == 2048
+            and atlas_tile_layout.plan_atlas_layout([False] * 11, 8192)["cell_px"] == 2048
+        )
+        if command_source.is_file():  # the Toolchain copy inside the Unity package has no Editor folder beside it
+            command_text = command_source.read_text(encoding="utf-8")
+            offered = command_text.split("AtlasResolutions = {", 1)[1].split("}", 1)[0]
+            panel_text = command_source.with_name("Vrc2GtavTexturesPanel.cs").read_text(encoding="utf-8")
+            labels = panel_text.split("string[] atlasLabels = {", 1)[1].split("};", 1)[0]
+            sizes = [int(token) for token in offered.split(",")]
+            atlas_ok = atlas_ok and (
+                sizes == [atlas_tile_layout.clamp_atlas_size(size) for size in sizes]
+                and sizes[-1] == atlas_tile_layout.DEFAULT_MAX_ATLAS_SIZE
+                and labels.count(" px") == len(sizes)
+                and "tex.atlas_8k_ram" in panel_text  # the RAM warning shown for the 8K choice
+            )
         # Optional inverted hull: one swatch per lilToon _OutlineColor, nothing while the option is off
         import outline_hull_layer
 
@@ -1757,6 +1778,7 @@ def _test_parallel_slot_runner() -> bool:
     """Parallel slots: manifests keep slot order, one bar that only advances, unsafe cases stay serial."""
     import contextlib
     import io
+    import os
     import sys
     import u2r_parallel_build as parallel
 
@@ -1792,6 +1814,15 @@ def _test_parallel_slot_runner() -> bool:
         and parallel.resolve_job_count([jobs_spec[0], dict(jobs_spec[1], force_reextract=True)]) == 1
         and parallel.resolve_job_count([jobs_spec[0], jobs_spec[0]]) == 1
     )
+    if os.name == "nt":  # automatic job count: an 8192 atlas needs about three times the RAM per avatar
+        three_slots = [{"target_ped": f"player_{name}", "atlas_size": 4096} for name in ("zero", "one", "two")]
+        big_slots = [dict(slot, atlas_size=8192) for slot in three_slots]
+        with unittest.mock.patch.dict(os.environ, {parallel.JOBS_ENV_VAR: ""}), \
+                unittest.mock.patch("os.cpu_count", return_value=16), \
+                unittest.mock.patch.object(parallel, "_available_ram_gib", return_value=12.0):
+            serial_ok = serial_ok and (
+                parallel.resolve_job_count(three_slots) == 3 and parallel.resolve_job_count(big_slots) == 1
+            )
     npc_ok = _test_story_npc_profile_ids() and _test_streamed_npc_drops_cloth() and _test_dlc_only_npc_install_path()
     return order_ok and lines_ok and failure_ok and board_ok and serial_ok and npc_ok and _test_dynamic_bone_refused()
 

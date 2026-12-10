@@ -33,10 +33,12 @@ try:
     import vrc2gtav_i18n as i18n
     import vrc2gtav_paths as project_paths
     from test_suite_core_layer import print_status_result
+    import test_suite_rpf7_share_layer
 except ImportError:
     from common_tools import vrc2gtav_i18n as i18n
     from common_tools import vrc2gtav_paths as project_paths
     from common_tools.test_suite_core_layer import print_status_result
+    from common_tools import test_suite_rpf7_share_layer
 
 
 def test_avatar_interchangeability() -> bool:
@@ -1500,14 +1502,15 @@ def test_universal_npc_pipeline() -> bool:
             and diff_px[1] > 180
         )
 
-        # Verify explicit secondary_atlas_size=512 proactively compacts uppr_diff_001+
+        # secondary_atlas_size never shrinks an archive that fits (every outfit keeps its full texture); it is only
+        # the size uppr_diff_001+ get when the archive would not fit
         mock_sec_ped = tmp_root / "sec_players" / "player_zero"
         mock_sec_x64v = tmp_root / "sec_x64v"
         (mock_sec_x64v / "models" / "cdimages").mkdir(parents=True, exist_ok=True)
         mock_sec_ped.mkdir(parents=True, exist_ok=True)
         (mock_sec_ped / "uppr_diff_000_a_uni.ytd").write_bytes(b"A" * 800_000)
         (mock_sec_ped / "uppr_diff_001_a_uni.ytd").write_bytes(b"B" * 800_000)
-        sec_res = repack_helper.ensure_x64v_streamed_budget(
+        fits_res = repack_helper.ensure_x64v_streamed_budget(
             mock_sec_x64v,
             tmp_root / "sec_players",
             safe_max_bytes=50_000_000,
@@ -1515,48 +1518,23 @@ def test_universal_npc_pipeline() -> bool:
             compact_builder=_fake_compact_builder,
             dummy_builder=_fake_dummy_builder,
         )
+        fits_ok = not fits_res["compacted"] and (mock_sec_ped / "uppr_diff_001_a_uni.ytd").stat().st_size == 800_000
+        sec_res = repack_helper.ensure_x64v_streamed_budget(
+            mock_sec_x64v,
+            tmp_root / "sec_players",
+            safe_max_bytes=1_000_000,
+            secondary_atlas_size=512,
+            compact_builder=_fake_compact_builder,
+            dummy_builder=_fake_dummy_builder,
+        )
         sec_budget_ok = (
-            sec_res["compacted"]
+            fits_ok
+            and sec_res["compacted"]
             and (mock_sec_ped / "uppr_diff_000_a_uni.ytd").stat().st_size == 800_000
             and (mock_sec_ped / "uppr_diff_001_a_uni.ytd").stat().st_size == 400
         )
 
-        # Identical files are stored once in the streaming writer: the entries share the data, so every outfit slot of a
-        # protagonist keeps its full texture instead of being downscaled to fit the archive
-        import npc_registry_helper as share_writer
-
-        share_root = tmp_root / "share_src" / "player_one"
-        share_root.mkdir(parents=True, exist_ok=True)
-        atlas_bytes, other_bytes = b"T" * 900_000, b"U" * 900_000  # same size, different content
-        for slot_name, payload in (("uppr_diff_000_a_uni.bin", atlas_bytes), ("uppr_diff_001_a_uni.bin", atlas_bytes), ("uppr_diff_002_a_uni.bin", other_bytes)):
-            (share_root / slot_name).write_bytes(payload)
-        share_rpf = share_writer.build_rpf7_open_streaming(tmp_root / "share.rpf", tmp_root / "share_src")
-        share_data = share_rpf.read_bytes()
-        _magic, share_count, share_names_len, _enc = struct.unpack_from("<IIII", share_data, 0)
-        share_names = share_data[16 + share_count * 16 : 16 + share_count * 16 + share_names_len]
-        share_sectors = {}
-        for entry_index in range(share_count):
-            word0, word1, word2, _word3 = struct.unpack_from("<IIII", share_data, 16 + entry_index * 16)
-            if word1 == 0x7FFFFF00:
-                continue
-            entry_name = share_names[word0 & 0xFFFF :].split(b"\x00", 1)[0].decode("ascii")
-            share_sectors[entry_name] = (word1 >> 8) & 0x7FFFFF
-        read_back = {name: share_data[sector * 512 : sector * 512 + 900_000] for name, sector in share_sectors.items()}
-        raw_threshold = repack_helper.RPF7_STREAMING_THRESHOLD_BYTES
-        try:
-            repack_helper.RPF7_STREAMING_THRESHOLD_BYTES = 1
-            packed_large = repack_helper._packed_content_bytes(tmp_root / "share_src")
-        finally:
-            repack_helper.RPF7_STREAMING_THRESHOLD_BYTES = raw_threshold
-        sec_budget_ok = (
-            sec_budget_ok
-            and share_sectors["uppr_diff_000_a_uni.bin"] == share_sectors["uppr_diff_001_a_uni.bin"] != share_sectors["uppr_diff_002_a_uni.bin"]
-            and read_back["uppr_diff_001_a_uni.bin"] == atlas_bytes
-            and read_back["uppr_diff_002_a_uni.bin"] == other_bytes
-            and len(share_data) < 2_000_000  # two stored copies, not three
-            and packed_large == 1_800_000
-            and repack_helper._packed_content_bytes(tmp_root / "share_src") == 2_700_000
-        )
+        sec_budget_ok = sec_budget_ok and test_suite_rpf7_share_layer.check_identical_files_stored_once(tmp_root)
 
         # Verify build_unitypackage bundles complete Toolchain & produces clean .unitypackage
         pkg_build_stage = tmp_root / "pkg_stage"

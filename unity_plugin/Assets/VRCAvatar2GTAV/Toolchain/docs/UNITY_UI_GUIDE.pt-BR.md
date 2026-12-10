@@ -68,9 +68,9 @@ Gerar a partir de uma scene, de um prefab ou de uma pasta de projeto exige **NDM
 ![Opções de Exportação, Ferramentas e Restore Vanilla](images/unity_exporter_options.png)
 
 ### Texturas do Avatar e Resolução (`Avatar Textures & Resolution`)
-- **`Texture Atlas Resolution`:** Escolha entre `512`, `1024`, `2048 px (Standard 2K)` (padrão `.ytd` de textura única travada com `--mips 1`) ou `4096` (com botões `-` / `+`).
+- **`Texture Atlas Resolution`:** Escolha entre `512`, `1024`, `2048 px (Standard 2K)` (padrão `.ytd` de textura única travada com `--mips 1`) `4096` ou `8192` (o mais nítido e pesado: gasta mais memória e cai para `4096` se o arquivo não couber; com botões `-` / `+`).
 - **`Normal Map Resolution`:** `Auto`, `Off (64 px)`, `256`, `512` ou `1024`.
-- **`Secondary Outfits (x64v RPF)`:** `Auto (<3.7 GiB Safe RPF)`, `512`, `1024` ou `2048`. Mantém o `uppr_000` principal nítido evitando ultrapassar o limite de **`4.00 GiB`** do `x64v.rpf` ou **`16 MiB`** por recurso. A estimativa ao vivo atualiza automaticamente.
+- **`Outras Roupas (só se não couber)`:** `Auto (1024 px)`, `512`, `1024` ou `2048 (only near 4 GiB)`. Todas as roupas ficam com a textura cheia; esse tamanho só é usado se o `x64v.rpf` não couber. A estimativa ao vivo atualiza automaticamente.
 - **`Avatar Material Textures (Swap / Choose)`:** Inspecione e troque texturas `_MainTex` / `_BaseMap` por material, aplique um **`Global Texture Override`** ou use **`Refresh`** / **`Reset All`**.
 
 ### Opções de Exportação e Avançado

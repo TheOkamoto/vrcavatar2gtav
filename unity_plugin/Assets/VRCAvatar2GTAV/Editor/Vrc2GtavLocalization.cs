@@ -145,9 +145,9 @@ namespace Vrc2Gtav.Editor
             ["target.short_trevor"] = new[] { "Trevor", "Trevor", "トレバー" },
             ["tex.secondary_res_shared"] = new[]
             {
-                "Secondary Outfits (Shared x64v RPF)",
-                "Roupas Secundárias (Compartilhado x64v)",
-                "サブ衣装解像度 (共通 x64v RPF)"
+                "Other Outfits, Shared (if too big)",
+                "Outras Roupas, Comum (se não couber)",
+                "他の衣装・共通 (超過時のみ)"
             },
             ["slot.editing"] = new[]
             {
@@ -408,7 +408,7 @@ namespace Vrc2Gtav.Editor
             },
             ["tex.atlas_res"] = new[] { "Texture Atlas Resolution", "Resolução do Atlas", "テクスチャ解像度" },
             ["tex.normal_res"] = new[] { "Normal Map Resolution", "Resolução do Normal Map", "ノーマルマップ解像度" },
-            ["tex.secondary_res"] = new[] { "Secondary Outfits (x64v RPF)", "Roupas Secundárias (x64v RPF)", "サブ衣装解像度 (x64v RPF)" },
+            ["tex.secondary_res"] = new[] { "Other Outfits (only if too big)", "Outras Roupas (só se não couber)", "他の衣装 (超過時のみ)" },
             ["tex.mat_list"] = new[] { "Avatar Material Textures (Swap / Choose)", "Texturas do Avatar (Escolher / Trocar)", "アバターマテリアル（選択・変更）" },
             ["tex.no_renderers"] = new[]
             {
@@ -420,17 +420,17 @@ namespace Vrc2Gtav.Editor
             ["tex.reset_all"] = new[] { "Reset All", "Resetar Tudo", "全リセット" },
             ["tex.reset_one"] = new[] { "Reset", "Reset", "戻す" },
             ["tex.global_override"] = new[] { "Global Texture Override", "Textura Global (Opcional)", "全体テクスチャ上書き" },
+            ["tex.atlas_8k_ram"] = new[]
+            {
+                "8192 px needs much more memory: building one avatar uses about 9 GB of RAM (close the game and other heavy programs; avatars are only built in parallel when they fit), and in game each 8K protagonist takes 64 MB of video memory, 4 times a 4096 one. If the file does not fit in 16 MiB, the texture is halved to 4096.",
+                "8192 px gasta bem mais memória: construir um avatar usa cerca de 9 GB de RAM (feche o jogo e outros programas pesados; os avatares só são construídos em paralelo se couberem) e, no jogo, cada protagonista em 8K ocupa 64 MB de memória de vídeo, 4 vezes o de 4096. Se o arquivo não couber em 16 MiB, a textura cai para 4096.",
+                "8192 px はメモリを大量に使います。アバター 1 体のビルドで RAM を約 9 GB 使用します (ゲームや重いアプリは閉じてください。並列ビルドはメモリに収まる場合のみ行われます)。ゲーム内では 8K の主人公 1 人につきビデオメモリを 64 MB 使い、4096 の 4 倍です。ファイルが 16 MiB に収まらない場合、テクスチャは 4096 に縮小されます。"
+            },
             ["tex.rpf_safe"] = new[]
             {
-                "Estimated atlas .ytd: ~{0} MiB (x64v.rpf texture budget ~{1} MiB). Safe for RPF7 (<= 16 MiB/file, <= 4.00 GiB archive).",
-                "Tamanho estimado do .ytd: ~{0} MiB (slots no x64v.rpf ~{1} MiB). Seguro para o RPF7 (<= 16 MiB/arquivo, <= 4.00 GiB).",
-                "推定 .ytd サイズ: 約 {0} MiB (x64v.rpf 合計 約 {1} MiB)。RPF7 上限内です。"
-            },
-            ["tex.rpf_warn"] = new[]
-            {
-                "High resolution (~{0} MiB/ytd, ~{1} MiB slots). Automatic RPF7 budgeter will compact secondary slots if x64v.rpf nears 4.00 GiB.",
-                "Resolução alta (~{0} MiB/ytd, ~{1} MiB total). Para não estourar 4.00 GiB no RPF7, o budget automático compactará slots secundários.",
-                "高解像度設定 (約 {0} MiB/ytd, 合計 約 {1} MiB)。4.00 GiB 超過時は RPF7 保護機能が自動圧縮します。"
+                "Estimated atlas .ytd: ~{0} MiB (~{1} MiB of x64v.rpf: each protagonist's atlas is stored once and used by every outfit).",
+                "Tamanho estimado do .ytd: ~{0} MiB (~{1} MiB no x64v.rpf: o atlas de cada protagonista é gravado uma vez e vale para todas as roupas).",
+                "推定 .ytd サイズ: 約 {0} MiB (x64v.rpf 内 約 {1} MiB。主人公ごとのアトラスは 1 回だけ保存され、全衣装で使われます)。"
             },
 
             ["target.per_slot_toggle"] = new[]

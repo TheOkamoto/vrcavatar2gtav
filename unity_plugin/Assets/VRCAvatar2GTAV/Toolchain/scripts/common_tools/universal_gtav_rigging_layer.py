@@ -471,6 +471,7 @@ def prepare_universal_npc_build(
     generate 2K texture atlas & .ytd, resolve BlendShapes + PhysBones, and write
     the Blender build manifest JSON.
     """
+    import atlas_tile_layout
     import avatar_archive_helper
     import blendshape_helper
     import eye_blink_helper
@@ -604,7 +605,7 @@ def prepare_universal_npc_build(
     if not resolved_vtoon_id:
         with u2r_parallel_build.shared_files_lock():
             resolved_vtoon_id = npc_registry_helper.reserve_vtoon_char_id(norm_ped, project_root)
-    resolved_atlas_size = max(256, min(4096, int(atlas_size or 2048)))
+    resolved_atlas_size = atlas_tile_layout.clamp_atlas_size(atlas_size)
     resolved_normal_size = int(normal_size or 0)
     resolved_secondary_size = int(secondary_atlas_size or 0)
     emit_slot_progress(

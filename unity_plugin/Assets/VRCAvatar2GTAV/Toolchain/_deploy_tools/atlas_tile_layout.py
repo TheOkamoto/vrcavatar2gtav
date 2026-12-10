@@ -7,7 +7,8 @@ Textured materials get one full grid cell each. Materials that bake to a single 
 (no texture, or a texture-less lilToon material) only need a few pixels, so they share one cell
 cut into small swatches instead of wasting a full cell each. The atlas grows by powers of two
 until every textured cell reaches `min_cell_px` (1024): 4096 covers up to 16 textured cells, and
-8192 is used only when 4096 cannot reach 1024 per cell (the .ytd still has to fit RPF7's 16 MiB).
+8192 is used when 4096 cannot reach 1024 per cell or when the build asks for it (the .ytd still has
+to fit RPF7's 16 MiB; build_atlas_ytd halves the texture when it does not).
 
 Each swatch is painted over its whole sub-cell, but its UV rectangle only covers the inner half,
 so texture filtering and mips do not pull in the neighbouring swatch colours.
@@ -24,6 +25,11 @@ SWATCH_PROBE_PX = 128
 # Largest per-channel standard deviation (0..255) of a baked tile that still counts as one flat colour
 SWATCH_MAX_STDDEV = 2.0
 SWATCH_UV_INSET = 0.25
+
+
+def clamp_atlas_size(requested: int) -> int:
+    """The atlas size a build asks for, kept inside what the builder and the Unity window offer (0 = 2048)."""
+    return max(256, min(DEFAULT_MAX_ATLAS_SIZE, int(requested or 2048)))
 
 
 def is_flat_colour_tile(tile_rgba: Any) -> bool:

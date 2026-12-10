@@ -24,6 +24,7 @@ from typing import Any, Dict, Iterator, List, Optional
 JOBS_ENV_VAR = "VRC2GTAV_BUILD_JOBS"  # 1 = one slot after another; 0 or unset = automatic
 MAX_AUTO_JOBS = 3
 RAM_GIB_PER_JOB = 3.0  # measured: three 2K/4K avatars together took about 4 GB
+RAM_GIB_PER_8K_JOB = 9.0  # measured: one avatar with an 8192 atlas peaked at 8.8 GB
 LOCK_FILE_NAME = "u2r_shared_files.lock"
 _PROGRESS_LINE = re.compile(r"^\[PROGRESS pct=([0-9.]+)\]\s*(.*)$")
 
@@ -93,7 +94,8 @@ def resolve_job_count(slot_kwargs: List[Dict[str, Any]]) -> int:
     if requested > 0:
         return min(requested, slot_count)
     by_cpu = (os.cpu_count() or 4) // 4
-    by_ram = int(_available_ram_gib() // RAM_GIB_PER_JOB)
+    big_atlas = any(int(kwargs.get("atlas_size") or 0) >= 8192 for kwargs in slot_kwargs)
+    by_ram = int(_available_ram_gib() // (RAM_GIB_PER_8K_JOB if big_atlas else RAM_GIB_PER_JOB))
     return max(1, min(slot_count, by_cpu, by_ram, MAX_AUTO_JOBS))
 
 

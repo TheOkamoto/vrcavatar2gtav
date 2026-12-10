@@ -68,9 +68,9 @@
 ![エクスポートオプション・ツール設定・バニラ復元](images/unity_exporter_options.png)
 
 ### テクスチャと解像度 (`Avatar Textures & Resolution`)
-- **`Texture Atlas Resolution`:** `512`、`1024`、`2048 px (Standard 2K)`（既定の `--mips 1` 単一ミップ `.ytd`）、`4096` を選択可能（`-` / `+` ボタン付き）。
+- **`Texture Atlas Resolution`:** `512`、`1024`、`2048 px (Standard 2K)`（既定の `--mips 1` 単一ミップ `.ytd`）、`4096`、`8192`（最も鮮明で重い設定。メモリ使用量が増え、ファイルが収まらない場合は `4096` に縮小）を選択可能（`-` / `+` ボタン付き）。
 - **`Normal Map Resolution`:** `Auto`、`Off (64 px)`、`256`、`512`、`1024`。
-- **`Secondary Outfits (x64v RPF)`:** `Auto (<3.7 GiB Safe RPF)`、`512`、`1024`、`2048`。メイン `uppr_000` の画質を守りながら、`x64v.rpf` が **`4.00 GiB`** 上限およびリソース単体 **`16 MiB`** 上限を超えないように制御し、推定容量をリアルタイム表示します。
+- **`他の衣装 (超過時のみ)`:** `Auto (1024 px)`、`512`、`1024`、`2048 (only near 4 GiB)`。通常は全衣装がフル解像度のままで、`x64v.rpf` に収まらない場合にのみこのサイズが使われます。推定容量はリアルタイムで表示されます。
 - **`Avatar Material Textures (Swap / Choose)`:** マテリアル単位の `_MainTex` / `_BaseMap` 確認・差し替えや **`Global Texture Override`**、**`Refresh`** / **`Reset All`** を行えます。
 
 ### エクスポート詳細設定 (`Export Options`)

@@ -46,8 +46,9 @@ public:
         return npcHandle_ != 0 ? Step::kReady : Step::kFailed;
     }
 
-    // A row of peds side by side in front of the player, all facing it; the middle one is the camera's target
-    Step SpawnRow(VToonNativeInvoker& natives, const std::vector<uint32_t>& models, float spacing, uint64_t nowMs) {
+    // A row of peds side by side in front of the player, all facing it; the camera's target is `focusIndex` (else the middle one)
+    Step SpawnRow(VToonNativeInvoker& natives, const std::vector<uint32_t>& models, float spacing, int focusIndex,
+                  uint64_t nowMs) {
         if (!rowBuilding_) {
             RemoveNpc(natives);
             rowBuilding_ = true;
@@ -81,7 +82,8 @@ public:
             natives.Call(kFreezePosition, handle, true);
             rowHandles_.push_back(handle);
         }
-        npcHandle_ = rowHandles_[rowHandles_.size() / 2];
+        const bool focusInRow = focusIndex >= 0 && focusIndex < static_cast<int>(rowHandles_.size());
+        npcHandle_ = rowHandles_[focusInRow ? static_cast<size_t>(focusIndex) : rowHandles_.size() / 2];
         rowBuilding_ = false;
         return Step::kReady;
     }

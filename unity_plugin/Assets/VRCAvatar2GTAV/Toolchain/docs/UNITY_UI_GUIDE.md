@@ -68,9 +68,9 @@ Building from a scene, a prefab or a project folder needs **NDMF** (`nadena.dev.
 ![Export Options, Tools & Restore Vanilla](images/unity_exporter_options.png)
 
 ### Avatar Textures & Resolution (RPF Budget)
-- **`Texture Atlas Resolution`:** `512`, `1024`, `2048 px (Standard 2K)` (default single-mip `.ytd` lock via `--mips 1`), or `4096` (with quick `-` / `+` step buttons).
+- **`Texture Atlas Resolution`:** `512`, `1024`, `2048 px (Standard 2K)` (default single-mip `.ytd` lock via `--mips 1`), `4096`, or `8192` (sharpest and heaviest: more memory, and halved to `4096` if the file does not fit; with quick `-` / `+` step buttons).
 - **`Normal Map Resolution`:** `Auto`, `Off (64 px)`, `256`, `512`, or `1024`.
-- **`Secondary Outfits (x64v RPF)`:** `Auto (<3.7 GiB Safe RPF)`, `512`, `1024`, or `2048`. Keeps primary `uppr_000` crisp while ensuring `x64v.rpf` never exceeds GTA V's **`4.00 GiB`** archive cap or **`16 MiB`** per-resource ceiling. A live estimator box updates as you change settings.
+- **`Other Outfits (only if too big)`:** `Auto (1024 px)`, `512`, `1024`, or `2048 (only near 4 GiB)`. Every outfit keeps the full texture; this size is used only if `x64v.rpf` would not fit. A live estimator box updates as you change settings.
 - **`Avatar Material Textures (Swap / Choose)`:** Inspect material `_MainTex` / `_BaseMap` assignments on the selected avatar, swap individual material textures, apply a **`Global Texture Override`**, or click **`Refresh`** / **`Reset All`**.
 
 ### Export Options & Advanced Settings

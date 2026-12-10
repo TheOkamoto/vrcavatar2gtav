@@ -1327,19 +1327,11 @@ def _directory_content_bytes(target_dir: Path) -> int:
 
 
 def _packed_content_bytes(target_dir: Path) -> int:
-    """Bytes an archive of `target_dir` takes: the streaming writer used for large inputs stores identical files once."""
+    """Bytes the directory takes inside an RPF7 archive: the streaming writer (large ones) stores identical files once."""
     raw_bytes = _directory_content_bytes(target_dir)
-    if raw_bytes < RPF7_STREAMING_THRESHOLD_BYTES:  # packed by `rage create`, every copy included
+    if raw_bytes < RPF7_STREAMING_THRESHOLD_BYTES:
         return raw_bytes
-    size_groups: Dict[int, List[Path]] = {}
-    for walk_root, _dir_names, file_names in os.walk(target_dir):
-        for file_name in file_names:
-            file_path = Path(walk_root) / file_name
-            size_groups.setdefault(file_path.stat().st_size, []).append(file_path)
-    return sum(
-        file_size * (len({_compute_file_sha256(item) for item in paths}) if len(paths) > 1 else 1)
-        for file_size, paths in size_groups.items()
-    )
+    return ped_damage_helper.distinct_content_bytes(target_dir)
 
 
 def _compute_file_sha256(file_path: Path) -> str:
@@ -1625,6 +1617,9 @@ def ensure_x64v_streamed_budget(
     Ensure `x64v_extracted` + `streamedpeds_players_extracted` fits well below
     RPF7's 4.00 GiB 23-bit sector limit before packing, progressively compacting
     secondary `uppr_diff_001+` `.ytd` duplicates while preserving primary slots.
+
+    Nothing is shrunk while the archive fits: `secondary_atlas_size` (256/512/1024) is only the size those
+    duplicates get when it does not, and 2048 keeps them up to the higher full-quality ceiling.
     """
     if not x64v_extracted_dir.is_dir() or not streamedpeds_extracted_dir.is_dir():
         return {"compacted": False, "projected_bytes": 0, "replaced_files": 0}
@@ -1638,27 +1633,6 @@ def ensure_x64v_streamed_budget(
     resolved_compact = compact_builder or _build_compacted_ytd_via_rage
     resolved_dummy = dummy_builder or _build_tiny_dummy_ytd_via_rage
     total_replaced = 0
-
-    if secondary_atlas_size in (256, 512, 1024):
-        print(
-            f"[RPF7 Budget] Applying user secondary outfit resolution "
-            f"{secondary_atlas_size}px to uppr_diff_001+ slots...",
-            flush=True,
-        )
-        total_replaced += _compact_protagonist_uppr_ytds(
-            streamedpeds_extracted_dir,
-            max_diffuse_px=secondary_atlas_size,
-            max_normal_px=min(512, max(64, secondary_atlas_size // 2)),
-            min_size_bytes=(
-                TIER2_YTD_MIN_COMPACT_BYTES
-                if secondary_atlas_size <= 512
-                else SECONDARY_YTD_MIN_COMPACT_BYTES
-            ),
-            include_000_alt_variants=False,
-            compact_builder=resolved_compact,
-        )
-        streamed_bytes = _packed_content_bytes(streamedpeds_extracted_dir)
-        projected_bytes = other_x64v_bytes + streamed_bytes
 
     if secondary_atlas_size == 2048:
         if projected_bytes > safe_max_bytes:
@@ -1684,11 +1658,12 @@ def ensure_x64v_streamed_budget(
         flush=True,
     )
 
+    fallback_px = secondary_atlas_size if secondary_atlas_size in (256, 512, 1024) else 1024
     total_replaced += _compact_protagonist_uppr_ytds(
         streamedpeds_extracted_dir,
-        max_diffuse_px=1024,
-        max_normal_px=512,
-        min_size_bytes=SECONDARY_YTD_MIN_COMPACT_BYTES,
+        max_diffuse_px=fallback_px,
+        max_normal_px=min(512, max(64, fallback_px // 2)),
+        min_size_bytes=TIER2_YTD_MIN_COMPACT_BYTES if fallback_px <= 512 else SECONDARY_YTD_MIN_COMPACT_BYTES,
         include_000_alt_variants=False,
         compact_builder=resolved_compact,
     )

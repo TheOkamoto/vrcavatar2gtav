@@ -112,6 +112,8 @@ private:
         float aimHeight = 0.0f;  // raises or lowers what the camera looks at (negative: feet)
         std::string npcModel;  // one model, or a comma list for a row of peds side by side
         float rowSpacing = 1.1f;
+        int rowFocus = -1;        // `focus = index`: which ped of the row the camera looks at (default: the middle one)
+        bool hidePlayer = false;  // `hide_player = 1`: keeps the player's own ped out of a wide row shot
         std::string cutsceneName;
     };
 
@@ -122,6 +124,7 @@ private:
     static constexpr uint64_t kHasModelLoaded = 0x98A4EB5D89A0C952ull;
     static constexpr uint64_t kModelNoLongerNeeded = 0xE532F5D78798DAABull;
     static constexpr uint64_t kDefaultComponents = 0x45EEE61580806D63ull;
+    static constexpr uint64_t kSetEntityVisible = 0xEA1C610A04DB6BBBull;
     static constexpr uint64_t kSetComponentVariation = 0x262B14F48D29DE80ull;
     static constexpr uint64_t kGetDrawableVariation = 0x67F3780DD425D4FCull;
     static constexpr uint64_t kGetEntityHeading = 0xE83D4F9BA2A38914ull;
@@ -227,6 +230,8 @@ private:
         shotSpec.aimHeight = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("height"), Wide("0")).c_str(), nullptr);
         shotSpec.npcModel = Narrow(ReadText(iniPath, secName.c_str(), Wide("npc"), Wide("")));
         shotSpec.rowSpacing = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("spacing"), Wide("1.1")).c_str(), nullptr);
+        shotSpec.rowFocus = static_cast<int>(std::wcstol(ReadText(iniPath, secName.c_str(), Wide("focus"), Wide("-1")).c_str(), nullptr, 10));
+        shotSpec.hidePlayer = ReadText(iniPath, secName.c_str(), Wide("hide_player"), Wide("0")) == Wide("1");
         shotSpec.cutsceneName = Narrow(ReadText(iniPath, secName.c_str(), Wide("cutscene"), Wide("")));
         return shotSpec;
     }
@@ -327,7 +332,7 @@ private:
             if (!name.empty()) models.push_back(JoaatHash(name));
             start = end + 1;
         }
-        return actors_.SpawnRow(natives, models, shotSpec.rowSpacing, nowMs);
+        return actors_.SpawnRow(natives, models, shotSpec.rowSpacing, shotSpec.rowFocus, nowMs);
     }
 
     void ReleaseCamera(VToonNativeInvoker& natives) {
@@ -365,6 +370,7 @@ private:
             return;
         }
         natives.Call(kSetFollowPedCamViewMode, 1);  // back to the third-person view for the framing camera
+        natives.Call(kSetEntityVisible, natives.CallInt(kPlayerPedId), !shotSpec.hidePlayer, false);
 
         // Keep camera framed cleanly on the ped using initial hallway heading so animations that turn the ped never clip the camera through walls
         VToonNativeVec3 aimPos = shotSpec.bodyFrame ? natives.CallVec3(kGetEntityCoords, pedHandle, true)

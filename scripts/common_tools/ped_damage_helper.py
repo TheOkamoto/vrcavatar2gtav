@@ -14,6 +14,7 @@ standard ped vertex colors (`Color 1` = `#FF8000FF`, `Color 2` = `#00000000`).
 from __future__ import annotations
 
 import math
+import hashlib
 import os
 import shutil
 import struct
@@ -1498,6 +1499,32 @@ def find_oversized_rpf7_resources(
     return oversized
 
 
+def distinct_content_bytes(source_dir: Union[str, Path]) -> int:
+    """Bytes under a directory counting identical files once, as the streaming RPF7 writer stores them."""
+    by_size: Dict[int, List[Path]] = {}
+    for walk_root, _dir_names, file_names in os.walk(Path(source_dir)):
+        for single_name in file_names:
+            file_path = Path(walk_root) / single_name
+            try:
+                by_size.setdefault(file_path.stat().st_size, []).append(file_path)
+            except OSError:
+                continue
+    total_bytes = 0
+    for file_size, same_size in by_size.items():
+        if len(same_size) == 1:
+            total_bytes += file_size
+            continue
+        digests = set()
+        for file_path in same_size:
+            digest = hashlib.sha256()
+            with open(file_path, "rb") as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b""):
+                    digest.update(chunk)
+            digests.add(digest.digest())
+        total_bytes += file_size * len(digests)
+    return total_bytes
+
+
 def assert_directory_rpf7_resources_valid(
     source_dir: Union[str, Path],
     max_bytes: int = RPF7_MAX_RESOURCE_BYTES,
@@ -1529,6 +1556,9 @@ def assert_directory_rpf7_resources_valid(
             except OSError:
                 continue
 
+    # Anything near the 4 GiB ceiling is written by the streaming packer, which stores identical files once
+    if total_bytes >= int(warn_archive_bytes) or total_bytes > int(max_archive_bytes):
+        total_bytes = distinct_content_bytes(root_dir)
     if total_bytes > int(max_archive_bytes):
         raise ValueError(
             f"Refusing to pack RPF7 from '{root_dir}': total content {total_bytes:,} bytes "

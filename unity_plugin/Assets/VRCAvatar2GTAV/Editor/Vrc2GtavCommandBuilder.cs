@@ -25,7 +25,7 @@ namespace Vrc2Gtav.Editor
     internal static class Vrc2GtavCommandBuilder
     {
         public static readonly string[] SourceModes = { "auto", "unity", "cfg" };
-        public static readonly int[] AtlasResolutions = { 512, 1024, 2048, 4096 };
+        public static readonly int[] AtlasResolutions = { 512, 1024, 2048, 4096, 8192 };
         public static readonly int[] NormalResolutions = { 0, 64, 256, 512, 1024 };
         public static readonly int[] SecondaryResolutions = { 0, 512, 1024, 2048 };
 

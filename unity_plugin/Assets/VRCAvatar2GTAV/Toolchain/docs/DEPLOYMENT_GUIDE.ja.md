@@ -128,10 +128,10 @@ $$\text{weight}_{\text{head}} = 1.0 - \text{weight}_{\text{jaw}}$$
 ## 5. テクスチャ・単一ミップ `.ytd`・出血デカール & `GTAVVToon.asi`
 
 ### 5.1 単一ミップ (`--mips 1`) 2K `.ytd`・内蔵マップ・出血デカール
-- [`universal_atlas_builder.py`](../scripts/common_tools/universal_atlas_builder.py) は、既定 **2048×2048** (`--atlas-size` `512/1024/2048/4096`) の **DXT5 (BC3)** テクスチャを **`--mips 1`** 固定の**単一テクスチャ外部 `.ytd`** (`rage textures build --mips 1`) として書き出します。これにより、複数キャラクター同時登場シーンでも GTA V のテクスチャストリーマーによる解像度低下（ぼやけ）を防ぎます。
+- [`universal_atlas_builder.py`](../scripts/common_tools/universal_atlas_builder.py) は、既定 **2048×2048** (`--atlas-size` `512/1024/2048/4096/8192`) の **DXT5 (BC3)** テクスチャを **`--mips 1`** 固定の**単一テクスチャ外部 `.ytd`** (`rage textures build --mips 1`) として書き出します。これにより、複数キャラクター同時登場シーンでも GTA V のテクスチャストリーマーによる解像度低下（ぼやけ）を防ぎます。
 - 法線・スペキュラマップは内蔵マテリアル用に保持され（非バンプ時等は `blender_hair_helper.py` により有効な非圧縮 `A8R8G8B8` DX9 DDS として生成）、眼鏡/レンズ等の透過マテリアルは `preserve_alpha=True` でアルファを保ちます。
 - `ped.sps` + [`scripts/common_tools/ped_damage_helper.py`](../scripts/common_tools/ped_damage_helper.py) により 6 ゾーン `UVMap 1` (`TexCoord1`) と標準頂点カラー (`Color 1 = #FF8000FF`, `Color 2 = #00000000`) を付与し、GTA V の出血・傷デカール（`--blood-decals` 既定有効 / `--no-blood-decals` で `ped_default.sps`）と `enforce_ped_rpf7_poly_budget`（16 MiB `0xFFFFFF` 保護）を両立します。
-- **ポリゴン予算の警告とアトラスサイズ:** `report_ped_poly_budget` は、結合後の ped が予算（出血デカール有効時 `310,000`、無効時 `420,000`。両面メッシュは 2 倍で計上）を超えたとき、予算の 2 倍を超えたとき、自動削減後も超えているとき（その後 `.ydd` 出力ガードが全メッシュをもう一度削減）に翻訳済みの警告を出力します。出力した `.ydd` がそれでも `16 MiB` を超える場合は、Unity でポリゴン数を減らすよう求めるエラーでビルドを停止します。アトラスは自動で拡大され（最大 `4096`）、テクスチャ付きマテリアルごとに `1024 px` のタイルを確保します。
+- **ポリゴン予算の警告とアトラスサイズ:** `report_ped_poly_budget` は、結合後の ped が予算（出血デカール有効時 `310,000`、無効時 `420,000`。両面メッシュは 2 倍で計上）を超えたとき、予算の 2 倍を超えたとき、自動削減後も超えているとき（その後 `.ydd` 出力ガードが全メッシュをもう一度削減）に翻訳済みの警告を出力します。出力した `.ydd` がそれでも `16 MiB` を超える場合は、Unity でポリゴン数を減らすよう求めるエラーでビルドを停止します。アトラスは自動で拡大され（最大 `8192`）、テクスチャ付きマテリアルごとに `1024 px` のタイルを確保します。より鮮明にしたい場合は `8192` を直接指定することもできます。メモリ使用量が増え、`.ytd` が `16 MiB` に収まらない場合はテクスチャが半分 (`4096`) に縮小されます。`8192` のアバター 1 体のビルドは RAM を最大約 `9 GB` 使うため、並列ビルドは空きメモリに収まる数に制限されます。
 
 ### 5.2 JOAAT ハッシュ登録順の安定性
 RAGE Engine は Jenkins One-at-a-Time (**JOAAT**) ハッシュで `.ytd` 内のテクスチャを参照します。純正 streamed Ped と同じ単一テクスチャ外部 `.ytd` 構成を保つことで `DiffuseSampler` (index 0) を常に確実にバインドします。
@@ -162,7 +162,7 @@ GTA V の硬い PBR 陰影や肌のぼかし処理をアニメ調トゥーン描
 1. **`b'OPEN'` ヘッダーフラグ (Offset 12)** 書き込み。
 2. **TOC `f_size` ゼロクリア**（ネスト非圧縮バイナリの **`ERR_GEN_ZLIB_2`** 防止）。
 3. **16 MiB (`0xFFFFFF`) & 4.00 GiB 保護 ([`ped_damage_helper.py`](../scripts/common_tools/ped_damage_helper.py))**: ポリゴン予算削減・リソース/TOC 監査。
-4. **セカンダリ衣装予算 (`ensure_x64v_streamed_budget` / `--secondary-atlas-size`)**: メイン `uppr_000` の 2K 高画質を維持しつつ、`uppr_diff_001+` の圧縮解像度 (`0`=自動 `<3.7 GiB`、または `512` / `1024` / `2048`) を制御して `4.00 GiB` セクタ上限溢れを防ぎます。 大きなアーカイブはストリーミング方式で書き出され、同一ファイルは 1 回だけ保存されます（主人公は全衣装スロットに同じメッシュとアトラスを持ちます）。そのため自動圧縮は、それでも約 2.6 GiB を超える場合にのみ始まります。
+4. **セカンダリ衣装予算 (`ensure_x64v_streamed_budget` / `--secondary-atlas-size`)**: メイン `uppr_000` の 2K 高画質を維持しつつ、`uppr_diff_001+` は、アーカイブに収まらない場合にのみ圧縮します (`0`=自動 1024 px、または `512` / `1024` / `2048`)。大きなアーカイブはストリーミング方式で書き出され、同一ファイルは 1 回だけ保存されます（主人公は全衣装スロットに同じメッシュとアトラスを持ちます）。そのため約 2.6 GiB を超えない限り何も縮小されず、指定サイズはその場合にのみ使われます。
 
 ---
 
@@ -177,7 +177,7 @@ python unity_plugin/build_unitypackage.py
 ```
 15 本の C# エディタスクリプト (`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`) の主な機能:
 - **共有モード vs 4 番目の主人公別個別設定 (`PerProtagonistSlots`)**: 一括設定のほか、4 番目の個別ボタンで他 2 人の導入済みキャラクターを残したまま **1 人だけ**（例: マイケルのみ）または `Michael`・`Franklin`・`Trevor` 個別タブでアバター（シーン GameObject/`.prefab`/`.unity`/`.zip`/`.unitypackage`、マテリアル別 `_MainTex` 上書き、blendshape/PhysBones、`.anim` 上書き、口の開き `0.70` 既定 + リセットボタン、まばたき強度）を設定し、`configs/active_multi_slots.json` + `--slots-json` で連続ビルド＆一括再パックします。
-- **テクスチャ & RPF7 予測パネル (`Vrc2GtavTexturesPanel`)**: プライマリアトラス (`512`–`4096`)、法線 (`Auto`, `Off (64 px)`, `256`–`1024`)、セカンダリ衣装 (`Auto <3.7 GiB`, `512`, `1024`, `2048`) 選択と想定 RPF 容量表示。
+- **テクスチャ & RPF7 予測パネル (`Vrc2GtavTexturesPanel`)**: プライマリアトラス (`512`–`8192`)、法線 (`Auto`, `Off (64 px)`, `256`–`1024`)、セカンダリ衣装 (`Auto (1024 px)`, `512`, `1024`, `2048`) 選択と想定 RPF 容量表示。
 - **バンドル Toolchain・比例進捗バー & ランタイム表示 (`Vrc2GtavConfigDiscovery`, `Vrc2GtavProcessRunner`)**: 既定で `Assets/VRCAvatar2GTAV/Toolchain` を使用し作業生成物を `<ProjectRoot>/VRCAvatar2GTAV_Work/` へ分離。`[PROGRESS pct=...]`（`CultureInfo.InvariantCulture`）解析により `1–3` スロットの全体進捗（0–82% ビルド + 82–100% RPF7 配置）と簡潔な工程ラベルを表示し、`[VToon]` や `INFO:` で進捗表示が滞留しないようにします。`dinput8.dll`・`PhysBones.asi`・`VToon.asi`・`ScriptHookV.dll`・`OpenIV.asi`/RageOpenV 状態バッジ、`Auto`/`Windows Native`/`WSL` 切替、リサイズ可能なログ、**バニラ復元ボタン**を装備。
 
 ### 8.2 First-Run・`.zip`/Unity 読込 & Blender 4.0.2 自動取得

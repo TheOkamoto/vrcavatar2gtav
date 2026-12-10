@@ -874,11 +874,11 @@ def build_universal_avatar_atlas(
     texture_stem: str = "",
 ) -> Dict[str, Any]:
     """
-    Build a combined diffuse atlas (512..4096px), normal map, black spec map,
+    Build a combined diffuse atlas (512..8192px), normal map, black spec map,
     `<ped_name>_atlas.ytd`, and `atlas_manifest.json` mapping each material name
     to its UV quadrant `(u_offset, v_offset, u_scale, v_scale)`.
     """
-    atlas_size = max(256, min(4096, int(atlas_size or 2048)))
+    atlas_size = atlas_tile_layout.clamp_atlas_size(atlas_size)
     normal_size = int(normal_size or 0)
     output_dir.mkdir(parents=True, exist_ok=True)
     textures_dir = output_dir / "textures"
