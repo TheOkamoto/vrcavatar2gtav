@@ -230,6 +230,30 @@ namespace Vrc2Gtav.Editor
                 "Piscar Natural dos Olhos (Pálpebras GTA V)",
                 "自然なまばたき（GTA V まぶたボーン）"
             },
+            ["opt.force_blink"] = new[]
+            {
+                "Force blink (keep it on even if the avatar animator disables it)",
+                "Forçar blink (mantém ligado mesmo se o animator do avatar desligar)",
+                "強制まばたき（アバターのアニメーターが止めていても有効のまま）"
+            },
+            ["opt.force_blink.hint"] = new[]
+            {
+                "Use it when the avatar's animator (e.g. FaceEmo) turns the blink off and you want the avatar to blink anyway.",
+                "Use quando o animator do avatar (ex.: FaceEmo) desliga o piscar e você quer que o avatar pisque mesmo assim.",
+                "アバターのアニメーター（FaceEmo など）がまばたきを止めていても、まばたきさせたいときに使います。"
+            },
+            ["opt.force_blink.tip"] = new[]
+            {
+                "By default the blink follows the avatar like VRChat: the animator (FaceEmo) owns it when it animates or disables the blink, otherwise the Avatar Descriptor blink is used. Force blink keeps the procedural blink on regardless.",
+                "Por padrão o piscar segue o avatar como no VRChat: o animator (FaceEmo) manda quando anima ou desliga o piscar; senão vale o piscar do Avatar Descriptor. Forçar blink mantém o piscar procedural ligado de qualquer forma.",
+                "既定ではVRChatと同様にアバターに従います。アニメーター（FaceEmo）がまばたきを動かす／止める場合はそれが優先され、なければAvatar Descriptorのまばたきを使います。強制まばたきは手続き型のまばたきを常に有効にします。"
+            },
+            ["opt.physbone_colliders"] = new[]
+            {
+                "PhysBone colliders (hair and cloth collide with the body)",
+                "Colliders dos PhysBones (cabelo e roupa colidem com o corpo)",
+                "PhysBone コライダー（髪・衣装が体と衝突）"
+            },
             ["opt.eye_strength"] = new[]
             {
                 "Blink Strength (0 = Auto)",

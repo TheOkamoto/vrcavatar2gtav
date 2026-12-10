@@ -953,6 +953,11 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "オプションの自然なまばたきを有効化 (GTA V ネイティブまぶたボーン + GTAVPhysBones.ini 使用・閉じ目表情とは自動競合回避)",
         "pt": "Habilitar piscar natural opcional via bones nativos de pálpebra do GTA V e GTAVPhysBones.ini (pula expressões de olho fechado)",
     },
+    "eye_blink.force_cli_opt": {
+        "en": "Exception: keep the procedural eyelid blink on even when the avatar animator (e.g. FaceEmo) switches its blink off on purpose; by default the avatar decides, like VRChat",
+        "ja": "例外指定: アバターのアニメーター (FaceEmo など) が意図的にまばたきを止めていても、手続き型のまばたきを有効のままにします (既定ではVRChatと同様にアバターに従います)",
+        "pt": "Exceção: mantém o piscar procedural ligado mesmo quando o animator do avatar (ex.: FaceEmo) desliga o piscar de propósito; por padrão o avatar decide, como no VRChat",
+    },
     "eye_blink.strength_cli_opt": {
         "en": "Optional peak blink closing factor (`max_blink`, e.g. 0.50 Shinano / 0.60 Miltina) without altering any other facial blendshape",
         "ja": "まばたきの最大閉じ具合 (`max_blink`、例: しなの 0.50 / ミルティナ 0.60・他の顔ブレンドシェイプは一切変更しません)",

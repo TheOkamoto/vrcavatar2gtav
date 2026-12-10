@@ -1062,6 +1062,8 @@ def test_universal_npc_pipeline() -> bool:
         stem_file.write_bytes(b"\x00junk\x00ead_diff_000_a_bla\x00uppr_diff_000_a_uni\x00")
         stem_found = universal_gtav_rigging_layer.vanilla_component_texture_stem("ig_x", "uppr", [stem_file])
         stem_default = universal_gtav_rigging_layer.vanilla_component_texture_stem("ig_x", "lowr", [tmp_root / "missing.ytd"])
+        budget_blink = universal_gtav_rigging_layer.component_ped_custom_bone_budget(True)
+        budget_plain = universal_gtav_rigging_layer.component_ped_custom_bone_budget(False)
 
         ini_path = tmp_root / "GTAVPhysBones.ini"
         lamar_chain = {
@@ -1110,6 +1112,8 @@ def test_universal_npc_pipeline() -> bool:
                 and parent_near == "SKEL_Pelvis"
                 and stem_found == "uppr_diff_000_a_uni"
                 and stem_default == "lowr_diff_000_a_uni"
+                and budget_blink == 20
+                and budget_plain == 24
                 and models_found == {"player_one", "ig_lamardavis"}
             ),
             f"rings={chain_first}/{chain_second} models={sorted(models_found)}",
@@ -1558,6 +1562,240 @@ def test_universal_npc_pipeline() -> bool:
             "Prefab scoped ingest, protagonist VToon IDs & non-destructive Unity plugin install",
             unity_plugin_ok and budget_ok and workspace_redirect_ok and atlas_res_ok and sec_budget_ok and pkg_paths_ok and bundled_first_ok and len(editor_csharp_files) == 16,
             f"kind={ingested_prefab.get('source_kind')} cs_files={len(editor_csharp_files)} pkg_entries={len(packed_asset_paths)} bundled_first={bundled_first_ok} mismatches={len(toolchain_mismatches)}",
+        )
+        import numpy as _np
+        import u2r_view_point as _view_point
+
+        # The descriptor's ViewPosition becomes an offset in the frame of the ped's head bone
+        head_rest = _np.eye(4)
+        head_rest[:3, 3] = [0.0, 0.0, 1.0]  # head bone 1 m up, axes like the world
+        eye_local = _view_point.place_view_point(
+            [0.0, 1.3, 0.1], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 1.0, 0.0, head_rest
+        )  # eye 1.3 m up and 0.1 m forward of the root: forward = up x right = +Y
+        turned = head_rest.copy()
+        turned[:3, :3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]  # head bone turned 90 degrees about Z
+        eye_turned = _view_point.place_view_point(
+            [0.0, 1.3, 0.1], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 2.0, 0.1, turned
+        )  # twice the size, 0.1 m higher floor
+        scene_text = "  ViewPosition: {x: 0, y: 1.34, z: 0.075}\n"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            (tmp_path / "one.unity").write_text(scene_text, encoding="utf-8")
+            (tmp_path / "two.unity").write_text(scene_text * 2 + "  ViewPosition: {x: 0, y: 1.5, z: 0}\n", encoding="utf-8")
+            (tmp_path / "same.unity").write_text(scene_text * 3, encoding="utf-8")
+            one_found = _view_point.view_position_from_source(tmp_path / "one.unity")
+            two_found = _view_point.view_position_from_source(tmp_path / "two.unity")
+            same_found = _view_point.view_position_from_source(tmp_path / "same.unity")
+            view_ini = tmp_path / _view_point.VIEW_INI_NAME
+            # a scene with several avatars: the descriptor of the avatar being built wins over the text lookup
+            import animator_manifest_layer as _anim_layer
+            from unittest import mock as _mock
+
+            with _mock.patch.object(_anim_layer, "read_descriptor_view_position", return_value=[0.0, 1.2, 0.1]) as _read_own:
+                own_found = _view_point.resolve_view_position(
+                    {"scene_or_prefab": str(tmp_path / "two.unity"), "avatar_name": "Second avatar"}
+                )
+            own_ok = own_found == [0.0, 1.2, 0.1] and _read_own.call_args[0][1] == "Second avatar"
+            _view_point.write_view_profile(view_ini, "IG_Test", {"view": [0.0, 0.1, 0.3]})
+            _view_point.write_view_profile(view_ini, "cs_test", {"view": [0.0, 0.2, 0.4], "near_clip": 0.2})
+            ini_text = view_ini.read_text(encoding="utf-8")
+            _view_point.remove_view_profile(view_ini, "ig_test")
+            _view_point.remove_view_profile(view_ini, "cs_test")
+            ini_gone = not view_ini.exists()
+        suite_passed &= print_status_result(
+            "Avatar Descriptor ViewPosition: scene lookup, head-frame placement and GTAVView.ini round trip",
+            one_found == [0.0, 1.34, 0.075]
+            and own_ok
+            and same_found == [0.0, 1.34, 0.075]
+            and two_found is None
+            and _np.allclose(eye_local, [0.0, 0.1, 0.3], atol=1e-6)
+            and _np.allclose(eye_turned, [0.2, 0.0, 1.7], atol=1e-6)
+            and "[ig_test]" in ini_text
+            and "near_clip = 0.200" in ini_text
+            and ini_gone,
+            f"eye={[round(float(coord), 3) for coord in eye_local]} turned={[round(float(coord), 3) for coord in eye_turned]} one={one_found} two={two_found}",
+        )
+
+        import universal_gtav_rigging_layer as _rig_layer
+
+        # An extra FBX whose root reuses a PhysBone chain name from another body part (butterfly wings `Bone`
+        # under Head vs trouser chain `Bone` under the thigh) must follow its own hierarchy, not the name hit.
+        clash_map = {"bone": "SKEL_R_Thigh", "bone.001": "SKEL_R_Thigh", "belt": "SKEL_Pelvis", "necklace": "SKEL_Spine2"}
+        clash_parents = {
+            "bone_l": "Bone", "bone_r": "Bone", "bone": "Head",
+            "bone__inst12": "UpperLeg_R", "bone.001": "Bone__inst12",
+            "belt": "Spine", "necklace": "Neck",
+        }
+        clash_hits = {
+            name: _rig_layer._resolve_universal_target_bone(name, "x", clash_map, clash_parents)
+            for name in ("Bone_L", "Bone_R", "Bone", "Bone.001", "Belt", "Necklace")
+        }
+        suite_passed &= print_status_result(
+            "PhysBone name hit of another body part never captures a same-named bone (wings vs trouser chain)",
+            clash_hits
+            == {
+                "Bone_L": "SKEL_Head", "Bone_R": "SKEL_Head", "Bone": "SKEL_Head",
+                "Bone.001": "SKEL_R_Thigh", "Belt": "SKEL_Pelvis", "Necklace": "SKEL_Spine2",
+            },
+            str(clash_hits),
+        )
+        # Eyeball bones have no GTA counterpart and no parent lookup entry: they ride the head (never the pelvis)
+        eye_hits = {
+            name: _rig_layer._resolve_universal_target_bone(name, "Body", {}, {})
+            for name in ("Eye_L", "Eye_R", "LeftEye", "RightEye", "Eye_L_end", "Eye_R_end")
+        }
+        suite_passed &= print_status_result(
+            "Eyeball bones follow the head (a pelvis fallback stretches the eyes when the ped runs)",
+            set(eye_hits.values()) == {"SKEL_Head"},
+            str(eye_hits),
+        )
+        editor_dir = plugin_dir / "Assets" / "VRCAvatar2GTAV" / "Editor"
+        runner_csharp = (editor_dir / "Vrc2GtavProcessRunner.cs").read_text(encoding="utf-8")
+        local_csharp = (editor_dir / "Vrc2GtavLocalization.cs").read_text(encoding="utf-8")
+        profile_csharp = (editor_dir / "Vrc2GtavIniAndWsl.cs").read_text(encoding="utf-8")
+        builder_source = (CURRENT_SCRIPT_DIR / "universal_gtav_builder.py").read_text(encoding="utf-8")
+        slots_source = (CURRENT_SCRIPT_DIR / "restore_vanilla_helper.py").read_text(encoding="utf-8")
+        avatar_source = (CURRENT_SCRIPT_DIR / "build_universal_avatar.py").read_text(encoding="utf-8")
+        fold_pos = builder_source.index("missing_vgrps = [")
+        blink_hold_ok = (  # street peds start without the PB_Blink bones: the pelvis fallback must not eat the eyelid weights
+            "pending_blink_bones" in builder_source[fold_pos - 700:fold_pos + 400]
+            and "vgrp.name.lower() not in pending_blink_bones" in builder_source[fold_pos:fold_pos + 400]
+            and builder_source.index("custom_blink_bones = eye_blink_helper.build_blink_custom_bone_specs") > fold_pos
+        )
+        suite_passed &= print_status_result(
+            "Eyelid blink weights survive the missing PB_ bone fallback (street peds would get pelvis-bound eyelids)",
+            blink_hold_ok,
+            "pending_blink_bones",
+        )
+        import hand_skeleton_helper as skeleton_order_helper
+        toy_vanilla = [("root", None), ("pelvis", "root"), ("spine", "pelvis"), ("neck", "spine"), ("head", "neck"),
+                       ("face", "head"), ("neckroll", "neck"), ("spring", "spine"), ("ikroot", "root")]
+        toy_custom = [{"name": "hair_a", "parent_name": "head"}, {"name": "hair_b", "parent_name": "hair_a"},
+                      {"name": "lid_l", "parent_name": "head"}]
+        toy_order = skeleton_order_helper.desired_yft_bone_order(toy_vanilla, toy_custom)
+        suite_passed &= print_status_result(
+            "Street ped .ydd bones follow the .yft index order (customs inside the head subtree, vanilla tail after them)",
+            toy_order == ["root", "pelvis", "spine", "neck", "head", "face", "hair_a", "hair_b", "lid_l", "neckroll", "spring", "ikroot"]
+            and "bones_follow_yft_order" in builder_source and "vanilla_indices_first" not in builder_source,
+            str(toy_order),
+        )
+        import u2r_blink_source as blink_origin_helper
+
+        def toy_layer(name, drive_blink=None, motion_clip=None, tracking_eyes=None, via_sub_machine=False):
+            behaviours = []
+            if drive_blink is not None:
+                behaviours.append({"kind": "parameter_driver", "parameters": [{"change_type": "set", "name": "BLINK_ON", "value": drive_blink}]})
+            if tracking_eyes:
+                behaviours.append({"kind": "tracking_control", "channels": {"eyes": tracking_eyes}})
+            state = {"id": name + "_state", "name": "rest", "behaviours": behaviours, "transitions": [],
+                     "motion": {"kind": "clip", "clip_id": motion_clip} if motion_clip else None}
+            layer = {"name": name, "default_weight": 1.0, "root_machine_id": name + "_root", "default_state_id": "none", "states": [state],
+                     "any_state_transitions": [],
+                     "sub_machines": {name + "_root": {"default_state_id": "none", "entry_transitions": []}}}
+            if via_sub_machine:  # entered through an entry transition into a sub machine, as FaceEmo's emote player is
+                layer["sub_machines"][name + "_root"]["entry_transitions"] = [
+                    {"dst_machine_id": name + "_sub", "conditions": [{"mode": "if_not", "parameter": "AFK", "threshold": 0.0}]}]
+                layer["sub_machines"][name + "_sub"] = {"default_state_id": "none", "entry_transitions": [
+                    {"dst_state_id": name + "_state", "conditions": [{"mode": "equals", "parameter": "EMOTE", "threshold": 0.0}]}]}
+            else:
+                layer["sub_machines"][name + "_root"]["default_state_id"] = name + "_state"
+                layer["default_state_id"] = name + "_state"
+            return layer
+
+        def toy_manifest(layers, extra_params=()):
+            params = [{"name": "BLINK_ON", "default_value": False}, {"name": "AFK", "default_value": False}, {"name": "EMOTE", "default_value": 0.0}]
+            return {"parameters": params + list(extra_params), "clips": {"anim": {"length": 5.0, "loop_time": True}},
+                    "playable_layers": {"fx": {"layers": layers}}}
+
+        blink_curves = {"anim": {"blendshapes": [{"path": "Body", "shape": "vrc.Blink ", "keys": [[0.0, 0.0], [1.0, 100.0], [1.2, 0.0]]}]},
+                        "pin": {"blendshapes": [{"path": "Body", "shape": "vrc.blink", "keys": [[0.0, 0.0]]}]}}
+        read_toy = lambda clip_id: blink_curves.get(clip_id)
+        toy_animated = blink_origin_helper.resolve_blink_source(toy_manifest([toy_layer("a", drive_blink=1.0, via_sub_machine=True), toy_layer("b", motion_clip="anim")]), read_toy, "vrc.Blink", "Body")
+        toy_pinned = blink_origin_helper.resolve_blink_source(toy_manifest([toy_layer("a", motion_clip="pin")]), read_toy, "vrc.Blink", "Body")
+        toy_taken = blink_origin_helper.resolve_blink_source(toy_manifest([toy_layer("a", tracking_eyes="animation")]), read_toy, "vrc.Blink", "Body")
+        toy_free = blink_origin_helper.resolve_blink_source(toy_manifest([toy_layer("a")]), read_toy, "vrc.Blink", "Body")
+        toy_other = blink_origin_helper.resolve_blink_source(toy_manifest([toy_layer("a", motion_clip="anim")]), read_toy, "vrc.Smile", "Body")
+        suite_passed &= print_status_result(
+            "Blink source is read from the settled animator, like VRChat (animated, pinned/taken over, or the descriptor's own)",
+            toy_animated["source"] == "animator" and abs(toy_animated["curve"][1][1] - 1.0) < 1e-6 and toy_animated["period"] == 5.0
+            and toy_pinned["source"] == "held" and toy_taken["source"] == "held"
+            and toy_free["source"] == "descriptor" and toy_other["source"] == "descriptor"
+            and "u2r_blink_source.procedural_blink_enabled" in builder_source,
+            str([toy_animated["source"], toy_pinned["source"], toy_taken["source"], toy_free["source"], toy_other["source"]]),
+        )
+        held = {"source": "held", "reason": "toy", "curve": [], "period": 0.0, "loop": False, "layer": "x"}
+        real_resolver = blink_origin_helper.resolve_from_runtime_files
+        try:
+            blink_origin_helper.resolve_from_runtime_files = lambda *call_args, **call_kwargs: held
+            forced_logs, plain_logs = [], []
+            kept_by_force = blink_origin_helper.procedural_blink_enabled("m.json", "vrc.blink", True, forced_logs.append)
+            dropped_by_animator = blink_origin_helper.procedural_blink_enabled("m.json", "vrc.blink", False, plain_logs.append)
+        finally:
+            blink_origin_helper.resolve_from_runtime_files = real_resolver
+        no_animator = blink_origin_helper.procedural_blink_enabled("", "vrc.blink", False, lambda line: None)
+        repo_root = CURRENT_SCRIPT_DIR.parent.parent
+        unity_editor = repo_root / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
+        cli_sources = [
+            (CURRENT_SCRIPT_DIR / name).read_text(encoding="utf-8")
+            for name in ("run_mod_manager.py", "build_universal_avatar.py", "universal_gtav_rigging_layer.py", "restore_vanilla_helper.py")
+        ]
+        force_cli_ok = (
+            '"--force-blink"' in cli_sources[0] and '"--force-blink"' in cli_sources[1] and '"--force-blink"' in builder_source
+            and '"force_blink"' in cli_sources[2] and '"force_blink"' in cli_sources[3]
+            and 'manifest.get("force_blink")' in builder_source
+        )
+        force_ui_ok = True
+        if unity_editor.is_dir():
+            ui_texts = {name: (unity_editor / name).read_text(encoding="utf-8") for name in (
+                "Vrc2GtavCommandBuilder.cs", "Vrc2GtavIniAndWsl.cs", "Vrc2GtavProcessRunner.cs", "Vrc2GtavLocalization.cs")}
+            force_label = ui_texts["Vrc2GtavLocalization.cs"].split('["opt.force_blink"] = new[]', 1)[-1].split("}", 1)[0]
+            force_ui_ok = (
+                '"--force-blink"' in ui_texts["Vrc2GtavCommandBuilder.cs"] and '\\"force_blink\\"' in ui_texts["Vrc2GtavCommandBuilder.cs"]
+                and "ForceBlink = src.ForceBlink" in ui_texts["Vrc2GtavIniAndWsl.cs"]
+                and "profile.ForceBlink" in ui_texts["Vrc2GtavProcessRunner.cs"]
+                and force_label.count('"') == 6  # one text per language: en, pt, ja
+                and ui_texts["Vrc2GtavLocalization.cs"].split('["opt.force_blink.hint"] = new[]', 1)[-1].split("}", 1)[0].count('"') == 6
+                and "opt.force_blink.hint" in ui_texts["Vrc2GtavProcessRunner.cs"]
+            )
+        suite_passed &= print_status_result(
+            "Force blink keeps the procedural blink on against the animator, in the CLI, the slots JSON and the Unity window",
+            kept_by_force and not dropped_by_animator and no_animator
+            and any("Force blink (exception)" in line and "held" in line for line in forced_logs) and any("Blink source: held" in line for line in plain_logs)
+            and force_cli_ok and force_ui_ok,
+            str([kept_by_force, dropped_by_animator, no_animator, force_cli_ok, force_ui_ok]),
+        )
+        asi_root = CURRENT_SCRIPT_DIR.parent
+        solver_file = asi_root / "physbones_asi" / "gtav_physbones_solver.hpp"
+        morph_file = asi_root / "vtoon_asi" / "u2r" / "u2r_morph_runtime.hpp"
+        if solver_file.is_file() and morph_file.is_file():
+            solver_text = solver_file.read_text(encoding="utf-8")
+            morph_text = morph_file.read_text(encoding="utf-8")
+            suite_passed &= print_status_result(
+                "Blink origin can be proven in game (eyelid memory probe for every profile, morph status names the moving shapes)",
+                "ProbeEyelidBone(slot);" in solver_text
+                and "[BlinkProbe]" in solver_text
+                and "profile_enabled=" in solver_text
+                and "g_blinkLoggedModels.insert(slot.modelHash)" in solver_text
+                and "movingNames" in morph_text
+                and "shapes_moved=" in morph_text,
+                "",
+            )
+        collider_label = local_csharp.split('["opt.physbone_colliders"] = new[]', 1)[-1].split("}", 1)[0]
+        collider_switch_ok = (
+            "profile.PhysBoneColliders" in runner_csharp
+            and "PhysBoneColliders = src.PhysBoneColliders" in profile_csharp
+            and collider_label.count('"') == 6  # one text per language: en, pt, ja
+            and '"--no-physbone-colliders"' in cmd_csharp
+            and '"\\"physbone_colliders\\": "' in cmd_csharp
+            and 'manifest.get("physbone_colliders", True)' in builder_source
+            and '"--no-physbone-colliders"' not in builder_source  # only the argparse flag, never hard wired
+            and '"physbone_colliders": bool(slot_item.get("physbone_colliders"' in slots_source
+            and '"physbone_colliders": bool(physbone_colliders)' in avatar_source
+        )
+        suite_passed &= print_status_result(
+            "Per-avatar PhysBone collider switch (Unity UI, CLI flag, manifest, multi-slot, builder)",
+            collider_switch_ok,
+            f"label_quotes={collider_label.count(chr(34))}",
         )
         from types import SimpleNamespace as _SimpleNamespace
         import blendshape_helper as _bshape_mod

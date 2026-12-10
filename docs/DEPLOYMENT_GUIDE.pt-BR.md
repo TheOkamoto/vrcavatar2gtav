@@ -256,6 +256,7 @@ O exportador do Unity roda exatamente essas flags; abra a **Prévia do Comando G
 | `--face-anim FILE` | `.anim` de rosto que substitui a expressão da cena |
 | `--mouth-open-strength X` | Abertura máxima da boca no lip sync (padrão `0.70`) |
 | `--eye-blink / --eye-blink-strength X` | Piscar natural pelo `GTAVPhysBones.asi` (`--no-eye-blink` desliga) |
+| `--force-blink` | Exceção: mantém o piscar procedural ligado mesmo quando o animator do avatar (FaceEmo) desliga o piscar. Por padrão o avatar decide, como no VRChat |
 | `--physbones-marshmallow` | PhysBones de seios estilo marshmallow (`--no-…` desliga) |
 | `--blood-decals` | Decals de sangue e ferimentos (padrão ligado, `--no-blood-decals`) |
 | `--outline-hull X` | Contorno inverted hull do lilToon (`0` = desligado, `1` = largura do lilToon; soma polígonos) |

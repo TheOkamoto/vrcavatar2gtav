@@ -239,6 +239,7 @@ Unity エクスポーターも同じフラグで実行します。**生成され
 | `--face-anim FILE` | シーンの表情を上書きする顔 `.anim` |
 | `--mouth-open-strength X` | リップシンクの顎の上限（既定 `0.70`） |
 | `--eye-blink / --eye-blink-strength X` | `GTAVPhysBones.asi` による自然なまばたき（`--no-eye-blink` で無効） |
+| `--force-blink` | 例外指定: アバターのアニメーター（FaceEmo）がまばたきを止めていても、手続き型のまばたきを有効のままにします。既定ではVRChatと同様にアバターに従います |
 | `--physbones-marshmallow` | マシュマロ系の胸 PhysBones（`--no-…` で無効） |
 | `--blood-decals` | 出血・傷デカール（既定オン、`--no-blood-decals`） |
 | `--outline-hull X` | lilToon の反転ハル輪郭（`0` = オフ、`1` = lilToon の幅、ポリゴン増加） |

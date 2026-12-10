@@ -29,7 +29,7 @@ import tempfile
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any, List, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 CURRENT_SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT_DIR = (
@@ -50,6 +50,15 @@ except ImportError:
     from common_tools import vrc2gtav_paths as project_paths
 
 
+_SUITE_LANGUAGE: Optional[str] = None
+
+
+def remember_suite_language() -> None:
+    """Keep the language the suite started with: tests that run the builders or the CLI switch the active one."""
+    global _SUITE_LANGUAGE
+    _SUITE_LANGUAGE = i18n.get_active_language()
+
+
 def resolve_startup_language() -> None:
     """Resolve UI language from CLI arguments, environment variables, or config."""
     configured_language = None
@@ -63,7 +72,9 @@ def resolve_startup_language() -> None:
 def print_status_result(
     test_label: str, success_condition: bool, detail_message: str = ""
 ) -> bool:
-    """Print an ASCII-tagged pass/fail line using the active UI language."""
+    """Print an ASCII-tagged pass/fail line using the language the suite started with."""
+    if _SUITE_LANGUAGE is not None and i18n.get_active_language() != _SUITE_LANGUAGE:
+        i18n.set_active_language(_SUITE_LANGUAGE)
     status_tag = i18n.translate(
         "tests.status_pass" if success_condition else "tests.status_fail"
     )

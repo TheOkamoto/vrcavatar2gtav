@@ -160,8 +160,10 @@ def prepare_universal_avatar_job(
     face_anim: Optional[str] = None,
     physbones_marshmallow: bool = False,
     blood_decals: bool = True,
+    physbone_colliders: bool = True,
     eye_blink: Optional[bool] = None,
     eye_blink_strength: Optional[float] = None,
+    force_blink: Optional[bool] = None,
     mouth_open_strength: Optional[float] = None,
     out_dir: Optional[str] = None,
     interactive: bool = False,
@@ -477,9 +479,11 @@ def prepare_universal_avatar_job(
         "physbones_priority_report": pb_cfg.get("priority_report", {}),
         "physbones_marshmallow": bool(physbones_marshmallow),
         "blood_decals": bool(blood_decals),
+        "physbone_colliders": bool(physbone_colliders),
         "blood_decals_shader": ped_damage_helper.resolve_ped_shader_filename(bool(blood_decals)),
         "eye_blink": resolved_blink_mode,
         "eye_blink_strength": resolved_blink_strength,
+        "force_blink": bool(force_blink),
         "mouth_open_strength": resolved_mouth_strength,
         "eye_blink_conflict": blink_conflict or "",
         "out_dir": str(work_out_dir),
@@ -687,10 +691,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Enable GTA V ped blood/wound decals (ped.sps + 6-zone UVMap 1)",
     )
     parser.add_argument(
+        "--physbone-colliders",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Let the hair and cloth PhysBones collide with the avatar's own colliders (default: on)",
+    )
+    parser.add_argument(
         "--eye-blink",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Enable optional natural eye blinking via native eyelid bones (default: auto)",
+    )
+    parser.add_argument(
+        "--force-blink",
+        action="store_true",
+        default=None,
+        help="Exception: keep the procedural blink on even when the avatar animator (FaceEmo) switches its blink off. By default the avatar decides, like VRChat",
     )
     parser.add_argument(
         "--eye-blink-strength",
@@ -766,8 +782,10 @@ def main(argv_list: Optional[Sequence[str]] = None) -> int:
                 deploy=bool(getattr(args, "deploy_npc", False)) and not bool(args.prepare_only),
                 force_reextract=bool(getattr(args, "force_reextract", False)),
                 blood_decals=bool(getattr(args, "blood_decals", True)),
+                physbone_colliders=bool(getattr(args, "physbone_colliders", True)),
                 eye_blink=getattr(args, "eye_blink", None),
                 eye_blink_strength=getattr(args, "eye_blink_strength", None),
+                force_blink=getattr(args, "force_blink", None),
                 mouth_open_strength=getattr(args, "mouth_open_strength", None),
                 face_anim=getattr(args, "face_anim", None),
             )
@@ -784,8 +802,10 @@ def main(argv_list: Optional[Sequence[str]] = None) -> int:
             face_anim=getattr(args, "face_anim", None),
             physbones_marshmallow=bool(args.physbones_marshmallow),
             blood_decals=bool(getattr(args, "blood_decals", True)),
+            physbone_colliders=bool(getattr(args, "physbone_colliders", True)),
             eye_blink=getattr(args, "eye_blink", None),
             eye_blink_strength=getattr(args, "eye_blink_strength", None),
+            force_blink=getattr(args, "force_blink", None),
             mouth_open_strength=getattr(args, "mouth_open_strength", None),
             out_dir=args.out_dir,
             interactive=bool(args.interactive) and not bool(args.non_interactive),

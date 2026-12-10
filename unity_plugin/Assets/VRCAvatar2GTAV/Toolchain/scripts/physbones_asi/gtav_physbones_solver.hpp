@@ -8,6 +8,7 @@
  * blink curve evaluation, and sync snapshot assembly.
  */
 
+#include <map>
 #include "gtav_physbones_collision.hpp"
 #include "gtav_physbones_gizmos.hpp"
 #include "gtav_physbones_skeleton.hpp"
@@ -334,6 +335,52 @@ inline float EvaluateNaturalBlinkCurve(float elapsed, float duration) {
     return (blink_amt < 0.0f) ? 0.0f : ((blink_amt > 1.0f) ? 1.0f : blink_amt);
 }
 
+// Reads what the first eyelid bone really holds in game memory, whatever wrote it: a profile that is switched off
+// (the animator owns the blink) must leave the bone at rest, a procedural one must move it. Logged once per model.
+struct BlinkProbeState {
+    bool hasRest = false;
+    Quat rest{};
+    int samples = 0;
+    int movedFrames = 0;
+    float maxDegrees = 0.0f;
+    bool loggedMove = false;
+    bool loggedSummary = false;
+};
+inline std::map<uint32_t, BlinkProbeState> g_blinkProbe;
+
+inline void ProbeEyelidBone(const TrackedPedSlot& slot) {
+    for (const BlinkProfile& prof : slot.blinkProfiles) {
+        if (prof.bones.empty() || prof.modelHash == 0U || prof.modelHash != slot.modelHash) continue;
+        const BlinkBoneNode& bone = prof.bones[0];
+        if (bone.skelIndex < 0 || static_cast<uint32_t>(bone.skelIndex) >= slot.skel.numBones) return;
+        Mat34V local{};
+        if (!SafeReadMat34(reinterpret_cast<uint64_t>(slot.skel.localMatrices) +
+                               static_cast<uint64_t>(bone.skelIndex) * sizeof(Mat34V), local) ||
+            !IsValidMat34(local)) return;
+        const Quat now = Mat34ToQuat(local);
+        BlinkProbeState& state = g_blinkProbe[slot.modelHash];
+        if (!state.hasRest) { state.hasRest = true; state.rest = now; }
+        const float dot = std::fabs(state.rest.quat_x * now.quat_x + state.rest.quat_y * now.quat_y +
+                                    state.rest.quat_z * now.quat_z + state.rest.quat_w * now.quat_w);
+        const float degrees = 114.59156f * std::acos((std::min)(1.0f, dot));
+        ++state.samples;
+        if (degrees > 1.0f) ++state.movedFrames;
+        state.maxDegrees = (std::max)(state.maxDegrees, degrees);
+        const bool firstMove = degrees > 1.0f && !state.loggedMove;
+        const bool summary = state.samples >= 900 && !state.loggedSummary;
+        if (!firstMove && !summary) return;
+        state.loggedMove = state.loggedMove || firstMove;
+        state.loggedSummary = state.loggedSummary || summary;
+        std::ostringstream probe_oss;
+        probe_oss << "[BlinkProbe] " << prof.model << " profile_enabled=" << (prof.enabled ? 1 : 0)
+                  << " eyelid_bone=" << bone.skelIndex << (firstMove ? " first move " : " summary ")
+                  << "moved_frames=" << state.movedFrames << "/" << state.samples
+                  << " max_deg=" << state.maxDegrees;
+        WriteLog(probe_oss.str());
+        return;
+    }
+}
+
 inline const BlinkProfile* FindMatchingBlinkProfile(
     const std::vector<BlinkProfile>& profiles,
     uint32_t modelHash
@@ -466,6 +513,32 @@ inline void UpdatePedChainsAndBuildSync(
         if (!IsValidMat34(parentObjMtx)) {
             continue;
         }
+        // The game can hand over the parent bone for one tick while its pose pass is still half done (the skeleton is
+        // reset to the bind pose first): the head then sits ~180 degrees off and the whole chain is thrown to the other
+        // side of it. No real motion turns a bone that far between two ticks, so hold the last good matrix instead;
+        // a change that lasts is accepted after a few ticks (teleports, cutscene cuts)
+        {
+            const Vec3 parentPosNow{parentObjMtx.col3[0], parentObjMtx.col3[1], parentObjMtx.col3[2]};
+            const Quat parentRotNow = Mat34ToQuat(parentObjMtx);
+            if (chain_ref.hasGoodParent) {
+                const Vec3 shift = VecSub(parentPosNow, chain_ref.goodParentPos);
+                const float rotDot = std::fabs(
+                    parentRotNow.quat_x * chain_ref.goodParentRot.quat_x + parentRotNow.quat_y * chain_ref.goodParentRot.quat_y +
+                    parentRotNow.quat_z * chain_ref.goodParentRot.quat_z + parentRotNow.quat_w * chain_ref.goodParentRot.quat_w);
+                if ((VecLen(shift) > 0.15f || rotDot < 0.8f) && chain_ref.parentRejectStreak < 3) {
+                    ++chain_ref.parentRejectStreak;
+                    parentObjMtx = QuatTransToMat34(chain_ref.goodParentRot, chain_ref.goodParentPos);
+                } else {
+                    chain_ref.parentRejectStreak = 0;
+                    chain_ref.goodParentPos = parentPosNow;
+                    chain_ref.goodParentRot = parentRotNow;
+                }
+            } else {
+                chain_ref.hasGoodParent = true;
+                chain_ref.goodParentPos = parentPosNow;
+                chain_ref.goodParentRot = parentRotNow;
+            }
+        }
 
         Mat34V localMats[kMaxBonesPerChain]{};
         Mat34V objMats[kMaxBonesPerChain]{};
@@ -521,6 +594,44 @@ inline void UpdatePedChainsAndBuildSync(
         }
         SafeWriteSkeletonBatch(slot.skel, indices, localMats, objMats, localQuats, outCount);
 
+        if (g_cfg.debugTrace) {
+            // one CSV row per chain and tick: time, dt, entity, parent as simulated vs as the game holds it, every bone
+            Mat34V liveParent{};
+            SafeReadMat34(
+                reinterpret_cast<uint64_t>(slot.skel.objectMatrices) +
+                    static_cast<uint64_t>(chain_ref.parentSkelIndex) * sizeof(Mat34V),
+                liveParent);
+            static bool headerDone = false;
+            if (!headerDone) {
+                headerDone = true;
+                WriteTrace("tick_ms,model,chain,dt,hit,entx,enty,entz,fwdx,fwdy,simhx,simhy,simhz,livehx,livehy,livehz,"
+                           "applies,simlive_avg,simlive_max,bridge,bridgelive_max,headq,entq,rejects,bones_xyz");
+            }
+            std::ostringstream traceRow;
+            traceRow.setf(std::ios::fixed);
+            traceRow.precision(4);
+            const ApplyTraceStats applySeen = g_applyTrace;
+            g_applyTrace = ApplyTraceStats{};
+            traceRow << GetTickCount64() << ',' << std::hex << slot.modelHash << std::dec << ',' << chain_ref.name << ','
+                     << deltaTime << ',' << (chain_ref.collidedLast ? 1 : 0) << ','
+                     << entityWorldMtx.col3[0] << ',' << entityWorldMtx.col3[1] << ',' << entityWorldMtx.col3[2] << ','
+                     << entityWorldMtx.col1[0] << ',' << entityWorldMtx.col1[1] << ','
+                     << parentObjMtx.col3[0] << ',' << parentObjMtx.col3[1] << ',' << parentObjMtx.col3[2] << ','
+                     << liveParent.col3[0] << ',' << liveParent.col3[1] << ',' << liveParent.col3[2] << ','
+                     << applySeen.applyCount << ','
+                     << (applySeen.applyCount > 0 ? applySeen.simVsLiveSum / static_cast<float>(applySeen.applyCount) : 0.0f)
+                     << ',' << applySeen.simVsLiveMax << ',' << applySeen.bridgeCount << ',' << applySeen.bridgeVsLiveMax;
+            const Quat headQuat = Mat34ToQuat(liveParent);
+            const Quat entQuat = Mat34ToQuat(entityWorldMtx);
+            traceRow << ',' << headQuat.quat_x << ' ' << headQuat.quat_y << ' ' << headQuat.quat_z << ' ' << headQuat.quat_w
+                     << ',' << entQuat.quat_x << ' ' << entQuat.quat_y << ' ' << entQuat.quat_z << ' ' << entQuat.quat_w
+                     << ',' << chain_ref.parentRejectStreak;
+            for (size_t idx = 0; idx < outCount; ++idx) {
+                traceRow << ',' << objMats[idx].col3[0] << ' ' << objMats[idx].col3[1] << ' ' << objMats[idx].col3[2];
+            }
+            WriteTrace(traceRow.str());
+        }
+
         for (size_t idx = 0; idx < outCount && outSnap.count < kMaxSyncNodes; ++idx) {
             int bone_local_idx = chain_ref.bones[idx].skelIndex;
             int parent_local_idx =
@@ -531,10 +642,17 @@ inline void UpdatePedChainsAndBuildSync(
             outSnap.writeDefault[outSnap.count] = 1;
             outSnap.localMat[outSnap.count] = localMats[idx];
             outSnap.localQuat[outSnap.count] = localQuats[idx];
+            if (idx == 0) {
+                outSnap.simParentPos[outSnap.count] = {
+                    parentObjMtx.col3[0], parentObjMtx.col3[1], parentObjMtx.col3[2]};
+                outSnap.simParentObj[outSnap.count] = parentObjMtx;
+                outSnap.simParentValid[outSnap.count] = 1;
+            }
             outSnap.count++;
         }
     }
 
+    ProbeEyelidBone(slot);
     const BlinkProfile* activeBlink =
         FindMatchingBlinkProfile(slot.blinkProfiles, slot.modelHash);
     if (activeBlink != nullptr) {
@@ -632,10 +750,9 @@ inline void UpdatePedChainsAndBuildSync(
                 outSnap.count++;
             }
 
-            if (blinkAmt > 0.10f && g_blinkDiagCount < 3) {
-                ++g_blinkDiagCount;
+            if (blinkAmt > 0.10f && g_blinkLoggedModels.insert(slot.modelHash).second) {
                 std::ostringstream blink_oss;
-                blink_oss << "[Blink] Active ped=0x" << std::hex
+                blink_oss << "[Blink] Procedural blink drives " << activeBlink->model << " ped=0x" << std::hex
                           << reinterpret_cast<uintptr_t>(slot.pedAddr)
                           << " model=0x" << slot.modelHash << std::dec
                           << " amt=" << blinkAmt

@@ -440,9 +440,11 @@ def prepare_universal_npc_build(
     avatar_name: str = "",
     force_reextract: bool = False,
     blood_decals: bool = True,
+    physbone_colliders: bool = True,
     outline_hull: float = 0.0,
     eye_blink: Optional[bool] = None,
     eye_blink_strength: Optional[float] = None,
+    force_blink: Optional[bool] = None,
     mouth_open_strength: Optional[float] = None,
     physbones_marshmallow: Optional[bool] = None,
     import_face_blendshapes: Optional[bool] = None,
@@ -796,7 +798,9 @@ def prepare_universal_npc_build(
         override_marshmallow=physbones_marshmallow,
         save_cfg_path=saved_pb_cfg,
         header_comments=physbone_headers,
-        max_custom_bones=physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED,
+        max_custom_bones=component_ped_custom_bone_budget(eye_blink is not False)
+        if npc_location["ped_format"] == "componentpeds"
+        else physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED,
         override_excluded_meshes=disabled_meshes,
         override_active_meshes=active_meshes,
         precomputed_ma_plan=ma_plan if ma_plan.get("loaded") else None,
@@ -930,8 +934,10 @@ def prepare_universal_npc_build(
         "disabled_meshes": disabled_meshes,
         "active_meshes": active_meshes,
         "blood_decals": bool(blood_decals),
+        "physbone_colliders": bool(physbone_colliders),
         "eye_blink": char_pseudo_cfg["eye_blink"],
         "eye_blink_strength": float(char_pseudo_cfg["eye_blink_strength"]),
+        "force_blink": bool(force_blink),
         "mouth_open_strength": float(char_pseudo_cfg["mouth_open_strength"]),
         "atlas_size": resolved_atlas_size,
         "normal_size": resolved_normal_size,
@@ -1225,6 +1231,37 @@ def _strip_object_base_name(raw_name: str) -> str:
     return re.sub(r"\.\d{3}$", "", str(raw_name or "").strip())
 
 
+# Humanoid GTA V skeleton parents (simplified chain), used to tell a PhysBone name hit that belongs to the
+# bone's own limb from one that only shares the name with a bone of another body part.
+_GTA_HUMANOID_PARENT = {
+    "SKEL_Spine1": "SKEL_Pelvis", "SKEL_Spine2": "SKEL_Spine1", "SKEL_Spine3": "SKEL_Spine2",
+    "SKEL_Neck_1": "SKEL_Spine3", "SKEL_Head": "SKEL_Neck_1",
+    "SKEL_L_Clavicle": "SKEL_Spine3", "SKEL_L_UpperArm": "SKEL_L_Clavicle",
+    "SKEL_L_Forearm": "SKEL_L_UpperArm", "SKEL_L_Hand": "SKEL_L_Forearm",
+    "SKEL_R_Clavicle": "SKEL_Spine3", "SKEL_R_UpperArm": "SKEL_R_Clavicle",
+    "SKEL_R_Forearm": "SKEL_R_UpperArm", "SKEL_R_Hand": "SKEL_R_Forearm",
+    "SKEL_L_Thigh": "SKEL_Pelvis", "SKEL_L_Calf": "SKEL_L_Thigh", "SKEL_L_Foot": "SKEL_L_Calf", "SKEL_L_Toe0": "SKEL_L_Foot",
+    "SKEL_R_Thigh": "SKEL_Pelvis", "SKEL_R_Calf": "SKEL_R_Thigh", "SKEL_R_Foot": "SKEL_R_Calf", "SKEL_R_Toe0": "SKEL_R_Foot",
+}
+
+
+def _skel_bones_on_same_limb(first_bone: str, second_bone: str) -> bool:
+    """True when one humanoid bone is the other (or one of its ancestors); unknown names never conflict."""
+    if first_bone == second_bone or first_bone not in _GTA_HUMANOID_PARENT and first_bone != "SKEL_Pelvis":
+        return True
+    if second_bone not in _GTA_HUMANOID_PARENT and second_bone != "SKEL_Pelvis":
+        return True
+
+    def _lineage(bone_name: str) -> set:
+        chain = {bone_name}
+        while bone_name in _GTA_HUMANOID_PARENT:
+            bone_name = _GTA_HUMANOID_PARENT[bone_name]
+            chain.add(bone_name)
+        return chain
+
+    return first_bone in _lineage(second_bone) or second_bone in _lineage(first_bone)
+
+
 def _resolve_universal_target_bone(
     raw_bone_name: str,
     mesh_name: str,
@@ -1236,7 +1273,7 @@ def _resolve_universal_target_bone(
     import modular_avatar_helper
     import physbone_helper
 
-    def _resolve_direct_token(cand_name: str) -> Optional[str]:
+    def _resolve_direct_token(cand_name: str, use_physbone_map: bool = True) -> Optional[str]:
         low_tok = str(cand_name or "").strip().lower()
         if not low_tok:
             return None
@@ -1280,17 +1317,18 @@ def _resolve_universal_target_bone(
         if exact_compact in ("hips", "pelvis", "spine", "chest", "upperchest", "neck", "head"):
             return humanoid_table["hips" if exact_compact == "pelvis" else exact_compact]
 
-        if low_tok in pb_bone_mapping_lower:
-            return pb_bone_mapping_lower[low_tok]
-        space_tok = re.sub(r"\.(\d{3})$", lambda match_obj: f" {int(match_obj.group(1))}", low_tok)
-        if space_tok in pb_bone_mapping_lower:
-            return pb_bone_mapping_lower[space_tok]
+        if use_physbone_map:
+            if low_tok in pb_bone_mapping_lower:
+                return pb_bone_mapping_lower[low_tok]
+            space_tok = re.sub(r"\.(\d{3})$", lambda match_obj: f" {int(match_obj.group(1))}", low_tok)
+            if space_tok in pb_bone_mapping_lower:
+                return pb_bone_mapping_lower[space_tok]
 
-        direct_pb = physbone_helper.resolve_bone_from_mapping(
-            cand_name, bone_mapping_lower=pb_bone_mapping_lower
-        )
-        if direct_pb is not None:
-            return direct_pb
+            direct_pb = physbone_helper.resolve_bone_from_mapping(
+                cand_name, bone_mapping_lower=pb_bone_mapping_lower
+            )
+            if direct_pb is not None:
+                return direct_pb
 
         resolved_arm_finger = hand_skeleton_helper.resolve_finger_or_arm_bone(cand_name)
         if resolved_arm_finger is not None:
@@ -1299,26 +1337,48 @@ def _resolve_universal_target_bone(
         norm_key = modular_avatar_helper.normalize_bone_match_key(cand_name)
         return humanoid_table.get(norm_key)
 
+    low_name = str(raw_bone_name or "").strip().lower()
+
+    def _structural_hit(start_name: str) -> Optional[str]:
+        """Target found through the avatar's own hierarchy alone, ignoring the by-name PhysBone map."""
+        step_name = start_name
+        for _step in range(17):
+            if not step_name:
+                return None
+            hit = _resolve_direct_token(step_name, use_physbone_map=False)
+            if hit is not None:
+                return hit
+            step_name = (src_parent_lookup or {}).get(step_name.lower(), "")
+        return None
+
+    def _name_hit_belongs_here(bone_name: str, name_hit: str) -> bool:
+        # The PhysBone map is keyed by Unity bone names, and unrelated parts reuse names (`Bone`, `Bone.001`).
+        # A hit pointing to another limb than the bone's own hierarchy belongs to a different bone.
+        if name_hit.startswith("PB_") or not src_parent_lookup:
+            return True
+        structural = _structural_hit(bone_name)
+        return structural is None or _skel_bones_on_same_limb(name_hit, structural)
+
     direct_hit = _resolve_direct_token(raw_bone_name)
-    if direct_hit is not None:
+    if direct_hit is not None and _name_hit_belongs_here(raw_bone_name, direct_hit):
         return direct_hit
 
-    low_name = str(raw_bone_name or "").strip().lower()
     if src_parent_lookup:
         cur_anc = src_parent_lookup.get(low_name, "")
         for _step in range(16):
             if not cur_anc:
                 break
             anc_hit = _resolve_direct_token(cur_anc)
-            if anc_hit is not None:
+            if anc_hit is not None and _name_hit_belongs_here(cur_anc, anc_hit):
                 return anc_hit
             cur_anc = src_parent_lookup.get(cur_anc.lower(), "")
 
     low_mesh = str(mesh_name or "").strip().lower()
     side_tag = hand_skeleton_helper.detect_bone_side_code(raw_bone_name)
+    # `eye` also covers the eyeball bones (Eye_L, LeftEye, Eye_R_end): GTA has none, they ride the head
     if any(
         tok in low_name
-        for tok in ("hair", "ear", "cheek", "bang", "aho", "halo", "beret", "glasses", "pocky", "horn", "kemomimi", "mimi", "eyebrow", "eyelash")
+        for tok in ("hair", "ear", "cheek", "bang", "aho", "halo", "beret", "glasses", "pocky", "horn", "kemomimi", "mimi", "eye")
     ) or any(low_name.startswith(pref) for pref in ("back.", "back_", "side.", "side_", "un_hat")):
         return "SKEL_Head"
     if "ribbon" in low_name:
@@ -1499,6 +1559,21 @@ def _inspect_componentped_drawable_keys(
     if not primary_keys:
         primary_keys = [all_keys[0]]
     return all_keys, primary_keys
+
+
+COMPONENT_PED_VANILLA_BONES = 104  # every GTA V human ped skeleton
+RAGE_SKINNED_BONE_LIMIT = 128
+BLINK_BONE_COUNT = 4
+
+
+def component_ped_custom_bone_budget(eye_blink: bool) -> int:
+    """
+    Custom bones a street (componentpeds) ped can carry.
+
+    The game applies the `.ydd` bone indices to the vanilla ped skeleton, so the exported skeleton must keep all
+    vanilla bones in their vanilla order and the custom bones only get what is left under RAGE's skinning limit.
+    """
+    return max(0, RAGE_SKINNED_BONE_LIMIT - COMPONENT_PED_VANILLA_BONES - (BLINK_BONE_COUNT if eye_blink else 0))
 
 
 def vanilla_component_texture_stem(ped_name: str, primary_component: str, ytd_candidates: Sequence[Path]) -> str:

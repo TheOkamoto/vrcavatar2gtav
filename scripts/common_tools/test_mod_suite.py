@@ -36,6 +36,7 @@ try:
         _iter_project_python_files,
         extract_placeholder_fields,
         print_status_result,
+        remember_suite_language,
         resolve_startup_language,
         test_code_quality_and_mirror_sync,
         test_compiled_drawables_and_textures,
@@ -67,6 +68,7 @@ except ImportError:
         _iter_project_python_files,
         extract_placeholder_fields,
         print_status_result,
+        remember_suite_language,
         resolve_startup_language,
         test_code_quality_and_mirror_sync,
         test_compiled_drawables_and_textures,
@@ -1645,6 +1647,7 @@ def main() -> int:
     parsed_args = arg_parser.parse_args()
     if parsed_args.lang and parsed_args.lang != "auto":
         i18n.set_active_language(parsed_args.lang)
+    remember_suite_language()
 
     if parsed_args.source_only:
         test_suite_success = run_source_only_validation_suite()

@@ -95,7 +95,9 @@ namespace Vrc2Gtav.Editor
             args.Add(prof.ImportFaceBlendshapes ? "--import-face-blendshapes" : "--no-import-face-blendshapes");
             args.Add(prof.ImportBodyBlendshapes ? "--import-body-blendshapes" : "--no-import-body-blendshapes");
             args.Add(prof.EyeBlink ? "--eye-blink" : "--no-eye-blink");
+            if (prof.EyeBlink && prof.ForceBlink) args.Add("--force-blink");
             args.Add(prof.BloodDecals ? "--blood-decals" : "--no-blood-decals");
+            args.Add(prof.PhysBoneColliders ? "--physbone-colliders" : "--no-physbone-colliders");
             if (prof.OutlineHull) { args.Add("--outline-hull"); args.Add("1"); }
             args.Add("--blendshapes-source");
             args.Add(SourceModes[Mathf.Clamp(prof.BlendshapesSourceIdx, 0, SourceModes.Length - 1)]);
@@ -236,8 +238,10 @@ namespace Vrc2Gtav.Editor
                 "\"import_face_blendshapes\": " + (prof.ImportFaceBlendshapes ? "true" : "false"),
                 "\"import_body_blendshapes\": " + (prof.ImportBodyBlendshapes ? "true" : "false"),
                 "\"eye_blink\": " + (prof.EyeBlink ? "true" : "false"),
+                "\"force_blink\": " + (prof.EyeBlink && prof.ForceBlink ? "true" : "false"),
                 "\"mouth_open_strength\": " + Mathf.Clamp01(prof.MouthOpenStrength).ToString("0.00", CultureInfo.InvariantCulture),
                 "\"blood_decals\": " + (prof.BloodDecals ? "true" : "false"),
+                "\"physbone_colliders\": " + (prof.PhysBoneColliders ? "true" : "false"),
                 "\"outline_hull\": " + (prof.OutlineHull ? "1.0" : "0.0"),
                 "\"blendshapes_source\": \"" + bsMode + "\"",
                 "\"physbones_source\": \"" + pbMode + "\"",

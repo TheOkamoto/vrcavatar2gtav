@@ -84,6 +84,10 @@ struct PhysBoneChain {
     std::vector<float> collisionCurve;  // multiplier along the chain, evenly spaced (empty: constant)
     std::vector<ColliderCfg> colliders;
     bool collidedLast = false;  // a collider pushed the chain during the latest fixed steps (debug gizmos)
+    bool hasGoodParent = false;  // the parent bone matrix of the previous accepted tick (see UpdatePedChainsAndBuildSync)
+    Vec3 goodParentPos{};
+    Quat goodParentRot{0.0f, 0.0f, 0.0f, 1.0f};
+    int parentRejectStreak = 0;
     std::vector<BoneNodeCfg> bones;
 
     // Runtime Verlet state in GTA world coordinates
@@ -148,6 +152,7 @@ struct PluginConfig {
     float maxDeltaTime = 0.05f;
     bool debugGizmos = false;  // draws colliders and colliding chains in the world (F9 or `debug_gizmos = 1`)
     bool collisionsEnabled = true;  // `collisions = 0` in [General] switches the VRCPhysBoneCollider push-out off
+    bool debugTrace = false;  // `debug_trace = 1` writes GTAVPhysBonesTrace.csv: one row per chain and tick
     std::vector<PhysBoneChain> chains;
     std::vector<BlinkProfile> blinkProfiles;
 };
@@ -200,6 +205,9 @@ struct SyncSnapshot {
     uint8_t writeDefault[kMaxSyncNodes]{};
     Mat34V localMat[kMaxSyncNodes]{};
     Quat localQuat[kMaxSyncNodes]{};
+    Vec3 simParentPos[kMaxSyncNodes]{};  // object-space parent position the chain was simulated from (debug trace)
+    Mat34V simParentObj[kMaxSyncNodes]{};  // the validated parent matrix of the chain's first node (see SafeApplySyncSnapshot)
+    uint8_t simParentValid[kMaxSyncNodes]{};
 };
 
 /** Batch of active sync snapshots across all tracked peds (`<= kMaxTrackedPeds`). */
@@ -230,7 +238,7 @@ struct TrackedPedSlot {
 };
 
 inline PluginConfig g_cfg{};
-inline int g_blinkDiagCount = 0;
+inline std::set<uint32_t> g_blinkLoggedModels;  // models whose procedural blink already reported itself in the log
 
 // ---------------------------------------------------------------------------
 // Logging & INI Parsing
@@ -243,6 +251,32 @@ inline void WriteLog(const std::string& line) {
         logFile << line << "\n";
     }
 }
+
+/** Appended to `<ASI dir>\\GTAVPhysBonesTrace.csv` while `debug_trace = 1` (capped, flushed in small batches). */
+inline void WriteTrace(const std::string& line) {
+    static std::ofstream traceFile;
+    static long rowCount = 0;
+    if (g_baseDir.empty() || rowCount > 600000) return;
+    if (!traceFile.is_open()) {
+        traceFile.open(g_baseDir + "\\GTAVPhysBonesTrace.csv", std::ios::trunc);
+        if (!traceFile.is_open()) {
+            rowCount = 1000000;
+            return;
+        }
+    }
+    traceFile << line << "\n";
+    if ((++rowCount & 7) == 0) traceFile.flush();
+}
+
+/** What the apply pass saw since the trace last read it: simulated parent vs the parent the game holds right now. */
+struct ApplyTraceStats {
+    int applyCount = 0;
+    int bridgeCount = 0;
+    float simVsLiveMax = 0.0f;
+    float simVsLiveSum = 0.0f;
+    float bridgeVsLiveMax = 0.0f;
+};
+inline ApplyTraceStats g_applyTrace{};
 
 inline std::string Trim(const std::string& str_in) {
     size_t start = str_in.find_first_not_of(" \t\r\n");
@@ -323,6 +357,8 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 outCfg.debugGizmos = (std::atoi(val.c_str()) != 0);
             } else if (key == "collisions") {
                 outCfg.collisionsEnabled = (std::atoi(val.c_str()) != 0);
+            } else if (key == "debug_trace") {
+                outCfg.debugTrace = (std::atoi(val.c_str()) != 0);
             }
         } else if (activeChainIdx >= 0) {
             PhysBoneChain& chain_ref = outCfg.chains[activeChainIdx];

@@ -105,6 +105,9 @@ private:
         std::string moveGait;
         std::string placeSpec;
         bool followCam = false;
+        float lookSpinDegPerSec = 0.0f;  // first person: the view turns around this fast (a full circle every 360/spin seconds)
+        float lookPitchDeg = 0.0f;       // first person: how far the spinning view tips up and down (sine of the heading)
+        bool firstPerson = false;  // `view = first_person`: the game's own first-person camera instead of the framing camera
         float aimHeight = 0.0f;  // raises or lowers what the camera looks at (negative: feet)
         std::string npcModel;  // one model, or a comma list for a row of peds side by side
         float rowSpacing = 1.1f;
@@ -129,6 +132,9 @@ private:
     static constexpr uint64_t kWeatherPersist = 0xED712CA327900C8Aull;
     static constexpr uint64_t kCreateCamParams = 0xB51194800B257161ull;
     static constexpr uint64_t kSetCamActive = 0x026FB97D0A425F84ull;
+    static constexpr uint64_t kSetFollowPedCamViewMode = 0x5A4F9EDF1673F704ull;
+    static constexpr uint64_t kSetGameplayCamRelativeHeading = 0xB4EC2312F4E5B1F1ull;
+    static constexpr uint64_t kSetGameplayCamRelativePitch = 0x6D0858B8EDFD2B7Dull;
     static constexpr uint64_t kRenderScriptCams = 0x07E5B515DB0636FCull;
     static constexpr uint64_t kPointCamAtCoord = 0xF75497BB865F0803ull;
     static constexpr uint64_t kDestroyCam = 0x865908C81A2C22E9ull;
@@ -211,6 +217,9 @@ private:
         shotSpec.moveGait = Narrow(ReadText(iniPath, secName.c_str(), Wide("move"), Wide("")));
         shotSpec.placeSpec = Narrow(ReadText(iniPath, secName.c_str(), Wide("place"), Wide("")));
         shotSpec.followCam = IniInt(iniPath, secName.c_str(), Wide("follow"), 0) != 0;
+        shotSpec.lookSpinDegPerSec = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("look_spin"), Wide("0")).c_str(), nullptr);
+        shotSpec.lookPitchDeg = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("look_pitch"), Wide("0")).c_str(), nullptr);
+        shotSpec.firstPerson = ReadText(iniPath, secName.c_str(), Wide("view"), Wide("")) == Wide("first_person");
         shotSpec.aimHeight = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("height"), Wide("0")).c_str(), nullptr);
         shotSpec.npcModel = Narrow(ReadText(iniPath, secName.c_str(), Wide("npc"), Wide("")));
         shotSpec.rowSpacing = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("spacing"), Wide("1.1")).c_str(), nullptr);
@@ -341,6 +350,17 @@ private:
         }
         PlacePed(natives, pedHandle, shotSpec.placeSpec);
 
+        if (shotSpec.firstPerson) {
+            ReleaseCamera(natives);
+            natives.Call(kSetFollowPedCamViewMode, 4);  // CAM_VIEW_MODE_FIRST_PERSON
+            MovePed(natives, pedHandle, shotSpec.moveGait);
+            shotStartMs_ = nowMs;
+            waitUntilMs_ = nowMs + ((shotSpec.waitMs > 0) ? static_cast<uint64_t>(shotSpec.waitMs) : settleMs_);
+            testStage_ = kStageSettle;
+            return;
+        }
+        natives.Call(kSetFollowPedCamViewMode, 1);  // back to the third-person view for the framing camera
+
         // Keep camera framed cleanly on the ped using initial hallway heading so animations that turn the ped never clip the camera through walls
         VToonNativeVec3 aimPos = shotSpec.bodyFrame ? natives.CallVec3(kGetEntityCoords, pedHandle, true)
                                                      : natives.CallVec3(kGetPedBoneCoords, pedHandle, kHeadBoneId, 0.0f, 0.0f, 0.0f);
@@ -433,6 +453,14 @@ private:
     }
 
     void TickSettle(VToonNativeInvoker& natives, uint64_t nowMs) {
+        const AnimShotSpec& lookShot = shotList_[shotCursor_];
+        if (lookShot.firstPerson && lookShot.lookSpinDegPerSec != 0.0f && nowMs < waitUntilMs_) {
+            // look around in circles: the heading sweeps on, the pitch tips up and down with it
+            const float turnDeg = lookShot.lookSpinDegPerSec * static_cast<float>(nowMs - shotStartMs_) / 1000.0f;
+            natives.Call(kSetGameplayCamRelativeHeading, turnDeg);
+            natives.Call(kSetGameplayCamRelativePitch, lookShot.lookPitchDeg * std::sin(turnDeg * 0.0174533f), 1.0f);
+            return;
+        }
         if (nowMs < waitUntilMs_) return;
         char fileName[160] = {};
         std::snprintf(fileName, sizeof(fileName), "%02d_%s.png", static_cast<int>(shotCursor_) + 1, shotList_[shotCursor_].shotName.c_str());
@@ -487,6 +515,7 @@ private:
     uint64_t settleMs_ = 2200;
     uint64_t readySinceMs_ = 0;
     uint64_t waitUntilMs_ = 0;
+    uint64_t shotStartMs_ = 0;
     uint64_t modelRequestMs_ = 0;
     size_t shotCursor_ = 0;
     uint32_t currentModel_ = 0;

@@ -77,6 +77,7 @@
 - **`Deploy built RPFs to GTA V mods/ folder`:** RPF 再パックおよび `.asi` / `.ini` プロファイル配置まで自動で実施します。
 - **`Import Face Blendshapes from Unity` / `Import Body / Outfit Blendshapes from Unity`:** シーンや `.prefab` の表情・目・`Shrink_*`・Modular Avatar `ShapeChanger` ウェイトをそのまま保持します。
 - **`Natural Eye Blinking (GTA V Eyelids)` & `Blink Strength (0 = Auto)`:** 左右分割型 (`blink_left` + `blink_right`) を含むまばたき用ブレンドシェイプを検出し `GTAVPhysBones.asi` へ関連付けます。
+- **`強制まばたき（アバターのアニメーターが止めていても有効のまま）`:** 例外指定で、既定ではオフです。通常はVRChatと同様にアバターに従います（アニメーター ― FaceEmo や FX メニュー ― がまばたきを動かす／止める場合はそれが優先され、なければ Avatar Descriptor のまばたきを使います）。アニメーターがまばたきを止めていても、まばたきさせたいときにオンにします。自然なまばたきがオンのときだけ使えます。
 - **`Mouth Opening (0 = Shut)`:** `FACIAL_jaw` リップシンク強度（`0.00`〜`1.00`）。アニメ調の顔に合う **既定値 `0.70`** と即座に戻せる **`0.70`** ボタンを備えています。
 - **`Enable GTA V Blood / Wound Decals`:** `ped.sps` 向け `UVMap 1` 出血デカールを付与します（無効化時は `ped_default.sps`）。
 - **`lilToon 反転ハルアウトライン (追加ジオメトリ・実験的)`:** 既定は無効です。lilToon アウトラインのマテリアルの面を実際の反転ハルとして複製します（`--outline-hull 1` / スロットの `outline_hull`）。有効にするとリスクの警告が表示されます: 多くの場合 `100,000` 以上の三角形が増えるため、GTA V のポリゴン上限に収めるようエクスポーターが他のメッシュのディテールをさらに削り、重いアバターではビルドが失敗することがあります。`_OutlineWidthMask` のないマテリアルでは顔や目に暗い殻がかかる場合があります。`GTAVVToon.asi` はポリゴンを使わずに画面上で lilToon アウトラインを描画済みなので、軽いアバターでのみ使用してください。

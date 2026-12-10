@@ -241,20 +241,26 @@ public:
 
     // A short line for the plugin log when what the morphs are doing changes (capped, so it cannot fill the disk)
     std::string TakeStatus(const std::string& activePed, const U2RShapeValues& values) {
-        if (reports_ >= 24) return std::string();
+        if (reports_ >= 120) return std::string();
         std::lock_guard<std::mutex> lockGuard(mutex_);
         size_t buffers = 0u, moving = 0u;
+        std::string movingNames;
         for (const Tracked& tracked : buffers_) {
             if (tracked.set->pedName != activePed) continue;
             ++buffers;
             size_t count = 0u;
-            for (float factor : tracked.applied) count += factor != 0.0f ? 1u : 0u;
-            moving = (std::max)(moving, count);
+            std::string names;
+            for (size_t shape = 0u; shape < tracked.applied.size() && shape < tracked.set->shapes.size(); ++shape) {
+                if (tracked.applied[shape] == 0.0f) continue;
+                ++count;
+                if (count <= 4u) names += (names.empty() ? "" : ",") + tracked.set->shapes[shape].name;
+            }
+            if (count > moving) { moving = count; movingNames = names; }
         }
         // sets_ is filled by the loader thread: it may only be read once ready_ says the loader is done
         if (!ready_.load(std::memory_order_acquire) || activePed.empty()) return std::string();
         const std::string line = "[U2R morph] ped=" + activePed + " files=" + std::to_string(sets_.size()) +
-            " buffers=" + std::to_string(buffers) + " shapes_moved=" + std::to_string(moving);
+            " buffers=" + std::to_string(buffers) + " shapes_moved=" + std::to_string(moving) + " [" + movingNames + "]";
         if (line == lastStatus_) return std::string();
         lastStatus_ = line;
         ++reports_;

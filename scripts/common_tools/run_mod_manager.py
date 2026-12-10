@@ -1048,6 +1048,12 @@ def main() -> None:
         help=project_i18n.translate("eye_blink.cli_opt"),
     )
     argument_parser.add_argument(
+        "--force-blink",
+        action="store_true",
+        default=None,
+        help=project_i18n.translate("eye_blink.force_cli_opt"),
+    )
+    argument_parser.add_argument(
         "--eye-blink-strength",
         type=float,
         default=None,
@@ -1272,6 +1278,7 @@ def main() -> None:
                 blood_decals=True if parsed_arguments.blood_decals is None else bool(parsed_arguments.blood_decals),
                 eye_blink=parsed_arguments.eye_blink,
                 eye_blink_strength=parsed_arguments.eye_blink_strength,
+                force_blink=parsed_arguments.force_blink,
                 mouth_open_strength=parsed_arguments.mouth_open_strength,
                 face_anim=parsed_arguments.face_anim,
             )
@@ -1333,6 +1340,8 @@ def main() -> None:
             universal_argv.append("--eye-blink")
         elif parsed_arguments.eye_blink is False:
             universal_argv.append("--no-eye-blink")
+        if parsed_arguments.force_blink is True:
+            universal_argv.append("--force-blink")
         if parsed_arguments.eye_blink_strength is not None:
             universal_argv.extend(
                 ["--eye-blink-strength", str(parsed_arguments.eye_blink_strength)]
@@ -1479,6 +1488,8 @@ def main() -> None:
             extra_blender_args.append("--eye-blink")
         elif parsed_arguments.eye_blink is False:
             extra_blender_args.append("--no-eye-blink")
+        if parsed_arguments.force_blink is True:
+            extra_blender_args.append("--force-blink")
         if parsed_arguments.eye_blink_strength is not None:
             extra_blender_args.extend(
                 ["--eye-blink-strength", str(parsed_arguments.eye_blink_strength)]

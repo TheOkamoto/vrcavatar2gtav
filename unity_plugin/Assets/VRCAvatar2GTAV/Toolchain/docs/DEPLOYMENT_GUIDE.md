@@ -261,6 +261,7 @@ The Unity exporter runs these same flags; open its **Generated Command Preview**
 | `--face-anim FILE` | Face `.anim` that overrides the scene expression |
 | `--mouth-open-strength X` | Lip sync jaw ceiling (default `0.70`) |
 | `--eye-blink / --eye-blink-strength X` | Natural blinking via `GTAVPhysBones.asi` (`--no-eye-blink` to disable) |
+| `--force-blink` | Exception: keep the procedural blink on even when the avatar animator (FaceEmo) switches its blink off. By default the avatar decides, like VRChat |
 | `--physbones-marshmallow` | Marshmallow-style breast PhysBones (`--no-…` to disable) |
 | `--blood-decals` | Blood and wound decals (default on, `--no-blood-decals`) |
 | `--outline-hull X` | lilToon inverted-hull outline (`0` = off, `1` = lilToon width; adds polygons) |

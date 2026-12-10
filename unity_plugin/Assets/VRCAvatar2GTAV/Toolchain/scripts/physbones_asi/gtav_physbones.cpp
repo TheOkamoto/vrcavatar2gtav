@@ -16,6 +16,7 @@
  */
 
 #include "gtav_physbones_solver.hpp"
+#include "gtav_physbones_viewpoint.hpp"
 
 #include <atomic>
 #include <sstream>
@@ -172,6 +173,10 @@ void LogBoneIndexChange(const TrackedPedSlot& slot) {
 /** Check whether `ped` carries at least one configured PhysBone or Blink bone. */
 bool HasCustomChainBones(int ped, uint32_t pedModelHash, bool& outHasHead) {
     outHasHead = false;
+    if (FindViewProfile(pedModelHash) != nullptr) {  // an avatar with a viewpoint is tracked even without chains
+        outHasHead = CallGetPedBoneIndex(ped, kSkelHeadTag) >= 0;
+        return outHasHead;
+    }
     if (g_cfg.chains.empty() && g_cfg.blinkProfiles.empty()) return false;
     if (CallGetPedBoneIndex(ped, kSkelHeadTag) < 0) return false;
     outHasHead = true;
@@ -363,6 +368,7 @@ void ScriptMain() {
 
     while (true) {
         g_shv.scriptWait(0);
+        ReloadViewProfilesIfChanged();
         const bool gizmoKeyDown = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
         if (gizmoKeyDown && !gizmoKeyWasDown) {
             g_cfg.debugGizmos = !g_cfg.debugGizmos;
@@ -374,7 +380,7 @@ void ScriptMain() {
             if (LoadIniConfig(iniPath, nextCfg) && nextCfg.enabled) {
                 ClearSyncSnapshot();
                 g_cfg = std::move(nextCfg);
-                g_blinkDiagCount = 0;
+                g_blinkLoggedModels.clear();
                 for (auto& slot : slots) {
                     slot = TrackedPedSlot{};
                 }
@@ -406,6 +412,7 @@ void ScriptMain() {
         uint32_t candModels[kMaxTrackedPeds]{};
         int candCount = CollectCandidatePeds(candHandles, candAddrs, candModels, kMaxTrackedPeds);
         if (candCount == 0) {
+            ReleaseViewCamera();
             ClearSyncSnapshot();
             for (auto& slot : slots) {
                 slot = TrackedPedSlot{};
@@ -473,6 +480,8 @@ void ScriptMain() {
             }
         }
 
+        const int playerPedHandle = CallPlayerPedId();
+        bool viewCamOnScreen = false;
         static SyncSnapshotList nextSyncList{};
         nextSyncList.slotCount = 0;
         for (int slot_idx = 0; slot_idx < kMaxTrackedPeds; ++slot_idx) {
@@ -548,6 +557,8 @@ void ScriptMain() {
                 continue;
             }
 
+            if (slot.pedHandle == playerPedHandle) viewCamOnScreen = UpdateFirstPersonView(slot, entMtx);
+
             if (nextSyncList.slotCount < kMaxTrackedPeds) {
                 SyncSnapshot& outSnap = nextSyncList.slots[nextSyncList.slotCount];
                 UpdatePedChainsAndBuildSync(slot, entMtx, delta_time, outSnap);
@@ -558,6 +569,7 @@ void ScriptMain() {
             }
         }
 
+        if (!viewCamOnScreen) ReleaseViewCamera();
         PublishSyncSnapshotList(nextSyncList);
     }
 }

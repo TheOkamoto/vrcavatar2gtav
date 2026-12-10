@@ -418,8 +418,12 @@ namespace Vrc2Gtav.Editor
             profile.EyeBlink = EditorGUILayout.ToggleLeft(T("opt.eye_blink"), profile.EyeBlink);
             using (new EditorGUI.DisabledScope(!profile.EyeBlink))
                 profile.EyeBlinkStrength = EditorGUILayout.Slider(T("opt.eye_strength"), profile.EyeBlinkStrength, 0f, 1f);
+            using (new EditorGUI.DisabledScope(!profile.EyeBlink))
+                profile.ForceBlink = EditorGUILayout.ToggleLeft(new GUIContent(T("opt.force_blink"), T("opt.force_blink.tip")), profile.ForceBlink);
+            EditorGUILayout.LabelField(T("opt.force_blink.hint"), EditorStyles.wordWrappedMiniLabel);
             drawMouthOpenRow?.Invoke();
             profile.BloodDecals = EditorGUILayout.ToggleLeft(T("opt.blood_decals"), profile.BloodDecals);
+            profile.PhysBoneColliders = EditorGUILayout.ToggleLeft(T("opt.physbone_colliders"), profile.PhysBoneColliders);
 
             showAdvanced = EditorGUILayout.Foldout(showAdvanced, T("opt.advanced"), true);
             if (!showAdvanced) return;

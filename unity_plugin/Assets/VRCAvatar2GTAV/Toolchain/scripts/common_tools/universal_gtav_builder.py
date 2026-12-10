@@ -276,6 +276,10 @@ def run_in_blender_build(manifest_path: Path) -> None:
         enable_eye_blink=(eye_blink_mode != "off"),
         custom_bone_count=physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED,
     )
+    if ped_format == "componentpeds":
+        # Street peds skin by the vanilla bone indices: keep every vanilla bone, custom bones go after them.
+        target_bones = {bone_item.name for bone_item in ped_armature.data.bones}
+        stripped_leaves = 0
     if stripped_leaves > 0:
         print(f"[EyeBlink] Trimmed {stripped_leaves} unskinned hand leaf bones for <=128 bone limit", flush=True)
 
@@ -344,6 +348,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
     import u2r_morph_export  # menu items that load hidden are exported but must not count for height
     import u2r_particle_export
     import u2r_collider_export
+    import u2r_view_point
+    import u2r_blink_source
 
     anim_info = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
     anim_manifest_file = str(anim_info.get("manifest_path") or "")
@@ -816,7 +822,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 bone_rec["joints"] = u2r_chain_joints.count_joints(source_bones_lower, upper, lower)
     for chain_rec in physbone_chain_records:
         chain_rec["model"] = ped_name
-    if physbone_chain_records:
+    if physbone_chain_records and bool(manifest.get("physbone_colliders", True)):
         try:
             collider_bake = bake_file or anim_info.get("collider_bake")
             placed_colliders, collider_links = u2r_collider_export.place_on_blender_rig(
@@ -828,6 +834,21 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 print(f"[Colliders] {colliding} of {len(physbone_chain_records)} PhysBone chain(s) collide with the avatar's colliders.", flush=True)
         except Exception as collider_error:  # colliders are an extra: the chains keep working without them
             print(f"[Colliders] Skipped: {collider_error}", flush=True)
+
+    # First-person viewpoint of the Avatar Descriptor, in the frame of the ped's head bone (GTAVView.ini)
+    view_profile = None
+    try:
+        view_unity = u2r_view_point.resolve_view_position(manifest)
+        if view_unity is not None:
+            view_profile = u2r_view_point.compute_for_blender_rig(
+                view_unity, src_armature, ped_armature, scale_factor, z_offset, _find_humanoid_bone,
+            )
+        if view_profile is not None:
+            print(f"[View] First-person viewpoint {view_profile['view']} in the head frame (descriptor {list(view_unity)}).", flush=True)
+        else:
+            print("[View] No usable Avatar Descriptor viewpoint: the game's own first-person camera stays.", flush=True)
+    except Exception as view_error:  # an extra as well: the avatar works without it
+        print(f"[View] Skipped: {view_error}", flush=True)
 
     if custom_physbones:
         hand_skeleton_helper.inject_custom_bones_into_blender_armature(
@@ -849,10 +870,16 @@ def run_in_blender_build(manifest_path: Path) -> None:
         resolved_par = target_bones_lower.get(par_cand.lower(), "SKEL_Pelvis")
         for gtav_bone_name in _chain_gtav_bones:
             pb_fallback_parents[gtav_bone_name.lower()] = resolved_par
+    # The eyelid blink bones are injected right below: their weights must survive this pass (street peds start from
+    # the armature's bones, which do not hold them yet, and the fallback would bind the eyelids to the pelvis)
+    pending_blink_bones = (
+        {name.lower() for name in eye_blink_helper.EYELID_BLINK_BONES} if blink_rig_data.get("enabled") else set()
+    )
     for proc_obj in processed_objs:
         missing_vgrps = [
             vgrp for vgrp in list(proc_obj.vertex_groups)
-            if vgrp.name.lower() not in target_bones_lower and vgrp.name.startswith("PB_")
+            if vgrp.name.lower() not in target_bones_lower and vgrp.name.lower() not in pending_blink_bones
+            and vgrp.name.startswith("PB_")
         ]
         if not missing_vgrps:
             continue
@@ -901,16 +928,27 @@ def run_in_blender_build(manifest_path: Path) -> None:
         scaled_blink_deltas = eye_blink_helper.scale_eye_blink_deltas(
             blink_rig_data, scale_factor
         )
+        # Who blinks at idle is read from the avatar like VRChat does it: the animator settled from its parameter defaults
+        # (FaceEmo's blink, or a blink the avatar disables on purpose) or else the Avatar Descriptor's own auto blink
+        procedural_blink = u2r_blink_source.procedural_blink_enabled(
+            project_paths.to_host_path(anim_manifest_file) if anim_manifest_file else "",
+            str(blink_rig_data.get("shape_key") or ""), bool(manifest.get("force_blink")), lambda line: print(line, flush=True))
         blink_prof = eye_blink_helper.build_blink_profile_for_ped(
             ped_armature,
             ped_name,
             scaled_blink_deltas,
             delta_rotations_world=blink_rig_data.get("rot_quats_world"),
-            enabled=True,
+            enabled=procedural_blink,
             max_blink=eye_blink_strength,
         )
         if blink_prof is not None:
             blink_profiles_to_merge.append(blink_prof)
+
+    if ped_format == "componentpeds" and not hand_skeleton_helper.bones_follow_yft_order(
+        ped_armature, list(custom_physbones or ()) + list(custom_blink_bones)
+    ):
+        # Street peds skin by bone index: a .ydd numbered differently from the .yft puts every custom weight on another bone
+        raise RuntimeError("[Rigging] The .ydd bones are not in the order of the .yft skeleton: this street ped would skin the wrong bones.")
 
     # Remove source objects before joining
     for obj_item in list(bpy.data.objects):
@@ -1385,7 +1423,6 @@ def run_in_blender_build(manifest_path: Path) -> None:
         yft_output_path,
         hand_targets,
         custom_child_bones=all_custom_yft_bones or None,
-        vanilla_indices_first=(ped_format == "componentpeds"),
     )
     ped_damage_helper.validate_rpf7_resource_file(yft_output_path)
     _emit_blender(0.90, "yft_patch")
@@ -1432,6 +1469,22 @@ def run_in_blender_build(manifest_path: Path) -> None:
             f"[PhysBones] Merged {len(physbone_chain_records)} chains + {len(blink_profiles_to_merge)} blink profiles for model={ped_name}",
             flush=True,
         )
+
+    # 9b. First-person viewpoint (GTAVView.ini, read by GTAVPhysBones.asi); a build without one clears the old entry
+    local_view_ini = Path(exported_dir) / u2r_view_point.VIEW_INI_NAME
+    local_view_ini.unlink(missing_ok=True)
+    if view_profile is not None:
+        u2r_view_point.write_view_profile(local_view_ini, ped_name, view_profile)
+    if should_deploy_ini:
+        import u2r_parallel_build
+
+        with u2r_parallel_build.shared_files_lock():
+            gtav_view_root = project_paths.get_gtav_root_dir()
+            if gtav_view_root.is_dir():
+                if view_profile is not None:
+                    u2r_view_point.write_view_profile(gtav_view_root / u2r_view_point.VIEW_INI_NAME, ped_name, view_profile)
+                else:
+                    u2r_view_point.remove_view_profile(gtav_view_root / u2r_view_point.VIEW_INI_NAME, ped_name)
 
     # 10. Link Phase 2 Animator manifest targets (m_IsActive & blendShape.*) to exported meshes/morphs
     anim_runtime = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
@@ -1493,9 +1546,11 @@ def build_and_deploy_npc_from_source(
     skip_atlas: bool = False,
     atlas_only: bool = False,
     blood_decals: bool = True,
+    physbone_colliders: bool = True,
     outline_hull: float = 0.0,
     eye_blink: Optional[bool] = None,
     eye_blink_strength: Optional[float] = None,
+    force_blink: Optional[bool] = None,
     mouth_open_strength: Optional[float] = None,
     physbones_marshmallow: Optional[bool] = None,
     import_face_blendshapes: Optional[bool] = None,
@@ -1527,9 +1582,11 @@ def build_and_deploy_npc_from_source(
         avatar_name=avatar_name,
         force_reextract=force_reextract,
         blood_decals=blood_decals,
+        physbone_colliders=physbone_colliders,
         outline_hull=outline_hull,
         eye_blink=eye_blink,
         eye_blink_strength=eye_blink_strength,
+        force_blink=force_blink,
         mouth_open_strength=mouth_open_strength,
         physbones_marshmallow=physbones_marshmallow,
         import_face_blendshapes=import_face_blendshapes,
@@ -1658,9 +1715,11 @@ def _cli_main() -> int:
     parser.add_argument("--skip-atlas", action="store_true", help="Reuse the atlas from the previous build and only redo the Blender export")
     parser.add_argument("--force-reextract", action="store_true", help="Re-extract the .zip/.unitypackage even if a previous extraction exists")
     parser.add_argument("--blood-decals", action=argparse.BooleanOptionalAction, default=None, help="GTA V blood and wound decals on the avatar (default: on)")
+    parser.add_argument("--physbone-colliders", action=argparse.BooleanOptionalAction, default=None, help="Let the hair and cloth PhysBones collide with the avatar's own colliders (default: on)")
     parser.add_argument("--outline-hull", type=float, default=None, help="Optional lilToon inverted hull: 0 = off (default), 1 = lilToon width; adds polygons")
     parser.add_argument("--eye-blink", action=argparse.BooleanOptionalAction, default=None, help="Natural eye blinking through GTAVPhysBones.asi (default: auto, off for avatars with their own closed-eye expression)")
     parser.add_argument("--eye-blink-strength", type=float, default=None, help="Eyelid travel of the blink, 0..1")
+    parser.add_argument("--force-blink", action="store_true", default=None, help="Exception: keep the procedural blink on even when the avatar animator (FaceEmo) switches its blink off. By default the avatar decides, like VRChat")
     parser.add_argument("--mouth-open-strength", type=float, default=None, help="Lip sync jaw opening ceiling (default 0.70)")
     parser.add_argument("--physbones-marshmallow", action=argparse.BooleanOptionalAction, default=None, help="Port marshmallow-style breast PhysBones (default: from vrc2gtav.cfg)")
     parser.add_argument("--import-face-blendshapes", action=argparse.BooleanOptionalAction, default=None, help="Apply the scene's face blendshape weights")
@@ -1724,6 +1783,7 @@ def _cli_main() -> int:
         pass
 
     resolved_blood_decals = True if parsed.blood_decals is None else bool(parsed.blood_decals)
+    resolved_physbone_colliders = True if parsed.physbone_colliders is None else bool(parsed.physbone_colliders)
     resolved_atlas_size = 2048 if parsed.atlas_size is None else int(parsed.atlas_size)
     resolved_normal_size = 0 if parsed.normal_size is None else int(parsed.normal_size)
     resolved_secondary_atlas_size = (
@@ -1788,9 +1848,11 @@ def _cli_main() -> int:
             "source": parsed.source,
             "force_reextract": True if parsed.force_reextract else None,
             "blood_decals": parsed.blood_decals,
+            "physbone_colliders": parsed.physbone_colliders,
             "outline_hull": parsed.outline_hull,
             "eye_blink": parsed.eye_blink,
             "eye_blink_strength": parsed.eye_blink_strength,
+            "force_blink": parsed.force_blink,
             "mouth_open_strength": parsed.mouth_open_strength,
             "physbones_marshmallow": parsed.physbones_marshmallow,
             "import_face_blendshapes": parsed.import_face_blendshapes,
@@ -1853,9 +1915,11 @@ def _cli_main() -> int:
             skip_atlas=bool(parsed.skip_atlas),
             atlas_only=bool(parsed.atlas_only),
             blood_decals=resolved_blood_decals,
+            physbone_colliders=resolved_physbone_colliders,
             outline_hull=float(parsed.outline_hull or 0.0),
             eye_blink=parsed.eye_blink,
             eye_blink_strength=parsed.eye_blink_strength,
+            force_blink=parsed.force_blink,
             mouth_open_strength=parsed.mouth_open_strength,
             physbones_marshmallow=parsed.physbones_marshmallow,
             import_face_blendshapes=parsed.import_face_blendshapes,

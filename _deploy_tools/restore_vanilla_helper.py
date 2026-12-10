@@ -409,6 +409,9 @@ def restore_peds_to_vanilla(
             physbone_cfg_ini_layer.remove_ped_from_physbone_ini(
                 pb_inis[0], norm_ped, extra_sync_paths=pb_inis[1:]
             )
+        import u2r_view_point
+
+        u2r_view_point.remove_view_profile(resolved_gtav / u2r_view_point.VIEW_INI_NAME, norm_ped)
         cand_vtoon_ids: List[int] = []
         if norm_ped in PROTAGONIST_VTOON_IDS:
             cand_vtoon_ids.append(PROTAGONIST_VTOON_IDS[norm_ped])
@@ -519,9 +522,11 @@ def run_multi_slot_builds(
                 or (merged_defaults.get("force_reextract", False) and slot_idx == 0)
             ),
             "blood_decals": bool(slot_item.get("blood_decals", merged_defaults.get("blood_decals", True))),
+            "physbone_colliders": bool(slot_item.get("physbone_colliders", merged_defaults.get("physbone_colliders", True))),
             "outline_hull": float(slot_item.get("outline_hull", merged_defaults.get("outline_hull", 0.0)) or 0.0),
             "eye_blink": slot_item.get("eye_blink", merged_defaults.get("eye_blink")),
             "eye_blink_strength": slot_item.get("eye_blink_strength", merged_defaults.get("eye_blink_strength")),
+            "force_blink": slot_item.get("force_blink", merged_defaults.get("force_blink")),
             "mouth_open_strength": slot_item.get("mouth_open_strength", merged_defaults.get("mouth_open_strength")),
             "physbones_marshmallow": slot_item.get("physbones_marshmallow", merged_defaults.get("physbones_marshmallow")),
             "import_face_blendshapes": slot_item.get("import_face_blendshapes", merged_defaults.get("import_face_blendshapes")),

@@ -19,7 +19,7 @@ import struct
 import sys
 import zlib
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 
 _MODULE_DIR = Path(__file__).resolve().parent
@@ -388,6 +388,9 @@ def inject_custom_bones_into_blender_armature(
     """
     Inject custom articulated child bones (e.g., PB_Ear_L_0..2) into a Blender
     Sollumz armature in topological order and configure manual bone tags/DOFs.
+
+    The custom bones hang from their real parent, like in the .yft: Blender lists the bones depth first, so the .ydd
+    then numbers them like the fragment skeleton (see `bones_follow_yft_order`), which street peds need: they skin by index.
     """
     import bpy
     import mathutils
@@ -453,6 +456,43 @@ def inject_custom_bones_into_blender_armature(
             flag_item.name = flag_name
 
     return injected_count
+
+
+def desired_yft_bone_order(
+    vanilla_bones: Sequence[Tuple[str, Optional[str]]],
+    custom_bones: Sequence[Dict[str, object]],
+) -> List[str]:
+    """
+    Bone order of the fragment skeleton once `patch_yft_skeleton` has hung the custom bones from their real parents:
+    the skeleton is walked depth first, each bone listing its vanilla children first and its custom children after
+    them (in the order the custom bones were appended). `vanilla_bones` is (name, parent name) in vanilla order.
+    """
+    children: Dict[Optional[str], List[str]] = {}
+    for bone_name, parent_name in vanilla_bones:
+        children.setdefault(parent_name, []).append(bone_name)
+    for bone_desc in custom_bones:
+        children.setdefault(str(bone_desc["parent_name"]), []).append(str(bone_desc["name"]))
+    order: List[str] = []
+    stack: List[str] = list(reversed(children.get(None, [])))
+    while stack:
+        bone_name = stack.pop()
+        order.append(bone_name)
+        stack.extend(reversed(children.get(bone_name, [])))
+    return order
+
+
+def bones_follow_yft_order(armature_obj, custom_bones: Sequence[Dict[str, object]]) -> bool:
+    """
+    Street (component) peds skin by bone INDEX: the .ydd armature must list its bones in the order of the .yft
+    skeleton, or every custom weight lands on another bone (eyelids on the breast springs, hair on the wrong chain...).
+    """
+    custom_names = {str(item["name"]) for item in custom_bones}
+    vanilla = [
+        (bone.name, bone.parent.name if bone.parent else None)
+        for bone in armature_obj.data.bones
+        if bone.name not in custom_names
+    ]
+    return [bone.name for bone in armature_obj.data.bones] == desired_yft_bone_order(vanilla, custom_bones)
 
 
 def _build_bone_local_matrix(bone_node, translation_vec) -> "mathutils.Matrix":
@@ -618,7 +658,6 @@ def patch_yft_skeleton(
     output_yft_path: Path,
     bone_world_targets: Dict[str, "mathutils.Vector"],
     custom_child_bones: Optional[Sequence[Dict[str, object]]] = None,
-    vanilla_indices_first: bool = False,
 ) -> Tuple[int, int, float]:
     """
     Update `default_translation` entries in the .yft fragment skeleton via PyMateria,
@@ -628,9 +667,9 @@ def patch_yft_skeleton(
 
     Also re-imports the exported .yft to verify exact round-trip target coordinates.
 
-    `vanilla_indices_first`: the file lists bones depth first, so a custom bone under the pelvis pushes every later
-    vanilla bone to a new index. Component (street) peds bind their meshes by those indices, so their custom chains
-    hang from the skeleton root instead (listed last); the runtime places them from the chain's parent tag.
+    Custom bones keep their real parent (head, pelvis...): GTAVPhysBones.asi validates the skeleton from the position
+    of the first chain bone relative to that parent and writes the simulated matrices relative to it. Hanging them from
+    the skeleton root instead makes the ASI fail to resolve the ped and no chain ever simulates.
     """
     import mathutils
     import pymateria as pymateria_root
@@ -747,8 +786,6 @@ def patch_yft_skeleton(
         for bone_desc in custom_child_bones:
             bone_name = str(bone_desc["name"])
             parent_name = str(bone_desc["parent_name"])
-            if vanilla_indices_first and parent_name not in custom_names:
-                parent_name = skeleton_obj.root_bone.name
             parent_bone = bones_by_name.get(parent_name)
             parent_world = world_matrices.get(parent_name)
             if parent_bone is None or parent_world is None:

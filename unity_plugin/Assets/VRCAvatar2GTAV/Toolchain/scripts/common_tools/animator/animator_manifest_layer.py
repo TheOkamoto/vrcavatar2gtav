@@ -1210,6 +1210,23 @@ def _merge_all_parameters(
     return [merged[key] for key in sorted(merged.keys())]
 
 
+def read_descriptor_view_position(source_path: Path, avatar_name: str = "") -> Optional[List[float]]:
+    """`ViewPosition` of the Avatar Descriptor of the named avatar (the first avatar of the source when unnamed).
+
+    A scene often holds several avatars with different viewpoints, so the descriptor is looked up on the avatar's own root
+    exactly like the animator manifest does. None when the source has no such avatar or its descriptor is missing."""
+    resolved_source = Path(source_path)
+    if not resolved_source.is_file():
+        return None
+    guid_resolver = base_yaml.make_guid_resolver(resolved_source, extra_suffixes=(), include_packages=True)
+    tree_builder = _SceneTreeBuilder(resolved_source, guid_resolver, include_inactive_ma=False, warnings=[])
+    root_node = tree_builder.build_avatar_tree(avatar_name)
+    if root_node is None:
+        return None
+    descriptor_meta = _extract_descriptor_metadata(root_node, tree_builder, guid_resolver, _find_project_root(resolved_source))[0]
+    return list(descriptor_meta["view_position"]) if descriptor_meta.get("found") else None
+
+
 def extract_avatar_animator_manifest(
     source_path: Path,
     avatar_name: str = "",
