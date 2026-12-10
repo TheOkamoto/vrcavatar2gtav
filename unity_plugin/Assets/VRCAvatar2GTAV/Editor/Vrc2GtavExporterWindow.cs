@@ -373,7 +373,7 @@ namespace Vrc2Gtav.Editor
                 return Vrc2GtavCommandBuilder.BuildMultiSlotExportCommand(_paths, enabled, _options, _langMode, writeManifest);
             }
             var texOverrides = _texturesPanel.BuildTextureOverridesMap();
-            return Vrc2GtavCommandBuilder.BuildExportCommand(_paths, _avatar, _options, _langMode, texOverrides);
+            return Vrc2GtavCommandBuilder.BuildExportCommand(_paths, _avatar, _options, _langMode, texOverrides, writeManifest);
         }
 
         private void StartAvatarExport()

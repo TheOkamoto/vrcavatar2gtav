@@ -187,7 +187,8 @@ namespace Vrc2Gtav.Editor
             ResolvedAvatarSource avatar,
             Vrc2GtavExportOptions opts,
             UiLanguageMode langMode,
-            IReadOnlyDictionary<string, string> textureOverrides = null)
+            IReadOnlyDictionary<string, string> textureOverrides = null,
+            bool runBake = false)
         {
             Vrc2GtavSlotProfile prof = opts.Shared;
             var args = new List<string>
@@ -197,7 +198,7 @@ namespace Vrc2Gtav.Editor
             };
             AppendProfileExportFlags(args, paths, prof, opts.DeployToMods, langMode, textureOverrides);
             bool singleWsl = Vrc2GtavConfigDiscovery.DetermineShouldUseWsl(paths, paths.BackendMode);
-            AddOptionalPathFlag(args, "--animator-ndmf-bake", Vrc2GtavNdmfBake.BakeForExport(avatar, prof), singleWsl);
+            AddOptionalPathFlag(args, "--animator-ndmf-bake", Vrc2GtavNdmfBake.BakeForExport(avatar, prof, false, runBake), singleWsl);
 
             string chosenName = !string.IsNullOrWhiteSpace(prof.AvatarNameOverride)
                 ? prof.AvatarNameOverride.Trim()
@@ -648,13 +649,14 @@ namespace Vrc2Gtav.Editor
         }
 
         /// <summary>Bakes the exported avatar when the profile asks for it; returns the info JSON path or "" (offline emulation is used then).</summary>
-        public static string BakeForExport(ResolvedAvatarSource avatar, Vrc2GtavSlotProfile prof, bool loopsOnly = false)
+        public static string BakeForExport(ResolvedAvatarSource avatar, Vrc2GtavSlotProfile prof, bool loopsOnly = false, bool run = true)
         {
             if (prof == null || (!loopsOnly && !prof.ExportAnimatorLayers) || !prof.BakeWithNdmf || !IsAvailable()) return string.Empty;
             GameObject source = avatar != null ? avatar.ObjectRef as GameObject : null;
             if (source == null) return string.Empty;
             string dir = Path.Combine(Path.GetDirectoryName(Application.dataPath) ?? string.Empty, "Temp", "Vrc2GtavNdmfBake");
             string json = Path.Combine(dir, source.name.Replace('/', '_').Replace('\\', '_') + ".json");
+            if (!run) return json; // the window builds the command on every repaint: only Start really bakes
             bool ok;
             string message;
             try

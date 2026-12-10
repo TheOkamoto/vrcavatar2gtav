@@ -1335,6 +1335,18 @@ def test_universal_npc_pipeline() -> bool:
             and "-nobattleye" in (installed_dest / "Editor" / "Vrc2GtavConfigDiscovery.cs").read_text(encoding="utf-8")
         )
 
+        # The window builds the command on every repaint (preview, validation): that must never bake the avatar
+        builder_source = (installed_dest / "Editor" / "Vrc2GtavCommandBuilder.cs").read_text(encoding="utf-8")
+        window_source = (installed_dest / "Editor" / "Vrc2GtavExporterWindow.cs").read_text(encoding="utf-8")
+        runtime_sync_ok = (
+            runtime_sync_ok
+            and "if (!run) return json;" in builder_source
+            and "BakeForExport(avatar, prof, false, runBake)" in builder_source
+            and "texOverrides, writeManifest);" in window_source
+            and "BuildExportCommand(_paths, _avatar, _options, _langMode, texOverrides);" not in window_source
+            and builder_source.index("if (writeManifest && activeSlots") < builder_source.index("BuildSlotJsonEntry(activeSlots")
+        )
+
         win_txt = (installed_dest / "Editor" / "Vrc2GtavExporterWindow.cs").read_text(encoding="utf-8")
         prefab_list = ingested_prefab.get("prefab_files") or []
         win_split = npc_registry_helper._split_archive_hit(
