@@ -114,6 +114,7 @@
 - **アバターは VRC PhysBones が必須です。Dynamic Bone には対応していません:** VRChat で非推奨となったアセットのため、`DynamicBone` コンポーネントが残っているアバターはエクスポーター画面とビルダーの両方で拒否されます。先に `VRChat SDK > Utilities > Convert DynamicBones To PhysBones` で変換してください。
 - **Unity プロジェクトに NDMF (`nadena.dev.ndmf`) と Modular Avatar (`nadena.dev.modular-avatar`) を導入**（VRChat Creator Companion / `Packages` フォルダ、または `Assets/` 直下）: シーン・Prefab・プロジェクトフォルダからビルドするときに必要です。不足しているパッケージ名を示すメッセージでビルドを停止します。`.zip` / `.unitypackage` などの圧縮ファイルに入ったアバターはどちらも不要です。
 - **Grand Theft Auto V (Legacy)** のローカル環境
+- **ストーリーモードでは BattlEye を無効にする:** GTA V Legacy は BattlEye 付きで起動し、そのままでは `.asi` プラグイン（つまり `mods/`）が読み込まれません（元のキャラクターのまま、または起動しません）。Rockstar Games Launcher の GTA V 設定で無効にするか、Steam / Epic の起動オプション（またはゲームフォルダの `commandline.txt` の 1 行）に `-nobattleye` を指定してください。GTA Online では有効に戻す必要があり、mod を入れたまま接続してはいけません。確認できない場合はエクスポーターが警告します。
 - GTA V フォルダに **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)**（または `OpenIV.asi`）を導入済みであること（`mods/` 読み込みに必要）
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll` — `GTAVVToon.asi` のフレーム/`F10` フックおよび `GTAVPhysBones.asi` の Ped 追跡に推奨)
 - **[Blender 4.0.2](https://www.blender.org/)** + **[Sollumz v2.9.0](https://github.com/Sollumz/Sollumz)** *(未導入時は `--download-blender` または Unity UI のセットアップボタンで自動導入可能)*
@@ -213,6 +214,7 @@
 
 | 質問 | 回答 |
 | :--- | :--- |
+| 元のキャラクターのままになる、または mod を入れると起動しません。 | ストーリーモード用に BattlEye を無効にし（*前提条件*を参照）、`dinput8.dll` と `RageOpenV.asi` / `OpenIV.asi` がゲームフォルダにあることを確認してください。 |
 | Expression Menu が開きません。 | アバターを *VRChat Animator レイヤー・Expressions メニュー・パラメータを出力* をオンにしてエクスポートしたか、GTA V フォルダに `ScriptHookV.dll` と `GTAVVToon.asi` があるか、GTA V のウィンドウにフォーカスがあるか、`GTAVAnimatorControls.json` が正しい JSON か（`F10` で再読み込み）を確認してください。ストーリーキャラにはメニューがありません。 |
 | 操作を変えたのに古いパッドの組み合わせのままです。 | 古いバージョンで作られた `GTAVAnimatorControls.json` は値をそのまま保持します（1.x の開き方は `□`/`B` + `R2`）。ファイルを削除してゲームを起動すると 2.0 の既定値（`L1` + `十字キー下`）になります。キーを手で編集しても構いません。 |
 | `L1` / `LB` を押したままにするとゲームのウェポンホイールが一瞬出ます。 | `GTAVAnimatorControls.json` で別の組み合わせにしてください。例: `"gamepad_combo_buttons": ["TRIANGLE"]` と `"gamepad_combo_trigger": "R2"`。 |

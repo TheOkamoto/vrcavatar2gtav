@@ -91,7 +91,7 @@ Building from a scene, a prefab or a project folder needs **NDMF** (`nadena.dev.
 ### Folders & Required Tools
 - **`GTA V Legacy Folder`:** Path to your `GTA5.exe` installation. Shows live **`[Ready]`** status.
 - **`Scripts / Toolchain Folder`:** Automatically prefers the embedded `Assets/VRCAvatar2GTAV/Toolchain` copy and redirects build artifacts to **`<ProjectRoot>/VRCAvatar2GTAV_Work/`** so your `Assets/` folder stays clean.
-- **`GTA V Runtime Plugins`:** Live `[OK]` / missing pills for **`dinput8.dll`**, **`PhysBones.asi`**, **`VToon.asi`**, **`ScriptHookV.dll`**, and **`RageOpenV.asi`** (or `OpenIV.asi`).
+- **`GTA V Runtime Plugins`:** Live `[OK]` / missing pills for **`dinput8.dll`**, **`PhysBones.asi`**, **`VToon.asi`**, **`ScriptHookV.dll`**, and **`RageOpenV.asi`** (or `OpenIV.asi`). When the game ships BattlEye, a `-nobattleye` pill and a warning show whether it could be confirmed off (only `commandline.txt` can be read; a launcher setting cannot).
 - **`Detected Tool Paths (Manual Override)` + Quick Actions:** View or override `Python`, `Blender 4.0.2`, and `rage-cli`, click **`Auto-Detect All`**, run **`Check Environment`** (`setup_first_run.py --check-only`), or click **`Download Required Tools & Setup`** to fetch missing tools automatically.
 
 ### Restore Protagonists / NPCs to Rockstar Vanilla

@@ -91,7 +91,7 @@ Gerar a partir de uma scene, de um prefab ou de uma pasta de projeto exige **NDM
 ### Pastas e Ferramentas (`Folders & Required Tools`)
 - **`GTA V Legacy Folder`:** Pasta da instalação onde está o `GTA5.exe`, com badge **`[Ready]`**.
 - **`Scripts / Toolchain Folder`:** Usa prioritariamente a cópia embutida `Assets/VRCAvatar2GTAV/Toolchain` e grava saídas temporárias em **`<RaizDoProjeto>/VRCAvatar2GTAV_Work/`** sem poluir seu `Assets/`.
-- **`GTA V Runtime Plugins`:** Pílulas verdes `[OK]` (ou faltantes) para **`dinput8.dll`**, **`PhysBones.asi`**, **`VToon.asi`**, **`ScriptHookV.dll`** e **`RageOpenV.asi`** (ou `OpenIV.asi`).
+- **`GTA V Runtime Plugins`:** Pílulas verdes `[OK]` (ou faltantes) para **`dinput8.dll`**, **`PhysBones.asi`**, **`VToon.asi`**, **`ScriptHookV.dll`** e **`RageOpenV.asi`** (ou `OpenIV.asi`). Quando o jogo traz o BattlEye, uma pílula `-nobattleye` e um aviso mostram se deu para confirmar que está desligado (só o `commandline.txt` pode ser lido; a opção do launcher não).
 - **`Detected Tool Paths (Manual Override)` + Botões Rápidos:** Confira ou substitua `Python`, `Blender 4.0.2` e `rage-cli`, clique em **`Auto-Detect All`**, valide tudo com **`Check Environment`** (`setup_first_run.py --check-only`) ou baixe ferramentas faltantes com **`Download Required Tools & Setup`**.
 
 ### Restaurar Protagonistas ao Original (`Restore Vanilla`)

@@ -390,6 +390,12 @@ namespace Vrc2Gtav.Editor
                 "Dependência externa faltando na pasta do GTA V (ScriptHookV.dll e/ou OpenIV.asi / RageOpenV.asi para ler a pasta mods/). Instale-os para os mods funcionarem no jogo.",
                 "GTA V フォルダに外部必須ファイル (ScriptHookV.dll または mods/ 用 OpenIV.asi / RageOpenV.asi) がありません。導入してください。"
             },
+            ["runtime.battleye_unconfirmed"] = new[]
+            {
+                "BattlEye could not be confirmed as off. With it on, the .asi plugins and mods/ do not load. Turn it off for story mode in the Rockstar Games Launcher settings for GTA V, or add -nobattleye (Steam/Epic launch options, or commandline.txt). If it is already off in the launcher, ignore this.",
+                "Não deu para confirmar que o BattlEye está desligado. Com ele ligado, os plugins .asi e a pasta mods/ não carregam. Desligue para o modo história nas configurações do GTA V no Rockstar Games Launcher, ou use -nobattleye (opções de inicialização da Steam/Epic, ou commandline.txt). Se já desligou no launcher, ignore.",
+                "BattlEye が無効であることを確認できません。有効なままだと .asi プラグインと mods/ は読み込まれません。Rockstar Games Launcher の GTA V 設定で無効にするか、-nobattleye（Steam/Epic の起動オプション、または commandline.txt）を指定してください。ランチャーで無効にしてある場合は無視してください。"
+            },
             ["runtime.get_scripthookv"] = new[] { "Get ScriptHookV.dll", "Baixar ScriptHookV.dll", "ScriptHookV 入手先" },
             ["runtime.get_openiv"] = new[] { "Get OpenIV (mods/ loader)", "Baixar OpenIV (mods/)", "OpenIV 入手先" },
             ["tools.use_bundled"] = new[] { "Use Bundled", "Usar Interno", "同梱版を使う" },

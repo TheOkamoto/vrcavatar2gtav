@@ -985,6 +985,17 @@ SCRIPTHOOKV_DOWNLOAD_URL = "https://www.dev-c.com/gtav/scripthookv/"
 MODS_READER_CANDIDATES = ("OpenIV.asi", "RageOpenV.asi")
 
 
+def inspect_battleye(gtav_root: Path) -> Dict[str, bool]:
+    """BattlEye ships with GTA V Legacy and keeps `.asi` plugins (and so `mods/`) from loading. Of the ways to turn it
+    off, only `-nobattleye` in commandline.txt can be read from disk: the launcher setting cannot."""
+    present = (gtav_root / "GTA5_BE.exe").is_file() or (gtav_root / "BattlEye").is_dir()
+    command_line = gtav_root / "commandline.txt"
+    tokens: List[str] = []
+    if command_line.is_file():
+        tokens = command_line.read_text(encoding="utf-8-sig", errors="replace").lower().split()
+    return {"battleye_present": present, "battleye_off_confirmed": "-nobattleye" in tokens}
+
+
 def inspect_gtav_runtime_prerequisites(
     gtav_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
@@ -1004,6 +1015,7 @@ def inspect_gtav_runtime_prerequisites(
         "scripthookv_ok": is_valid_dir and (resolved_gtav / "ScriptHookV.dll").is_file(),
         "mods_loader_name": mods_loader_found,
         "mods_loader_ok": bool(mods_loader_found),
+        **(inspect_battleye(resolved_gtav) if is_valid_dir else {"battleye_present": False, "battleye_off_confirmed": False}),
         "physbones_asi_ok": is_valid_dir and (resolved_gtav / "GTAVPhysBones.asi").is_file(),
         "physbones_ini_ok": is_valid_dir and (resolved_gtav / "GTAVPhysBones.ini").is_file(),
         "vtoon_asi_ok": is_valid_dir and (resolved_gtav / "GTAVVToon.asi").is_file(),
@@ -1267,6 +1279,8 @@ def print_gtav_runtime_status(gtav_root: Optional[Path] = None) -> Dict[str, Any
         print(project_i18n.translate("manager.prereq_scripthookv_missing", path=gtav_path_str), flush=True)
     if not status["mods_loader_ok"]:
         print(project_i18n.translate("manager.prereq_mods_loader_missing", path=gtav_path_str), flush=True)
+    if status["battleye_present"] and not status["battleye_off_confirmed"]:
+        print(project_i18n.translate("manager.prereq_battleye_unconfirmed", path=gtav_path_str), flush=True)
     return status
 
 

@@ -1320,6 +1320,21 @@ def test_universal_npc_pipeline() -> bool:
             and (mock_gtav / "GTAVVToon.ini").read_text(encoding="utf-8") == "; custom\n"
         )
 
+        # BattlEye: nothing to say without it; installed it is only confirmed off by -nobattleye in commandline.txt
+        no_battleye = repack_helper.inspect_battleye(mock_gtav)
+        (mock_gtav / "GTA5_BE.exe").write_bytes(b"BE")
+        battleye_on = repack_helper.inspect_battleye(mock_gtav)
+        (mock_gtav / "commandline.txt").write_text("-ignoreDifferentVideoCard\n-NoBattlEye\n", encoding="utf-8")
+        battleye_off = repack_helper.inspect_battleye(mock_gtav)
+        runtime_sync_ok = (
+            runtime_sync_ok
+            and not no_battleye["battleye_present"]
+            and battleye_on == {"battleye_present": True, "battleye_off_confirmed": False}
+            and battleye_off["battleye_off_confirmed"]
+            and "runtime.battleye_unconfirmed" in (installed_dest / "Editor" / "Vrc2GtavLogConsoleWidget.cs").read_text(encoding="utf-8")
+            and "-nobattleye" in (installed_dest / "Editor" / "Vrc2GtavConfigDiscovery.cs").read_text(encoding="utf-8")
+        )
+
         win_txt = (installed_dest / "Editor" / "Vrc2GtavExporterWindow.cs").read_text(encoding="utf-8")
         prefab_list = ingested_prefab.get("prefab_files") or []
         win_split = npc_registry_helper._split_archive_hit(

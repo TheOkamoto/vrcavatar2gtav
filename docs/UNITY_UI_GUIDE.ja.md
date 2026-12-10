@@ -91,7 +91,7 @@
 ### フォルダと必須ツール (`Folders & Required Tools`)
 - **`GTA V Legacy Folder`:** `GTA5.exe` のあるフォルダパス（**`[Ready]`** ステータス表示）。
 - **`Scripts / Toolchain Folder`:** 同梱の `Assets/VRCAvatar2GTAV/Toolchain` を優先利用し、作業ファイルを **`<ProjectRoot>/VRCAvatar2GTAV_Work/`** へ分離して Unity の `Assets/` を汚しません。
-- **`GTA V Runtime Plugins`:** **`dinput8.dll`**、**`PhysBones.asi`**、**`VToon.asi`**、**`ScriptHookV.dll`**、**`RageOpenV.asi`** (または `OpenIV.asi`) の導入状況をリアルタイム確認できます。
+- **`GTA V Runtime Plugins`:** **`dinput8.dll`**、**`PhysBones.asi`**、**`VToon.asi`**、**`ScriptHookV.dll`**、**`RageOpenV.asi`** (または `OpenIV.asi`) の導入状況をリアルタイム確認できます。 ゲームに BattlEye が含まれる場合は、無効を確認できたかを `-nobattleye` の表示と警告で示します（読み取れるのは `commandline.txt` だけで、ランチャーの設定は読めません）。
 - **`Detected Tool Paths (Manual Override)` と各種ボタン:** `Python`・`Blender 4.0.2`・`rage-cli` の検出確認、`Auto-Detect All`、`Check Environment`（`setup_first_run.py --check-only`）、不足ツールの **`Download Required Tools & Setup`** を実行できます。
 
 ### バニラ復元 (`Restore Protagonists / NPCs to Rockstar Vanilla`)

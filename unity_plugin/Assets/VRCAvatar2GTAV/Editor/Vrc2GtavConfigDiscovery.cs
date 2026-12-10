@@ -49,6 +49,8 @@ namespace Vrc2Gtav.Editor
         public bool ScriptHookVOk;
         public bool ModsReaderOk;
         public string ModsReaderName;
+        public bool BattlEyePresent;
+        public bool BattlEyeOffConfirmed;
     }
 
     internal static class Vrc2GtavConfigDiscovery
@@ -121,8 +123,27 @@ namespace Vrc2Gtav.Editor
                     && File.Exists(Path.Combine(gtavRoot, "GTAVVToon.ini")),
                 ScriptHookVOk = File.Exists(Path.Combine(gtavRoot, "ScriptHookV.dll")),
                 ModsReaderOk = !string.IsNullOrEmpty(modsReader),
-                ModsReaderName = modsReader
+                ModsReaderName = modsReader,
+                BattlEyePresent = File.Exists(Path.Combine(gtavRoot, "GTA5_BE.exe"))
+                    || Directory.Exists(Path.Combine(gtavRoot, "BattlEye")),
+                BattlEyeOffConfirmed = HasNoBattlEyeArgument(Path.Combine(gtavRoot, "commandline.txt"))
             };
+        }
+
+        // BattlEye keeps .asi plugins from loading; only `-nobattleye` in commandline.txt can be read from disk.
+        private static bool HasNoBattlEyeArgument(string commandLinePath)
+        {
+            if (!File.Exists(commandLinePath)) return false;
+            try
+            {
+                string[] tokens = File.ReadAllText(commandLinePath)
+                    .Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                return Array.Exists(tokens, t => string.Equals(t, "-nobattleye", StringComparison.OrdinalIgnoreCase));
+            }
+            catch (IOException)
+            {
+                return false;
+            }
         }
 
         public static bool HasSollumzInstalled(string blenderExe)

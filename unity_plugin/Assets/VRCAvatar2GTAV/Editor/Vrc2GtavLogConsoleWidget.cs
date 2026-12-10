@@ -326,7 +326,16 @@ namespace Vrc2Gtav.Editor
             }
             DrawCompactPill("ScriptHookV.dll", status.ScriptHookVOk);
             DrawCompactPill(status.ModsReaderOk ? status.ModsReaderName : "OpenIV.asi", status.ModsReaderOk);
+            if (status.BattlEyePresent)
+            {
+                DrawCompactPill(status.BattlEyeOffConfirmed ? "-nobattleye" : "BattlEye", status.BattlEyeOffConfirmed);
+            }
             EditorGUILayout.EndHorizontal();
+
+            if (status.BattlEyePresent && !status.BattlEyeOffConfirmed)
+            {
+                EditorGUILayout.HelpBox(Vrc2GtavLocalization.Get(langMode, "runtime.battleye_unconfirmed"), MessageType.Warning);
+            }
 
             if (!status.AsiLoaderOk || !status.PhysBonesOk || !status.VToonOk)
             {

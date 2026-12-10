@@ -115,6 +115,7 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
 - **Avatars must use VRC PhysBones. Dynamic Bone is not supported:** VRChat deprecated that asset, and an avatar that still carries a `DynamicBone` component is refused by the exporter window and by the builder. Convert it first with `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`.
 - **NDMF (`nadena.dev.ndmf`) and Modular Avatar (`nadena.dev.modular-avatar`) installed in the Unity project** (VRChat Creator Companion / the `Packages` folder, or loose in `Assets/`): required to build from a scene, a prefab or a project folder. The exporter blocks the build with a message that names the missing package. Avatars that come inside a `.zip` / `.unitypackage` / other compressed file need neither.
 - **Grand Theft Auto V (Legacy)** installed locally
+- **BattlEye off for story mode:** GTA V Legacy starts with BattlEye, which keeps `.asi` plugins (and so `mods/`) from loading: the game shows its original characters or does not start. Turn it off in the Rockstar Games Launcher settings for GTA V, or add `-nobattleye` to the Steam / Epic launch options (or as a line in `commandline.txt` in the game folder). GTA Online needs it on again and must never be entered with mods installed. The exporter warns when it cannot confirm this.
 - **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)** (or `OpenIV.asi`) in the GTA V directory to load `mods/`
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll`, recommended for overlay-safe frame/hotkey hooks in `GTAVVToon.asi` and ped tracking in `GTAVPhysBones.asi`)
 - **[Blender 4.0.2](https://www.blender.org/)** with **[Sollumz v2.9.0](https://github.com/Sollumz/Sollumz)** *(auto-downloaded cleanly via `--download-blender` or the Unity UI setup button)*
@@ -215,6 +216,7 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
 
 | Question | Answer |
 | :--- | :--- |
+| The game shows the original characters, or does not start with mods. | Turn BattlEye off for story mode (see *Prerequisites*) and check that `dinput8.dll` and `RageOpenV.asi` / `OpenIV.asi` are in the game folder. |
 | The Expression Menu does not open. | Check that the avatar was exported with *Export VRChat Animator Layers, Expressions Menu & Parameters* checked, that `ScriptHookV.dll` and `GTAVVToon.asi` are in the GTA V folder, that the GTA V window has the focus and that `GTAVAnimatorControls.json` is valid JSON (press `F10` to reload). Story characters have no menu. |
 | I changed the controls but the old gamepad combo is still used. | A `GTAVAnimatorControls.json` written by an older version keeps its values (the 1.x opener was `Square`/`B` + `R2`). Delete it and start the game to get the 2.0 defaults (`L1` + `D-pad Down`), or edit the keys by hand. |
 | Holding `L1` / `LB` flashes the game's Weapon Wheel. | Choose another combo in `GTAVAnimatorControls.json`, for example `"gamepad_combo_buttons": ["TRIANGLE"]` with `"gamepad_combo_trigger": "R2"`. |

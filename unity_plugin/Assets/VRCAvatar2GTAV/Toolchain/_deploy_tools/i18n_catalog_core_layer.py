@@ -1123,4 +1123,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "[警告] mods/ フォルダ読込プラグイン (OpenIV.asi または RageOpenV.asi) が {path} にありません。mods/ を有効にするため導入してください。",
         "pt": "[AVISO] Nenhum leitor da pasta mods/ (OpenIV.asi ou RageOpenV.asi) encontrado em {path}. Instale o OpenIV.asi (via OpenIV) ou RageOpenV.asi.",
     },
+    "manager.prereq_battleye_unconfirmed": {
+        "en": "[WARN] BattlEye is installed in {path} and could not be confirmed as off. With BattlEye on, the .asi plugins and mods/ do not load. Turn it off for story mode in the Rockstar Games Launcher settings for GTA V, or with -nobattleye (Steam/Epic launch options, or a line in commandline.txt). Already off in the launcher? Ignore this.",
+        "ja": "[警告] {path} に BattlEye があり、無効になっていることを確認できません。BattlEye が有効だと .asi プラグインと mods/ は読み込まれません。ストーリーモード用に、Rockstar Games Launcher の GTA V 設定で無効にするか、-nobattleye（Steam/Epic の起動オプション、または commandline.txt の 1 行）を指定してください。ランチャーで無効にしてある場合は無視してください。",
+        "pt": "[AVISO] O BattlEye está instalado em {path} e não deu para confirmar que está desligado. Com ele ligado, os plugins .asi e a pasta mods/ não carregam. Desligue para o modo história nas configurações do GTA V no Rockstar Games Launcher, ou com -nobattleye (opções de inicialização da Steam/Epic, ou uma linha no commandline.txt). Já desligou no launcher? Ignore.",
+    },
 }
