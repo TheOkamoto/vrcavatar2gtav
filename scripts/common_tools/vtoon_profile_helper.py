@@ -133,6 +133,7 @@ def parse_liltoon_mat_file(
     path_obj = Path(mat_path)
     if not path_obj.is_file():
         return result
+    result["mat_path"] = str(path_obj)
 
     resolved_key = str(path_obj.resolve()).lower()
     seen_set = set() if _visited_paths is None else set(_visited_paths)
@@ -309,13 +310,45 @@ def material_has_own_matcap(parsed_mat: dict | None) -> bool:
     )
 
 
+def outline_color_from_mat(parsed_mat: dict | None) -> tuple[float, float, float]:
+    """
+    Linear colour of a lilToon outline: _OutlineColor times _OutlineTex (never times _Color), as lilToon does.
+
+    The VToon pass draws one colour per slot, so the texture contributes the mean of its opaque texels.
+    """
+    mat = parsed_mat or {}
+    colors = mat.get("colors", {})
+    raw_col = colors.get("_OutlineColor") or (0.6, 0.56, 0.73, 1.0)
+    tint = tuple(_srgb_to_linear_channel(channel_val) for channel_val in raw_col[:3])
+    tex_guid = mat.get("tex_guids", {}).get("_OutlineTex", "")
+    mat_path = mat.get("mat_path", "")
+    if not tex_guid or not mat_path:
+        return tint
+    import unity_hair_bake_layer
+
+    tex_path = unity_hair_bake_layer.resolve_unity_guid(tex_guid, Path(mat_path))
+    if not tex_path or not Path(tex_path).is_file():
+        return tint
+    try:
+        with Image.open(tex_path) as outline_img:
+            rgba = numpy_mod.asarray(outline_img.convert("RGBA").resize((256, 256)), dtype=numpy_mod.float32)
+    except (OSError, ValueError):
+        return tint
+    texels = rgba[:, :, :3][rgba[:, :, 3] > 127.0]
+    if not len(texels):
+        return tint
+    if colors.get("_OutlineTexHSVG"):
+        texels = unity_hair_bake_layer._apply_liltoon_hsvg(texels, colors["_OutlineTexHSVG"], numpy_mod)
+    mean_linear = numpy_mod.power(numpy_mod.clip(texels / 255.0, 0.0, 1.0), 2.2).mean(axis=0)
+    return tuple(float(channel_val * texel_val) for channel_val, texel_val in zip(tint, mean_linear))
+
+
 def outline_fields_from_mat(parsed_mat: dict | None) -> dict:
     """VToon screen-space outline of a lilToon material: linear _OutlineColor and _OutlineWidth (0 = no outline)."""
     floats = (parsed_mat or {}).get("floats", {})
     has_outline = (parsed_mat or {}).get("shader_guid", "") in LILTOON_OUTLINE_SHADER_GUIDS
-    raw_col = (parsed_mat or {}).get("colors", {}).get("_OutlineColor") or (0.6, 0.56, 0.73, 1.0)
     return {
-        "outline_color": tuple(_srgb_to_linear_channel(channel_val) for channel_val in raw_col[:3]),
+        "outline_color": outline_color_from_mat(parsed_mat),
         "outline_width": max(0.0, float(floats.get("_OutlineWidth", 0.08))) if has_outline else 0.0,
     }
 

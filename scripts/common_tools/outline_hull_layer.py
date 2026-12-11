@@ -46,8 +46,8 @@ def collect_outline_hull_tiles(
         width_val = float(vtoon_profile_helper.outline_fields_from_mat(parsed_mat)["outline_width"])
         if width_val <= 0.0:
             continue
-        raw_col = parsed_mat.get("colors", {}).get("_OutlineColor") or (0.6, 0.56, 0.73, 1.0)
-        colour_key = tuple(max(0, min(255, int(round(float(chan) * 255.0)))) for chan in raw_col[:3])
+        linear_col = vtoon_profile_helper.outline_color_from_mat(parsed_mat)
+        colour_key = tuple(max(0, min(255, int(round(float(chan) ** (1.0 / 2.2) * 255.0)))) for chan in linear_col)
         if colour_key not in tiles_by_colour:
             tiles_by_colour[colour_key] = {
                 "main_tex": "__SOLID_COLOR__",

@@ -47,6 +47,7 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _matcap_tile_checks(print_status_result)
     suite_passed &= _glitter_checks(print_status_result)
     suite_passed &= _emission_anim_checks(print_status_result)
+    suite_passed &= _outline_texture_checks(print_status_result)
     return suite_passed
 
 
@@ -291,4 +292,33 @@ def _emission_anim_checks(print_status_result) -> bool:
         "lilToon animated emission: static stays baked, scrolling one gets marker, tinted map slice and numbers, stale strip removed",
         anim_ok,
         f"strip={strip_size} marker={inside[:2]} tinted={tinted[:3]} numbers={numbers[:6]}",
+    )
+
+
+def _outline_texture_checks(print_status_result) -> bool:
+    """lilToon draws the outline as _OutlineColor x _OutlineTex, never x _Color; no texture keeps the plain colour."""
+    from PIL import Image
+
+    import vtoon_profile_helper
+
+    guid = "0123456789abcdef0123456789abcdef"
+    with tempfile.TemporaryDirectory() as mat_dir:
+        Image.new("RGBA", (4, 4), (128, 255, 0, 255)).save(Path(mat_dir) / "outline.png")
+        (Path(mat_dir) / "outline.png.meta").write_text(f"fileFormatVersion: 2\nguid: {guid}\n", encoding="utf-8")
+        mat_path = Path(mat_dir) / "hair.mat"
+        colour_yaml = "    - _OutlineColor: {r: 0.5, g: 0.5, b: 0.5, a: 1}\n    - _Color: {r: 0, g: 0, b: 1, a: 1}\n"
+        mat_path.write_text(
+            f"  m_SavedProperties:\n    m_TexEnvs:\n    - _OutlineTex:\n        m_Texture: {{fileID: 2800000, guid: {guid}, type: 3}}\n"
+            f"    m_Colors:\n{colour_yaml}", encoding="utf-8")
+        textured = vtoon_profile_helper.outline_color_from_mat(vtoon_profile_helper.parse_liltoon_mat_file(mat_path))
+        mat_path.write_text(f"  m_SavedProperties:\n    m_Colors:\n{colour_yaml}", encoding="utf-8")
+        plain = vtoon_profile_helper.outline_color_from_mat(vtoon_profile_helper.parse_liltoon_mat_file(mat_path))
+    base = 0.5 ** 2.2
+    expected = (base * (128.0 / 255.0) ** 2.2, base, 0.0)
+    multiplied = all(abs(got - want) < 1e-3 for got, want in zip(textured, expected))
+    untouched = all(abs(got - base) < 1e-6 for got in plain)
+    return print_status_result(
+        "Outline colour is _OutlineColor times _OutlineTex like lilToon",
+        multiplied and untouched,
+        f"textured={textured} plain={plain}",
     )
