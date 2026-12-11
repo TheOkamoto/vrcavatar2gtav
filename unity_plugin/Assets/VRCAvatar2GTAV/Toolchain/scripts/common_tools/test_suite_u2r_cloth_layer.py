@@ -117,10 +117,11 @@ def _solver_checks(print_status_result, folder: Path) -> bool:
     label = i18n.translate("tests.u2r_cloth_solver")
     if binary is None:
         return print_status_result(label, True, "no C++ compiler: skipped")
-    # a buffer with no cloth has an empty stretch (a begin past its end crashed the game)
-    stretches = {flags: subprocess.run([str(binary), "stretch", flags], check=True, capture_output=True,
-                                       text=True).stdout.split() for flags in ("0000", "01-10", "--", "1")}
-    stretch_ok = stretches == {"0000": ["0", "0"], "01-10": ["1", "4"], "--": ["0", "0"], "1": ["0", "1"]}
+    # only the runs that move are rewritten each frame; a buffer with no cloth has none (an empty range crashed the game),
+    # near neighbours join one run and far ones stay apart (one range over both re-sent the whole model)
+    runs = {flags: subprocess.run([str(binary), "stretch", flags], check=True, capture_output=True,
+                                  text=True).stdout.split() for flags in ("0000", "01-10", "--", "1", "1000001")}
+    stretch_ok = runs == {"0000": ["0"], "01-10": ["1-4", "1"], "--": ["0"], "1": ["0-1", "1"], "1000001": ["0-1", "6-7", "2"]}
     pins = numpy.arange(COLUMNS)
     free_end = numpy.arange((ROWS - 1) * COLUMNS, ROWS * COLUMNS)
 

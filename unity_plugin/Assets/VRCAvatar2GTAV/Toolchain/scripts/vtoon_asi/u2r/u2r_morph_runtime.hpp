@@ -249,14 +249,16 @@ public:
         // Items that load switched off are born hidden, before the animator is up
         tracked.applied = Factors(*tracked.set, U2RShapeValues());
         std::vector<unsigned char> born = tracked.original;
-        Compose(tracked, Offsets(*tracked.set, tracked.applied), U2RHiddenVertices(*tracked.set, tracked.applied), born);
+        // its own pose: this is the game's loading thread, the cache belongs to the drawing thread
+        const Posed first{tracked.applied, Offsets(*tracked.set, tracked.applied), U2RHiddenVertices(*tracked.set, tracked.applied)};
+        Compose(tracked, first, nullptr, born);
         D3D11_SUBRESOURCE_DATA start = *initial;
         start.pSysMem = born.data();
         const HRESULT result = original(device, &writable, &start, outBuffer);
         if (FAILED(result) || !*outBuffer) return result;
         (*outBuffer)->AddRef();  // released in Apply once the game has dropped its own references
         tracked.buffer = *outBuffer;
-        FindLoopStretch(tracked);
+        FindMovedRuns(tracked);
         tracked.dynamic = writable.Usage == D3D11_USAGE_DYNAMIC;
         std::lock_guard<std::mutex> lockGuard(mutex_);
         buffers_.push_back(std::move(tracked));
@@ -305,8 +307,7 @@ public:
         QueryPerformanceFrequency(&perSecond);
         const U2RMorphSet* summed = nullptr;
         double solveMillis = -1.0;  // of the player's cloth, when it has one this frame
-        std::vector<float> factors, moved, draped;  // of the avatar on screen, made once for all of its buffers
-        std::vector<char> hidden;
+        std::vector<float> factors;  // of the avatar on screen, made once for all of its buffers
         const double seconds = static_cast<double>(GetTickCount64()) / 1000.0;
         for (size_t index = 0; index < buffers_.size();) {
             Tracked& tracked = buffers_[index];
@@ -336,41 +337,31 @@ public:
             }
             if (tracked.set->pedName != activePed) {
                 // another character on screen: its looping accessories keep moving, the rest stays as it was
-                if (tracked.loopEnd <= tracked.loopBegin) continue;
+                if (tracked.runs.empty()) continue;
                 if (tracked.loops.empty() && !cloth && !tracked.draped) continue;
-                const std::vector<float> kept = tracked.applied.empty() ? Factors(*tracked.set, U2RShapeValues{}) : tracked.applied;
-                std::vector<float> offsets = Offsets(*tracked.set, kept);
-                Drape(tracked, cloth, offsets);
-                const std::vector<char> off = U2RHiddenVertices(*tracked.set, kept);
-                if (tracked.dynamic) Upload(context, tracked, offsets, off, seconds);
-                else UploadLoopStretch(context, tracked, offsets, off, seconds);
+                const std::vector<float> rest = tracked.applied.empty() ? Factors(*tracked.set, U2RShapeValues{}) : std::vector<float>();
+                const Posed& kept = PosedFor(*tracked.set, tracked.applied.empty() ? rest : tracked.applied);
+                tracked.draped = cloth != nullptr;
+                if (tracked.dynamic) Upload(context, tracked, kept, cloth, seconds);
+                else UploadMovedRuns(context, tracked, kept, cloth, seconds);
                 continue;
             }
             if (summed != tracked.set) {
                 summed = tracked.set;
                 factors = Factors(*summed, values);
                 U2RPublishHidden(activePed, *summed, factors);
-                moved.clear();
             }
             const bool changed = Changed(tracked.applied, factors);
-            // the cloth is the whole avatar's: a buffer without any of it has no stretch to rewrite
-            const bool looping = tracked.loopEnd > tracked.loopBegin && (!tracked.loops.empty() || cloth || tracked.draped);
+            // the cloth is the whole avatar's: a buffer without any of it has nothing of its own to rewrite
+            const bool looping = !tracked.runs.empty() && (!tracked.loops.empty() || cloth || tracked.draped);
             if (!changed && !looping) continue;
-            if (moved.empty()) {
-                moved = Offsets(*summed, factors);
-                hidden = U2RHiddenVertices(*summed, factors);
-            }
-            if (cloth && draped.empty()) {
-                draped = moved;
-                Drape(tracked, cloth, draped);
-            }
-            tracked.draped = cloth != nullptr;
-            const std::vector<float>& offsets = cloth ? draped : moved;
+            const Posed& posed = PosedFor(*summed, factors);
+            tracked.draped = cloth != nullptr;  // the buffer will need its rest shape back once the cloth is gone
             if (changed || tracked.dynamic) {
-                Upload(context, tracked, offsets, hidden, seconds);
+                Upload(context, tracked, posed, cloth, seconds);
                 tracked.applied = factors;
-            } else if (looping) {
-                UploadLoopStretch(context, tracked, offsets, hidden, seconds);
+            } else {
+                UploadMovedRuns(context, tracked, posed, cloth, seconds);
             }
         }
         if (solveMillis >= 0.0) Measure(ticks.QuadPart, perSecond.QuadPart, solveMillis);
@@ -419,7 +410,7 @@ private:
         std::vector<unsigned char> original;
         std::vector<int32_t> vertexIds;
         std::vector<float> applied;  // weight offset from the built shape, per shape
-        size_t loopBegin = 0u, loopEnd = 0u;  // buffer vertices that some looping part or cloth moves
+        std::vector<std::pair<size_t, size_t>> runs;  // buffer vertices that some looping part or cloth moves
         bool draped = false;                  // the buffer holds a simulated cloth
         std::vector<U2RLoopBinding> loops;
     };
@@ -516,10 +507,27 @@ private:
         return moved;
     }
 
-    // `bytes` holds the built vertices from `first` on
-    static void Compose(const Tracked& tracked, const std::vector<float>& moved, const std::vector<char>& hidden,
+    struct Posed {  // an avatar's shape offsets and switched-off vertices for one set of factors
+        std::vector<float> factors, moved;
+        std::vector<char> hidden;
+    };
+
+    // Recomputed only when the factors change: it walks every shape and vertex of the avatar
+    const Posed& PosedFor(const U2RMorphSet& set, const std::vector<float>& factors) {
+        Posed& entry = posed_[&set];
+        if (entry.moved.empty() || entry.factors != factors) {
+            entry.factors = factors;
+            entry.moved = Offsets(set, factors);
+            entry.hidden = U2RHiddenVertices(set, factors);
+        }
+        return entry;
+    }
+
+    // `bytes` holds the built vertices from `first` on; the cloth's offsets add to the shapes'
+    static void Compose(const Tracked& tracked, const Posed& posed, const std::vector<float>* cloth,
                         std::vector<unsigned char>& bytes, size_t first = 0u) {
         const float gone = U2RHiddenCoord();
+        const float* draped = cloth && cloth->size() == posed.moved.size() ? cloth->data() : nullptr;
         for (size_t vertex = first; vertex < first + bytes.size() / tracked.stride; ++vertex) {
             const int32_t vertexId = tracked.vertexIds[vertex];
             if (vertexId < 0) continue;
@@ -527,22 +535,17 @@ private:
             float xyz[3];
             std::memcpy(xyz, place, sizeof(xyz));
             for (size_t axis = 0; axis < 3u; ++axis) {
-                xyz[axis] = hidden[static_cast<size_t>(vertexId)] ? gone : xyz[axis] + moved[static_cast<size_t>(vertexId) * 3u + axis];
+                const size_t slot = static_cast<size_t>(vertexId) * 3u + axis;
+                const float offset = posed.moved[slot] + (draped ? draped[slot] : 0.0f);
+                xyz[axis] = posed.hidden[static_cast<size_t>(vertexId)] ? gone : xyz[axis] + offset;
             }
             std::memcpy(place, xyz, sizeof(xyz));
         }
     }
 
-    // Adds the cloth to the shape offsets, and remembers that the buffer will need its rest shape back
-    static void Drape(Tracked& tracked, const std::vector<float>* cloth, std::vector<float>& offsets) {
-        tracked.draped = cloth != nullptr;
-        if (!cloth || cloth->size() != offsets.size()) return;
-        for (size_t value = 0u; value < offsets.size(); ++value) offsets[value] += (*cloth)[value];
-    }
-
-    static void FindLoopStretch(Tracked& tracked) {
+    static void FindMovedRuns(Tracked& tracked) {
         tracked.loops = U2RBindLoops(tracked.set->loops, tracked.vertexIds, tracked.set->vertexCount);
-        U2RMovedStretch(tracked.vertexIds, tracked.set->cloth, tracked.loops, tracked.loopBegin, tracked.loopEnd);
+        tracked.runs = U2RMovedRuns(tracked.vertexIds, tracked.set->cloth, tracked.loops);
     }
 
     // Applies every looping part to the buffer vertices of `bytes` (which starts at vertex `first`)
@@ -553,7 +556,9 @@ private:
         for (size_t track = 0; track < tracked.set->loops.size(); ++track) {
             U2RLoopPose(tracked.set->loops[track], seconds, &poses_[track * 7u]);
         }
+        const size_t past = first + bytes.size() / tracked.stride;
         for (const U2RLoopBinding& bound : tracked.loops) {
+            if (bound.vertex < first || bound.vertex >= past) continue;
             if (hidden[static_cast<size_t>(tracked.vertexIds[bound.vertex])]) continue;
             unsigned char* place = bytes.data() + (bound.vertex - first) * tracked.stride;
             float xyz[3];
@@ -563,22 +568,25 @@ private:
         }
     }
 
-    void UploadLoopStretch(ID3D11DeviceContext* context, const Tracked& tracked, const std::vector<float>& moved,
-                           const std::vector<char>& hidden, double seconds) {
-        const size_t begin = tracked.loopBegin * tracked.stride, end = tracked.loopEnd * tracked.stride;
-        scratch_.assign(tracked.original.begin() + static_cast<std::ptrdiff_t>(begin),
-                        tracked.original.begin() + static_cast<std::ptrdiff_t>(end));
-        Compose(tracked, moved, hidden, scratch_, tracked.loopBegin);
-        ComposeLoops(tracked, hidden, seconds, scratch_, tracked.loopBegin);
-        const D3D11_BOX range = {static_cast<UINT>(begin), 0u, 0u, static_cast<UINT>(end), 1u, 1u};
-        context->UpdateSubresource(tracked.buffer, 0u, &range, scratch_.data(), 0u, 0u);
+    // Rewrites only what moves: sending everything between the first and the last moving vertex cost milliseconds
+    void UploadMovedRuns(ID3D11DeviceContext* context, const Tracked& tracked, const Posed& posed,
+                         const std::vector<float>* cloth, double seconds) {
+        for (const auto& run : tracked.runs) {
+            const size_t begin = run.first * tracked.stride, end = run.second * tracked.stride;
+            scratch_.assign(tracked.original.begin() + static_cast<std::ptrdiff_t>(begin),
+                            tracked.original.begin() + static_cast<std::ptrdiff_t>(end));
+            Compose(tracked, posed, cloth, scratch_, run.first);
+            ComposeLoops(tracked, posed.hidden, seconds, scratch_, run.first);
+            const D3D11_BOX range = {static_cast<UINT>(begin), 0u, 0u, static_cast<UINT>(end), 1u, 1u};
+            context->UpdateSubresource(tracked.buffer, 0u, &range, scratch_.data(), 0u, 0u);
+        }
     }
 
-    void Upload(ID3D11DeviceContext* context, const Tracked& tracked, const std::vector<float>& moved,
-                const std::vector<char>& hidden, double seconds) {
+    void Upload(ID3D11DeviceContext* context, const Tracked& tracked, const Posed& posed, const std::vector<float>* cloth,
+                double seconds) {
         scratch_ = tracked.original;
-        Compose(tracked, moved, hidden, scratch_);
-        ComposeLoops(tracked, hidden, seconds, scratch_, 0u);
+        Compose(tracked, posed, cloth, scratch_);
+        ComposeLoops(tracked, posed.hidden, seconds, scratch_, 0u);
         if (!tracked.dynamic) {
             context->UpdateSubresource(tracked.buffer, 0u, nullptr, scratch_.data(), 0u, 0u);
             return;
@@ -594,6 +602,7 @@ private:
     std::vector<std::unique_ptr<U2RMorphSet>> sets_;
     std::mutex mutex_;
     std::vector<Tracked> buffers_;
+    std::unordered_map<const U2RMorphSet*, Posed> posed_;
     std::unordered_map<const U2RMorphSet*, Cloth> cloths_;
     static constexpr int kMeasureFrames = 600;
     int measured_ = 0;

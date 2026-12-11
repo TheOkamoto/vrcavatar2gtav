@@ -1159,6 +1159,34 @@ def _verify_model_prefab_menu_toggle_and_skin_selection() -> bool:
     )
 
 
+def _check_mask_formats_without_srgb(folder: Path, grey_main: Path) -> bool:
+    """A mask Unity stores without sRGB (R8, BC4) is read as stored, whatever the importer's sRGB box says."""
+    import unity_hair_bake_layer
+    import universal_atlas_builder
+    from PIL import Image as pil_image_lib
+
+    def _meta(default_format: int, standalone: int = -1, override: int = 0, kind: int = 0) -> str:
+        entry = "  - serializedVersion: 3\n    buildTarget: {}\n    textureFormat: {}\n    overridden: {}\n"
+        return (f"TextureImporter:\n  mipmaps:\n    sRGBTexture: 1\n{'  # padding' * 200}\n  textureType: {kind}\n"
+                "  platformSettings:\n" + entry.format("DefaultTexturePlatform", default_format, 0)
+                + entry.format("Standalone", standalone, override))
+
+    mask = folder / "stored_mask.png"
+    pil_image_lib.new("RGBA", (8, 8), (103, 103, 103, 255)).save(mask)
+    meta = folder / "stored_mask.png.meta"
+    cases = ((_meta(63), False), (_meta(26), False), (_meta(-1), True), (_meta(25), True), (_meta(-1, 63, 1), False),
+             (_meta(63, 25, 1), True), (_meta(-1, 63, 0), True), (_meta(-1, kind=10), False))
+    read_ok = True
+    for text, expected in cases:
+        meta.write_text(text, encoding="utf-8")
+        read_ok = read_ok and unity_hair_bake_layer.resolve_texture_srgb_flag(mask) is expected
+    meta.write_text(_meta(63), encoding="utf-8")
+    tile = universal_atlas_builder._load_tinted_tile(
+        grey_main, 8, (1.0, 1.0, 1.0, 1.0), alpha_mask_tex=str(mask), alpha_mask_val=0.3, preserve_alpha=True, alpha_mask_mode=1
+    )
+    return read_ok and abs(tile.getpixel((4, 4))[3] - (103 + 0.3 * 255)) <= 2  # linearised it would be 111
+
+
 def test_cross_avatar_and_cfg_naming_regressions() -> bool:
     """Validate scene/.zip .cfg naming + headers, split blink keys, and Booth FBX/material fallbacks."""
     print("\n--- Booth Cross-Avatar & CFG Header Regressions ---")
@@ -1361,6 +1389,7 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
         pil_image_lib.new("RGBA", (8, 8), (255, 255, 255, 255)).save(mask_2nd)
         pil_image_lib.new("RGBA", (8, 8), (180, 180, 180, 255)).save(alpha_mask_img)
         (trans_tmp / "alpha_mask.png.meta").write_text("fileFormatVersion: 2\nguid: 99999999999999999999999999999999\nsRGBTexture: 0\n", encoding="utf-8")
+        stored_ok = _check_mask_formats_without_srgb(trans_tmp, grey_main)
         mat_null_2nd = {
             "alpha_mode": "transparent",
             "shader_guid": "6a77405f7dfdc1447af58854c7f43f39",
@@ -1473,7 +1502,8 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
                            and mc2_wide[8, 56, 1] == 255 and mc2_wide[24, 56, 1] == 0 and mc2_wide[24, 56, 0] == 255)
 
         trans_reg_ok = (
-            baked_null_2nd.getpixel((4, 4))[0] < 40
+            stored_ok
+            and baked_null_2nd.getpixel((4, 4))[0] < 40
             and abs(mode1_tile.getpixel((4, 4))[3] - 180) <= 2
             and abs(mode2_tile.getpixel((4, 4))[3] - 90) <= 2
             and mode3_tile.getpixel((4, 4))[3] == 255
@@ -1561,7 +1591,7 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
         suite_passed &= print_status_result(
             "Transparency depth-write, RenderQueue sort, AlphaMaskMode & _Main2ndTex regression",
             trans_reg_ok,
-            f"baked_r={baked_null_2nd.getpixel((4, 4))[0]} a_modes=({mode1_tile.getpixel((4, 4))[3]},{mode2_tile.getpixel((4, 4))[3]},{mode3_tile.getpixel((4, 4))[3]},{mode4_tile.getpixel((4, 4))[3]}) weights=({vinyl_weight:.2f},{tights_weight:.3f},{sleeve_matte_weight:.3f},{mean_red:.2f}) sphere=({center_peak},{corner_max}) lut=({lut_left_val},{lut_right_val})",
+            f"stored_mask={stored_ok} baked_r={baked_null_2nd.getpixel((4, 4))[0]} a_modes=({mode1_tile.getpixel((4, 4))[3]},{mode2_tile.getpixel((4, 4))[3]},{mode3_tile.getpixel((4, 4))[3]},{mode4_tile.getpixel((4, 4))[3]}) weights=({vinyl_weight:.2f},{tights_weight:.3f},{sleeve_matte_weight:.3f},{mean_red:.2f}) sphere=({center_peak},{corner_max}) lut=({lut_left_val},{lut_right_val})",
         )
     return suite_passed
 

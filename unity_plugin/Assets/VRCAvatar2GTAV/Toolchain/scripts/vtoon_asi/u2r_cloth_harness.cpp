@@ -40,7 +40,7 @@ struct Cursor {
 };
 
 // `u2r_cloth_harness stretch <flags>`: one flag per buffer vertex (1 a cloth moves it, 0 still, - not the avatar's);
-// prints the stretch the plugin would rewrite every frame
+// prints the runs the plugin would rewrite every frame (joined across gaps of 2 here) and their count
 static int PrintStretch(const char* flags) {
     std::vector<int32_t> vertexIds;
     std::vector<char> cloth;
@@ -48,9 +48,9 @@ static int PrintStretch(const char* flags) {
         vertexIds.push_back(*flag == '-' ? -1 : static_cast<int32_t>(cloth.size()));
         if (*flag != '-') cloth.push_back(*flag == '1' ? 1 : 0);
     }
-    size_t begin = 0u, end = 0u;
-    gtav_vtoon::U2RMovedStretch(vertexIds, cloth, {}, begin, end);
-    std::printf("%zu %zu\n", begin, end);
+    const auto runs = gtav_vtoon::U2RMovedRuns(vertexIds, cloth, {}, 2u);
+    for (const auto& run : runs) std::printf("%zu-%zu ", run.first, run.second);
+    std::printf("%zu\n", runs.size());
     return 0;
 }
 

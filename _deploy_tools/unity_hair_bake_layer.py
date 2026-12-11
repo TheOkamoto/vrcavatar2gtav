@@ -135,6 +135,11 @@ _VEC2_XY_PATTERN = re.compile(
 )
 
 
+# TextureImporterFormat values with no sRGB variant (alpha only, one or two channels, 16 bit, float, HDR)
+_UNITY_FORMATS_WITHOUT_SRGB = frozenset({1, 9, 15, 16, 17, 18, 19, 20, 24, 26, 27, 62, 63})
+_UNITY_SINGLE_CHANNEL_TYPE = 10  # TextureImporterType.SingleChannel
+
+
 def _normalize_guid(raw_guid: Optional[str]) -> str:
     """Return lowercase 32-char GUID string or empty string."""
     if not raw_guid:
@@ -143,20 +148,41 @@ def _normalize_guid(raw_guid: Optional[str]) -> str:
 
 
 def resolve_texture_srgb_flag(texture_path: Optional[Union[str, Path]]) -> bool:
-    """Return True when Unity imports `texture_path` with sRGBTexture enabled (default True)."""
+    """Return True when Unity samples `texture_path` through sRGB decoding (default True).
+
+    The importer's sRGB box is not enough: a format without an sRGB variant (an R8 or BC4 mask, say) is sampled as
+    stored even with the box ticked.
+    """
     if not texture_path:
         return True
     meta_path = Path(f"{texture_path}.meta")
     if not meta_path.is_file():
         return True
     try:
-        meta_text = meta_path.read_text(encoding="utf-8", errors="ignore")[:1536]
+        meta_text = meta_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return True
     srgb_match = re.search(r"^\s*sRGBTexture:\s*(\d+)", meta_text, re.MULTILINE)
-    if not srgb_match:
-        return True
-    return int(srgb_match.group(1)) != 0
+    if srgb_match and int(srgb_match.group(1)) == 0:
+        return False
+    kind_match = re.search(r"^\s*textureType:\s*(\d+)", meta_text, re.MULTILINE)
+    if kind_match and int(kind_match.group(1)) == _UNITY_SINGLE_CHANNEL_TYPE:
+        return False
+    return _unity_import_format(meta_text) not in _UNITY_FORMATS_WITHOUT_SRGB
+
+
+def _unity_import_format(meta_text: str) -> int:
+    """The TextureImporterFormat of the PC build: the Standalone override, else the default (-1: automatic)."""
+    platforms: Dict[str, Tuple[int, bool]] = {}
+    for block in meta_text.split("buildTarget: ")[1:]:
+        format_match = re.search(r"textureFormat:\s*(-?\d+)", block)
+        if format_match:
+            override = re.search(r"overridden:\s*(\d+)", block)
+            platforms.setdefault(block.split()[0], (int(format_match.group(1)), bool(override and int(override.group(1)))))
+    standalone = platforms.get("Standalone")
+    if standalone and standalone[1]:
+        return standalone[0]
+    return platforms.get("DefaultTexturePlatform", (-1, False))[0]
 
 
 def _extract_guid_from_meta_file(meta_path: Path) -> Optional[str]:
