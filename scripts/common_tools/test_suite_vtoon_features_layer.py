@@ -43,6 +43,7 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     )
     suite_passed &= _fur_checks(print_status_result)
     suite_passed &= _slot_variant_checks(print_status_result)
+    suite_passed &= _material_role_checks(print_status_result)
     suite_passed &= _matcap_tile_checks(print_status_result)
     suite_passed &= _glitter_checks(print_status_result)
     return suite_passed
@@ -167,6 +168,46 @@ def _slot_variant_checks(print_status_result) -> bool:
         variants_ok,
         f"picked={picked} crowded={crowded} tights_mc={tights_slot['matcap_color']} button_mc={button_slot['matcap_color']}",
     )
+
+
+def _material_role_checks(print_status_result) -> bool:
+    """Whole words decide metal, the face mesh's materials are face, and package textures resolve."""
+    import unity_hair_bake_layer
+    import universal_atlas_builder as atlas
+
+    metal = ("pin", "ring", "acc", "metal")
+    words_ok = (not atlas._names_token("_Lueur MakeUp Pink", metal) and not atlas._names_token("NeckKazari", metal)
+                and all(atlas._names_token(name, metal) for name in ("Hairpins", "earring", "Lazy_Hair_ACC", "MetalParts")))
+    plan = {"mesh_materials": {"Body": [{"name": "MakeUp Pink"}], "Body_base": [{"name": "Big_Body"}]}}
+    face_ok = (atlas._face_mesh_materials(plan) == {"makeup pink"}
+               and atlas._face_mesh_materials({"mesh_materials": {"Body": [{"name": "Big_Body"}]}}) == set())
+    guid = "0123456789abcdef0123456789abcdef"
+    with tempfile.TemporaryDirectory() as root:
+        project = Path(root)
+        (project / "Assets").mkdir()
+        (matcaps := project / "Packages" / "shader.pack").mkdir(parents=True)
+        (matcaps / "cap.png").write_bytes(b"png")
+        (matcaps / "cap.png.meta").write_text(f"fileFormatVersion: 2\nguid: {guid}\n", encoding="utf-8")
+        found = unity_hair_bake_layer.resolve_unity_guid(guid, project / "Assets", unity_assets_root=project / "Assets")
+        package_ok = found is not None and found.name == "cap.png"
+    import vtoon_profile_helper as vtp
+
+    metallic_ok = (vtp.effective_metallic({"_Metallic": 1.0, "_UseReflection": 0.0}) == 0.0
+                   and vtp.effective_metallic({"_Metallic": 0.9, "_UseReflection": 1.0}) == 0.9
+                   and vtp.effective_metallic({"_Metallic": 0.9}) == 0.9)
+    words_ok = words_ok and metallic_ok
+    import u2r_name_tokens
+
+    friends = (("hair_pink", "pin"), ("Brown_Hair", "brow"), ("UnderWear", "ear"), ("Shinano_L", "shin"), ("Braid", "bra"))
+    real = (("Earring", "ear"), ("BunnyEarL", "ear"), ("DogEars", "ear"), ("Eyebrow", "brow"), ("Hairpin", "pin"))
+    words_ok = (words_ok and not any(u2r_name_tokens.has_token(name, (word,)) for name, word in friends)
+                and all(u2r_name_tokens.has_token(name, (word,)) for name, word in real))
+    lost = {"floats": {"_UseMatCap2nd": 1.0}, "tex_guids": {"_MatCap2ndTex": "missing"}}
+    atlas._drop_unfound_matcap2nd("cloth", lost, lambda _guid: None)
+    words_ok = words_ok and lost["floats"]["_UseMatCap2nd"] == 0.0
+    return print_status_result(
+        "VToon material roles: metal by whole words (not the pin in Pink), face mesh materials shaded as face, package matcaps found",
+        words_ok and face_ok and package_ok, f"words={words_ok} face={face_ok} package={package_ok}")
 
 
 def _fur_checks(print_status_result) -> bool:

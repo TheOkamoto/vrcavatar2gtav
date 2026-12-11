@@ -109,6 +109,18 @@ Cada build preserva o esqueleto humanoide canônico (`SKEL_ROOT`, `SKEL_Pelvis`,
 4. **Limite `uint16` de vértices (`split_oversized_material_geometries`):** subdivide malhas acima de `30000` vértices por chunk e define `lod_dist_high = 9998.0`.
 5. **Quadris, Saia & Acessórios ([`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) + [`universal_atlas_builder.py`](../scripts/common_tools/universal_atlas_builder.py)):** redistribui automaticamente pesos do quadril entre `SKEL_Pelvis`, `SKEL_L_Thigh` e `SKEL_R_Thigh` (`<= 4` influências/vértice), alinha adereços acoplados por ossos/raízes e mapeia cada material no atlas `.ytd` único.
 
+### 3.3 Correntes sem ossos próprios, troca de cabelo, Unity Cloth e malhas com pose
+
+- **Correntes que ficam fora do limite de ossos:** uma mecha usa os ossos da mecha mantida mais parecida, mas só quando começa ao alcance dela (o comprimento dela, no mínimo 10 cm). Correntes, cintos e joias nunca pegam carona no cabelo; seguem o osso pai. Uma tira solta no braço que cai com a gravidade é alinhada ao braço, para apontar para baixo quando o braço abaixa.
+- **Troca de cabelo:** um penteado oculto ao carregar divide os ossos com o visível. Quando o menu o mostra, o `GTAVPhysBones.asi` o simula com os próprios ossos de repouso e a própria física.
+- **`Cloth` do Unity:** componentes ativos são exportados do bake NDMF e simulados pelo `GTAVVToon.asi` no ped do jogador.
+- **Malhas que a camada FX move com ossos extras** (um leque que abre e fecha): o Unity grava cada pose como blendshape e aplica o estado inicial.
+- **Peças guardadas como arquivo de malha do Unity** (um topete separado, uma gargantilha): renderizadores com pele cuja malha é um `.asset` são importados nos ossos do avatar. Arquivos de malha comprimidos são avisados e ficam de fora.
+- **Arquivos em outra unidade** (um FBX de cabelo cem vezes menor): quando a cena amplia a armadura inteira pelo mesmo fator, isso é mantido; só ossos isolados fora de proporção são tratados como defeito.
+
+Cloth e malhas com pose exigem a exportação pelo Unity com o runtime do animator e o bake NDMF; um avatar entregue em ZIP não tem nenhum dos dois.
+
+
 ---
 
 ## 4. Sistema de Lip Sync (Sincronia Labial de Anime)

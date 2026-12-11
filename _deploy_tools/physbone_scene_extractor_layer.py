@@ -19,6 +19,7 @@ import struct
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 import zlib
 
+import u2r_chain_variants
 import u2r_morph_export
 
 try:
@@ -38,6 +39,7 @@ try:
     _stream_parse_unity_physbone_doc,
     _collect_marshmallow_pb_overrides,
     _collect_linear_spokes,
+    resolve_stripped_objects,
     )
 except ImportError:
     from common_tools.physbone_unity_fbx_layer import (
@@ -47,7 +49,30 @@ except ImportError:
     _stream_parse_unity_physbone_doc,
     _collect_marshmallow_pb_overrides,
     _collect_linear_spokes,
+    resolve_stripped_objects,
     )
+
+def _other_physbone_roots(
+    document: Dict[str, Any], transform_of: Dict[str, str], own_root_id: str
+) -> Set[str]:
+    """Transforms other PhysBone components start at: a head-wide component must not claim those strands again."""
+    roots: Set[str] = set()
+    for component in document["pbs"].values():
+        root_ref = component.get("root_tf")
+        game_object_ref = component.get("go") or ("0",)
+        roots.add(root_ref[0] if root_ref and root_ref[0] != "0" else transform_of.get(game_object_ref[0], ""))
+    return roots - {own_root_id, ""}
+
+
+def _strands_under_head(spokes: Sequence[List[str]], all_desc: Sequence[str]) -> Tuple[List[List[str]], List[str]]:
+    """A PhysBone on a `Head` bone (a hair armature's own root) never turns the head: its children are the strands."""
+    face = regex_module.compile(r"(?i)^(left|right)?[_ .]?(eye|jaw)([_ .]?[lr])?$")
+    strands = [list(spoke[1:] if str(spoke[0]).strip().lower() == "head" else spoke) for spoke in spokes if spoke]
+    return (
+        [strand for strand in strands if strand and not face.match(str(strand[0]).strip())],
+        [name for name in all_desc if str(name).strip().lower() != "head"],
+    )
+
 
 def extract_unity_scene_physbones(
     unity_path: Union[str, Path],
@@ -86,7 +111,15 @@ def extract_unity_scene_physbones(
     if verbose:
         print(f"[PhysBones] Scanning Unity scene {resolved_unity.name} ({avatar_name or 'auto'})...", flush=True)
 
-    scene_doc = _stream_parse_unity_physbone_doc(resolved_unity)
+    def _with_nested_bones(document: Dict[str, Any]) -> Dict[str, Any]:
+        sources = {(item.get("source_prefab") or ("", ""))[1] for item in document["pis"].values()} - {""}
+        found = _index_unity_asset_guids(
+            unity_assets_root, sources, seed_files=[resolved_unity] + list(fbx_paths) + list(fallback_prefab_paths),
+            character_hints=list(character_hints),
+        ) if sources else {}
+        return resolve_stripped_objects(document, found)
+
+    scene_doc = _with_nested_bones(_stream_parse_unity_physbone_doc(resolved_unity))
     doc_cache: Dict[Path, Dict[str, Any]] = {resolved_unity: scene_doc}
 
     # Find target avatar root Transform
@@ -206,7 +239,7 @@ def extract_unity_scene_physbones(
 
     def _get_doc(doc_path: Path) -> Dict[str, Any]:
         if doc_path not in doc_cache:
-            doc_cache[doc_path] = _stream_parse_unity_physbone_doc(doc_path)
+            doc_cache[doc_path] = _with_nested_bones(_stream_parse_unity_physbone_doc(doc_path))
         return doc_cache[doc_path]
 
     # Index any extra mesh FBX GUIDs declared inside visited child .prefab documents
@@ -278,7 +311,7 @@ def extract_unity_scene_physbones(
             if game_object_ref:
                 game_object_entry = scene_doc["gos"].get(game_object_ref[0])
                 if game_object_entry:
-                    switched_off = game_object_entry.get("active") is False and str(game_object_entry.get("name", "")).strip().lower() not in woken_lower
+                    switched_off = game_object_entry.get("active") is False and str(game_object_entry.get("name", "")).strip().lower() not in awake_lower
                     if switched_off or game_object_entry.get("tag") == "EditorOnly":
                         return False
             father_ref = transform_entry.get("father")
@@ -353,7 +386,8 @@ def extract_unity_scene_physbones(
     else:
         ma_plan = {}
 
-    woken_lower = u2r_morph_export.woken_names(ma_plan)
+    woken_lower = u2r_morph_export.woken_names(ma_plan)  # hidden on load, the menu can show it
+    awake_lower = woken_lower | u2r_morph_export.shown_names(ma_plan)  # read even if the scene stores it off
     if isinstance(ma_plan, dict) and ma_plan.get("loaded"):
         for dis_mesh in ma_plan.get("disabled_meshes", ()):
             low_mesh = str(dis_mesh).strip().lower()
@@ -501,7 +535,7 @@ def extract_unity_scene_physbones(
                     elif mod_item.get("path") == "m_TagString":
                         child_tag = mod_item.get("value", "")
                 child_name = next((mod_item.get("value", "") for mod_item in scan_mods_by_target.get(cgo_id, ()) if mod_item.get("path") == "m_Name"), cgo.get("name", ""))
-                child_active = child_active or str(child_name).strip().lower() in woken_lower
+                child_active = child_active or str(child_name).strip().lower() in awake_lower
                 if not child_active or child_tag == "EditorOnly":
                     chain_active = False
                     break
@@ -587,6 +621,8 @@ def extract_unity_scene_physbones(
     else:
         allowed_bones_lower = all_fbx_bones or None
 
+    hidden_meshes = u2r_chain_variants.hidden_mesh_objects(ma_plan)
+
     def _pb_to_record(
         pb_raw: Dict[str, Any],
         root_name: str,
@@ -613,9 +649,15 @@ def extract_unity_scene_physbones(
             except (TypeError, ValueError):
                 return default_num
 
+        hidden_object = next((str(name).strip().lower() for name in (root_name, *ancestors)
+                              if str(name).strip().lower() in woken_lower), "")
+        if not hidden_object:  # bones outside the switched object, moving only meshes it hides
+            hidden_object = u2r_chain_variants.hidden_by_meshes(
+                (root_name, *spoke_bones, *all_desc), mesh_weights_by_file, excluded_meshes_lower, hidden_meshes)
         return {
             "root_bone": root_name,
-            "menu_hidden": any(str(name).strip().lower() in woken_lower for name in (root_name, *ancestors)),
+            "menu_hidden": bool(hidden_object),
+            "hidden_object": hidden_object,
             "spoke_bones": list(spoke_bones),
             "ancestor_bones": list(ancestors),
             "all_descendants": list(all_desc),
@@ -746,11 +788,13 @@ def extract_unity_scene_physbones(
         else:
             resolved_root_transform_id = transform_id
             chain_root_name = component_game_object_name
-        if not chain_root_name or chain_root_name.strip().lower() in humanoid_structural_roots_lower:
+        if not chain_root_name or chain_root_name.strip().lower() in humanoid_structural_roots_lower - {"head"}:
             continue
         ignored_ids = {ref[0] for ref in pb_data.get("ignored", []) if ref and ref[0] != "0"}
         if resolved_root_transform_id in ignored_ids:
             continue
+        if chain_root_name.strip().lower() == "head":
+            ignored_ids |= _other_physbone_roots(scene_doc, game_object_to_transform, resolved_root_transform_id)
         spokes, all_desc = _collect_linear_spokes(
             resolved_root_transform_id,
             children_tfs,
@@ -772,6 +816,9 @@ def extract_unity_scene_physbones(
             _record_orphan(chain_root_name, orphan_reason, parent_name_diag)
             continue
         spokes, unwrapped = _unwrap_container_spokes(spokes)
+        if chain_root_name.strip().lower() == "head":
+            spokes, all_desc = _strands_under_head(spokes, all_desc)
+            ancestors, unwrapped = ["Head"] + ancestors, True
         for spoke_bones in spokes:
             if allowed_bones_lower is not None and not any(
                 bone_str.strip().lower() in allowed_bones_lower for bone_str in spoke_bones
@@ -833,7 +880,7 @@ def extract_unity_scene_physbones(
                 elif mod_item.get("path") == "m_TagString":
                     root_tag = mod_item.get("value", "")
             root_name = next((mod_item.get("value", "") for mod_item in mods_by_target.get(rgo_id, []) if mod_item.get("path") == "m_Name"), rgo.get("name", ""))
-            root_active = root_active or str(root_name).strip().lower() in woken_lower
+            root_active = root_active or str(root_name).strip().lower() in awake_lower
             if not root_active or root_tag == "EditorOnly" or rgo_id in prefab_removed_game_object_file_ids:
                 continue
 
@@ -865,7 +912,7 @@ def extract_unity_scene_physbones(
                     elif mod_item.get("path") == "m_TagString":
                         child_tag = mod_item.get("value", "")
                 child_name = next((mod_item.get("value", "") for mod_item in mods_by_target.get(cgo_id, []) if mod_item.get("path") == "m_Name"), cgo.get("name", ""))
-                child_active = child_active or str(child_name).strip().lower() in woken_lower
+                child_active = child_active or str(child_name).strip().lower() in awake_lower
                 if not child_active or child_tag == "EditorOnly":
                     return False
                 cur_point = point_entry.get("father", ("0",))[0]
@@ -924,11 +971,13 @@ def extract_unity_scene_physbones(
             else:
                 resolved_root_transform_id = pref_tid
                 chain_root_name = comp_pref_name
-            if not chain_root_name or chain_root_name.strip().lower() in humanoid_structural_roots_lower:
+            if not chain_root_name or chain_root_name.strip().lower() in humanoid_structural_roots_lower - {"head"}:
                 continue
             ignored_ids = {ref[0] for ref in eff_pb.get("ignored", []) if ref and ref[0] != "0"}
             if resolved_root_transform_id in ignored_ids:
                 continue
+            if chain_root_name.strip().lower() == "head":
+                ignored_ids |= _other_physbone_roots(pref_doc, prefab_game_object_to_transform, resolved_root_transform_id)
             spokes, all_desc = _collect_linear_spokes(
                 resolved_root_transform_id,
                 pref_children,
@@ -958,6 +1007,9 @@ def extract_unity_scene_physbones(
                 _record_orphan(chain_root_name, orphan_reason, pref_parent_diag)
                 continue
             spokes, unwrapped = _unwrap_container_spokes(spokes)
+            if chain_root_name.strip().lower() == "head":
+                spokes, all_desc = _strands_under_head(spokes, all_desc)
+                anc_names, unwrapped = ["Head"] + anc_names, True
             for spoke_bones in spokes:
                 if allowed_bones_lower is not None and not any(
                     bone_str.strip().lower() in allowed_bones_lower for bone_str in spoke_bones

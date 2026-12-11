@@ -1088,6 +1088,66 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "監査の修正が維持される: 同名の音声クリップは両方残り、大きなWAVヘッダーも読め、サブエミッターの循環は切られ、不正な数値や壊れたパックは拒否される",
         "pt": "Correções da auditoria valem: áudios com o mesmo nome mantêm os dois arquivos, cabeçalho WAV grande é lido, laços de sub-emissor são cortados, números ruins e pacotes corrompidos são rejeitados",
     },
+    "tests.u2r_cloth_export": {
+        "en": "Unity Cloth reaches the game file: placed on the ped skeleton, vertices bound to the particle surface, CLTH section written",
+        "ja": "Unity Cloth がゲーム用ファイルに入る: ped の骨格に配置し、頂点を粒子面に結び付け、CLTH セクションを書き出す",
+        "pt": "Cloth do Unity chega ao arquivo do jogo: colocado no esqueleto do ped, vértices presos à superfície de partículas, seção CLTH gravada",
+    },
+    "tests.u2r_hotswap_build": {
+        "en": "A hairstyle the menu can switch to shares the shown hair's physics bones as a variant: no extra bones",
+        "ja": "メニューで切り替える髪型は、表示中の髪の物理ボーンをバリアントとして共有する (追加ボーンなし)",
+        "pt": "O cabelo que o menu pode ligar divide os ossos de física do cabelo visível como variante: nenhum osso a mais",
+    },
+    "tests.u2r_hotswap_plugin": {
+        "en": "Switching hair in game swaps the physics of the shared bones to the shown strand",
+        "ja": "ゲーム内で髪を切り替えると、共有ボーンの物理が表示中の髪に入れ替わる",
+        "pt": "Trocar o cabelo no jogo passa a física dos ossos compartilhados para a mecha mostrada",
+    },
+    "tests.u2r_pose_shapes": {
+        "en": "Meshes posed by extra bones (a folding fan) start in the FX state Unity gives them and carry their other poses as shapes",
+        "ja": "追加ボーンで形が変わるメッシュ (扇子) は Unity の FX 初期状態で出力され、他のポーズはシェイプになる",
+        "pt": "Meshes deformadas por ossos extras (um leque) saem no estado inicial do FX do Unity e levam as outras poses como shapes",
+    },
+    "tests.u2r_cloth_solver": {
+        "en": "Cloth solver (compiled and run): gravity, pins, max distance, capsule collision, the character's inertia, teleport and 30/60 FPS",
+        "ja": "布ソルバー (コンパイルして実行): 重力、固定点、最大距離、カプセル衝突、キャラクターの慣性、テレポート、30/60 FPS",
+        "pt": "Solver de tecido (compilado e executado): gravidade, pontos presos, distância máxima, colisão com cápsula, inércia do personagem, teleporte e 30/60 FPS",
+    },
+    "tests.hair_nested_fbx_bones": {
+        "en": "PhysBones on stripped bones of a nested FBX get their bone, parents and children (single-root FBX too)",
+        "ja": "ネストした FBX の stripped ボーンに付いた PhysBone が、ボーン・親・子を取り戻す (ルートが 1 つの FBX も)",
+        "pt": "PhysBones em ossos \"stripped\" de um FBX aninhado recuperam o osso, os pais e os filhos (inclusive FBX de raiz única)",
+    },
+    "tests.hair_budget_overflow": {
+        "en": "Hair over the bone budget swings with a kept strand (earrings stay rigid)",
+        "ja": "ボーン上限を超えた髪は残した毛束と一緒に揺れる (イヤリングは固定のまま)",
+        "pt": "Cabelo além do limite de ossos balança junto com uma mecha mantida (brincos seguem rígidos)",
+    },
+    "tests.hair_budget_keeps_one": {
+        "en": "A hair with unrecognised bone names still keeps one chain when garments fill the budget",
+        "ja": "服がボーン上限を使い切っても、名前を認識できない髪にチェーンを 1 本残す",
+        "pt": "Um cabelo com nomes de ossos desconhecidos mantém uma cadeia mesmo quando as roupas enchem o limite",
+    },
+    "tests.hair_shown_by_default": {
+        "en": "Hair the menu shows by default is not treated as hidden (the scene may store it switched off)",
+        "ja": "メニューで最初から表示される髪は、シーンで非表示でも隠し扱いにしない",
+        "pt": "Cabelo que o menu mostra por padrão não é tratado como escondido (a cena pode guardá-lo desligado)",
+    },
+    "tests.hair_head_physbone": {
+        "en": "A PhysBone on a hair's own Head bone moves the strands under it, not the head or eyes",
+        "ja": "髪自身の Head ボーンの PhysBone は、頭や目ではなく配下の毛束を動かす",
+        "pt": "PhysBone no osso Head do próprio cabelo move as mechas abaixo dele, não a cabeça nem os olhos",
+    },
+    "tests.guid_search_resumes": {
+        "en": "A later asset search finds files in folders an earlier search had not reached yet",
+        "ja": "後のアセット検索は、前の検索がまだ読んでいないフォルダーのファイルも見つける",
+        "pt": "Uma busca de assets posterior acha arquivos em pastas que a busca anterior ainda não tinha lido",
+    },
+    "tests.u2r_cloth_wiring": {
+        "en": "Cloth is wired from the Unity export through the builder to the plugin",
+        "ja": "布は Unity の書き出しからビルダー、プラグインまで接続されている",
+        "pt": "O tecido está ligado do export do Unity ao builder e ao plugin",
+    },
     "tests.u2r_colliders": {
         "en": "PhysBone colliders reach the game: exported from Unity, placed on the ped bone, matched to their chains, written to the ini and pushed out of by the solver",
         "ja": "PhysBoneコライダーがゲームに届く: Unityから書き出し、ペドの骨に配置し、チェーンと対応付け、iniに書き込み、ソルバーが押し出す",

@@ -709,6 +709,9 @@ def _index_unity_asset_guids(
         return len(dir_queue) == 0
 
     _scan_meta_dir(bfs_queue, max_depth=6, max_dirs=1000)
+    if assets_dir_resolved is not None:
+        # folders not read yet stay due: their parents are already marked seen, nothing else would list them again
+        scan_state["queue"].extend(bfs_queue)
 
     # Resumable BFS across remaining asset folders only if GUIDs are still missing
     if remaining and assets_dir_resolved is not None and (time_mod.monotonic() - start_time) < deadline_sec:
@@ -1036,6 +1039,66 @@ def _stream_parse_unity_physbone_doc(doc_path: Path) -> Dict[str, Any]:
     if cache_key is not None:
         _STREAM_PHYSBONE_DOC_CACHE[cache_key] = doc_result
     return doc_result
+
+
+def resolve_stripped_objects(doc: Dict[str, Any], guid_map: Dict[str, Path]) -> Dict[str, Any]:
+    """
+    A PhysBone put on a bone that comes from a nested FBX sits on a "stripped" object: the document holds no name,
+    parent or child for it. Rebuild the FBX node tree of every such instance (stripped ids kept, so components and
+    added children still point at it) and return a copy of the document with those objects in place.
+    """
+    import unity_fbx_fileid_layer as fileid
+
+    referenced = {(component.get(key) or ("0",))[0] for component in doc["pbs"].values() for key in ("go", "root_tf")}
+    needed = {
+        entry["pi"][0] for table in (doc["gos"], doc["tfs"]) for object_id, entry in table.items()
+        if object_id in referenced and entry.get("stripped") and entry.get("pi")
+    }
+    if not needed:
+        return doc
+    gos, tfs = dict(doc["gos"]), dict(doc["tfs"])
+    for instance_id in sorted(needed):
+        instance = doc["pis"].get(instance_id) or {}
+        source = instance.get("source_prefab")
+        fbx_path = guid_map.get(source[1]) if source and source[1] else None
+        if not fbx_path or fbx_path.suffix.lower() != ".fbx" or not fbx_path.is_file():
+            continue
+        names = dict(fileid.fbx_hashed_node_paths(fbx_path))  # hashed path -> node path; "" is the model root
+        names.setdefault("", "")
+        node_paths = sorted(names, key=lambda path: (path != "", path.count("/")))
+        stripped_ids = {
+            (kind, entry["src"][0]): object_id
+            for kind, table in (("GameObject", doc["gos"]), ("Transform", doc["tfs"]))
+            for object_id, entry in table.items()
+            if entry.get("stripped") and entry.get("src") and (entry.get("pi") or ("",))[0] == instance_id
+        }
+        overrides: Dict[str, Dict[str, str]] = {}
+        for mod_item in instance.get("mods", []):
+            if mod_item.get("target") and mod_item.get("path") in ("m_Name", "m_IsActive", "m_TagString"):
+                overrides.setdefault(mod_item["target"][0], {})[mod_item["path"]] = mod_item.get("value", "")
+        removed = {ref[0] for ref in instance.get("removed_gos", ()) if ref}
+        transform_of: Dict[str, str] = {}
+        for node_path in node_paths:
+            parent_path = node_path.rsplit("/", 1)[0] if "/" in node_path else ""
+            if node_path and parent_path not in transform_of:
+                continue  # under a removed object
+            object_file_id = fileid.unity_model_file_id("GameObject", node_path)
+            if object_file_id in removed:
+                continue
+            transform_id = stripped_ids.get(
+                ("Transform", fileid.unity_model_file_id("Transform", node_path)), f"virt:{instance_id}:{node_path}"
+            )
+            game_object_id = stripped_ids.get(("GameObject", object_file_id), f"virtgo:{instance_id}:{node_path}")
+            changed = overrides.get(object_file_id, {})
+            gos[game_object_id] = {
+                "name": changed.get("m_Name") or names[node_path].rsplit("/", 1)[-1] or fbx_path.stem,
+                "active": changed.get("m_IsActive", "1") != "0",
+                "tag": changed.get("m_TagString", ""),
+            }
+            father = transform_of[parent_path] if node_path else (instance.get("parent_tf") or ("0",))[0]
+            tfs[transform_id] = {"go": (game_object_id, ""), "father": (father, "")}
+            transform_of[node_path] = transform_id
+    return dict(doc, gos=gos, tfs=tfs)
 
 
 def _parse_marshmallow_asset_file(asset_path: Path) -> Dict[str, Any]:

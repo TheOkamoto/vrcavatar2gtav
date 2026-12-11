@@ -24,6 +24,9 @@ import struct
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 import zlib
 
+import u2r_chain_variants
+import u2r_hanging_pieces
+
 try:
     from physbone_presets_layer import (
         _FBX_WEIGHTED_BONES_CACHE,
@@ -311,6 +314,31 @@ def _mark_stiff_stubs(extracted_spokes: Sequence[Dict[str, Any]]) -> List[Dict[s
         for rec_item in extracted_spokes
     ]
 
+def _is_head_strand(entry: Dict[str, Any]) -> bool:
+    """Hair, in practice: whatever swings from the head or neck and is not jewelry, a chain, a soft cheek or a prop.
+
+    A glasses chain that rode the bangs swung with the hair and came off the glasses; it follows its parent instead.
+    """
+    return entry["parent_bone"] in ("SKEL_Head", "SKEL_Neck_1") and entry["score_info"]["tier_key"] not in (
+        "optional_micro_jiggle_and_jewelry", "optional_straps_chains_and_belts", "discardable_props_and_micro_decor"
+    )
+
+
+def _keep_one_head_strand(
+    kept_units: List[List[Dict[str, Any]]], discarded: List[Tuple[Dict[str, Any], str]]
+) -> None:
+    """Strands without bones of their own ride a kept one, so a hair must never lose all of them to the budget."""
+    if any(_is_head_strand(item) for unit in kept_units for item in unit):
+        return
+    spare = next((pair for pair in discarded if _is_head_strand(pair[0]) and not pair[0]["menu_hidden"]), None)
+    if spare is None or not kept_units:
+        return
+    discarded.remove(spare)
+    discarded.extend((item, "rage_budget_overflow") for item in kept_units.pop())
+    spare[0]["seg_slots"] = 2
+    kept_units.append([spare[0]])
+
+
 def pack_physbone_chains_to_gtav_budget(
     extracted_spokes: Sequence[Dict[str, Any]],
     gtav_prefix: str = "PB_Auto",
@@ -595,6 +623,9 @@ def pack_physbone_chains_to_gtav_budget(
                 discarded_entries.append((cur_entry, "rage_budget_overflow"))
             cursor_idx += 1
 
+    _keep_one_head_strand(kept_units, discarded_entries)
+    allocated_bones = sum(int(item["seg_slots"]) for unit in kept_units for item in unit)
+
     # Pass 2: Upgrade long high-priority kept chains (up to 4 bones for >=5-spoke chains) with leftover slack
     slack_bones = max(0, int(max_custom_bones) - allocated_bones)
     for max_tier_slots in (3, 4):
@@ -719,8 +750,12 @@ def pack_physbone_chains_to_gtav_budget(
             for side_bone, anchor_bone in (rec_item.get("side_bones") or {}).items():
                 bone_map_out[side_bone] = bone_map_out[anchor_bone]
 
+    for entry, chain in zip(kept_flat, chains_out.values()):
+        entry["chain_out"] = chain
     # Bind discarded non-essential PhysBone vertices statically onto their rigid parent_bone
     discarded_report: List[Dict[str, Any]] = []
+    riders: Dict[str, str] = {}  # borrower -> "parent bone|start of its strand", checked for reach once positions are known
+    hanging: Dict[str, str] = {}  # first bone of a loose arm strand without bones -> the arm bone it sits on
     for disc_entry, drop_reason in discarded_entries:
         parent_bone_name = disc_entry["parent_bone"]
         score_info = disc_entry["score_info"]
@@ -728,25 +763,47 @@ def pack_physbone_chains_to_gtav_budget(
         rep_rec = disc_entry["rep_rec"]
         rep_spokes = disc_entry["rep_spokes"]
         borrowed: Dict[str, str] = {}
-        donors = [item for item in kept_flat if item["parent_bone"] == parent_bone_name and not item.get("menu_hidden")]
-        if disc_entry.get("menu_hidden") and donors:
-            donor = max(donors, key=lambda item: len(item["rep_spokes"]))
+        starts: Dict[str, str] = {}
+        strand = _is_head_strand(disc_entry)
+        donors = [
+            item for item in kept_flat if not item.get("menu_hidden")
+            and (_is_head_strand(item) if strand else item["parent_bone"] == parent_bone_name)
+        ]
+        if (strand or disc_entry.get("menu_hidden")) and donors:
+            # the most alike one: same side, then the longest shared name, then the longest chain
+            donor = max(donors, key=lambda item: (
+                item["side_tag"] == disc_entry["side_tag"],
+                # a hidden hairstyle swaps in on its host: `layer back` belongs on the back chain, not just the longest
+                u2r_chain_variants.shared_words(item["base_stem"], disc_entry["base_stem"]) if disc_entry.get("menu_hidden") else 0,
+                len(operating_system.path.commonprefix([item["base_stem"].lower(), disc_entry["base_stem"].lower()])),
+                len(item["rep_spokes"]),
+            ))
+            if disc_entry.get("menu_hidden"):
+                u2r_chain_variants.add_variant(donor["chain_out"], donor["rep_rec"], rep_rec, rep_spokes)
             donor_bones = donor["rep_spokes"]
-            donor_last = max(1, len(donor_bones) - 1)
+            donor_last = len(donor_bones) - 1  # a one-bone strand carries every bone of the rider
             for rec_item in rec_list:
                 spokes = list(rec_item.get("spoke_bones") or [rec_item["root_bone"]])
                 spokes_last = max(1, len(spokes) - 1)
                 for pos_idx, bone_name in enumerate(spokes):
                     src_donor = donor_bones[round(pos_idx * donor_last / spokes_last)]
                     borrowed[str(bone_name).strip().lower()] = bone_map_out.get(str(src_donor).strip().lower(), parent_bone_name)
+                    starts[str(bone_name).strip().lower()] = str(spokes[0])
                 tail_donor = bone_map_out.get(str(donor_bones[-1]).strip().lower(), parent_bone_name)
                 head_donor = bone_map_out.get(str(donor_bones[0]).strip().lower(), parent_bone_name)
                 for child_bone in rec_item.get("all_descendants") or ():
                     borrowed.setdefault(str(child_bone).strip().lower(), tail_donor)
+                    starts.setdefault(str(child_bone).strip().lower(), str(spokes[0]))
                 for side_bone, anchor_bone in (rec_item.get("side_bones") or {}).items():
                     borrowed[side_bone] = borrowed.get(anchor_bone, head_donor)
+                    starts[side_bone] = starts.get(anchor_bone, str(spokes[0]))
         for bone_low, donor_bone in borrowed.items():
-            bone_map_out.setdefault(bone_low, donor_bone)
+            if bone_low not in bone_map_out:
+                bone_map_out[bone_low] = donor_bone
+                if donor_bone != parent_bone_name and not disc_entry.get("menu_hidden"):
+                    riders[bone_low] = f"{parent_bone_name}|{starts.get(bone_low, bone_low)}"
+        if not borrowed and not disc_entry.get("menu_hidden"):
+            u2r_hanging_pieces.note_hanging(hanging, rec_list, parent_bone_name)
         for rec_item in rec_list:
             bone_names_to_anchor = list(rec_item.get("spoke_bones") or [rec_item["root_bone"]]) + list(
                 rec_item.get("all_descendants") or ()
@@ -784,6 +841,8 @@ def pack_physbone_chains_to_gtav_budget(
     return {
         "chains": chains_out,
         "bone_mapping": bone_map_out,
+        "riders": riders,
+        "hanging": hanging,
         "custom_bones": custom_bones_out,
         "strategy": "unity_auto_packed",
         "kept_chains": priority_report["kept_chains"],
@@ -974,6 +1033,8 @@ def resolve_character_physbones(
                     "orphaned_physbones_removed": len(orphaned_physbones),
                 },
                 "bone_mapping": packed["bone_mapping"],
+                "riders": packed.get("riders") or {},
+                "hanging": packed.get("hanging") or {},
                 "chains": packed["chains"],
             }
             if discarded_list:
@@ -1107,6 +1168,8 @@ def resolve_character_physbones(
             metadata=loaded_data.get("metadata"),
             bone_mapping=loaded_data.get("bone_mapping"),
             header_comments=effective_headers,
+            riders=loaded_data.get("riders"),
+            hanging=loaded_data.get("hanging"),
         )
         saved_path_str = str(written)
 

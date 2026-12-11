@@ -226,6 +226,8 @@ def resolve_ma_bone_mapping(
     *,
     prefix: str = "",
     suffix: str = "",
+    source_parents: Optional[Dict[str, str]] = None,
+    target_parents: Optional[Dict[str, str]] = None,
 ) -> Dict[str, str]:
     """
     Map source armature bones to target armature bones using Modular Avatar rules:
@@ -269,7 +271,27 @@ def resolve_ma_bone_mapping(
             norm_cand = normalize_bone_match_key(candidate)
             if norm_cand in norm_map:
                 mapping[src_bone] = norm_map[norm_cand]
+    _drop_hoisted_duplicates(mapping, source_parents or {}, target_parents or {})
     return mapping
+
+
+def _drop_hoisted_duplicates(mapping: Dict[str, str], source_parents: Dict[str, str], target_parents: Dict[str, str]) -> None:
+    """Forget matches of a duplicate name (`Left shoulder.002`) that would move the bone above where it hangs.
+
+    Modular Avatar merges level by level, so a bone below the upper arm never becomes the shoulder just because
+    the two share a name; dropping the match keeps it as an outfit bone under its own parent.
+    """
+    for src_bone in list(mapping):
+        if not re.search(r"\.\d{3}$", src_bone):
+            continue
+        above = source_parents.get(src_bone, "")
+        while above and above not in mapping:
+            above = source_parents.get(above, "")
+        bone = target_parents.get(mapping.get(above, ""), "")
+        while bone and bone != mapping[src_bone]:
+            bone = target_parents.get(bone, "")
+        if bone:
+            del mapping[src_bone]
 
 
 def _parse_unity_vec3(block: str, field_name: str, default_xyz: Tuple[float, float, float]) -> Tuple[float, float, float]:
@@ -1395,6 +1417,27 @@ def bone_proxy_target_above(doc_data: Dict[str, Any], transform_map: Dict[str, D
             break
         walk_transform = str(transform_map[walk_transform].get("father_tr", "0") or "0")
     return ""
+
+
+def typical_scene_stretch(
+    pairs: Sequence[Tuple[Sequence[Sequence[float]], Sequence[Sequence[float]]]], fallback: float = 1.0,
+) -> float:
+    """The factor a scene scales a whole armature by, from its (scene bone, model bone) matrices.
+
+    A second FBX authored in another unit (a hairstyle imported 100 times smaller) sits in the scene with every bone
+    enlarged alike: that factor is not damage.  Without such agreement (nearly all bones within 10%) it is `fallback`.
+    """
+    def _size(rows: Sequence[Sequence[float]]) -> float:
+        return sum(sum(float(rows[row][col]) ** 2 for row in range(3)) ** 0.5 for col in range(3)) / 3.0
+
+    ratios = sorted(
+        ratio for ratio in (_size(scene) / max(1e-9, _size(model)) for scene, model in pairs) if ratio > 1e-6
+    )
+    if len(ratios) < 2:
+        return fallback
+    middle = ratios[len(ratios) // 2]
+    agreeing = sum(1 for ratio in ratios if abs(ratio / middle - 1.0) <= 0.1)
+    return middle if agreeing >= 0.8 * len(ratios) else fallback
 
 
 def scene_bone_stretch_broken(

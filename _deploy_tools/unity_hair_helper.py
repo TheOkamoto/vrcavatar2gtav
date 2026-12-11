@@ -18,6 +18,8 @@ import os
 import re
 import unicodedata
 from pathlib import Path
+
+import u2r_name_tokens
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import vrc2gtav_paths as project_paths
@@ -1169,12 +1171,12 @@ def is_hair_material(mat_name: str, mat_path: str = "") -> bool:
     low_mat = str(mat_name or "").lower()
     low_path = str(mat_path or "").replace("\\", "/").lower()
     if "hair" in low_mat or any(tok in low_mat for tok in JA_HAIR_TOKENS):
-        return not any(tok in low_mat for tok in HAIR_ACCESSORY_TOKENS[1:])
+        return not u2r_name_tokens.has_token(low_mat, HAIR_ACCESSORY_TOKENS[1:])
     return (
-        not any(tok in low_mat for tok in SKIN_OR_EYE_TOKENS)
-        and any(tok in low_path for tok in HAIR_PATH_TOKENS)
-        and not any(tok in low_path for tok in HAIR_ACCESSORY_TOKENS)
-        and not any(tok in low_mat for tok in ("pin", "halo", "ribbon"))
+        not u2r_name_tokens.has_token(low_mat, SKIN_OR_EYE_TOKENS)
+        and u2r_name_tokens.has_token(low_path, HAIR_PATH_TOKENS)
+        and not u2r_name_tokens.has_token(low_path, HAIR_ACCESSORY_TOKENS)
+        and not u2r_name_tokens.has_token(low_mat, ("pin", "halo", "ribbon"))
     )
 
 
@@ -1186,4 +1188,4 @@ def is_hair_slot(mat_name: str, mat_path: str = "", src_obj_name: str = "") -> b
 
 def needs_strict_alpha_split(mat_name: str, mat_path: str = "", src_obj_name: str = "") -> bool:
     """Hair, eyes and face layers keep every soft texel in ped_alpha; only garments may go opaque from alpha 0.75."""
-    return is_hair_slot(mat_name, mat_path, src_obj_name) or any(tok in str(mat_name or "").lower() for tok in SKIN_OR_EYE_TOKENS)
+    return is_hair_slot(mat_name, mat_path, src_obj_name) or u2r_name_tokens.has_token(str(mat_name or "").lower(), SKIN_OR_EYE_TOKENS)

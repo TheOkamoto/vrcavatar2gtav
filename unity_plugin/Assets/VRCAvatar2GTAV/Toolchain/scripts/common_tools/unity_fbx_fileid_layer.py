@@ -9,7 +9,7 @@ stripped bone (e.g. the Head an accessory prefab hangs from) can only be named b
 import re
 import struct
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 import u2r_unity_yaml
 
 _PRIME_ONE, _PRIME_TWO, _PRIME_THREE = 11400714785074694791, 14029467366897019727, 1609587929392839161
@@ -99,14 +99,30 @@ def fbx_node_paths_by_model_id(fbx_path: Path) -> Dict[int, str]:
     return node_paths
 
 
+def fbx_hashed_node_paths(fbx_path: Path) -> List[Tuple[str, str]]:
+    """
+    `(path Unity hashes into the fileID, FBX node path)` per node. An FBX with a single top node imports that node
+    as the model root (unless "Preserve Hierarchy" is on), so its name is left out of every hashed path.
+    """
+    node_paths = sorted(set(_fbx_node_paths(Path(fbx_path))))
+    if len({node_path.split("/", 1)[0] for node_path in node_paths}) == 1:
+        try:
+            preserved = "preserveHierarchy: 1" in u2r_unity_yaml.read_unity_text(str(fbx_path) + ".meta")
+        except OSError:
+            preserved = False
+        if not preserved:
+            return [(node_path.partition("/")[2], node_path) for node_path in node_paths]
+    return [(node_path, node_path) for node_path in node_paths]
+
+
 def fbx_transform_paths_by_file_id(fbx_path: Path) -> Dict[str, str]:
     """`{fileID: node path}` ("Armature/Hips/Spine/...") for the Transforms and GameObjects of a binary FBX (empty when unreadable)."""
     cache_key = str(fbx_path)
     if cache_key not in _NAME_CACHE:
         name_map: Dict[str, str] = {}
-        for node_path in _fbx_node_paths(Path(fbx_path)):
+        for hashed_path, node_path in fbx_hashed_node_paths(Path(fbx_path)):
             for type_name in ("Transform", "GameObject"):
-                name_map[unity_model_file_id(type_name, node_path)] = node_path
+                name_map[unity_model_file_id(type_name, hashed_path)] = node_path
         _NAME_CACHE[cache_key] = name_map
     return _NAME_CACHE[cache_key]
 

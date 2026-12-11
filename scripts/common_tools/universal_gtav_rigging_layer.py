@@ -17,6 +17,8 @@ import json
 import math
 import os
 from pathlib import Path
+
+import u2r_name_tokens
 import re
 import zlib
 import shutil
@@ -1263,6 +1265,19 @@ def _skel_bones_on_same_limb(first_bone: str, second_bone: str) -> bool:
     return first_bone in _lineage(second_bone) or second_bone in _lineage(first_bone)
 
 
+def _further_down_limb(lower: str, upper: str) -> bool:
+    """True when `lower` comes after `upper` on the same arm or leg (the upper arm after the clavicle)."""
+    for chain in (("Clavicle", "UpperArm", "Forearm", "Hand"), ("Thigh", "Calf", "Foot", "Toe0")):
+        # a twist helper (RB_L_ArmRoll) sits where the bone it twists does
+        parts = [name.split("_") for name in (lower, upper) if name.count("_") == 2]
+        places = [(side, chain.index(bone)) for _kind, side, part in parts
+                  for bone in [{"ArmRoll": "UpperArm", "ForeArmRoll": "Forearm", "ThighRoll": "Thigh"}.get(part, part)]
+                  if bone in chain]
+        if len(places) == 2 and places[0][0] == places[1][0]:
+            return places[0][1] > places[1][1]
+    return False
+
+
 def _resolve_universal_target_bone(
     raw_bone_name: str,
     mesh_name: str,
@@ -1357,6 +1372,10 @@ def _resolve_universal_target_bone(
         # A hit pointing to another limb than the bone's own hierarchy belongs to a different bone.
         if name_hit.startswith("PB_") or not src_parent_lookup:
             return True
+        # a "shoulder" bone hanging from the upper arm is not the shoulder: it has to follow the arm
+        parent_hit = _structural_hit((src_parent_lookup or {}).get(bone_name.strip().lower(), ""))
+        if parent_hit is not None and _further_down_limb(parent_hit, name_hit):
+            return False
         structural = _structural_hit(bone_name)
         return structural is None or _skel_bones_on_same_limb(name_hit, structural)
 
@@ -1377,39 +1396,33 @@ def _resolve_universal_target_bone(
     low_mesh = str(mesh_name or "").strip().lower()
     side_tag = hand_skeleton_helper.detect_bone_side_code(raw_bone_name)
     # `eye` also covers the eyeball bones (Eye_L, LeftEye, Eye_R_end): GTA has none, they ride the head
-    if any(
-        tok in low_name
-        for tok in ("hair", "ear", "cheek", "bang", "aho", "halo", "beret", "glasses", "pocky", "horn", "kemomimi", "mimi", "eye")
-    ) or any(low_name.startswith(pref) for pref in ("back.", "back_", "side.", "side_", "un_hat")):
+    if u2r_name_tokens.has_token(low_name, ("hair", "ear", "cheek", "bang", "aho", "halo", "beret", "glasses", "pocky", "horn", "kemomimi", "mimi", "eye")) or any(low_name.startswith(pref) for pref in ("back.", "back_", "side.", "side_", "un_hat")):
         return "SKEL_Head"
     if "ribbon" in low_name:
         if "hair" in low_mesh or low_mesh == "ribbon":
             return "SKEL_Head"
-        if side_tag and any(tok in low_name for tok in ("hand", "wrist", "sleeve", "cuff")):
+        if side_tag and u2r_name_tokens.has_token(low_name, ("hand", "wrist", "sleeve", "cuff")):
             return f"SKEL_{side_tag}_Hand" if "hand" in low_name or "wrist" in low_name else f"SKEL_{side_tag}_Forearm"
         return "SKEL_Spine2"
     if "breast" in low_name or "oppai" in low_name or "bust" in low_name:
         return "SKEL_Spine2"
     if "wing" in low_name or "collar" in low_name:
         return "SKEL_Neck_1" if "collar" in low_name else "SKEL_Spine2"
-    if side_tag and any(tok in low_name for tok in ("foot", "shoe", "heel", "toe")):
+    if side_tag and u2r_name_tokens.has_token(low_name, ("foot", "shoe", "heel", "toe")):
         return f"SKEL_{side_tag}_Foot"
-    if side_tag and any(tok in low_name for tok in ("calf", "shin", "knee", "sock", "stocking")):
+    if side_tag and u2r_name_tokens.has_token(low_name, ("calf", "shin", "knee", "sock", "stocking")):
         return f"SKEL_{side_tag}_Calf"
-    if side_tag and any(tok in low_name for tok in ("thigh", "leg")):
+    if side_tag and u2r_name_tokens.has_token(low_name, ("thigh", "leg")):
         return f"SKEL_{side_tag}_Thigh"
-    if side_tag and any(tok in low_name for tok in ("hand", "wrist", "finger")):
+    if side_tag and u2r_name_tokens.has_token(low_name, ("hand", "wrist", "finger")):
         return f"SKEL_{side_tag}_Hand"
-    if side_tag and any(tok in low_name for tok in ("forearm", "lower_arm", "sleeve", "cuff")):
+    if side_tag and u2r_name_tokens.has_token(low_name, ("forearm", "lower_arm", "sleeve", "cuff")):
         return f"SKEL_{side_tag}_Forearm"
     if side_tag and any(tok in low_name for tok in ("shoulder", "upperarm", "upper_arm")):
         return f"SKEL_{side_tag}_UpperArm"
     if "skirt" in low_name or "tail" in low_name or "coat" in low_name:
         return "SKEL_Pelvis"
-    if any(
-        tok in low_mesh
-        for tok in ("hair", "kemomimi", "ear", "head", "bang", "top back", "under side", "beret", "halo", "glasses", "pocky", "horn")
-    ) or low_mesh in ("back", "side"):
+    if u2r_name_tokens.has_token(low_mesh, ("hair", "kemomimi", "ear", "head", "bang", "top back", "under side", "beret", "halo", "glasses", "pocky", "horn")) or low_mesh in ("back", "side"):
         return "SKEL_Head"
     return "SKEL_Pelvis"
 
@@ -1696,7 +1709,7 @@ def _is_torso_skin_mesh(mesh_obj) -> bool:
         "ear",
         "tail",
     )
-    return not any(tok in low_name for tok in blocked)
+    return not u2r_name_tokens.has_token(low_name, blocked)
 
 
 def _is_torso_clothing_mesh(mesh_obj) -> bool:
@@ -1705,7 +1718,7 @@ def _is_torso_clothing_mesh(mesh_obj) -> bool:
     if _is_torso_skin_mesh(mesh_obj):
         return False
     low_name = mesh_obj.name.lower()
-    return not any(tok in low_name for tok in _NON_TORSO_CLOTH_TOKENS)
+    return not u2r_name_tokens.has_token(low_name, _NON_TORSO_CLOTH_TOKENS)
 
 
 def _extract_vertex_weight_map(mesh_obj, vertex_obj, group_lookup: Optional[Dict[int, str]] = None) -> dict:

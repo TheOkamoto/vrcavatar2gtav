@@ -541,6 +541,7 @@ def register_model_prefab_instance_in_plan(
     plan_state: Dict[str, Any],
     attach_parent_bone: str = "",
     bone_delta_rows: Optional[Dict[str, Any]] = None,
+    mesh_toggles: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Record an `.fbx`/`.dae`/`.obj` Model `PrefabInstance` into modular avatar plan collections (own root bones hang from `attach_parent_bone`)."""
     model_meshes = list(model_payload.get("mesh_names", ()))
@@ -569,6 +570,7 @@ def register_model_prefab_instance_in_plan(
             "host_matrix_rows": host_matrix_rows,
             "bone_matrices": {},
             "bone_delta_rows": dict(bone_delta_rows or {}),
+            **({"mesh_toggles": dict(mesh_toggles)} if mesh_toggles else {}),
         }
     )
     for attach_item in plan_state["attach_items"]:

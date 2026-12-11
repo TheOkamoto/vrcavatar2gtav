@@ -467,6 +467,12 @@ def resolve_unity_guid(
         resolved = full_map.get(target_guid)
         if resolved is not None and resolved.exists():
             return resolved
+        # textures a shader package ships (matcaps, noise) live beside Assets, not in it
+        for packages in (assets_root.parent / "Packages", assets_root.parent / "Library" / "PackageCache"):
+            if packages.is_dir():
+                resolved = _index_meta_tree(packages, use_disk_cache=True).get(target_guid)
+                if resolved is not None and resolved.exists():
+                    return resolved
     return None
 
 

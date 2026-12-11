@@ -11,6 +11,7 @@
  *      the buffer (colour, depth, shadows) sees the same shape. Normals keep their built values.
  * Records named "@object/path" are objects switched by the animator (`m_IsActive` toggles).
  * Accessories with a loop of their own come after the shapes: u2r_loop_motion.hpp, rewritten every frame.
+ * Unity Cloth comes last: u2r_cloth_runtime.hpp simulates it and its vertex offsets are added to the shapes.
  */
 
 #include <d3d11.h>
@@ -29,7 +30,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "u2r_cloth_runtime.hpp"
 #include "u2r_loop_motion.hpp"
+#include "u2r_hidden_objects.hpp"
 
 #include <limits>
 
@@ -125,6 +128,9 @@ struct U2RMorphSet {
     std::unordered_map<uint64_t, uint32_t> vertexByPos;
     std::vector<U2RMorphShape> shapes;
     std::vector<U2RLoopTrack> loops;
+    std::vector<u2r_cloth::Sheet> cloths;
+    std::vector<char> cloth;  // vertices a cloth moves
+    uint32_t model = 0u;      // joaat of pedName
 };
 
 // One hashed key per 0.01 mm cell; `step` addresses a neighbouring cell. Parts of an avatar can lie hundreds of metres
@@ -187,6 +193,11 @@ inline bool ParseU2RMorphFile(const std::string& bytes, U2RMorphSet& out) {
     for (const U2RLoopTrack& track : out.loops) {
         for (uint32_t vertexId : track.ids) moves[vertexId] = 1;
     }
+    if (!u2r_cloth::ParseSection(bytes, cursor, out.vertexCount, out.cloths)) return false;
+    out.cloth.assign(out.vertexCount, 0);
+    for (const u2r_cloth::Sheet& sheet : out.cloths) {
+        for (const u2r_cloth::Bound& bound : sheet.bound) moves[bound.vertex] = out.cloth[bound.vertex] = 1;
+    }
     // Coinciding vertices (double-sided copies, layers): the one that some shape moves wins, else the one never hidden
     out.vertexByPos.reserve(out.vertexCount * 2u);
     for (uint32_t vertexId = 0; vertexId < out.vertexCount; ++vertexId) {
@@ -207,6 +218,19 @@ public:
     static U2RMorphRuntime& Instance() {
         static U2RMorphRuntime instance;
         return instance;
+    }
+
+    // Bone tags the cloths of the avatar worn by `model` are skinned to or collide with (empty: it has none)
+    std::vector<uint32_t> ClothBoneTags(uint32_t model) const {
+        std::vector<uint32_t> tags;
+        if (!ready_.load(std::memory_order_acquire)) return tags;
+        for (const auto& set : sets_) {
+            if (set->model != model) continue;
+            for (const u2r_cloth::Sheet& sheet : set->cloths) {
+                for (const u2r_cloth::Bone& bone : sheet.bones) tags.push_back(bone.tag);
+            }
+        }
+        return tags;
     }
 
     // `gameRootDir` ends with a separator
@@ -270,6 +294,10 @@ public:
     // Render thread, immediate context
     void Apply(ID3D11DeviceContext* context, const std::string& activePed, const U2RShapeValues& values) {
         std::lock_guard<std::mutex> lockGuard(mutex_);
+        const U2RClothPose pose = U2RClothFrame::Instance().Read();
+        LARGE_INTEGER ticks{}, perSecond{};
+        QueryPerformanceCounter(&ticks);
+        QueryPerformanceFrequency(&perSecond);
         const U2RMorphSet* summed = nullptr;
         std::vector<float> factors, moved;
         std::vector<char> hidden;
@@ -284,11 +312,22 @@ public:
             }
             ++index;
             if (!context) continue;
+            // the player's cloth, whether or not an animator drives this avatar
+            const std::vector<float>* cloth = nullptr;
+            if (!tracked.set->cloths.empty()) {
+                U2RClothPlayer& player = cloths_[tracked.set];
+                if (player.Advance(tracked.set->cloths, tracked.set->model, pose, ticks.QuadPart,
+                                   static_cast<double>(perSecond.QuadPart), tracked.set->vertexCount)) {
+                    cloth = &player.Offsets();
+                }
+            }
             if (tracked.set->pedName != activePed) {
                 // another character on screen: its looping accessories keep moving, the rest stays as it was
                 if (tracked.loopEnd <= tracked.loopBegin) continue;
+                if (tracked.loops.empty() && !cloth && !tracked.draped) continue;
                 const std::vector<float> kept = tracked.applied.empty() ? Factors(*tracked.set, U2RShapeValues{}) : tracked.applied;
-                const std::vector<float> offsets = Offsets(*tracked.set, kept);
+                std::vector<float> offsets = Offsets(*tracked.set, kept);
+                Drape(tracked, cloth, offsets);
                 const std::vector<char> off = U2RHiddenVertices(*tracked.set, kept);
                 if (tracked.dynamic) Upload(context, tracked, offsets, off, seconds);
                 else UploadLoopStretch(context, tracked, offsets, off, seconds);
@@ -297,20 +336,26 @@ public:
             if (summed != tracked.set) {
                 summed = tracked.set;
                 factors = Factors(*summed, values);
+                U2RPublishHidden(activePed, *summed, factors);
                 moved.clear();
             }
             const bool changed = Changed(tracked.applied, factors);
-            const bool looping = tracked.loopEnd > tracked.loopBegin;
+            // the cloth is the whole avatar's: a buffer without any of it has no stretch to rewrite
+            const bool looping = tracked.loopEnd > tracked.loopBegin && (!tracked.loops.empty() || cloth || tracked.draped);
             if (!changed && !looping) continue;
             if (moved.empty()) {
                 moved = Offsets(*summed, factors);
                 hidden = U2RHiddenVertices(*summed, factors);
             }
+            std::vector<float> draped;
+            if (cloth) draped = moved;
+            Drape(tracked, cloth, draped);
+            const std::vector<float>& offsets = cloth ? draped : moved;
             if (changed || tracked.dynamic) {
-                Upload(context, tracked, moved, hidden, seconds);
+                Upload(context, tracked, offsets, hidden, seconds);
                 tracked.applied = factors;
-            } else {
-                UploadLoopStretch(context, tracked, moved, hidden, seconds);
+            } else if (looping) {
+                UploadLoopStretch(context, tracked, offsets, hidden, seconds);
             }
         }
     }
@@ -324,7 +369,8 @@ private:
         std::vector<unsigned char> original;
         std::vector<int32_t> vertexIds;
         std::vector<float> applied;  // weight offset from the built shape, per shape
-        size_t loopBegin = 0u, loopEnd = 0u;  // buffer vertices that some looping part moves
+        size_t loopBegin = 0u, loopEnd = 0u;  // buffer vertices that some looping part or cloth moves
+        bool draped = false;                  // the buffer holds a simulated cloth
         std::vector<U2RLoopBinding> loops;
     };
 
@@ -340,6 +386,7 @@ private:
             const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
             auto set = std::make_unique<U2RMorphSet>();
             set->pedName = pedName;
+            set->model = U2RJoaat(pedName);
             if (ParseU2RMorphFile(bytes, *set)) sets_.push_back(std::move(set));
         } while (FindNextFileA(handle, &found));
         FindClose(handle);
@@ -436,14 +483,16 @@ private:
         }
     }
 
+    // Adds the cloth to the shape offsets, and remembers that the buffer will need its rest shape back
+    static void Drape(Tracked& tracked, const std::vector<float>* cloth, std::vector<float>& offsets) {
+        tracked.draped = cloth != nullptr;
+        if (!cloth || cloth->size() != offsets.size()) return;
+        for (size_t value = 0u; value < offsets.size(); ++value) offsets[value] += (*cloth)[value];
+    }
+
     static void FindLoopStretch(Tracked& tracked) {
         tracked.loops = U2RBindLoops(tracked.set->loops, tracked.vertexIds, tracked.set->vertexCount);
-        if (tracked.loops.empty()) return;
-        tracked.loopBegin = tracked.vertexIds.size();
-        for (const U2RLoopBinding& bound : tracked.loops) {
-            tracked.loopBegin = (std::min)(tracked.loopBegin, static_cast<size_t>(bound.vertex));
-            tracked.loopEnd = (std::max)(tracked.loopEnd, static_cast<size_t>(bound.vertex) + 1u);
-        }
+        U2RMovedStretch(tracked.vertexIds, tracked.set->cloth, tracked.loops, tracked.loopBegin, tracked.loopEnd);
     }
 
     // Applies every looping part to the buffer vertices of `bytes` (which starts at vertex `first`)
@@ -495,6 +544,7 @@ private:
     std::vector<std::unique_ptr<U2RMorphSet>> sets_;
     std::mutex mutex_;
     std::vector<Tracked> buffers_;
+    std::unordered_map<const U2RMorphSet*, U2RClothPlayer> cloths_;
     std::vector<unsigned char> scratch_;
     std::vector<float> poses_;  // current move of each looping part
     std::string lastStatus_;

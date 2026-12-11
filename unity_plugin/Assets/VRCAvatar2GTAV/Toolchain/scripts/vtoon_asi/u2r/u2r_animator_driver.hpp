@@ -44,6 +44,7 @@ public:
         skeletonDriver_.SetGameTimeScale(isPlayingVrcPose_ ? 1.0f : gameTimeScale);
         if (!natives.IsBound()) return;
         skeletonDriver_.EnsurePoseHook();
+        PublishClothPose(natives);
         VToonAnimatorRuntime& animRuntime = VToonAnimatorRuntime::Instance();
         if (!animRuntime.IsLoaded()) {
             // the ped is needed to stop a looping vanilla animation that was playing when the runtime went away
@@ -197,6 +198,52 @@ private:
         isPlayingVanilla_ = false;
     }
 
+public:
+    // Where the drawn skeleton has these bones, in the ped's own space (x y z per tag): the autotest's pose log
+    bool PedBonePositions(VToonNativeInvoker& natives, int ped, const std::vector<int>& boneTags, std::vector<float>& outXyz) {
+        static constexpr uint64_t kGetPedBoneIndex = 0x3F428D08BE5AAE31ull;
+        uint64_t objectMats = 0u, pedMatrix = 0u;
+        uint32_t boneCount = 0u;
+        if (!skeletonDriver_.LocatePedSkeleton(natives, ped, objectMats, pedMatrix, boneCount)) return false;
+        outXyz.clear();
+        for (int boneTag : boneTags) {
+            const int boneIdx = natives.CallInt(kGetPedBoneIndex, ped, boneTag);
+            AnimMat34 found{};
+            if (boneIdx < 0 || static_cast<uint32_t>(boneIdx) >= boneCount ||
+                !SafeAnimReadMat34(objectMats + static_cast<uint64_t>(boneIdx) * sizeof(AnimMat34), found)) {
+                return false;
+            }
+            outXyz.insert(outXyz.end(), {found.col3[0], found.col3[1], found.col3[2]});
+        }
+        return true;
+    }
+
+private:
+    // Where the cloth simulation reads the player's pose from (the render thread cannot call natives)
+    void PublishClothPose(VToonNativeInvoker& natives) {
+        static constexpr uint64_t kGetPedBoneIndex = 0x3F428D08BE5AAE31ull;
+        static constexpr uint64_t kGetEntityModel = 0x9F47B058362C84B5ull;
+        const int ped = natives.CallInt(kNativePlayerPedId);
+        U2RClothPose pose;
+        std::vector<uint32_t> tags;
+        if (ped != 0 && natives.CallInt(kNativeEntityExists, ped) != 0) {
+            pose.model = static_cast<uint32_t>(natives.CallInt(kGetEntityModel, ped));
+            tags = U2RMorphRuntime::Instance().ClothBoneTags(pose.model);
+        }
+        if (tags.empty() || !skeletonDriver_.LocatePedSkeleton(natives, ped, pose.objectMats, pose.pedMatrix, pose.boneCount)) {
+            U2RClothFrame::Instance().Clear();
+            return;
+        }
+        if (ped != clothPed_ || pose.model != clothModel_) clothBones_.clear();
+        clothPed_ = ped;
+        clothModel_ = pose.model;
+        for (uint32_t tag : tags) {
+            if (!clothBones_.count(tag)) clothBones_[tag] = natives.CallInt(kGetPedBoneIndex, ped, static_cast<int>(tag));
+        }
+        pose.boneByTag = clothBones_;
+        U2RClothFrame::Instance().Publish(pose);
+    }
+
     // Generic VRChat SDK3 VRCEmote (1..8) -> GTA V Story Mode vanilla animations (fallback for proxy clips)
     static GtaAnimClipMapping ResolveDesiredEmoteAnim(const VToonAnimatorRuntime& animRuntime) {
         const int vrcEmote = static_cast<int>(std::llround(animRuntime.GetParamFloat("VRCEmote", 0.0f)));
@@ -215,6 +262,9 @@ private:
     }
 
     VToonAnimatorSkeleton skeletonDriver_;
+    int clothPed_ = 0;
+    uint32_t clothModel_ = 0u;
+    std::unordered_map<uint32_t, int> clothBones_;
     std::string activeDict_;
     std::string activeClip_;
     bool isPlayingVanilla_ = false;

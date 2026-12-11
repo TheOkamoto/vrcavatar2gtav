@@ -26,6 +26,7 @@ if str(COMMON_TOOLS_DIR) not in sys.path:
 
 import error_handler_helper as err_helper
 import u2r_loop_motion
+import u2r_mesh_asset
 import u2r_morph_export
 
 try:
@@ -57,7 +58,7 @@ try:
         apply_unity_textures_to_blender_meshes, _read_fbx_meta_mesh_fids,
         compute_doc_unity_world_transforms, unity_trs_to_blender_matrix_rows,
         is_identity_mat4, compute_bone_unit_scale_correction, fit_scene_to_base_similarity, apply_similarity_to_matrix_rows,
-        compose_unity_trs, scene_bone_stretch_broken, bone_proxy_target_above,
+        compose_unity_trs, scene_bone_stretch_broken, typical_scene_stretch, bone_proxy_target_above,
     )
 except ImportError:
     from common_tools.modular_avatar_yaml_layer import (
@@ -74,7 +75,7 @@ except ImportError:
         apply_unity_textures_to_blender_meshes, _read_fbx_meta_mesh_fids,
         compute_doc_unity_world_transforms, unity_trs_to_blender_matrix_rows,
         is_identity_mat4, compute_bone_unit_scale_correction, fit_scene_to_base_similarity, apply_similarity_to_matrix_rows,
-        compose_unity_trs, scene_bone_stretch_broken, bone_proxy_target_above,
+        compose_unity_trs, scene_bone_stretch_broken, typical_scene_stretch, bone_proxy_target_above,
     )
 
 
@@ -274,6 +275,9 @@ def build_modular_avatar_bake_plan(
     base_fbx_paths: List[str] = []
     mesh_materials: Dict[str, List[Dict[str, Any]]] = {}
     active_meshes: List[str] = []
+    asset_meshes: List[Dict[str, Any]] = []  # skinned renderers drawing a Unity Mesh asset
+    scene_texts: Dict[str, str] = {}
+    asset_index: Dict[str, str] = {}
     active_meshes_by_fbx: Dict[str, List[str]] = {}
     active_mat_guids_set: Set[str] = set()
     fbx_meta_fids_cache: Dict[str, Dict[str, str]] = {}
@@ -607,6 +611,11 @@ def build_modular_avatar_bake_plan(
                 doc_path,
                 resolved_doc_guids,
             )
+            if mesh_asset is None and rend_info.get("class_id") == "137" and not _is_builtin_unity_guid(mguid or "0"):
+                found_asset = u2r_mesh_asset.find_asset(mguid, resolved_assets, asset_index)
+                if found_asset is not None:
+                    u2r_mesh_asset.note_renderer(asset_meshes, game_object_name, found_asset, doc_path, rend_info.get("comp_fid"),
+                                                 doc_transform_map, scene_texts)
             if mesh_asset is not None and mesh_asset.suffix.lower() in (".fbx", ".dae", ".obj"):
                 _register_fbx_path(mesh_asset, is_outfit=is_outfit_prefab)
                 fbx_str = str(mesh_asset)
@@ -915,10 +924,13 @@ def build_modular_avatar_bake_plan(
             }
             # the instance's own root placement and the bones it re-poses (local overrides on objects inside the model)
             root_local, bone_delta_rows = unity_fbx_node_trs_layer.instance_root_and_bone_deltas(cur_prefab, cur_overrides)
+            model_toggles = u2r_morph_export.match_model_meshes(
+                toggle_items or (), model_payload.get("mesh_names", ()), cur_prefab.stem, [cur_label])
+            hidden_names.update(name.lower() for name, record in model_toggles.items() if record.get("hidden"))
             blendshape_unity_yaml_layer.register_model_prefab_instance_in_plan(
                 cur_prefab, visit_tag, model_payload, unity_trs_to_blender_matrix_rows(compose_unity_trs(cur_base_world, root_local), is_bone=False),
                 bool(has_parent_attach or label_match), _register_fbx_path, plan_state, attach_parent_bone=cur_attach_bone,
-                bone_delta_rows=bone_delta_rows,
+                bone_delta_rows=bone_delta_rows, mesh_toggles=model_toggles,
             )
             continue
         if resolved_pref.suffix.lower() != ".prefab":
@@ -977,6 +989,7 @@ def build_modular_avatar_bake_plan(
     active_low = {name.lower() for name in active_meshes}
     disabled_meshes = explicit_disabled | {name for name in disabled_meshes if name.lower() not in active_low}
     disabled_meshes = {name for name in disabled_meshes if name.lower() not in hidden_names}  # kept, born hidden
+    u2r_mesh_asset.mark_replacements(asset_meshes, active_meshes_by_fbx)
     return {
         "loaded": True,
         "scene_path": str(src_path),
@@ -990,11 +1003,15 @@ def build_modular_avatar_bake_plan(
         "shape_changer_weights": shape_changer_weights,
         "shape_changer_deletes": shape_changer_deletes,
         "object_toggles": object_toggles,
+        **{key: sorted({entry["path"].rsplit("/", 1)[-1].strip().lower() for item in toggle_items or ()
+                        for entry in item["toggles"] if entry["hidden"] == hidden})
+           for key, hidden in (("toggle_hidden_objects", True), ("toggle_shown_objects", False))},
         "disabled_meshes": sorted(disabled_meshes),
         "extra_fbx_paths": extra_fbx_paths,
         "base_fbx_paths": base_fbx_paths,
         "mesh_materials": mesh_materials,
         "active_meshes": active_meshes,
+        "asset_meshes": asset_meshes,
         "active_meshes_by_fbx": active_meshes_by_fbx,
         "active_mat_guids": sorted(active_mat_guids_set),
         "outfit_roots": outfit_roots,
@@ -1080,6 +1097,14 @@ def _apply_unity_transform_deltas_to_outfit(
         return ident_mat
 
     outfit_scale = abs(mathutils.Matrix(host_rows).to_3x3().determinant()) ** (1.0 / 3.0) if host_rows else 1.0
+    host_scale = outfit_scale
+    outfit_scale = typical_scene_stretch([
+        ([[float(value) * unit_corr for value in row[:3]] for row in rows[:3]], outfit_mat_world @ bone.matrix_local)
+        for bone in outfit_arm_obj.data.bones
+        for rows in (bone_mats.get(bone.name) or bone_mats_lower.get(bone.name.lower()),) if rows is not None
+    ], outfit_scale)
+    if not 0.8 < outfit_scale / max(1e-9, host_scale) < 1.25:
+        print(f"[MA] {outfit_arm_obj.name} is enlarged {outfit_scale / max(1e-9, host_scale):.1f}x as a whole by the scene (another unit): kept", flush=True)
     damaged_bones: Set[str] = set()  # their scene values are unusable: they keep the model's shape under their parent
     for bone in outfit_arm_obj.data.bones:
         parent_inv = _find_anchor_pose_inv(bone)
@@ -1330,6 +1355,8 @@ def _bake_merge_armature_in_blender(
         base_bone_names,
         prefix=prefix,
         suffix=suffix,
+        source_parents={bone.name: bone.parent.name for bone in outfit_arm_obj.data.bones if bone.parent},
+        target_parents={bone.name: bone.parent.name for bone in base_arm_obj.data.bones if bone.parent},
     )
     attach_parent_raw = str((instance_spec or {}).get("attach_parent_bone", "") or "")
     resolved_attach_parent = (
@@ -1655,6 +1682,12 @@ def apply_modular_avatar_plan_in_blender(
                 summary["scene_fit"] = scene_fit  # the viewpoint is measured on the scaled scene avatar too
                 active_logger.info(f"[MA] Base avatar scene scale {scene_fit[0]:.4f} -> mapping outfit/hair scene poses onto the base FBX rest.", always=True)
 
+        if bake_plan.get("asset_meshes"):
+            import mathutils
+
+            built = u2r_mesh_asset.import_asset_meshes(
+                bpy_mod, mathutils, base_arm_obj, bake_plan["asset_meshes"], bake_plan.get("mesh_materials"))
+            stamp_unity_mats_on_blender_objects(built, bake_plan.get("mesh_materials"))
         primary_meshes = [obj for obj in bpy_mod.data.objects if obj.type == "MESH"]
         for inst_idx, inst_spec in enumerate(bake_plan.get("fbx_instances", ())):
             fbx_file = Path(str(inst_spec.get("fbx_path", "") or ""))

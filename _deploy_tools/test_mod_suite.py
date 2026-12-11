@@ -565,12 +565,22 @@ def _verify_model_prefab_menu_toggle_and_skin_selection() -> bool:
     jacket_obj = SimpleNamespace(name="HoodieMesh", type="MESH", data=SimpleNamespace(shape_keys=SimpleNamespace(key_blocks=_MockContourBlocks({"Breasts_big": 0.0, "Hip_big": 0.0}))))
     explicit_obj = SimpleNamespace(name="OverrideCoat", type="MESH", data=SimpleNamespace(shape_keys=SimpleNamespace(key_blocks=_MockContourBlocks({"Breasts_big": 0.0}))))
     contour_plan = {"loaded": True, "shape_changer_weights": {"OverrideCoat": {"Breasts_big": 0.0}}, "blendshape_syncs": []}
-    contour_bpy = SimpleNamespace(data=SimpleNamespace(objects=[body_obj, jacket_obj, explicit_obj]))
+    # both spellings on one retargeted mesh: the one already set stays alone, else only the skin's spelling is set
+    def _spelled(name: str, entries: dict) -> object:
+        keys = SimpleNamespace(key_blocks=_MockContourBlocks(entries))
+        return SimpleNamespace(name=name, type="MESH", data=SimpleNamespace(shape_keys=keys))
+
+    set_twice = _spelled("RetargetedBikini", {"Breasts_Big": 0.0, "Breasts_big": 1.0})
+    unset_twice = _spelled("RetargetedTop", {"Breasts_Big": 0.0, "Breasts_big": 0.0})
+    contour_bpy = SimpleNamespace(data=SimpleNamespace(objects=[body_obj, jacket_obj, explicit_obj, set_twice, unset_twice]))
     blendshape_helper.apply_ma_shape_changers_and_syncs(contour_bpy, contour_plan)
     contour_passed = (
         abs(float(jacket_obj.data.shape_keys.key_blocks["Breasts_big"].value) - 1.0) < 1e-6
         and abs(float(jacket_obj.data.shape_keys.key_blocks["Hip_big"].value) - 0.75) < 1e-6
         and abs(float(explicit_obj.data.shape_keys.key_blocks["Breasts_big"].value)) < 1e-6
+        and all(abs(float(mesh.data.shape_keys.key_blocks["Breasts_Big"].value)) < 1e-6
+                and abs(float(mesh.data.shape_keys.key_blocks["Breasts_big"].value) - 1.0) < 1e-6
+                for mesh in (set_twice, unset_twice))
     )
 
     fbx_points_sample = {"Head": (0.0, 0.0, 1.40), "BunnyEarL": (0.03, 0.0, 1.60)}

@@ -13,6 +13,7 @@
 #include "gtav_physbones_gizmos.hpp"
 #include "gtav_physbones_skeleton.hpp"
 #include "u2r_head_chain.hpp"
+#include "gtav_physbones_variants.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -64,7 +65,8 @@ inline void ComputeChainMatrices(
     size_t colliderCount = 0
 ) {
     outCount = 0;
-    const size_t node_count = chain.bones.size();
+    const std::vector<BoneNodeCfg>& simBones = SimulatedBones(chain);
+    const size_t node_count = simBones.size();
     if (node_count < 2 || node_count > kMaxBonesPerChain) return;
 
     const Vec3 entWorldPos{
@@ -78,15 +80,15 @@ inline void ComputeChainMatrices(
     Vec3 curPos = parentWorldPos;
     Quat curRot = parentWorldRot;
     for (size_t idx = 0; idx < node_count; ++idx) {
-        curPos = VecAdd(curPos, QuatRotateVec(curRot, chain.bones[idx].localPos));
-        curRot = QuatNorm(QuatMul(curRot, chain.bones[idx].localRot));
+        curPos = VecAdd(curPos, QuatRotateVec(curRot, simBones[idx].localPos));
+        curRot = QuatNorm(QuatMul(curRot, simBones[idx].localRot));
         posePos[idx] = curPos;
     }
     if (chain.version >= 1) BendPoseTowardGravity(chain, posePos, node_count);
     const bool onHead = U2RFollowsHead(chain);
     float simLen[kMaxBonesPerChain]{};
     for (size_t idx = 0; idx + 1 < node_count; ++idx) {
-        simLen[idx] = onHead ? U2RSimLength(chain.segLengths[idx], chain.bones[idx].joints) : chain.segLengths[idx];
+        simLen[idx] = onHead ? U2RSimLength(chain.segLengths[idx], simBones[idx].joints) : chain.segLengths[idx];
     }
     if (onHead) U2RShrinkPose(simLen, posePos, node_count);
 
@@ -201,8 +203,8 @@ inline void ComputeChainMatrices(
                 Vec3 curDir = VecNorm(VecSub(childPos, nodePos));
 
                 Quat expParentRot = (idx == 0) ? parentWorldRot : stepRotOut[idx - 1];
-                Quat restNodeRot = QuatNorm(QuatMul(expParentRot, chain.bones[idx].localRot));
-                Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx + 1].localPos));
+                Quat restNodeRot = QuatNorm(QuatMul(expParentRot, simBones[idx].localRot));
+                Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, simBones[idx + 1].localPos));
 
                 if (onHead && chain.integrationType == 1 && chain.stiffness > 0.001f) {
                     const Vec3 lastDir = VecNorm(VecSub(chain.prevWorldPos[idx + 1], chain.prevWorldPos[idx]));
@@ -217,13 +219,13 @@ inline void ComputeChainMatrices(
                 }
 
                 if (chain.limitType > 0) {
-                    Vec3 limRef = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx].limitAxisLocal));
+                    Vec3 limRef = VecNorm(QuatRotateVec(restNodeRot, simBones[idx].limitAxisLocal));
                     float cosAng = VecDot(curDir, limRef);
                     if (cosAng > 1.0f) cosAng = 1.0f;
                     if (cosAng < -1.0f) cosAng = -1.0f;
                     float curAng = std::acos(cosAng);
-                    const float maxDeg = onHead ? U2RSimMaxAngle(chain.bones[idx].maxAngleDeg, chain.bones[idx].joints)
-                                                : chain.bones[idx].maxAngleDeg;
+                    const float maxDeg = onHead ? U2RSimMaxAngle(simBones[idx].maxAngleDeg, simBones[idx].joints)
+                                                : simBones[idx].maxAngleDeg;
                     float maxAng = maxDeg * (kPi / 180.0f);
                     if (curAng > maxAng && maxAng >= 0.0f) {
                         Vec3 tang = VecSub(curDir, VecScale(limRef, cosAng));
@@ -279,28 +281,36 @@ inline void ComputeChainMatrices(
     for (size_t idx = 0; idx + 1 < node_count; ++idx) {
         const Vec3 curDir = renderDir[idx];
         Quat expParentRot = (idx == 0) ? parentWorldRot : worldRotOut[idx - 1];
-        Quat restNodeRot = QuatNorm(QuatMul(expParentRot, chain.bones[idx].localRot));
-        Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, chain.bones[idx + 1].localPos));
+        Quat restNodeRot = QuatNorm(QuatMul(expParentRot, simBones[idx].localRot));
+        Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, simBones[idx + 1].localPos));
         renderPos[idx + 1] = VecAdd(renderPos[idx], VecScale(curDir, chain.segLengths[idx]));
         Quat aimDelta = QuatFromTwoVectors(restSegDir, curDir);
         worldRotOut[idx] = QuatNorm(QuatMul(aimDelta, restNodeRot));
     }
     worldRotOut[node_count - 1] =
-        QuatNorm(QuatMul(worldRotOut[node_count - 2], chain.bones[node_count - 1].localRot));
+        QuatNorm(QuatMul(worldRotOut[node_count - 2], simBones[node_count - 1].localRot));
+
+    size_t boneCount = node_count;
+    if (chain.activeVariant >= 0) boneCount = RebindToSharedBones(chain, parentWorldPos, parentWorldRot, renderPos, worldRotOut, node_count);
 
     const Quat entWorldRotInv = QuatConj(Mat34ToQuat(entityWorldMtx));
 
-    for (size_t idx = 0; idx < node_count; ++idx) {
+    for (size_t idx = 0; idx < boneCount; ++idx) {
         Quat parentBoneWorldRot = (idx == 0) ? parentWorldRot : worldRotOut[idx - 1];
         Quat locRot = QuatNorm(QuatMul(QuatConj(parentBoneWorldRot), worldRotOut[idx]));
         outLocalQuats[idx] = locRot;
-        outLocalMatrices[idx] = QuatTransToMat34(locRot, chain.bones[idx].localPos);
+        Vec3 locPos = chain.bones[idx].localPos;
+        if (chain.activeVariant >= 0) {
+            const Vec3 basePos = (idx == 0) ? parentWorldPos : renderPos[idx - 1];
+            locPos = QuatRotateVec(QuatConj(parentBoneWorldRot), VecSub(renderPos[idx], basePos));
+        }
+        outLocalMatrices[idx] = QuatTransToMat34(locRot, locPos);
 
         Vec3 objPos = QuatRotateVec(entWorldRotInv, VecSub(renderPos[idx], entWorldPos));
         Quat objRot = QuatNorm(QuatMul(entWorldRotInv, worldRotOut[idx]));
         outObjectMatrices[idx] = QuatTransToMat34(objRot, objPos);
     }
-    outCount = node_count;
+    outCount = boneCount;
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +579,17 @@ inline void UpdatePedChainsAndBuildSync(
                     }
                     ++colliderCount;
                 }
+            }
+        }
+        if (!chain_ref.variants.empty()) {  // two hairstyles share these bones: simulate the one on show
+            uint32_t hidden[96]{};
+            const int hiddenCount = ReadHiddenObjects(slot.modelHash, hidden);
+            const int shownBefore = chain_ref.activeVariant;
+            // a torn read keeps the current strand instead of snapping back for a frame
+            if (hiddenCount >= 0) SelectChainVariant(chain_ref, PickChainVariant(chain_ref, hidden, static_cast<uint32_t>(hiddenCount)));
+            if (chain_ref.activeVariant != shownBefore) {
+                WriteLog("[HotSwap] " + chain_ref.name + " -> " +
+                         (chain_ref.activeVariant < 0 ? std::string("own hair") : chain_ref.variants[chain_ref.activeVariant].object));
             }
         }
         ComputeChainMatrices(

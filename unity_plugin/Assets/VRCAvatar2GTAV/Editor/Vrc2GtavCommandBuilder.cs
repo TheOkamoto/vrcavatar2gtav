@@ -61,7 +61,6 @@ namespace Vrc2Gtav.Editor
         {
             return opts.TargetMichael || opts.TargetFranklin || opts.TargetTrevor || opts.StoryNpcs.Count > 0;
         }
-
         public static int CountSelectedTargets(Vrc2GtavExportOptions opts)
         {
             if (opts == null) return 0;
@@ -616,10 +615,12 @@ namespace Vrc2Gtav.Editor
         public Vrc2GtavAudioFileInfo[] audio_files = new Vrc2GtavAudioFileInfo[0];
         public string pose_file = string.Empty;   // humanoid clips of the Action layer as Unity played them
         public Vrc2GtavLoopObjectInfo[] loop_items = new Vrc2GtavLoopObjectInfo[0];
+        public string pose_shape_file = string.Empty;
         public Vrc2GtavToggleObjectInfo[] toggle_items = new Vrc2GtavToggleObjectInfo[0];
         public U2RParticleInfo[] particle_items = new U2RParticleInfo[0];
         public U2RColliderInfo[] collider_items = new U2RColliderInfo[0];   // VRCPhysBoneCollider shapes
         public U2RColliderLink[] collider_links = new U2RColliderLink[0];   // which PhysBone root collides with which of them
+        public U2RClothInfo[] cloth_items = new U2RClothInfo[0];            // Unity Cloth components
         public string error = string.Empty;
     }
 
@@ -651,7 +652,7 @@ namespace Vrc2Gtav.Editor
         /// <summary>Bakes the exported avatar when the profile asks for it; returns the info JSON path or "" (offline emulation is used then).</summary>
         public static string BakeForExport(ResolvedAvatarSource avatar, Vrc2GtavSlotProfile prof, bool loopsOnly = false, bool run = true)
         {
-            if (prof == null || (!loopsOnly && !prof.ExportAnimatorLayers) || !prof.BakeWithNdmf || !IsAvailable()) return string.Empty;
+            if (prof == null || (!loopsOnly && !prof.ExportAnimatorLayers && !U2RClothExport.HasCloth(avatar?.ObjectRef as GameObject)) || !prof.BakeWithNdmf || !IsAvailable()) return string.Empty;
             GameObject source = avatar != null ? avatar.ObjectRef as GameObject : null;
             if (source == null) return string.Empty;
             string dir = Path.Combine(Path.GetDirectoryName(Application.dataPath) ?? string.Empty, "Temp", "Vrc2GtavNdmfBake");
@@ -715,6 +716,7 @@ namespace Vrc2Gtav.Editor
                 AssetDatabase.SaveAssets();
                 string outDir = Path.GetDirectoryName(jsonPath) ?? string.Empty;
                 var poseClips = new List<Vrc2GtavPoseClipRef>();
+                info.pose_shape_file = U2RPoseShapeExport.Capture(clone, Path.Combine(outDir, info.avatar + "_pose_shapes.bin"));
                 CollectOutputs(clone, info, outDir, poseClips);
                 Vrc2GtavLoopMotion.CollectAnimatedObjects(clone, renderSnapshot, out info.loop_items, out info.toggle_items);
                 try
@@ -741,6 +743,7 @@ namespace Vrc2Gtav.Editor
                 {
                     Debug.LogWarning("[Vrc2Gtav] PhysBone collider export skipped: " + colliderEx.Message);
                 }
+                info.cloth_items = U2RClothExport.Collect(clone);
                 try  // last: it leaves the clone posed
                 {
                     info.pose_file = Vrc2GtavPoseExport.Export(clone, poseClips, Path.Combine(outDir, info.avatar + "_poses.u2rp"));
@@ -816,6 +819,7 @@ namespace Vrc2Gtav.Editor
             }
             try
             {
+                U2RPoseShapeExport.Decorate(map);   // blendshapes standing in for the bones the game has not
                 foreach (UnityEngine.Object copy in clones) RemapReferences(copy, map);
                 Directory.CreateDirectory(Path.GetDirectoryName(outFile) ?? string.Empty);
                 UnityEditorInternal.InternalEditorUtility.SaveToSerializedFileAndForget(clones.ToArray(), outFile, true);
@@ -986,7 +990,6 @@ namespace Vrc2Gtav.Editor
             }
             EditorApplication.Exit(code);
         }
-
         private static string ArgValue(string[] args, string flag)
         {
             for (int i = 0; i + 1 < args.Length; i++)

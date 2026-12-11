@@ -3,9 +3,11 @@
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
+import vrc2gtav_i18n as i18n
 
 
 def run_scene_override_checks(print_status_result) -> bool:
@@ -61,6 +63,8 @@ def run_scene_override_checks(print_status_result) -> bool:
     ))
     suite_passed &= _build_performance_equivalence_checks(print_status_result)
     suite_passed &= _face_corner_normal_checks(print_status_result)
+    suite_passed &= _hanging_piece_checks(print_status_result)
+    suite_passed &= _mesh_asset_checks(print_status_result)
     return suite_passed & print_status_result(
         "Prefab instance m_RemovedGameObjects hide the deleted parts (mixed hair assets keep only the parts left in the scene)",
         active_map == {"7270527422185052599": False, "-2083930915437197177": False} and inst_info.get("active") is True
@@ -196,6 +200,10 @@ def _stripped_fbx_bone_checks(print_status_result, scene_path_text: str) -> bool
     )
     suite_passed &= _implicit_instance_id_checks(print_status_result)
     suite_passed &= _mesh_filter_name_checks(print_status_result)
+    suite_passed &= _nested_hair_bone_checks(print_status_result)
+    suite_passed &= _hair_budget_checks(print_status_result)
+    suite_passed &= _hair_default_state_checks(print_status_result)
+    suite_passed &= _guid_search_resume_checks(print_status_result)
     suite_passed &= _hashed_renderer_material_checks(print_status_result)
     suite_passed &= _mesh_copy_checks(print_status_result)
     suite_passed &= _scene_parent_checks(print_status_result)
@@ -205,6 +213,113 @@ def _stripped_fbx_bone_checks(print_status_result, scene_path_text: str) -> bool
         stripped == {"2011426478541105510": ("747969231759637169", "1a29c66f31bab3e439e2090d1804646f")}
         and head_fid == "747969231759637169" and unity_fbx_fileid_layer.xxh64(b"") == 0xEF46DB3751D8E999,
         f"stripped={stripped} head_fid={head_fid}",
+    )
+
+
+def _nested_hair_bone_checks(print_status_result) -> bool:
+    """Hair PhysBones on bones of a nested FBX: the "stripped" objects get names, parents and children back."""
+    import physbone_unity_fbx_layer as fbx_layer
+    import unity_fbx_fileid_layer as fileid
+
+    saved_paths = fileid._fbx_node_paths
+    fileid._fbx_node_paths = lambda _path: ["Hair", "Hair/Head", "Hair/Head/Bang", "Hair/Head/Bang/Tip"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="vrc2gtav_hairfbx_") as asset_dir:
+            fbx_path = Path(asset_dir) / "Hair.fbx"
+            fbx_path.write_bytes(b"")
+            # a single top node ("Hair") is the model root, so Unity leaves it out of every hashed path
+            bang_object = fileid.unity_model_file_id("GameObject", "Head/Bang")
+            doc = {
+                "pis": {"500": {"source_prefab": ("100100000", "a" * 32), "parent_tf": ("0", ""), "mods": []}},
+                "gos": {"10": {"stripped": True, "src": (bang_object, "a" * 32), "pi": ("500", "")}},
+                "tfs": {}, "pbs": {"1": {"go": ("10", "")}},
+            }
+            resolved = fbx_layer.resolve_stripped_objects(doc, {"a" * 32: fbx_path})
+    finally:
+        fileid._fbx_node_paths = saved_paths
+    names: list = []
+    current = next((tid for tid, node in resolved["tfs"].items() if node["go"][0] == "10"), "")
+    while current in resolved["tfs"]:
+        names.append(resolved["gos"][resolved["tfs"][current]["go"][0]]["name"])
+        current = resolved["tfs"][current]["father"][0]
+    tips = [node for node in resolved["tfs"].values() if resolved["gos"][node["go"][0]]["name"] == "Tip"]
+    return print_status_result(
+        i18n.translate("tests.hair_nested_fbx_bones"),
+        names == ["Bang", "Head", "Hair"] and len(tips) == 1 and not doc["tfs"],
+        f"chain={names} tips={len(tips)}",
+    )
+
+
+def _hair_budget_checks(print_status_result) -> bool:
+    """63 custom bones: hair without bones of its own rides a kept strand, never the rigid head."""
+    import physbone_helper
+
+    def chain(name: str, parent: str = "SKEL_Head") -> dict:
+        return {"root_bone": name, "spoke_bones": [name, name + "_mid", name + "_end"], "parent_bone": parent}
+
+    def rigid(packed: dict, name: str) -> bool:
+        return str(packed["bone_mapping"].get(name.lower(), "SKEL_Head")).startswith("SKEL_")
+
+    hair = ["Hair_Front", "Hair_Back", "Hair_Side", "Hair_Ahoge", "Hair_Tail"]
+    packed = physbone_helper.pack_physbone_chains_to_gtav_budget(
+        [chain(name) for name in hair] + [chain("Earring")], max_custom_bones=4
+    )
+    suite_passed = print_status_result(
+        i18n.translate("tests.hair_budget_overflow"),
+        not any(rigid(packed, name) for name in hair) and rigid(packed, "Earring") and len(packed["custom_bones"]) <= 4,
+        f"rigid={[name for name in hair if rigid(packed, name)]} bones={len(packed['custom_bones'])}",
+    )
+    short = {"root_bone": "Hair_Tip", "spoke_bones": ["Hair_Tip"], "parent_bone": "SKEL_Head"}
+    lone = physbone_helper.pack_physbone_chains_to_gtav_budget([short, chain("Hair_Tip_Long")], max_custom_bones=2)
+    suite_passed &= len(lone["custom_bones"]) <= 2 and not rigid(lone, "Hair_Tip_Long")  # riding a one-bone strand
+    crowded = physbone_helper.pack_physbone_chains_to_gtav_budget(
+        [chain("Skirt_Front", "SKEL_Pelvis"), chain("Skirt_Back", "SKEL_Pelvis"), chain("flont")], max_custom_bones=4
+    )
+    return suite_passed & print_status_result(
+        i18n.translate("tests.hair_budget_keeps_one"),
+        not rigid(crowded, "flont") and len(crowded["custom_bones"]) <= 4,
+        f"map={crowded['bone_mapping'].get('flont')}",
+    )
+
+
+def _hair_default_state_checks(print_status_result) -> bool:
+    """Scene-off but shown by the menu is visible hair; hidden on load stays last in the budget."""
+    import u2r_morph_export
+    from physbone_scene_extractor_layer import _strands_under_head
+
+    plan = {"toggle_shown_objects": ["blue"], "toggle_hidden_objects": ["braid"], "object_toggles": {"Hairs/Long": True}}
+    woken, shown = u2r_morph_export.woken_names(plan), u2r_morph_export.shown_names(plan)
+    suite_passed = print_status_result(
+        i18n.translate("tests.hair_shown_by_default"),
+        woken == {"braid"} and shown == {"blue", "long"},
+        f"woken={sorted(woken)} shown={sorted(shown)}",
+    )
+    spokes, names = _strands_under_head([["Head", "front", "front.001"], ["Head", "Eye.L"]], ["Head", "front", "front.001"])
+    return suite_passed & print_status_result(
+        i18n.translate("tests.hair_head_physbone"),
+        spokes == [["front", "front.001"]] and names == ["front", "front.001"],
+        f"spokes={spokes} names={names}",
+    )
+
+
+def _guid_search_resume_checks(print_status_result) -> bool:
+    """A search that stopped early must leave its unread folders for the next one (several slots, one process)."""
+    import physbone_unity_fbx_layer as fbx_layer
+
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_guidscan_") as asset_dir:
+        pack = Path(asset_dir) / "pack"
+        (pack / "nested").mkdir(parents=True)
+        for folder, name, guid in ((pack, "One.prefab", "1" * 32), (pack / "nested", "Two.prefab", "2" * 32)):
+            (folder / name).write_text("%YAML 1.1\n", encoding="utf-8")
+            (folder / f"{name}.meta").write_text(f"fileFormatVersion: 2\nguid: {guid}\n", encoding="utf-8")
+        seed = [pack / "One.prefab"]
+        first = fbx_layer._index_unity_asset_guids(asset_dir, {"1" * 32}, seed_files=seed)
+        fbx_layer._UNITY_GUID_CACHE.pop(str(Path(asset_dir).resolve()), None)  # only the walk's own state remains
+        second = fbx_layer._index_unity_asset_guids(asset_dir, {"2" * 32}, seed_files=seed)
+    return print_status_result(
+        i18n.translate("tests.guid_search_resumes"),
+        list(first) == ["1" * 32] and list(second) == ["2" * 32],
+        f"first={len(first)} second={len(second)}",
     )
 
 
@@ -561,6 +676,164 @@ def _find_blender_exe() -> str:
         pass
     candidates.append(shutil.which("blender") or "")
     return next((path for path in candidates if path and Path(path).is_file()), "")
+
+
+_HANGING_PROBE = r"""
+import math, sys
+sys.path.insert(0, sys.argv[sys.argv.index("--") + 1])
+import bpy, mathutils
+import u2r_hanging_pieces
+
+data = bpy.data.armatures.new("rig")
+rig = bpy.data.objects.new("rig", data)
+bpy.context.scene.collection.objects.link(rig)
+bpy.context.view_layer.objects.active = rig
+bpy.ops.object.mode_set(mode="EDIT")
+for name, parent, head, tail in (
+    ("Upper_arm.L", None, (0.2, 0, 1.4), (0.45, 0, 1.4)), ("Lower_arm.L", "Upper_arm.L", (0.45, 0, 1.4), (0.7, 0, 1.4)),
+    ("Hand.L", "Lower_arm.L", (0.7, 0, 1.4), (0.8, 0, 1.4)), ("strap", "Lower_arm.L", (0.5, 0, 1.36), (0.5, 0, 1.26)),
+    ("strap.1", "strap", (0.5, 0, 1.26), (0.5, 0, 1.12)), ("rod", "Lower_arm.L", (0.6, 0, 1.38), (0.6, 0.2, 1.38)),
+):
+    bone = data.edit_bones.new(name)
+    bone.head, bone.tail, bone.parent = head, tail, data.edit_bones.get(parent) if parent else None
+bpy.ops.object.mode_set(mode="POSE")
+down = mathutils.Vector((0, 0, -1))
+
+def lower(degrees):
+    arm = rig.pose.bones["Upper_arm.L"]
+    own = arm.matrix.to_3x3().normalized()
+    turn = mathutils.Matrix.Rotation(math.radians(degrees), 3, (0, 1, 0))
+    arm.rotation_mode = "QUATERNION"
+    arm.rotation_quaternion = arm.rotation_quaternion @ (own.inverted() @ turn @ own).to_quaternion()
+    bpy.context.view_layer.update()
+
+def way(first, last):
+    return rig.pose.bones[last].head - rig.pose.bones[first].head
+
+lower(57)
+rod_before = way("rod", "rod").copy(), rig.pose.bones["rod"].tail.copy()
+humanoid = lambda armature, names: next((armature.pose.bones[n] for n in names if n in armature.pose.bones), None)
+turned = u2r_hanging_pieces.hang_loose_pieces(
+    bpy, mathutils, rig, {"strap": "SKEL_L_Forearm", "rod": "SKEL_L_Forearm"}, rig.pose.bones.get, humanoid)
+bpy.context.view_layer.objects.active = rig
+bpy.ops.object.mode_set(mode="POSE")
+in_bind = math.degrees(way("strap", "strap.1").angle(way("Lower_arm.L", "Hand.L")))
+lower(33)
+at_idle = math.degrees(way("strap", "strap.1").angle(down))
+print(f"HANGING turned={','.join(turned)} bind={in_bind:.2f} idle={at_idle:.2f}")
+"""
+
+
+def _hanging_piece_checks(print_status_result) -> bool:
+    """A loose arm strap left without bones points down once the arm hangs; a piece that never hung stays put."""
+    import u2r_hanging_pieces
+
+    noted: dict = {}
+    u2r_hanging_pieces.note_hanging(noted, [{"spoke_bones": ["strap"], "gravity": 1.0}], "SKEL_L_Forearm")
+    u2r_hanging_pieces.note_hanging(noted, [{"spoke_bones": ["stiff"], "gravity": 0.1}], "SKEL_L_Forearm")
+    u2r_hanging_pieces.note_hanging(noted, [{"spoke_bones": ["resting"], "gravity": 1.0, "gravity_falloff": 1.0}], "SKEL_R_Hand")
+    u2r_hanging_pieces.note_hanging(noted, [{"spoke_bones": ["sock"], "gravity": 1.0}], "SKEL_L_Calf")
+    noted_ok = noted == {"strap": "SKEL_L_Forearm"}
+    blender_exe = _find_blender_exe()
+    blender_ok, detail = True, "blender=skipped (not found)"
+    if blender_exe:
+        with tempfile.TemporaryDirectory(prefix="u2r_hanging_") as probe_dir:
+            script = Path(probe_dir) / "hanging_probe.py"
+            script.write_text(_HANGING_PROBE, encoding="utf-8")
+            result = subprocess.run(
+                [blender_exe, "-b", "--factory-startup", "--python", str(script), "--", str(Path(__file__).resolve().parent)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False,
+            )
+        found = re.search(r"HANGING turned=(\S*) bind=([0-9.]+) idle=([0-9.]+)", result.stdout)
+        blender_ok = bool(found) and found.group(1) == "strap" and float(found.group(2)) < 1.0 and float(found.group(3)) < 1.0
+        detail = f"turned={found.group(1)}, along_arm={found.group(2)} deg, at_idle={found.group(3)} deg" if found else result.stdout[-400:]
+    return print_status_result(
+        "Loose arm straps without bones hang with the lowered arm", noted_ok and blender_ok, f"noted={noted_ok} {detail}",
+    )
+
+
+def _mesh_asset_text() -> str:
+    """A one triangle skinned Mesh asset, z up and mirrored against the armature that will receive it, in centimetres."""
+    points = ((0.0, 0.0, 0.0), (-10.0, 0.0, 0.0), (0.0, 0.0, 20.0))
+    streams = b"".join(struct.pack("<3f", *point) for point in points).ljust(48, b"\0")
+    streams += b"".join(struct.pack("<4f4I", 1.0, 0.0, 0.0, 0.0, bone, 0, 0, 0) for bone in range(3))
+    channels = [(0, 0, 0, 3)] + [(0, 0, 0, 0)] * 11 + [(1, 0, 0, 4), (1, 16, 10, 4)]
+    text = "%YAML 1.1\n--- !u!43 &4300000\nMesh:\n  m_Name: probe\n  m_SubMeshes:\n  - serializedVersion: 2\n"
+    text += "    firstByte: 0\n    indexCount: 3\n    topology: 0\n    baseVertex: 0\n  m_Shapes:\n    vertices:\n"
+    text += "    - vertex: {x: 0, y: 0, z: 5}\n      normal: {x: 0, y: 0, z: 0}\n      index: 2\n    shapes:\n"
+    text += "    - firstVertex: 0\n      vertexCount: 1\n    channels:\n    - name: big\n      nameHash: 1\n"
+    text += "      frameIndex: 0\n      frameCount: 1\n  m_BindPose:\n"
+    for point in points:  # bind pose: mesh space to bone space, the bone sitting on that vertex
+        rows = [[1.0, 0.0, 0.0, -point[0]], [0.0, 1.0, 0.0, -point[1]], [0.0, 0.0, 1.0, -point[2]], [0.0, 0.0, 0.0, 1.0]]
+        values = [f"e{row}{column}: {rows[row][column]}" for row in range(4) for column in range(4)]
+        text += "  - " + "\n    ".join(values) + "\n"
+    text += "  m_BoneNameHashes: 00\n  m_MeshCompression: 0\n  m_IndexFormat: 0\n  m_IndexBuffer: 000001000200\n"
+    text += "  m_VertexData:\n    m_VertexCount: 3\n    m_Channels:\n"
+    for stream, offset, kind, dim in channels:
+        text += f"    - stream: {stream}\n      offset: {offset}\n      format: {kind}\n      dimension: {dim}\n"
+    return text + f"    m_DataSize: {len(streams)}\n    _typelessdata: {streams.hex()}\n"
+
+
+_MESH_ASSET_PROBE = r"""
+import sys
+sys.path.insert(0, sys.argv[sys.argv.index("--") + 1])
+import bpy, mathutils
+import u2r_mesh_asset
+
+data = bpy.data.armatures.new("rig")
+rig = bpy.data.objects.new("rig", data)
+bpy.context.scene.collection.objects.link(rig)
+bpy.context.view_layer.objects.active = rig
+bpy.ops.object.mode_set(mode="EDIT")
+for name, head in (("a", (0, 0, 1.0)), ("b", (0.1, 0, 1.0)), ("c", (0, 0, 1.2))):
+    bone = data.edit_bones.new(name)
+    bone.head, bone.tail = head, (head[0], head[1], head[2] + 0.05)
+bpy.ops.object.mode_set(mode="OBJECT")
+item = u2r_mesh_asset.import_asset_meshes(
+    bpy, mathutils, rig, [{"name": "Ahoge", "asset": sys.argv[sys.argv.index("--") + 2], "bones": ["a", "b", "c"]}],
+    {"Ahoge": [{"name": "Hair_mat"}]})[0]
+points = [item.matrix_world @ vertex.co for vertex in item.data.vertices]
+face = item.data.polygons[0]
+front = (points[face.vertices[1]] - points[face.vertices[0]]).cross(points[face.vertices[2]] - points[face.vertices[0]])
+print("ASSET", item.name, " ".join(f"{value:.3f}" for point in points for value in point), "winding=%.0f" % (1 if front.y > 0 else -1),
+      "groups=" + ",".join(group.name for group in item.vertex_groups))
+key = item.data.shape_keys.key_blocks["big"]
+print("EXTRA", item.data.materials[0].name, "%.3f" % (key.data[2].co.z - item.data.vertices[2].co.z))
+"""
+
+
+def _mesh_asset_checks(print_status_result) -> bool:
+    """A skinned renderer drawing a Unity Mesh asset is imported on the bones of the same names."""
+    import u2r_mesh_asset
+
+    mesh = u2r_mesh_asset.read_mesh(_mesh_asset_text())
+    read_ok = bool(mesh) and mesh["faces"] == [(0, 1, 2)] and mesh["positions"][2] == (0.0, 0.0, 20.0)
+    read_ok = read_ok and mesh["indices"][1] == (1, 0, 0, 0) and mesh["weights"][1][0] == 1.0 and len(mesh["binds"]) == 3
+    scene = "--- !u!137 &7\nSkinnedMeshRenderer:\n  m_Bones:\n  - {fileID: 11}\n  - {fileID: 12}\n  m_BlendShapeWeights: []\n"
+    read_ok = read_ok and u2r_mesh_asset.renderer_bone_names(scene, "7", {"11": {"name": "a"}}) == ["a", ""]
+    swapped = [{"name": "Hair"}, {"name": "Ahoge"}]
+    u2r_mesh_asset.mark_replacements(swapped, {"base.fbx": ["Hair", "Body"]})
+    read_ok = read_ok and [entry["replaces"] for entry in swapped] == [False, True]
+    blender_exe = _find_blender_exe()
+    blender_ok, detail = True, "blender=skipped (not found)"
+    if blender_exe:
+        with tempfile.TemporaryDirectory(prefix="u2r_mesh_asset_") as probe_dir:
+            script, asset = Path(probe_dir) / "mesh_asset_probe.py", Path(probe_dir) / "probe.asset"
+            script.write_text(_MESH_ASSET_PROBE, encoding="utf-8")
+            asset.write_text(_mesh_asset_text(), encoding="utf-8")
+            result = subprocess.run(
+                [blender_exe, "-b", "--factory-startup", "--python", str(script), "--", str(Path(__file__).resolve().parent), str(asset)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False,
+            )
+        found = re.search(r"ASSET Ahoge ([-0-9. ]+) winding=(-?1) groups=(\S+)", result.stdout)
+        placed = [round(float(value), 2) for value in found.group(1).split()] if found else []
+        # the three corners land on the bones; the face (seen from -y in Unity) faces the other way after the mirroring
+        blender_ok = placed == [0.0, 0.0, 1.0, 0.1, 0.0, 1.0, 0.0, 0.0, 1.2] and found.group(3) == "a,b,c" and found.group(2) == "1"
+        blender_ok = blender_ok and "EXTRA Hair_mat 0.050" in result.stdout  # material slot and blendshape
+        detail = f"corners={placed}, winding={found.group(2)}" if found else result.stdout[-400:]
+    return print_status_result(
+        "Skinned Unity Mesh assets (a split off ahoge, a choker) are imported", read_ok and blender_ok, f"read={read_ok} {detail}",
+    )
 
 
 def _face_corner_normal_checks(print_status_result) -> bool:

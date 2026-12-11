@@ -22,8 +22,8 @@ struct U2RLoopTrack {
     std::vector<float> weights;
 };
 
-// Reads the "LOOP" section starting at `cursor`; a file without one simply has no tracks
-inline bool ParseU2RLoopTracks(const std::string& bytes, size_t cursor, uint32_t vertexCount, std::vector<U2RLoopTrack>& out) {
+// Reads the "LOOP" section starting at `cursor` (left after it); a file without one simply has no tracks
+inline bool ParseU2RLoopTracks(const std::string& bytes, size_t& cursor, uint32_t vertexCount, std::vector<U2RLoopTrack>& out) {
     auto read = [&](void* target, size_t count) {
         if (count > bytes.size() - cursor) return false;
         if (count) std::memcpy(target, bytes.data() + cursor, count);
@@ -78,6 +78,24 @@ inline std::vector<U2RLoopBinding> U2RBindLoops(const std::vector<U2RLoopTrack>&
         }
     }
     return bound;
+}
+
+// The buffer vertices from `begin` up to `end` hold everything that moves by itself (looping parts and cloth), the
+// only stretch rewritten every frame. A buffer with nothing of the kind gets 0, 0
+inline void U2RMovedStretch(const std::vector<int32_t>& vertexIds, const std::vector<char>& cloth,
+                            const std::vector<U2RLoopBinding>& loops, size_t& begin, size_t& end) {
+    size_t lowest = vertexIds.size(), past = 0u;
+    auto take = [&](size_t vertex) {
+        if (vertex < lowest) lowest = vertex;
+        if (vertex + 1u > past) past = vertex + 1u;
+    };
+    for (size_t vertex = 0u; vertex < vertexIds.size(); ++vertex) {
+        const int32_t vertexId = vertexIds[vertex];
+        if (vertexId >= 0 && static_cast<size_t>(vertexId) < cloth.size() && cloth[static_cast<size_t>(vertexId)]) take(vertex);
+    }
+    for (const U2RLoopBinding& bound : loops) take(bound.vertex);
+    begin = past ? lowest : 0u;
+    end = past;
 }
 
 // The move at `seconds`, blended between the two nearest samples (the last one blends back into the first)

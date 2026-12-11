@@ -190,6 +190,15 @@ def _object_toggle_checks(print_status_result) -> bool:
         u2r_morph_export.match_bake_item([items[0], twin], "Backpack", ["Other"], "ITEMS") is twin
         and u2r_morph_export.match_bake_item([items[0], twin], "Backpack", ["Props"], "Items") is items[0]
     )
+    # a model file placed in the scene as is has no renderer of its own: its hair must still answer the menu switch
+    import blendshape_unity_yaml_layer
+    hair = dict(items[0], mesh="Hair_Back", orig_name="Hair_Back", fbx="lazy_hair", renderer="Blue/Hair_Back")
+    switches = u2r_morph_export.match_model_meshes([hair, items[0]], ["Hair_Back", "Backpack"], "Lazy_Hair", ["Blue"])
+    state = {"active_meshes": [], "active_meshes_by_fbx": {}, "mesh_materials": {}, "active_mat_guids_set": set(),
+             "explicit_disabled": set(), "fbx_instances": [], "attach_items": []}
+    blendshape_unity_yaml_layer.register_model_prefab_instance_in_plan(
+        Path("Lazy_Hair.fbx"), "scene_1", {"mesh_names": ["Hair_Back"]}, None, True, lambda *_args, **_kwargs: None, state, mesh_toggles=switches)
+    namesake_ok = namesake_ok and switches == {"Hair_Back": hair} and state["fbx_instances"][0].get("mesh_toggles") == switches
     header = COMMON_TOOLS_DIR.parent / "vtoon_asi" / "u2r" / "u2r_morph_runtime.hpp"
     prefix_ok = not header.is_file() or f'"{u2r_morph_export.TOGGLE_PREFIX}"' in header.read_text(encoding="utf-8")
     import blendshape_helper
@@ -402,6 +411,14 @@ def _prop_rig_checks(print_status_result) -> bool:
     usable = not any(broken(_rows(*scales), model) for scales in (
         (1.0, 1.0, 1.0), (1.4, 1.1, 1.1), (0.0, 0.0, 0.0), (3.0, 3.0, 3.0), (1.0, 0.68, 1.47), (-1.0, 1.0, 1.0)))
     usable = usable and not broken(_rows(0.9, 0.9, 0.9), _rows(0.01, 0.01, 0.01), outfit_scale=90.0)
+    # a second FBX in another unit (a hairstyle 100x smaller) is enlarged as a whole: not damage, but one odd bone still is
+    typical = yaml_layer.typical_scene_stretch
+    unit = _rows(0.01, 0.01, 0.01)
+    whole = typical([(_rows(1.0, 1.0, 1.0), unit)] * 9 + [(_rows(0.0, 0.0, 0.0), unit)])
+    usable = usable and abs(whole - 100.0) < 1e-6 and not broken(_rows(1.0, 1.0, 1.0), unit, whole)
+    damaged = damaged and broken(_rows(0.7, 0.3, -104.0), unit, whole)
+    mixed = [(_rows(*scales), model) for scales in ((60.0, 74.0, 0.4), (1.0, 1.0, 1.0), (2.35, 1.6, 0.39))]
+    usable = usable and typical(mixed, 1.0) == 1.0
     result = print_status_result(i18n.translate("tests.u2r_prop_scale"), damaged and usable)
     doc_data = {"go_to_tr": {"prop": "10"}, "bone_proxies": [{"go_fid": "prop", "enabled": True, "bone_reference": 18}]}
     transforms = {"12": {"father_tr": "11"}, "11": {"father_tr": "10"}, "10": {"father_tr": "0"}, "20": {"father_tr": "0"}}
@@ -939,8 +956,13 @@ def _raises(call) -> bool:
 
 
 def run_u2r_checks(print_status_result) -> bool:
+    import test_suite_u2r_cloth_layer
+    import test_suite_u2r_hotswap_layer
+
     return (
         _wrapped_string_checks(print_status_result)
+        & test_suite_u2r_cloth_layer.run_cloth_checks(print_status_result)
+        & test_suite_u2r_hotswap_layer.run_hotswap_checks(print_status_result)
         & _binary_layout_checks(print_status_result)
         & _object_toggle_checks(print_status_result)
         & _hidden_physbone_checks(print_status_result)

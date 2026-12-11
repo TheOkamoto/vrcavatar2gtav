@@ -13,6 +13,8 @@ import math
 import re
 import struct
 from pathlib import Path
+
+import u2r_name_tokens
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import error_handler_helper as err_helper
@@ -143,7 +145,7 @@ def remove_default_hair_meshes(
     if (
         remove_shinano_ears_if_replaced
         and "shinano" in lower_avatar
-        and any(tok in imported_lower_blob for tok in ("ear", "neko"))
+        and u2r_name_tokens.has_token(imported_lower_blob, ("ear", "neko"))
     ):
         targets.add("other_ear")
 
@@ -536,8 +538,8 @@ def _estimate_hair_cap_bounds(
     scalp_meshes = [
         mesh_obj
         for mesh_obj in imported_meshes
-        if any(tok in mesh_obj.name.lower() for tok in _SCALP_MESH_TOKENS)
-        and not any(tok in mesh_obj.name.lower() for tok in _ACCENT_EXCLUDE_TOKENS)
+        if u2r_name_tokens.has_token(mesh_obj.name.lower(), _SCALP_MESH_TOKENS)
+        and not u2r_name_tokens.has_token(mesh_obj.name.lower(), _ACCENT_EXCLUDE_TOKENS)
     ]
     target_meshes = scalp_meshes if scalp_meshes else list(imported_meshes)
     overall = _compute_mesh_world_bounds(bpy_module, target_meshes)
@@ -909,10 +911,7 @@ def configure_rpf7_decimate_modifier(
     collapse on fitted upper-torso garments so skin poke-through/T-junctions stay minimal.
     """
     low_name = str(getattr(obj_item, "name", "") or "").lower()
-    is_fitted_garment = any(
-        tok in low_name
-        for tok in ("sweat", "shirt", "corset", "top", "jersey", "dress", "bodysuit", "bra")
-    )
+    is_fitted_garment = u2r_name_tokens.has_token(low_name, ("sweat", "shirt", "corset", "top", "jersey", "dress", "bodysuit", "bra"))
     eff_ratio = max(0.80, float(ratio_val)) if is_fitted_garment else float(ratio_val)
     decimate_mod.decimate_type = "COLLAPSE"
     decimate_mod.ratio = eff_ratio
@@ -944,9 +943,7 @@ def rpf7_budget_priority_key(obj_item: Any) -> Tuple[int, int]:
     low_name = str(getattr(obj_item, "name", "") or "").lower()
     mesh_data = getattr(obj_item, "data", None)
     poly_count = len(getattr(mesh_data, "polygons", ()) or ())
-    is_small_fitted_torso = poly_count < 22000 and any(
-        tok in low_name for tok in _FITTED_TORSO_CLOTH_TOKENS
-    )
+    is_small_fitted_torso = poly_count < 22000 and u2r_name_tokens.has_token(low_name, _FITTED_TORSO_CLOTH_TOKENS)
     return (0 if is_small_fitted_torso else 1, poly_count)
 
 
@@ -957,9 +954,7 @@ def is_protected_small_torso_cloth(obj_item: Any, already_trimmed: bool) -> bool
     low_name = str(getattr(obj_item, "name", "") or "").lower()
     mesh_data = getattr(obj_item, "data", None)
     poly_count = len(getattr(mesh_data, "polygons", ()) or ())
-    return poly_count < 22000 and any(
-        tok in low_name for tok in _FITTED_TORSO_CLOTH_TOKENS
-    )
+    return poly_count < 22000 and u2r_name_tokens.has_token(low_name, _FITTED_TORSO_CLOTH_TOKENS)
 
 
 def _partition_component_by_z_bands(

@@ -109,6 +109,18 @@ Vanilla protagonist `.yft` skeletons contain dozens of helper/cloth bones that d
 4. **RAGE `uint16` vertex split (`split_oversized_material_geometries`):** meshes exceeding `30000` vertices per chunk are split to stay within RAGE index limits, and `lod_dist_high` is set to `9998.0`.
 5. **Hips, Skirt & Accessories ([`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) + [`universal_atlas_builder.py`](../scripts/common_tools/universal_atlas_builder.py)):** Balances waist/hip skirt and belt weights across `SKEL_Pelvis`, `SKEL_L_Thigh`, and `SKEL_R_Thigh` (`<= 4` influences/vertex), aligns bone-attached accessories, and maps each material onto the single external atlas.
 
+### 3.3 Chains Without Bones, Hairstyle Swap, Unity Cloth and Posed Meshes
+
+- **Chains left out by the bone budget:** a hair strand rides the bones of the most similar kept strand, but only when it starts within that strand's reach (its length, at least 10 cm). Chains, belts and jewelry never ride hair; they follow their parent bone. A loose arm strap that falls under gravity is set to hang along the arm, so it points down when the arm does.
+- **Hairstyle swap:** a hairstyle hidden on load shares the bones of the visible one. When the menu shows it, `GTAVPhysBones.asi` simulates it with its own rest bones and physics.
+- **Unity `Cloth`:** enabled components are exported from the NDMF bake and simulated for the player ped by `GTAVVToon.asi`.
+- **Meshes the FX layer moves with extra bones** (a folding fan): Unity bakes each pose as a blendshape and applies the starting state.
+- **Parts stored as Unity mesh files** (a split off ahoge, a choker): skinned renderers whose mesh is a `.asset` are imported on the avatar's bones. Compressed mesh files are reported and left out.
+- **Files in another unit** (a hair FBX a hundred times smaller): when the scene enlarges a whole armature by one factor, that is kept; only single bones scaled out of proportion are treated as broken.
+
+Cloth and posed meshes need the Unity export with the animator runtime and NDMF bake; an avatar given as a ZIP has neither.
+
+
 ---
 
 ## 4. Anime Lip Sync System (`FACIAL_jaw`)

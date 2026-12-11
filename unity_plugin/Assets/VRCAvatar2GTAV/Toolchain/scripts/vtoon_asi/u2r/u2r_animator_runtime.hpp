@@ -279,6 +279,7 @@ private:
     static constexpr uint64_t kNativeEntityExists = 0x7239B21A38F536BAull;
     static constexpr uint64_t kNativeGetEntityModel = 0x9F47B058362C84B5ull;
     static constexpr uint64_t kNativeGetEntitySpeed = 0xD5037BA82E12416Full;
+    static constexpr uint64_t kNativeGetEntitySpeedVector = 0x9A8D700A51CB7B0Dull;
     static constexpr uint64_t kNativeIsPedInVehicle = 0x997ABD671D25CA0Bull;
     static constexpr uint64_t kNativeIsPedRagdoll = 0x47E4E977581C5B55ull;
     static constexpr uint64_t kNativeIsPlayerAiming = 0x2E397FD2ECD37C87ull;
@@ -587,8 +588,13 @@ private:
             auto foundIter = params_.find(paramKey);
             if (foundIter != params_.end()) foundIter->second.curVal = valNum;
         };
+        // VRChat's velocities are in the avatar's own frame (X right, Z forward, Y up): strafing and walking
+        // backwards pick their own clips of the locomotion blend trees
+        const VToonNativeVec3 local = natives.CallVec3(kNativeGetEntitySpeedVector, pedHandle, true);
         setBuiltin("VelocityMagnitude", entSpeed);
-        setBuiltin("VelocityZ", entSpeed);
+        setBuiltin("VelocityX", local.posX);
+        setBuiltin("VelocityZ", local.posY);
+        setBuiltin("VelocityY", local.posZ);
         setBuiltin("Grounded", (!isFall && !isSwim) ? 1.0f : 0.0f);
         setBuiltin("Seated", inVeh ? 1.0f : 0.0f);
         setBuiltin("InStation", inVeh ? 1.0f : 0.0f);

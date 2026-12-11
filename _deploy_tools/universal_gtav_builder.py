@@ -355,6 +355,10 @@ def run_in_blender_build(manifest_path: Path) -> None:
     anim_info = manifest.get("animator_runtime") if isinstance(manifest.get("animator_runtime"), dict) else {}
     anim_manifest_file = str(anim_info.get("manifest_path") or "")
     anim_shapes = u2r_morph_export.load_animated_shapes(project_paths.to_host_path(anim_manifest_file)) if anim_manifest_file else {}
+    import u2r_pose_shapes  # the Unity-baked starting state of meshes moved by bones the game has not
+    pose_bake = anim_info.get("ndmf_bake") or anim_info.get("collider_bake")  # none for an avatar given as a ZIP
+    u2r_pose_shapes.apply_pose_shapes(mathutils, project_paths.to_host_path(pose_bake) if pose_bake else None,
+                                      active_meshes, bpy, src_armature)
     has_toggle_items = any(bool(obj_item.get(u2r_morph_export.TOGGLE_PROP)) for obj_item in active_meshes)
     if has_toggle_items:
         reset_shrink = 0
@@ -442,6 +446,22 @@ def run_in_blender_build(manifest_path: Path) -> None:
     pb_cfg = physbone_helper.load_physbone_config(project_paths.to_host_path(manifest["physbones_cfg"]))
     pb_chain_specs, pb_parent_map, _pb_custom_names, pb_bone_map_lower = (
         physbone_helper.build_chain_specs_from_config(pb_cfg)
+    )
+    import u2r_chain_joints
+    import u2r_rider_reach  # a borrowed chain only carries what lies within its reach
+
+    posed = {pose_item.name.lower(): pose_item for pose_item in src_armature.pose.bones}
+
+    def _rest_place(bone_name: str):
+        found = u2r_chain_joints.find_source_bone(posed, bone_name)
+        return None if found is None else tuple(src_armature.matrix_world @ found.head)
+
+    u2r_rider_reach.release_far_riders(pb_bone_map_lower, pb_cfg.get("riders"), pb_chain_specs, _rest_place)
+    import u2r_hanging_pieces  # an arm strap left without bones hangs with the lowered arm
+
+    u2r_hanging_pieces.hang_loose_pieces(
+        bpy, mathutils, src_armature, pb_cfg.get("hanging"),
+        lambda name: u2r_chain_joints.find_source_bone(posed, name), _find_humanoid_bone,
     )
 
     # 4. Evaluate meshes, strip face alpha overlays, remap UVs/weights into GTA V space
@@ -774,6 +794,10 @@ def run_in_blender_build(manifest_path: Path) -> None:
         project_paths.to_host_path(bake_file) if bake_file else None,
         src_armature, source_bones_lower, ped_armature, scale_factor, z_offset,
     )
+    cloth_bake = bake_file or anim_info.get("collider_bake")
+    morph_capture.cloth.place(project_paths.to_host_path(cloth_bake) if cloth_bake else None,
+                              src_armature, source_bones_lower, ped_armature, scale_factor, z_offset)
+    morph_capture.cloth.tag(processed_objs)
 
     # Prune any PhysBone chain whose mapped GTAV bones deform 0 vertices on the active Blender meshes
     # (catches forgotten loose dress PhysBones or outfits removed via alpha/transparent mesh strips).
@@ -814,7 +838,6 @@ def run_in_blender_build(manifest_path: Path) -> None:
         source_world_mat_func=_resolve_pb_mat,
         ped_world_matrices=ped_world_mats,
     )
-    import u2r_chain_joints
 
     for spec_item in pb_chain_specs:
         # how many Unity joints every game bone of the chain replaces (the runtime bends it accordingly)
@@ -823,6 +846,14 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 bone_rec["joints"] = u2r_chain_joints.count_joints(source_bones_lower, upper, lower)
     for chain_rec in physbone_chain_records:
         chain_rec["model"] = ped_name
+    import u2r_chain_variants
+    swapped = u2r_chain_variants.attach_variant_lines(
+        physbone_chain_records, pb_chain_specs, pb_cfg.get("chains", {}),
+        lambda specs, cfgs: physbone_helper.build_dynamic_physbone_chains(
+            ped_armature=ped_armature, chain_specs=specs, parent_map=pb_parent_map, chain_cfgs=cfgs,
+            source_world_mat_func=_resolve_pb_mat, ped_world_matrices=ped_world_mats))
+    if swapped:
+        print(f"[PhysBones] {swapped} chain(s) swap their physics when the menu shows another hairstyle.", flush=True)
     if physbone_chain_records and bool(manifest.get("physbone_colliders", True)):
         try:
             collider_bake = bake_file or anim_info.get("collider_bake")
@@ -1414,7 +1445,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
     if anim_info.get("bundle_dir"):
         u2r_particle_export.write_particle_bundle(bpy, particle_emitters, project_paths.to_host_path(anim_info["bundle_dir"]))
         morph_stats = morph_capture.write([joined_mesh_obj], project_paths.to_host_path(anim_info["bundle_dir"]))
-        print(f"[Morph] {morph_stats['shapes']} animated BlendShape(s) and {morph_stats['toggles']} item switch(es), {morph_stats['loops']} looping part(s) over "
+        print(f"[Morph] {morph_stats['shapes']} animated BlendShape(s) and {morph_stats['toggles']} item switch(es), {morph_stats['loops']} looping part(s), {morph_stats['cloths']} cloth(s) over "
               f"{morph_stats['vertices']} vertices for the game.", flush=True)
 
     # 8. Patch .yft skeleton with PyMateria

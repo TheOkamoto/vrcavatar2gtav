@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import unittest.mock
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Sequence, Tuple
 
 try:
     import test_suite_core_layer as core_suite
@@ -1276,6 +1276,59 @@ def _test_single_tex_ytd_and_physbone_unwrap() -> bool:
         and rig_layer._resolve_universal_target_bone("Head", "Body", {"head": "PB_Auto_Head_0"}) == "SKEL_Head"
         and rig_layer._resolve_universal_target_bone("Ribbon", "Ribbon", {}, src_parent_lookup=parent_lut) == "SKEL_Head"
     )
+    # a "shoulder" bone hanging from the upper arm follows the arm; the real shoulder stays the clavicle
+    arm_lut = {"left shoulder.002": "Upper_arm_support.L", "upper_arm_support.l": "Upper_arm.L", "upper_arm.l": "Shoulder.L",
+               "shoulder.l": "Chest"}
+    rig_ok = (rig_ok
+              and rig_layer._resolve_universal_target_bone("Left shoulder.002", "Charm", {}, src_parent_lookup=arm_lut) == "RB_L_ArmRoll"
+              and rig_layer._resolve_universal_target_bone("Shoulder.L", "Body", {}, src_parent_lookup=arm_lut) == "SKEL_L_Clavicle")
+    # a duplicate-numbered charm bone below the upper arm is not merged into the shoulder that shares its name
+    from modular_avatar_yaml_layer import resolve_ma_bone_mapping
+
+    body = {"Shoulder.L": "Chest", "Upper_arm.L": "Shoulder.L", "Hips": "Armature"}
+    outfit = {"Shoulder.L": "Chest", "Upper_arm.L": "Shoulder.L", "Left shoulder.002": "Upper_arm.L", "Hips.001": "Armature"}
+    merged = resolve_ma_bone_mapping(["Chest", "Shoulder.L", "Upper_arm.L", "Left shoulder.002", "Hips.001"],
+                                     ["Chest", "Shoulder.L", "Upper_arm.L", "Hips"], source_parents=outfit, target_parents=body)
+    rig_ok = rig_ok and "Left shoulder.002" not in merged and merged.get("Shoulder.L") == "Shoulder.L" and merged.get("Hips.001") == "Hips"
+    # normals stored per vertex with an index (dropped by Blender 4.0's importer) are read, other layouts untouched
+    import types
+    import u2r_fbx_indexed_normals
+
+    reads: list = []
+    importer = types.SimpleNamespace(
+        blen_read_geom_array_mapped_polyloop=lambda *args: reads.append("original"),
+        blen_read_geom_array_foreach_set_indexed=lambda *args: reads.append(args[4].tolist()))
+    quad = types.SimpleNamespace(vertices=[0, 1], loops=[types.SimpleNamespace(vertex_index=index) for index in (1, 0, 1)])
+    u2r_fbx_indexed_normals.install(importer)
+    u2r_fbx_indexed_normals.install(importer)
+    for mapping in (b"ByVertice", b"ByPolygonVertex"):
+        importer.blen_read_geom_array_mapped_polyloop(quad, None, "normal", None, [], [7, 8], mapping, b"IndexToDirect", 3, 3, b"")
+    rig_ok = rig_ok and reads == [[8, 7, 8], "original"]
+    # a rider the donor chain cannot reach (a corsage borrowing the antenna on top of the head) follows its parent
+    import u2r_rider_reach
+
+    places = {"aho.1": (0.0, 0.0, 1.50), "aho.2": (0.0, 0.0, 1.58), "corsage": (0.12, 0.05, 1.38),
+              "corsage.1": (0.03, 0.0, 1.50), "fringe": (0.02, 0.0, 1.47), "fringe.1": (0.02, 0.2, 1.30)}
+    borrowed = {name: "pb_aho_0" for name in ("corsage", "corsage.1", "fringe", "fringe.1")}
+    strands = {name: "SKEL_Head|" + name.split(".")[0] for name in borrowed}
+    released = u2r_rider_reach.release_far_riders(borrowed, strands,
+                                                  [("aho", "PB_Aho", ["aho.1", "aho.2"], ["pb_aho_0", "pb_aho_1"])], places.get)
+    rig_ok = rig_ok and released == 2 and borrowed == {  # each strand whole, judged where it starts
+        "corsage": "SKEL_Head", "corsage.1": "SKEL_Head", "fringe": "pb_aho_0", "fringe.1": "pb_aho_0"}
+    import physbone_cfg_ini_layer
+
+    with tempfile.TemporaryDirectory() as folder:  # a bone name with `%` survives the cfg
+        cfg = physbone_cfg_ini_layer.save_physbone_config(folder + "/r.cfg", {}, bone_mapping={"a": "b"},
+                                                          riders={"bow": "SKEL_Head|Bow 100%"})
+        rig_ok = rig_ok and physbone_cfg_ini_layer.load_physbone_config(cfg)["riders"] == {"bow": "SKEL_Head|Bow 100%"}
+
+    # only hair borrows hair: a glasses chain on the head never rides the bangs
+    import physbone_helper
+
+    hung = {"parent_bone": "SKEL_Head", "score_info": {"tier_key": "optional_straps_chains_and_belts"}}
+    hair = {"parent_bone": "SKEL_Head", "score_info": {"tier_key": "essential_ears_and_primary_hair"}}
+    rig_ok = rig_ok and physbone_helper._is_head_strand(hair) and not physbone_helper._is_head_strand(hung)
+
     # GTA V rests with the feet farther apart than the hips (about 4.4 degrees a side); a straight leg reads as zero
     vanilla_splay = rig_layer._leg_splay_degrees((0.096, 0.0, -0.092), (0.159, 0.0, -0.908), (-0.096, 0.0, -0.092))
     mirror_splay = rig_layer._leg_splay_degrees((-0.096, 0.0, -0.092), (-0.159, 0.0, -0.908), (0.096, 0.0, -0.092))
@@ -1847,7 +1900,7 @@ def test_restore_and_multislot_regressions() -> bool:
     editor_dir = PROJECT_ROOT_DIR / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
     csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
     csharp_ok = (not csharp_files) or (
-        len(csharp_files) == 16
+        len(csharp_files) == 17
         and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in csharp_files)
     )
 

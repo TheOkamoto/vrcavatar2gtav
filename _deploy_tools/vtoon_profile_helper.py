@@ -220,7 +220,7 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
         or floats.get("_Specular", 0.0) >= 0.5
         or floats.get("_SpecularMode", 0.0) >= 0.5
     )
-    metallic_val = _clamp_unit(floats.get("_Metallic", 0.0))
+    metallic_val = _clamp_unit(effective_metallic(floats))
     raw_smooth = max(float(floats.get("_Smoothness", 0.0)), float(floats.get("_Glossiness", 0.0)))
     has_smooth_tex = bool(tex_guids.get("_SmoothnessTex") or tex_guids.get("_SpecGlossMap") or tex_guids.get("_MetallicGlossMap"))
     eff_smooth = raw_smooth if (raw_smooth > 0.04 or not (use_reflection or use_specular or has_smooth_tex)) else 0.62
@@ -285,6 +285,13 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
         "spec_tile_luma": spec_tile_luma,
         "smooth_tile_luma": smooth_tile_luma,
     }
+
+
+def effective_metallic(floats: dict) -> float:
+    """_Metallic as the shader applies it: lilToon ignores it while Reflection is off (garments often keep 1.0)."""
+    if "_UseReflection" in floats and float(floats.get("_UseReflection", 0.0) or 0.0) < 0.5:
+        return 0.0
+    return float(floats.get("_Metallic", 0.0) or 0.0)
 
 
 def material_has_own_matcap(parsed_mat: dict | None) -> bool:
@@ -991,7 +998,7 @@ def create_packed_matcap_atlas(
                         continue
                     if role_key == "cloth":
                         matcap_alpha = float((role_colors.get("_MatCapColor") or (1.0, 1.0, 1.0, 0.0))[3])
-                        if not (role_floats.get("_UseReflection", 0.0) >= 0.5 or role_floats.get("_Metallic", 0.0) >= 0.35 or matcap_alpha >= 0.35):
+                        if not (role_floats.get("_UseReflection", 0.0) >= 0.5 or effective_metallic(role_floats) >= 0.35 or matcap_alpha >= 0.35):
                             continue
                 eligible_mats.append(mat_item)
             if eligible_mats:

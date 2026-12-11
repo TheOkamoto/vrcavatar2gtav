@@ -523,6 +523,9 @@ def import_fbx_safely(bpy_module: Any, **fbx_kwargs: Any) -> Any:
     """
     scene_objects = getattr(getattr(bpy_module, "data", None), "objects", None)
     before_names = {obj_item.name for obj_item in scene_objects} if scene_objects is not None else set()
+    import u2r_fbx_indexed_normals
+
+    u2r_fbx_indexed_normals.install()
     import_result = _import_fbx_guarded(bpy_module, **fbx_kwargs)
     if fbx_kwargs.get("filepath") and scene_objects is not None:
         new_objects = [obj_item for obj_item in bpy_module.data.objects if obj_item.name not in before_names]

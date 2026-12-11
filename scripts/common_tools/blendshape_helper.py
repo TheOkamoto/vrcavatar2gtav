@@ -19,6 +19,8 @@ import struct
 import sys
 import time
 from pathlib import Path
+
+import u2r_name_tokens
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 COMMON_TOOLS_DIR = Path(__file__).resolve().parent
@@ -174,9 +176,7 @@ def is_face_blendshape_key(
         return False
     if key_low in _FACE_EXACT_TOKENS or any(key_low.startswith(tok) or tok in key_low for tok in _FACE_KEY_PREFIXES_OR_TOKENS):
         return True
-    if any(mesh_tok in mesh_low for mesh_tok in ("face", "head")) and not any(
-        non_face in mesh_low for non_face in ("body", "cloth", "hair", "ear", "tail", "dress", "skirt")
-    ):
+    if u2r_name_tokens.has_token(mesh_low, ("face", "head")) and not u2r_name_tokens.has_token(mesh_low, ("body", "cloth", "hair", "ear", "tail", "dress", "skirt")):
         return True
     return False
 
@@ -996,6 +996,7 @@ def apply_ma_shape_changers_and_syncs(
         "chest_down",
     )
     contour_weights: Dict[str, float] = {}
+    contour_names: Dict[str, str] = {}  # the skin's own spelling of each
     for mesh_key, mesh_list in meshes_by_low.items():
         if not is_body_or_face_skin_mesh(mesh_key):
             continue
@@ -1007,6 +1008,7 @@ def apply_ma_shape_changers_and_syncs(
                 low_key = key_block.name.lower()
                 if low_key in contour_tokens and float(key_block.value) > 0.001:
                     contour_weights.setdefault(low_key, float(key_block.value))
+                    contour_names.setdefault(low_key, key_block.name)
     if contour_weights:
         explicit_weight_targets: Set[str] = {
             f"{str(mesh_name).lower()}::{str(shape_name).lower()}"
@@ -1024,17 +1026,21 @@ def apply_ma_shape_changers_and_syncs(
                 outfit_keys = getattr(outfit_obj.data, "shape_keys", None)
                 if not outfit_keys:
                     continue
+                # a retargeted outfit carries both its own `Breasts_Big` and the avatar's `Breasts_big`: they are one
+                # contour, applied once (both together grew the garment twice)
+                variants: Dict[str, List[Any]] = {}
                 for key_block in outfit_keys.key_blocks:
-                    low_key = key_block.name.lower()
-                    if (
-                        low_key in contour_weights
-                        and f"{mesh_key}::{low_key}" not in explicit_weight_targets
-                        and abs(float(key_block.value)) <= 0.001
-                    ):
-                        key_block.value = contour_weights[low_key]
-                        res["synced_blendshapes"] += 1
-                        if summary is not None:
-                            summary["synced_blendshapes"] = summary.get("synced_blendshapes", 0) + 1
+                    variants.setdefault(key_block.name.lower(), []).append(key_block)
+                for low_key, blocks in variants.items():
+                    if low_key not in contour_weights or f"{mesh_key}::{low_key}" in explicit_weight_targets:
+                        continue
+                    if any(abs(float(block.value)) > 0.001 for block in blocks):
+                        continue
+                    exact = [block for block in blocks if block.name == contour_names[low_key]]
+                    (exact or blocks)[0].value = contour_weights[low_key]
+                    res["synced_blendshapes"] += 1
+                    if summary is not None:
+                        summary["synced_blendshapes"] = summary.get("synced_blendshapes", 0) + 1
     return res
 
 

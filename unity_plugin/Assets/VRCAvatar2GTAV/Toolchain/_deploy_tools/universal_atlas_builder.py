@@ -17,6 +17,8 @@ import json
 import math
 import os
 from pathlib import Path
+
+import u2r_name_tokens
 import re
 import subprocess
 import sys
@@ -66,23 +68,61 @@ def _import_vtoon_profile_helper():
         return vtoon_profile_helper
 
 
+def _names_token(name: str, tokens: Sequence[str]) -> bool:
+    """A word of the name is one of `tokens` or ends in it (earring, hairpins): `pin` is not part of `Pink`."""
+    words = re.findall(r"[a-z]+|[^\W\d_a-zA-Z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(name or "")).lower())
+    return any(word.endswith(token) or word.endswith(token + "s") for word in words for token in tokens)
+
+
+def _face_mesh_materials(ma_plan: Optional[Dict[str, Any]]) -> set:
+    """Materials of the face mesh: VRChat's `Body`, when the body's skin is another mesh (`Body_base`, `Body all`)."""
+    meshes = {str(name).strip().lower(): mats for name, mats in ((ma_plan or {}).get("mesh_materials") or {}).items()}
+    if "body" not in meshes:
+        return set()
+    skin_elsewhere = any(name != "body" and (name.startswith("body") or any(
+        _names_token(str(mat.get("name", "")), ("body", "skin", "hada")) for mat in mats if isinstance(mat, dict)))
+        for name, mats in meshes.items())
+    return {str(mat.get("name", "")).lower() for mat in meshes["body"] if isinstance(mat, dict)} if skin_elsewhere else set()
+
+
+def _drop_unfound_matcap2nd(mat_name: str, parsed_mat: Dict[str, Any], resolve) -> None:
+    """A MatCap 2nd whose texture cannot be found would be added as a flat colour (a black swimsuit turned cream)."""
+    floats = parsed_mat.get("floats", {})
+    guid = parsed_mat.get("tex_guids", {}).get("_MatCap2ndTex")
+    if floats.get("_UseMatCap2nd", 0.0) >= 0.5 and guid and resolve(guid) is None:
+        floats["_UseMatCap2nd"] = 0.0
+        print(f"[VToon] WARNING: '{mat_name}': MatCap 2nd texture {guid} not found in the project; effect left off.", flush=True)
+
+
+def _report_material_roles(records: Sequence[Dict[str, Any]]) -> None:
+    """One line per shading type, so a face or garment shaded as metal shows in the build log."""
+    labels = ("cloth", "skin", "face", "eyes", "hair", "hair alpha", "nails", "metal", "transparent")
+    grouped: Dict[int, List[str]] = {}
+    for record in records:
+        if ":" not in record["reg_name"] and "/" not in record["reg_name"]:
+            grouped.setdefault(int(record["slot_type"]), []).append(record["reg_name"])
+    for slot_type in sorted(grouped):
+        label = labels[slot_type] if 0 <= slot_type < len(labels) else str(slot_type)
+        print(f"[VToon] shaded as {label}: {', '.join(sorted(grouped[slot_type]))}", flush=True)
+
+
 def _guess_atlas_vtoon_slot(mat_names: Sequence[str], mat_path: str = "") -> int:
     """Infer VToon material slot enum from material names and path context across Booth avatars."""
     vtoon_mod = _import_vtoon_profile_helper()
     joined = " ".join(str(name or "").lower() for name in mat_names)
-    if any(tok in joined for tok in ("face", "head", "mouth", "tongue", "tooth", "kao")):
+    if u2r_name_tokens.has_token(joined, ("face", "head", "mouth", "tongue", "tooth", "kao")):
         return vtoon_mod.SLOT_FACE
-    if any(tok in joined for tok in ("eye", "iris", "pupil", "highlight", "lash", "brow", "cornea", "hitomi", "matsuge", "mayu")):
+    if u2r_name_tokens.has_token(joined, ("eye", "iris", "pupil", "highlight", "lash", "brow", "cornea", "hitomi", "matsuge", "mayu")):
         return vtoon_mod.SLOT_EYES
-    if any(tok in joined for tok in ("body", "skin", "hada")):
+    if u2r_name_tokens.has_token(joined, ("body", "skin", "hada")):
         return vtoon_mod.SLOT_SKIN
     hair_tokens = ("hair", "bang", "kami", "ahoge", "twin", "pony", "bob", "wig")
-    if any(tok in joined for tok in hair_tokens):
+    if u2r_name_tokens.has_token(joined, hair_tokens):
         return vtoon_mod.SLOT_HAIR
     if mat_path:
         path_parts = Path(str(mat_path)).parts
         path_hint = " ".join(path_parts[-4:-1] if len(path_parts) >= 2 else path_parts).lower()
-        if any(tok in path_hint for tok in hair_tokens) and not any(
+        if u2r_name_tokens.has_token(path_hint, hair_tokens) and not any(
             skip_tok in path_hint or skip_tok in joined for skip_tok in ("accessories", "pin", "halo", "ribbon")
         ):
             return vtoon_mod.SLOT_HAIR
@@ -105,7 +145,6 @@ def _collect_mat_paths_by_role(tile_entries: Sequence[Dict[str, Any]]) -> Dict[s
         if not mat_path_str or not Path(mat_path_str).is_file():
             continue
         mat_names = [str(name or "") for name in (entry_data.get("materials") or [])]
-        joined = " ".join(mat_names).lower()
         slot_guess = _guess_atlas_vtoon_slot(mat_names, mat_path=mat_path_str)
         if slot_guess == vtoon_mod.SLOT_SKIN:
             if mat_path_str not in seen["skin"]:
@@ -121,8 +160,8 @@ def _collect_mat_paths_by_role(tile_entries: Sequence[Dict[str, Any]]) -> Dict[s
             role_key = "hair"
         else:
             parsed_mat = vtoon_mod.parse_liltoon_mat_file(Path(mat_path_str))
-            is_metallic = float(parsed_mat.get("floats", {}).get("_Metallic", 0.0) or 0.0) >= 0.45
-            role_key = "accent" if (is_metallic or any(tok in joined for tok in accent_tokens)) else "cloth"
+            is_metallic = vtoon_mod.effective_metallic(parsed_mat.get("floats", {})) >= 0.45
+            role_key = "accent" if (is_metallic or any(_names_token(name, accent_tokens) for name in mat_names)) else "cloth"
         if mat_path_str not in seen[role_key]:
             seen[role_key].add(mat_path_str)
             grouped[role_key].append(mat_path_str)
@@ -1228,6 +1267,7 @@ def build_universal_avatar_atlas(
             "metal", "silver", "gold", "halo", "pin", "acc", "chain",
             "ring", "buckle", "zip", "button", "glass", "lens", "pearl",
         )
+        face_materials = _face_mesh_materials(ma_plan)
         region_records = []
         matcap_main_textures = {}
         role_quadrant_slots = (
@@ -1242,7 +1282,7 @@ def build_universal_avatar_atlas(
                 reg_mat_path,
                 assets_root=assets_anchor,
             )
-            parsed_mat_metallic = float(parsed_mat.get("floats", {}).get("_Metallic", 0.0) or 0.0)
+            parsed_mat_metallic = vtoon_profile_helper.effective_metallic(parsed_mat.get("floats", {}))
             metal_mask_guid = parsed_mat.get("tex_guids", {}).get("_MetallicGlossMap")
             resolved_metal_mask = None
             if metal_mask_guid and reg_mat_path:
@@ -1285,9 +1325,13 @@ def build_universal_avatar_atlas(
             elif "nail" in low_mat:
                 slot_id = vtoon_profile_helper.SLOT_NAILS
                 rim_mask, preset_shadow_mask = 0.85, 0.90
-            elif any(tok in low_mat for tok in metal_tokens) or eff_metallic >= 0.35:
+            elif _names_token(reg_name, metal_tokens) or eff_metallic >= 0.35:
                 slot_id = vtoon_profile_helper.SLOT_METAL
                 rim_mask, preset_shadow_mask = 0.85, 0.92
+            elif low_mat in face_materials and not vtoon_profile_helper.material_has_own_matcap(parsed_mat):
+                # (a shiny piece built into the face mesh keeps its own MatCap instead)
+                slot_id = vtoon_profile_helper.SLOT_FACE
+                rim_mask, preset_shadow_mask = 0.20, 0.88
             elif str(reg_data.get("alpha_mode")) == "transparent":
                 glass_tokens = (
                     "glass", "lens", "crystal", "gem", "jewel", "water",
@@ -1296,7 +1340,7 @@ def build_universal_avatar_atlas(
                 )
                 has_diffuse_tex = bool(str(reg_data.get("diffuse_src", "") or "").strip())
                 is_refract = parsed_mat.get("shader_guid", "") in hair_bake_layer.LILTOON_REFRACTION_SHADER_GUIDS
-                if is_refract or (not has_diffuse_tex) or any(tok in low_mat for tok in glass_tokens):
+                if is_refract or (not has_diffuse_tex) or _names_token(reg_name, glass_tokens):
                     slot_id = vtoon_profile_helper.SLOT_TRANSPARENT
                     rim_mask, preset_shadow_mask = 0.65, 0.15
                 else:
@@ -1318,6 +1362,9 @@ def build_universal_avatar_atlas(
                 # Its own main MatCap in the texture grid instead of the shared role quadrant (vtoon_matcap2nd.py)
                 own_matcap_tex = vtoon_profile_helper.vtoon_matcap2nd.matcap_main_texture_from_mat(
                     parsed_mat, lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor))
+            if reg_mat_path:
+                _drop_unfound_matcap2nd(reg_name, parsed_mat, lambda tex_guid: hair_bake_layer.resolve_unity_guid(
+                    tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor))
             slot_fields = vtoon_profile_helper.build_vtoon_slot_from_mat(parsed_mat, slot_type=slot_id, albedo_color_already_baked=True)
             # lilToon Glitter cells are tiled over the material UV: rescale to this region of the atlas (vtoon_glitter.py)
             vtoon_profile_helper.vtoon_glitter.glitter_tiling_to_atlas(slot_fields, reg_data["u_scale"], reg_data["v_scale"])
@@ -1343,6 +1390,7 @@ def build_universal_avatar_atlas(
             })
         # Materials of one surface type with different lilToon settings get their own LUT slot (vtoon_slot_variants.py)
         variant_slots = vtoon_slot_variants.assign_variant_slots(region_records)
+        _report_material_roles(region_records)
         for rec_item, slot_id in zip(region_records, variant_slots):
             reg_name, reg_data, reg_mat_path, parsed_mat = rec_item["reg_name"], rec_item["reg_data"], rec_item["reg_mat_path"], rec_item["parsed_mat"]
             rim_mask, rim_mask_second = rec_item["rim_mask"], rec_item["rim_mask_second"]

@@ -489,7 +489,7 @@ def format_physbone_priority_summary(
     ]
     if len(discarded_items) > max_items:
         preview_tokens.append(f"+{len(discarded_items) - max_items} more")
-    return summary + f"; discarded {drop_cnt} non-essential chains bound rigidly: {', '.join(preview_tokens)}"
+    return summary + f"; discarded {drop_cnt} chains without bones of their own: {', '.join(preview_tokens)}"
 
 PARENT_BONE_TAGS: Dict[str, int] = {
     "SKEL_Head": SKEL_HEAD_TAG,

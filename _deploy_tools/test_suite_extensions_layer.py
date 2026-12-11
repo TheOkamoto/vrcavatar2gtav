@@ -1602,7 +1602,7 @@ def test_universal_npc_pipeline() -> bool:
         )
         suite_passed &= print_status_result(
             "Prefab scoped ingest, protagonist VToon IDs & non-destructive Unity plugin install",
-            unity_plugin_ok and budget_ok and workspace_redirect_ok and atlas_res_ok and sec_budget_ok and pkg_paths_ok and bundled_first_ok and len(editor_csharp_files) == 16,
+            unity_plugin_ok and budget_ok and workspace_redirect_ok and atlas_res_ok and sec_budget_ok and pkg_paths_ok and bundled_first_ok and len(editor_csharp_files) == 17,
             f"kind={ingested_prefab.get('source_kind')} cs_files={len(editor_csharp_files)} pkg_entries={len(packed_asset_paths)} bundled_first={bundled_first_ok} mismatches={len(toolchain_mismatches)}",
         )
         import numpy as _np

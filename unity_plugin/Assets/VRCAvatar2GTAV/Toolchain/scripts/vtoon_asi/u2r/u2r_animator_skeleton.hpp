@@ -274,6 +274,15 @@ public:
         return PushPoseToSkeleton(lastRootDelta_, lastBoneQuats_, lastWeight_);
     }
 
+    // The live ped's matrix arrays, for readers outside the pose player (u2r_cloth_runtime.hpp)
+    bool LocatePedSkeleton(VToonNativeInvoker& natives, int pedHandle, uint64_t& objectMats, uint64_t& pedMatrix,
+                           uint32_t& boneCount) {
+        if (!EnsurePedSkeletonResolved(natives, pedHandle)) return false;
+        objectMats = resolvedObjectPtr_;
+        boneCount = resolvedNumBones_;
+        return SafeAnimReadU64(resolvedCrSkel_ + 0x08u, pedMatrix);
+    }
+
     std::string DescribeActivePose() const {
         if (!sharedSync_.active || activeClipName_.empty()) return "";
         return "vrc_pose=" + activeClipName_;

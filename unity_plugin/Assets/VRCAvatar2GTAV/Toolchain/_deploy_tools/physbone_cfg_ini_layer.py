@@ -14,6 +14,7 @@ import collections as collections_module
 import math
 import os as operating_system
 from pathlib import Path
+import u2r_chain_variants
 import re as regex_module
 import struct
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
@@ -132,6 +133,7 @@ def load_physbone_config(cfg_path: Union[str, Path]) -> Dict[str, Any]:
         sec = parser[section_name]
         chain_bones = split_bone_names(sec.get("chain_bones", ""))
         source_bones = split_bone_names(sec.get("source_bones", ""))
+        variants = u2r_chain_variants.read_cfg_value(sec.get("variants", ""))
         parent_bone_name = sec.get("parent_bone", "SKEL_Head").strip() or "SKEL_Head"
         default_parent_tag = PARENT_BONE_TAGS.get(parent_bone_name, SKEL_HEAD_TAG)
         gtav_chain_name = sec.get("gtav_chain_name", "").strip()
@@ -147,6 +149,7 @@ def load_physbone_config(cfg_path: Union[str, Path]) -> Dict[str, Any]:
             "root_bone": sec.get("root_bone", chain_bones[0] if chain_bones else ""),
             "chain_bones": chain_bones,
             "source_bones": source_bones,
+            **({"variants": variants[0], "toggle_objects": variants[1]} if variants[0] else {}),
             "parent_bone": parent_bone_name,
             "parent_bone_tag": sec.getint("parent_bone_tag", default_parent_tag),
             "version": sec.getint("version", 1),
@@ -181,6 +184,8 @@ def load_physbone_config(cfg_path: Union[str, Path]) -> Dict[str, Any]:
         "metadata": metadata,
         "bone_mapping": bone_mapping,
         "bone_mapping_ci": bone_mapping_lower,
+        "riders": dict(parser["riders"]) if parser.has_section("riders") else {},
+        "hanging": dict(parser["hanging"]) if parser.has_section("hanging") else {},
         "chains": chains,
     }
 
@@ -241,6 +246,8 @@ def save_physbone_config(
     metadata: Optional[Dict[str, object]] = None,
     bone_mapping: Optional[Dict[str, str]] = None,
     header_comments: Optional[Sequence[str]] = None,
+    riders: Optional[Dict[str, str]] = None,
+    hanging: Optional[Dict[str, str]] = None,
 ) -> Path:
     """Write PhysBone parameters and bone mappings to an INI-style .cfg file."""
     resolved_path = Path(cfg_path)
@@ -266,6 +273,11 @@ def save_physbone_config(
     map_dict = bone_mapping or dict(PLAYER_ZERO_MICHAEL_BONE_MAP)
     for src_name, dst_name in map_dict.items():
         lines.append(f"{src_name} = {dst_name}")
+    if riders:
+        # `%%`: the cfg is read with interpolation, and the value carries a source bone name
+        lines.extend(["", "[riders]"] + [f"{src_name} = {value.replace('%', '%%')}" for src_name, value in riders.items()])
+    if hanging:
+        lines.extend(["", "[hanging]"] + [f"{src_name} = {value}" for src_name, value in hanging.items()])
 
     for chain_key, cfg_data in chain_configs.items():
         lines.extend(["", f"[chain.{chain_key}]"])
@@ -274,6 +286,8 @@ def save_physbone_config(
         lines.append(f"root_bone = {cfg_data.get('root_bone', '')}")
         lines.append(f"chain_bones = {join_bone_names(cfg_data.get('chain_bones', []))}")
         lines.append(f"source_bones = {join_bone_names(cfg_data.get('source_bones', []))}")
+        if cfg_data.get("variants"):
+            lines.append(f"variants = {u2r_chain_variants.cfg_value(cfg_data)}")
         parent_bone = str(cfg_data.get("parent_bone", "SKEL_Head"))
         parent_tag = int(cfg_data.get("parent_bone_tag", PARENT_BONE_TAGS.get(parent_bone, SKEL_HEAD_TAG)))
         lines.append(f"parent_bone = {parent_bone}")
@@ -434,7 +448,7 @@ def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
     """Parse existing [Chain_*] sections from GTAVPhysBones.ini into record dicts."""
     if not ini_path.is_file():
         return []
-    parser = ConfigParser()
+    parser = ConfigParser(interpolation=None)  # the plugin reads the file literally
     parser.optionxform = str
     with ini_path.open("r", encoding="utf-8", errors="replace") as handle:
         parser.read_file(handle)
@@ -485,6 +499,8 @@ def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
                 },
                 "bones": bones,
                 **({"collision": collision} if collision else {}),
+                # the other hairstyles of these bones: kept as written when another ped's build rewrites the file
+                "variant_lines": [f"{key} = {value}" for key, value in sec.items() if key.startswith(("variant_", "toggle_objects"))],
             }
         )
     return records
@@ -761,6 +777,7 @@ def export_physbone_asi_ini(
         lines.append(f"is_animated = {int(cfg_data.get('is_animated', 1))}")
         if isinstance(record.get("collision"), dict):
             _write_ini_collision(lines, record["collision"])
+        lines.extend(record.get("variant_lines") or ())
 
         seg_lengths = []
         for bone_idx in range(len(bone_list) - 1):

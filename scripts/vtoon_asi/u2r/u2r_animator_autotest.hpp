@@ -103,6 +103,8 @@ private:
         int selectSector = -2;
         std::string selectPath;
         std::string moveGait;
+        int baseLayer = -1;    // `base_layer = 0|1`: turns the avatar's VRChat locomotion layer off or on
+        bool logPose = false;  // `log_pose = 1`: every frame of the shot goes to pose_log.csv
         std::string placeSpec;
         std::string outfitSpec;  // `outfit = component,drawable,texture`: a clothing variation (3 = torso), as missions force
         bool followCam = false;
@@ -221,6 +223,8 @@ private:
         shotSpec.selectSector = IniInt(iniPath, secName.c_str(), Wide("select_sector"), -2);
         shotSpec.selectPath = Narrow(ReadText(iniPath, secName.c_str(), Wide("select_path"), Wide("")));
         shotSpec.moveGait = Narrow(ReadText(iniPath, secName.c_str(), Wide("move"), Wide("")));
+        shotSpec.baseLayer = static_cast<int>(IniInt(iniPath, secName.c_str(), Wide("base_layer"), -1));
+        shotSpec.logPose = IniInt(iniPath, secName.c_str(), Wide("log_pose"), 0) != 0;
         shotSpec.placeSpec = Narrow(ReadText(iniPath, secName.c_str(), Wide("place"), Wide("")));
         shotSpec.outfitSpec = Narrow(ReadText(iniPath, secName.c_str(), Wide("outfit"), Wide("")));
         shotSpec.followCam = IniInt(iniPath, secName.c_str(), Wide("follow"), 0) != 0;
@@ -234,6 +238,23 @@ private:
         shotSpec.hidePlayer = ReadText(iniPath, secName.c_str(), Wide("hide_player"), Wide("0")) == Wide("1");
         shotSpec.cutsceneName = Narrow(ReadText(iniPath, secName.c_str(), Wide("cutscene"), Wide("")));
         return shotSpec;
+    }
+
+    // Pelvis, chest, head, then thigh/calf/foot and upper arm/forearm/hand of the left and the right side
+    void LogPose(VToonNativeInvoker& natives, const std::string& shotName, uint64_t nowMs) {
+        static const std::vector<int> kLogTags = {11816, 24818, 31086, 58271, 63931, 14201, 45509, 61163, 18905,
+                                                  51826, 36864, 52301, 40269, 28252, 57005};
+        const int ped = natives.CallInt(kPlayerPedId);
+        std::vector<float> xyz;
+        if (!VToonAnimatorDriver::Instance().PedBonePositions(natives, ped, kLogTags, xyz)) return;
+        FILE* logFile = _wfopen((outDir_ + Wide("\\pose_log.csv")).c_str(), Wide("a").c_str());
+        if (!logFile) return;
+        std::fprintf(logFile, "%s,%llu,%.4f,%.4f", shotName.c_str(), static_cast<unsigned long long>(nowMs),
+                     VToonAnimatorRuntime::Instance().GetParamFloat("VelocityX", 0.0f),
+                     VToonAnimatorRuntime::Instance().GetParamFloat("VelocityZ", 0.0f));
+        for (float value : xyz) std::fprintf(logFile, ",%.4f", value);
+        std::fprintf(logFile, "\n");
+        std::fclose(logFile);
     }
 
     void AppendStatus(const std::string& lineText) {
@@ -398,6 +419,7 @@ private:
             natives.Call(kPointCamAtEntity, camHandle_, pedHandle, 0.0f, 0.0f, 0.05f + shotSpec.aimHeight, true);
         }
         MovePed(natives, pedHandle, shotSpec.moveGait);
+        if (shotSpec.baseLayer >= 0) VToonAnimatorRuntime::Instance().SetBaseLayerEnabled(shotSpec.baseLayer != 0);
         natives.Call(kSetCamActive, camHandle_, true);
         natives.Call(kRenderScriptCams, true, false, 0, true, false);
 
@@ -479,7 +501,10 @@ private:
             natives.Call(kSetGameplayCamRelativePitch, lookShot.lookPitchDeg * std::sin(turnDeg * 0.0174533f), 1.0f);
             return;
         }
-        if (nowMs < waitUntilMs_) return;
+        if (nowMs < waitUntilMs_) {
+            if (lookShot.logPose) LogPose(natives, lookShot.shotName, nowMs);
+            return;
+        }
         char fileName[160] = {};
         std::snprintf(fileName, sizeof(fileName), "%02d_%s.png", static_cast<int>(shotCursor_) + 1, shotList_[shotCursor_].shotName.c_str());
         lastFile_ = fileName;

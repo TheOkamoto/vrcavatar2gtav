@@ -24,6 +24,7 @@ import struct
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+import u2r_cloth_export
 import u2r_loop_motion
 
 TOGGLE_PREFIX = "@"
@@ -102,6 +103,16 @@ def match_bake_item(candidates: Sequence[Dict[str, Any]], obj_name: str, parent_
         hits,
         key=lambda item: sum(1 for seg in item["renderer"].split("/")[:-1] if seg.strip().lower() in parents),
     )
+
+
+def match_model_meshes(
+    items: Sequence[Dict[str, Any]], mesh_names: Iterable[str], fbx_stem: str, parent_names: Iterable[str]
+) -> Dict[str, Dict[str, Any]]:
+    """Switch records of a model file placed in the scene as is: no renderer of its own, so matched by mesh and file."""
+    stem = fbx_stem.strip().lower()
+    of_file = [item for item in items if str(item.get("fbx", "")).strip().lower() == stem]
+    found = {name: match_bake_item(of_file, name, parent_names, stem) for name in mesh_names} if of_file else {}
+    return {name: hit for name, hit in found.items() if hit is not None}
 
 
 def match_bake_renderers(
@@ -188,11 +199,24 @@ def loads_hidden(obj: Any) -> bool:
 
 
 def woken_names(ma_plan: Any) -> Set[str]:
-    names: Set[str] = set()
+    """Names of what starts hidden but the menu can bring up (toggle meshes and the objects that hold them)."""
+    names: Set[str] = set((ma_plan or {}).get("toggle_hidden_objects") or ())
     for spec in (ma_plan or {}).get("fbx_instances") or ():
         for mesh_name, record in (spec.get("mesh_toggles") or {}).items():
             if record.get("hidden"):
                 names.add(str(mesh_name).strip().lower())
+    return names
+
+
+def shown_names(ma_plan: Any) -> Set[str]:
+    """
+    Names of objects the avatar shows on load because the menu or an `Object Toggle` switches them on, although the
+    scene may store them off (a hair that is off in the scene file and on by default keeps its PhysBones).
+    """
+    names: Set[str] = set((ma_plan or {}).get("toggle_shown_objects") or ())
+    for path, shown in ((ma_plan or {}).get("object_toggles") or {}).items():
+        if shown:
+            names.add(str(path).rstrip("/").rsplit("/", 1)[-1].strip().lower())
     return names
 
 
@@ -362,6 +386,7 @@ class U2RMorphCapture:
         self.sources: List[Dict[str, Any]] = []
         self.toggles = ToggleRecords()
         self.loops = u2r_loop_motion.LoopRecords()
+        self.cloth = u2r_cloth_export.ClothRecords()
 
     def capture(self, src_obj: Any, new_mesh: Any, kept_orig_indices: Sequence[int], scale_factor: float) -> int:
         """Call once `new_mesh` is in game space and before anything else edits it."""
@@ -463,6 +488,7 @@ class U2RMorphCapture:
                     record[2].append(final[moved])
             self.toggles.collect(mesh, base_index)
             self.loops.collect(mesh, coords, base_index)
+            self.cloth.collect(mesh_obj, coords, base_index)
             base_index += count
 
         shapes = [
@@ -471,12 +497,16 @@ class U2RMorphCapture:
         ]
         toggles = self.toggles.records()
         tracks = self.loops.tracks()
-        stats = {"shapes": len(shapes), "toggles": len(toggles), "loops": len(tracks), "vertices": base_index}
-        if not shapes and not toggles and not tracks:
+        cloth = self.cloth.section()
+        stats = {"shapes": len(shapes), "toggles": len(toggles), "loops": len(tracks), "cloths": len(self.cloth.encoded),
+                 "vertices": base_index}
+        if not shapes and not toggles and not tracks and not cloth:
             if out_path.is_file():
                 out_path.unlink()
             return stats
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(encode_morph_file(numpy.concatenate(all_positions), shapes + toggles)
-                             + u2r_loop_motion.encode_tracks(tracks))
+        loops = u2r_loop_motion.encode_tracks(tracks)
+        if cloth and not loops:  # the cloth section follows the loop section: an empty one keeps its place
+            loops = u2r_loop_motion.LOOP_MAGIC + struct.pack("<I", 0)
+        out_path.write_bytes(encode_morph_file(numpy.concatenate(all_positions), shapes + toggles) + loops + cloth)
         return stats

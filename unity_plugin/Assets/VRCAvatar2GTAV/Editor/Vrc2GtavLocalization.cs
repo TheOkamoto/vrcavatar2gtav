@@ -528,9 +528,9 @@ namespace Vrc2Gtav.Editor
             },
             ["anim.ndmf_hint"] = new[]
             {
-                "Uses the same result VRChat would upload, so menus, toggles and sounds made by any NDMF plugin are exported. Falls back to the offline emulation when NDMF is missing.",
-                "Usa o mesmo resultado que o VRChat enviaria, então menus, toggles e sons de qualquer plugin NDMF são exportados. Sem NDMF, usa a emulação offline.",
-                "VRChat がアップロードするのと同じ結果を使うため、あらゆる NDMF プラグインのメニュー・トグル・サウンドが出力されます。NDMF が無い場合はオフライン処理に切り替わります。"
+                "Uses the same result VRChat would upload, so menus, toggles and sounds made by any NDMF plugin are exported, as are Unity Cloth and meshes the FX layer moves (a folding fan). Falls back to the offline emulation when NDMF is missing.",
+                "Usa o mesmo resultado que o VRChat enviaria, então menus, toggles e sons de qualquer plugin NDMF são exportados, assim como o Cloth do Unity e malhas que a camada FX move (um leque que abre). Sem NDMF, usa a emulação offline.",
+                "VRChat がアップロードするのと同じ結果を使うため、あらゆる NDMF プラグインのメニュー・トグル・サウンドに加え、Unity の Cloth と FX レイヤーが動かすメッシュ（開閉する扇子など）も出力されます。NDMF が無い場合はオフライン処理に切り替わります。"
             },
             ["anim.btn_import_descriptor"] = new[]
             {

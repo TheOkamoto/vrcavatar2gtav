@@ -60,6 +60,16 @@ struct ColliderWorld {
 constexpr int kMaxCollidersPerChain = 24;
 constexpr int kMaxRadiusCurveSamples = 16;
 
+/** Another hairstyle on the same bones: its own rest strand and physics, used while the menu shows it. */
+struct ChainVariant {
+    std::string object;  // name of the menu object that shows this hairstyle (lower case)
+    float pull = 0.2f, spring = 0.35f, stiffness = 0.2f, gravity = 0.0f, gravityFalloff = 0.0f, immobile = 0.3f;
+    float maxAngleX = 50.0f, maxAngleZ = 45.0f;
+    int immobileType = 0, integrationType = 0, limitType = 1, version = 0;
+    std::vector<BoneNodeCfg> bones;
+    std::vector<float> segLengths;
+};
+
 /** Full VRChat VRCPhysBone chain parameters and live Verlet integration buffers. */
 struct PhysBoneChain {
     std::string name;
@@ -89,6 +99,10 @@ struct PhysBoneChain {
     Quat goodParentRot{0.0f, 0.0f, 0.0f, 1.0f};
     int parentRejectStreak = 0;
     std::vector<BoneNodeCfg> bones;
+    std::vector<std::string> toggleObjects;  // objects that hide the hairstyle these bones were made for
+    std::vector<ChainVariant> variants;
+    int activeVariant = -1;
+    ChainVariant authored;  // the chain's own parameters while a variant overrides them
 
     // Runtime Verlet state in GTA world coordinates
     bool initialized = false;
@@ -307,6 +321,48 @@ inline Quat ParseQuat(const std::string& val_str) {
     return QuatNorm({coords[0], coords[1], coords[2], coords[3]});
 }
 
+/** `toggle_objects` and `variant_<n>_*` of a [Chain_*] section; false for any other key. */
+inline bool ParseVariantKey(PhysBoneChain& chain_ref, const std::string& key, const std::string& val) {
+    if (key == "toggle_objects") {
+        std::stringstream names(val);
+        for (std::string token; std::getline(names, token, '|');) chain_ref.toggleObjects.push_back(Trim(token));
+        return true;
+    }
+    if (key == "variant_count") return true;
+    if (key.rfind("variant_", 0) != 0) return false;
+    const size_t under = key.find('_', 8);
+    const int number = under == std::string::npos ? -1 : std::atoi(key.substr(8, under - 8).c_str());
+    if (number < 0 || number >= 8) return true;
+    if (number >= static_cast<int>(chain_ref.variants.size())) chain_ref.variants.resize(number + 1);
+    ChainVariant& variant = chain_ref.variants[number];
+    const std::string sub = key.substr(under + 1);
+    const float num = static_cast<float>(std::atof(val.c_str()));
+    if (sub == "object") variant.object = val;
+    else if (sub == "pull") variant.pull = num;
+    else if (sub == "spring") variant.spring = num;
+    else if (sub == "stiffness") variant.stiffness = num;
+    else if (sub == "gravity") variant.gravity = num;
+    else if (sub == "gravity_falloff") variant.gravityFalloff = num;
+    else if (sub == "immobile") variant.immobile = num;
+    else if (sub == "max_angle_x") variant.maxAngleX = num;
+    else if (sub == "max_angle_z") variant.maxAngleZ = num;
+    else if (sub == "immobile_type") variant.immobileType = static_cast<int>(num);
+    else if (sub == "integration_type") variant.integrationType = static_cast<int>(num);
+    else if (sub == "limit_type") variant.limitType = static_cast<int>(num);
+    else if (sub == "version") variant.version = static_cast<int>(num);
+    else if (sub.rfind("bone_", 0) == 0 && sub != "bone_count") {
+        const size_t split = sub.find('_', 5);
+        const int bone = split == std::string::npos ? -1 : std::atoi(sub.substr(5, split - 5).c_str());
+        if (bone < 0 || bone >= kMaxBonesPerChain) return true;
+        if (bone >= static_cast<int>(variant.bones.size())) variant.bones.resize(bone + 1);
+        const std::string field = sub.substr(split + 1);
+        if (field == "local_pos") variant.bones[bone].localPos = ParseVec3(val, {0.0f, 0.0f, 0.0f});
+        else if (field == "local_rot") variant.bones[bone].localRot = ParseQuat(val);
+        else if (field == "limit_axis") variant.bones[bone].limitAxisLocal = VecNorm(ParseVec3(val, {0.0f, 1.0f, 0.0f}));
+    }
+    return true;
+}
+
 /**
  * Load and validate `GTAVPhysBones.ini`, precomputing rest segment lengths
  * and JOAAT model hashes for both `[Chain_*]` and `[Blink_*]` sections.
@@ -364,6 +420,7 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
             PhysBoneChain& chain_ref = outCfg.chains[activeChainIdx];
             if (key == "name") chain_ref.name = val;
             else if (key == "model") chain_ref.model = val;
+            else if (ParseVariantKey(chain_ref, key, val)) {}
             else if (key == "parent_bone_tag") chain_ref.parentBoneTag = std::atoi(val.c_str());
             else if (key == "bone_count") {
                 int count = std::atoi(val.c_str());
@@ -509,6 +566,16 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
         chain_ref.segLengths.assign(nodeCount > 1 ? nodeCount - 1 : 0, 0.03f);
         for (size_t idx = 0; idx + 1 < nodeCount; ++idx) {
             chain_ref.segLengths[idx] = VecLen(chain_ref.bones[idx + 1].localPos);
+        }
+        for (ChainVariant& variant : chain_ref.variants) {
+            if (variant.bones.size() > nodeCount) variant.bones.resize(nodeCount);  // simulated in the chain's buffers
+            const size_t count = variant.bones.size();
+            variant.segLengths.assign(count > 1 ? count - 1 : 0, 0.03f);
+            for (size_t idx = 0; idx + 1 < count; ++idx) variant.segLengths[idx] = VecLen(variant.bones[idx + 1].localPos);
+            for (size_t idx = 0; idx < count && nodeCount > 0; ++idx) {
+                const BoneNodeCfg& own = chain_ref.bones[idx < nodeCount ? idx : nodeCount - 1];
+                variant.bones[idx].maxAngleDeg = own.maxAngleDeg;
+            }
         }
         chain_ref.prevPosePos.assign(nodeCount, {0.0f, 0.0f, 0.0f});
         chain_ref.worldPos.assign(nodeCount, {0.0f, 0.0f, 0.0f});
