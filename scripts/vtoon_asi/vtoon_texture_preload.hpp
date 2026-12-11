@@ -25,7 +25,7 @@ public:
     // True once the profile holds its textures; false while they are still loading (the caller asks again next draw)
     bool Take(VToonCharacterProfile& profile, ID3D11Device* d3dDevice) {
         const std::string wanted = profile.lutPngPath + "|" + profile.matcapPngPath + "|" + profile.shadowPngPath +
-                                   "|" + profile.bump2ndPngPath + "|" + profile.furPngPath;
+                                   "|" + profile.bump2ndPngPath + "|" + profile.furPngPath + "|" + profile.emisPngPath;
         std::shared_ptr<Job>& job = jobs_[profile.charId];
         if (!job || job->wanted != wanted) {
             job = std::make_shared<Job>();
@@ -35,6 +35,7 @@ public:
             job->shadowPath = profile.shadowPngPath;
             job->bumpPath = profile.bump2ndPngPath;
             job->furPath = profile.furPngPath;
+            job->emisPath = profile.emisPngPath;
             d3dDevice->AddRef();
             job->device = d3dDevice;
             if (d3dDevice->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) {
@@ -49,6 +50,7 @@ public:
         profile.shadowSrv = Job::HandOver(job->shadowSrv);
         profile.bump2ndSrv = Job::HandOver(job->bumpSrv);
         profile.furSrv = Job::HandOver(job->furSrv);
+        profile.emisSrv = Job::HandOver(job->emisSrv);
         profile.matcapLayout = (job->matcapWidth >= 768u) ? 2u : (job->matcapWidth >= 384u ? 1u : 0u);
         profile.texturesAttempted = true;
         profile.furAttempted = true;
@@ -58,13 +60,14 @@ public:
 
 private:
     struct Job {
-        std::string wanted, lutPath, matcapPath, shadowPath, bumpPath, furPath;
+        std::string wanted, lutPath, matcapPath, shadowPath, bumpPath, furPath, emisPath;
         ID3D11Device* device = nullptr;
         ID3D11ShaderResourceView* lutSrv = nullptr;
         ID3D11ShaderResourceView* matcapSrv = nullptr;
         ID3D11ShaderResourceView* shadowSrv = nullptr;
         ID3D11ShaderResourceView* bumpSrv = nullptr;
         ID3D11ShaderResourceView* furSrv = nullptr;
+        ID3D11ShaderResourceView* emisSrv = nullptr;
         UINT matcapWidth = 0;
         std::atomic<bool> ready{false};
 
@@ -74,6 +77,7 @@ private:
             shadowSrv = LoadPngFileToSrv(device, shadowPath, true);  // optional AO/strength map
             bumpSrv = VToonBump2nd::LoadStrip(device, bumpPath);    // optional Normal Map 2nd
             if (!furPath.empty()) furSrv = VToonBump2nd::LoadStrip(device, furPath);
+            if (!emisPath.empty()) emisSrv = VToonBump2nd::LoadStrip(device, emisPath);
             ready.store(true, std::memory_order_release);
         }
 
@@ -84,7 +88,7 @@ private:
         }
 
         ~Job() {  // textures nobody took (the INI changed while they loaded)
-            for (ID3D11ShaderResourceView* srv : {lutSrv, matcapSrv, shadowSrv, bumpSrv, furSrv}) {
+            for (ID3D11ShaderResourceView* srv : {lutSrv, matcapSrv, shadowSrv, bumpSrv, furSrv, emisSrv}) {
                 if (srv) srv->Release();
             }
             if (device) device->Release();

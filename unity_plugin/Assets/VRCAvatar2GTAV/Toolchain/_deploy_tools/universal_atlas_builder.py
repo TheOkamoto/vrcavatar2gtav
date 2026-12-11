@@ -44,6 +44,7 @@ try:
     import unity_hair_bake_layer as hair_bake_layer
     import unity_hair_helper
     import vrc2gtav_paths as project_paths
+    import vtoon_emission_anim
 except ImportError:
     from common_tools import atlas_tile_layout
     from common_tools import modular_avatar_helper
@@ -52,6 +53,7 @@ except ImportError:
     from common_tools import unity_hair_bake_layer as hair_bake_layer
     from common_tools import unity_hair_helper
     from common_tools import vrc2gtav_paths as project_paths
+    from common_tools import vtoon_emission_anim
 
 
 _GUID_PATTERN = re.compile(r"^guid:\s*([0-9a-fA-F]{32})\b", re.MULTILINE)
@@ -433,6 +435,10 @@ def parse_unity_material_file(
     parent_hsvg = tuple(parent_info.get("hsvg_rgba") or (0.0, 1.0, 1.0, 1.0))
     color_rgba = _color_prop("_Color", parent_color)  # type: ignore[arg-type]
     emission_rgba = _color_prop("_EmissionColor", parent_emis)  # type: ignore[arg-type]
+    if vtoon_emission_anim.first_emission_moves(
+        lambda name: _float_prop(name, 0.0), lambda name: _color_prop(name, (0.0, 0.0, 0.0, 0.0))
+    ):
+        emission_tex = None  # blinking / scrolling emission is drawn by the VToon pass, not baked
     hsvg_rgba = _color_prop("_MainTexHSVG", parent_hsvg)  # type: ignore[arg-type]
     use_bump_map = _float_prop(
         "_UseBumpMap",
@@ -1422,6 +1428,8 @@ def build_universal_avatar_atlas(
                     lut_regions[-1].update(rec_item["glitter_mask_info"])
                 # Tiled lilToon Normal Map 2nd, sampled by the G-buffer shader (vtoon_bump2nd.py)
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_bump2nd.bump2nd_fields_from_mat(parsed_mat, resolve_mat_tex))
+                # Blinking / scrolling emission, drawn by the VToon pass (vtoon_emission_anim.py)
+                lut_regions[-1].update(vtoon_emission_anim.emission_fields_from_mat(parsed_mat, resolve_mat_tex))
                 # lilToon Fur: fins grown by the G-buffer geometry shader (vtoon_fur.py)
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_fur.fur_fields_from_mat(parsed_mat, resolve_mat_tex, reg_mat_path))
             if slot_id in slot_materials and slot_materials[slot_id].get("outline_width", 0.0) <= 0.0:

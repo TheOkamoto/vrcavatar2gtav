@@ -17,6 +17,7 @@ from PIL import Image
 import modular_avatar_yaml_layer as ma_yaml_layer
 import vtoon_backlight
 import vtoon_bump2nd
+import vtoon_emission_anim
 import vtoon_feature_mask_lut
 import vtoon_fur
 import vtoon_glitter
@@ -115,6 +116,7 @@ def _clone_parsed_liltoon_mat(cached_mat: dict) -> dict:
         "colors": dict(cached_mat.get("colors", {})),
         "tex_guids": dict(cached_mat.get("tex_guids", {})),
         "tex_scales": dict(cached_mat.get("tex_scales", {})),
+        "tex_offsets": dict(cached_mat.get("tex_offsets", {})),
         "shader_guid": str(cached_mat.get("shader_guid", "")),
     }
 
@@ -199,6 +201,9 @@ def parse_liltoon_mat_file(
     for scale_match in tex_scale_pat.finditer(text):
         try:
             result.setdefault("tex_scales", {})[scale_match.group(1)] = (float(scale_match.group(2)), float(scale_match.group(3)))
+            offset = re.compile(r"\s*m_Offset:\s*\{x:\s*([-+.\deE]+),\s*y:\s*([-+.\deE]+)\}").match(text, scale_match.end())
+            if offset:
+                result.setdefault("tex_offsets", {})[scale_match.group(1)] = (float(offset.group(1)), float(offset.group(2)))
         except ValueError:
             pass
 
@@ -821,6 +826,7 @@ def upsert_vtoon_ini_character(
     shadow_rel_path: str = "",
     bump2nd_rel_path: str = "",
     fur_rel_path: str = "",
+    emission_keys: dict | None = None,
 ) -> None:
     """Merge [Char_<id>] and [Mat_<id>_<slot>] blocks into every target GTAVVToon.ini."""
     serialized_slots = {}
@@ -846,6 +852,7 @@ def upsert_vtoon_ini_character(
                 **({"shadow_png": shadow_rel_path} if shadow_rel_path else {}),
                 **({"bump2nd_png": bump2nd_rel_path} if bump2nd_rel_path else {}),
                 **({"fur_png": fur_rel_path} if fur_rel_path else {}),
+                **(emission_keys or {}),
             },
             "slots": serialized_slots,
         }
@@ -1051,6 +1058,9 @@ def generate_character_vtoon_assets(
     bump2nd_rel = f"vtoon_profiles\\{bump2nd_path.name}" if bump2nd_path else ""
     fur_path = vtoon_fur.write_fur_strip(lut_regions, prof_dir, slug)  # lilToon Fur fins (geometry shader)
     fur_rel = f"vtoon_profiles\\{fur_path.name}" if fur_path else ""
+    emis_path, emission_keys = vtoon_emission_anim.write_emission_anim(lut_regions, prof_dir, slug)  # blink / scroll
+    if emis_path:
+        emission_keys = {"emis_png": f"vtoon_profiles\\{emis_path.name}", **emission_keys}
 
     ini_targets = [package_dir / "GTAVVToon.ini"]
     for extra_dir in sync_dirs or []:
@@ -1061,7 +1071,7 @@ def generate_character_vtoon_assets(
             shutil.copy2(matcap_path, extra_prof / matcap_path.name)
             if shadow_img is not None:
                 shutil.copy2(shadow_path, extra_prof / shadow_path.name)
-            for strip_path in (bump2nd_path, fur_path):
+            for strip_path in (bump2nd_path, fur_path, emis_path):
                 if strip_path:
                     shutil.copy2(strip_path, extra_prof / strip_path.name)
             ini_targets.append(Path(extra_dir) / "GTAVVToon.ini")
@@ -1076,5 +1086,6 @@ def generate_character_vtoon_assets(
         shadow_rel_path=shadow_rel,
         bump2nd_rel_path=bump2nd_rel,
         fur_rel_path=fur_rel,
+        emission_keys=emission_keys,
     )
     return lut_path, matcap_path

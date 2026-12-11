@@ -9,6 +9,7 @@
  */
 
 #define WIN32_LEAN_AND_MEAN
+#include "vtoon_emission_anim.hpp"
 #include <windows.h>
 #include <d3d11.h>
 #include <wincodec.h>
@@ -72,6 +73,7 @@ struct alignas(16) VToonGpuGlobalCB {
     float extraParams[4];      // x=screenWidth, y=screenHeight, z=sampleCount, w=debugMode
     VToonGpuMaterial activeMaterials[kMaxVToonMaterialSlots];
     float outlineParams[4];    // x=outline on, y=max/fixed line px at 1080p, z=depth step ratio, w=lens px factor (vtoon_overlay_hlsl.hpp)
+    float emisAnim[kVToonEmisAnimRows][4]; // animated emission: [0] x=seconds y=count, then 4 rows per effect
 };
 
 /** Global VToon draw-call override constants passed in `b9` for GBuffer / ForwardAlpha. */
@@ -89,12 +91,15 @@ struct VToonCharacterProfile {
     std::string matcapPngPath;
     std::string shadowPngPath; // atlas-space lilToon AO map (rgb, _ShadowBorderMask) + strength mask (a)
     std::string bump2ndPngPath; // tiled lilToon Normal Map 2nd: region map + detail normals strip (vtoon_bump2nd.hpp)
+    std::string emisPngPath;    // blinking / scrolling emission strip (vtoon_emission_anim.hpp)
+    std::vector<VToonEmisEffect> emisEffects; // its numbers, from the emis_anim<n> lines
     std::string furPngPath;     // lilToon Fur: parameter maps + noise strip for the fin geometry shader (vtoon_fur.hpp)
     std::vector<VToonGpuMaterial> slots;
     ID3D11ShaderResourceView* lutSrv = nullptr;
     ID3D11ShaderResourceView* matcapSrv = nullptr;
     ID3D11ShaderResourceView* shadowSrv = nullptr;
     ID3D11ShaderResourceView* bump2ndSrv = nullptr;
+    ID3D11ShaderResourceView* emisSrv = nullptr;
     ID3D11ShaderResourceView* furSrv = nullptr; // loaded by VToonFur on the first fur-eligible draw
     uint32_t matcapLayout = 0;  // 0 = single matcap, 1 = 2x2 role atlas, 2 = role atlas + MatCap 2nd grid (1024x512)
     bool texturesAttempted = false;
@@ -384,6 +389,8 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "shadow_png") curCharPtr->shadowPngPath = valStr;
             else if (keyStr == "bump2nd_png") curCharPtr->bump2ndPngPath = valStr;
             else if (keyStr == "fur_png") curCharPtr->furPngPath = valStr;
+            else if (keyStr == "emis_png") curCharPtr->emisPngPath = valStr;
+            else if (keyStr.rfind("emis_anim", 0) == 0) ParseVToonEmisEffect(keyStr, valStr, curCharPtr->emisEffects);
         } else if (curMatPtr != nullptr) {
             if (keyStr == "color") ParseVec4Field(valStr, curMatPtr->colorTint, 3);
             else if (keyStr == "cutoff") curMatPtr->colorTint[3] = std::strtof(valStr.c_str(), nullptr);

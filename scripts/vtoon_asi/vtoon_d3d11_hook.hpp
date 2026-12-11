@@ -81,7 +81,7 @@ public:
         ReloadConfigUnlocked();
         diagState_.forceLiveDump.store(true, std::memory_order_release);
         for (VToonCharacterProfile& profItem : runtimeConfig_.characters) {
-            for (ID3D11ShaderResourceView** srvSlot : {&profItem.lutSrv, &profItem.matcapSrv, &profItem.shadowSrv, &profItem.bump2ndSrv, &profItem.furSrv}) if (*srvSlot) { (*srvSlot)->Release(); *srvSlot = nullptr; }
+            for (ID3D11ShaderResourceView** srvSlot : {&profItem.lutSrv, &profItem.matcapSrv, &profItem.shadowSrv, &profItem.emisSrv, &profItem.bump2ndSrv, &profItem.furSrv}) if (*srvSlot) { (*srvSlot)->Release(); *srvSlot = nullptr; }
             profItem.texturesAttempted = profItem.furAttempted = false;
         }
         PreloadTexturesUnlocked();
@@ -509,7 +509,7 @@ public:
             }
             d3dCtx->PSSetShader(fwdPs, nullptr, 0);
             d3dCtx->PSSetConstantBuffers(7, 1, &activeGlobalCb);
-            d3dCtx->PSSetShaderResources(17, 2, srvs); d3dCtx->PSSetShaderResources(21, 1, &charProf->shadowSrv);
+            d3dCtx->PSSetShaderResources(17, 2, srvs); d3dCtx->PSSetShaderResources(21, 1, &charProf->shadowSrv); d3dCtx->PSSetShaderResources(24, 1, &charProf->emisSrv);
             if (xferSrvs[0] && xferSrvs[1]) {
                 d3dCtx->PSSetShaderResources(19, 2, xferSrvs); // the context holds its own references
             }
@@ -728,7 +728,7 @@ public:
             UploadGlobalConstants(d3dCtx, charId, charProf, dirClass.hasLightingLocals, activeGlobalCb, liveDepthOk, liveShadowOk, liveSpecOk, liveStencilOk);
             d3dCtx->PSSetConstantBuffers(7, 1, &activeGlobalCb);
             ID3D11ShaderResourceView* srvs[3] = {maskSrv_, charProf->lutSrv, charProf->matcapSrv};
-            d3dCtx->PSSetShaderResources(16, 3, srvs); d3dCtx->PSSetShaderResources(21, 1, &charProf->shadowSrv);
+            d3dCtx->PSSetShaderResources(16, 3, srvs); d3dCtx->PSSetShaderResources(21, 1, &charProf->shadowSrv); d3dCtx->PSSetShaderResources(24, 1, &charProf->emisSrv);
             invokeOriginalDraw();
         }
         if (diagState_.wantDumpOvl.exchange(false, std::memory_order_acq_rel)) {
@@ -876,6 +876,7 @@ private:
         globPtr->extraParams[3] = static_cast<float>(runtimeConfig_.debugMode);
         globPtr->outlineParams[0] = runtimeConfig_.outline ? 1.0f : 0.0f; globPtr->outlineParams[1] = runtimeConfig_.outlinePx; globPtr->outlineParams[2] = runtimeConfig_.outlineDepth; globPtr->outlineParams[3] = runtimeConfig_.outlineDistance ? VToonCameraLens::OutlineLensFactor() * runtimeConfig_.outlineScale : 0.0f;
         if (charProf) for (size_t idx = 0; idx < charProf->slots.size() && idx < kMaxVToonMaterialSlots; ++idx) globPtr->activeMaterials[idx] = charProf->slots[idx];
+        if (charProf && charProf->emisSrv) FillVToonEmisAnim(charProf->emisEffects, globPtr->emisAnim);
         d3dCtx->Unmap(targetGlobalCb, 0);
     }
 

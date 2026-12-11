@@ -491,6 +491,8 @@ cbuffer VToonGlobalCB : register(b7) {
     float4 charParams;
     float4 extraParams;
     VToonMaterialData activeMaterials[16];
+    float4 outlineParams; // overlay only; declared to reach the member after it
+    float4 emisAnim[33];  // vtoon_emission_anim.hpp
 };
 
 // vtoon_zwrite_pass.hpp: x = 0 every fragment, 1 = hair slots only (depth writes on), 2 = every slot except hair;
@@ -509,6 +511,9 @@ Texture2D vtoonLutTex             : register(t17);
 Texture2D vtoonMatcapTex          : register(t18);
 Texture2D vtoonShadowTex          : register(t21); // lilToon AO map rgb + shadow strength mask a, atlas UV
 SamplerState vtoonLinearSamp      : register(s13);
+)HLSL"
+#include "vtoon_emission_anim_hlsl.hpp" // VToonAnimEmission: blinking / scrolling emission (t24)
+R"HLSL(
 
 )HLSL"
 #include "vtoon_feature_mask_hlsl.hpp" // SampleVToonLut + ApplyVToonFeatureMask: classic LUT + per-pixel feature masks
@@ -675,6 +680,7 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
         inputData.texCoord0,
         atlasUvDeriv
     );
+    shadedHdr += VToonAnimEmission(inputData.texCoord0); // emission is light of its own: added unlit
 
     float3 localLightAccum = float3(0.0, 0.0, 0.0);
     float3 localLightPot = float3(0.0, 0.0, 0.0);

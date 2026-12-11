@@ -46,6 +46,7 @@ cbuffer VToonGlobalCB : register(b7) {
     float4 extraParams;
     VToonMaterialData activeMaterials[16];
     float4 outlineParams; // after the 16 materials (VToonMaterialData each); x = outline on, y = fixed/cap line px at 1080p, z = depth step ratio, w = lens px factor
+    float4 emisAnim[33];  // vtoon_emission_anim.hpp
 };
 
 Texture2D gDeferredShadowTex  : register(t4);
@@ -80,6 +81,7 @@ SamplerState vtoonLinearSamp  : register(s13);
 )HLSL"
 #include "vtoon_feature_mask_hlsl.hpp" // SampleVToonLut + ApplyVToonFeatureMask: classic LUT + per-pixel feature masks
 #include "vtoon_csm_soft_hlsl.hpp" // SoftVToonCsm: sun shadow averaged over a small same-character disk
+#include "vtoon_emission_anim_hlsl.hpp" // VToonAnimEmission: blinking / scrolling emission (t24)
 R"HLSL(
 
 struct DirOverlayInput {
@@ -268,6 +270,8 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
         maskSample.zw,
         atlasUvDeriv
     );
+
+    if (!onOutline) shadedHdr += VToonAnimEmission(maskSample.zw); // emission is light of its own: added unlit
 
     if (extraParams.w > 0.5 && extraParams.w < 1.5) {
         // Optional debug visualization mode via INI debug_mode=1 (show slot ID color); 2..4 are ped_alpha views

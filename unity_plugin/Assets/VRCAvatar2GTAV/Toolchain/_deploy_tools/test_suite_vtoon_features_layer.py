@@ -46,6 +46,7 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _material_role_checks(print_status_result)
     suite_passed &= _matcap_tile_checks(print_status_result)
     suite_passed &= _glitter_checks(print_status_result)
+    suite_passed &= _emission_anim_checks(print_status_result)
     return suite_passed
 
 
@@ -244,4 +245,50 @@ def _fur_checks(print_status_result) -> bool:
         "lilToon Fur: fur shader detection, two-pass fin length, region / shape / vector slices, noise slice, plain material skipped",
         fur_ok,
         f"fields={ {field_key: fur_fields.get(field_key) for field_key in ('fur_length', 'fur_layers', 'fur_cutout')} } region={strip_px[10, 10].tolist()}",
+    )
+
+
+def _emission_anim_checks(print_status_result) -> bool:
+    """Blinking / scrolling emission: static one stays baked, moving one gets its marker, tinted map slice and numbers."""
+    from PIL import Image
+
+    import vtoon_emission_anim
+
+    with tempfile.TemporaryDirectory() as emis_dir:
+        Image.new("RGBA", (4, 4), (200, 100, 50, 255)).save(map_png := str(Path(emis_dir) / "map.png"))
+        static_mat = {"floats": {"_UseEmission": 1.0}, "colors": {"_EmissionColor": (1.0, 1.0, 1.0, 1.0)}}
+        moving_mat = {
+            "floats": {"_UseEmission": 1.0, "_UseEmission2nd": 1.0},
+            "colors": {"_Emission2ndColor": (1.0, 0.5, 0.0, 0.5), "_Emission2ndMap_ScrollRotate": (0.2, -0.5, 0.0, 0.0)},
+            "tex_guids": {"_Emission2ndMap": "map"},
+            "tex_scales": {"_Emission2ndMap": (2.0, 3.0)},
+        }
+        static_fields = vtoon_emission_anim.emission_fields_from_mat(static_mat, lambda tex_guid: map_png)
+        moving_fields = vtoon_emission_anim.emission_fields_from_mat(moving_mat, lambda tex_guid: map_png)
+        region = {"u0": 0.5, "v0": 0.0, "u1": 1.0, "v1": 0.5, **moving_fields}
+        strip_path, ini_keys = vtoon_emission_anim.write_emission_anim([{"u0": 0.0}, region, dict(region)], Path(emis_dir), "peda")
+        size_px = vtoon_emission_anim.SLICE_SIZE
+        with Image.open(strip_path) as strip_img:
+            strip_size = strip_img.size
+            inside = strip_img.getpixel((size_px - 10, 10))
+            outside = strip_img.getpixel((10, 10))
+            tinted = strip_img.getpixel((10, size_px + 10))
+        gone_path, gone_keys = vtoon_emission_anim.write_emission_anim([{"u0": 0.0}], Path(emis_dir), "peda")
+        stale_left = Path(strip_path).is_file()
+    numbers = [float(value) for value in ini_keys.get("emis_anim0", "0").split(",")]
+    anim_ok = (
+        static_fields == {} and strip_size == (size_px, size_px * 2)
+        and inside[:2] == (1, 255) and outside[0] == 0
+        and tinted[:3] == (100, 25, 0)  # map * colour * alpha
+        and numbers == [0.5, 0.0, 1.0, 0.5, 2.0, 3.0, 0.0, 0.0, 0.2, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        and gone_path is None and gone_keys == {} and not stale_left and list(ini_keys) == ["emis_anim0"]
+        # Blender's Python loads this module too and has no PIL
+        and "\nfrom PIL" not in Path(vtoon_emission_anim.__file__).read_text(encoding="utf-8")
+        and not vtoon_emission_anim.first_emission_moves(lambda name: static_mat["floats"].get(name, 0.0),
+                                                         lambda name: static_mat["colors"].get(name, (0.0, 0.0, 0.0, 0.0)))
+    )
+    return print_status_result(
+        "lilToon animated emission: static stays baked, scrolling one gets marker, tinted map slice and numbers, stale strip removed",
+        anim_ok,
+        f"strip={strip_size} marker={inside[:2]} tinted={tinted[:3]} numbers={numbers[:6]}",
     )
