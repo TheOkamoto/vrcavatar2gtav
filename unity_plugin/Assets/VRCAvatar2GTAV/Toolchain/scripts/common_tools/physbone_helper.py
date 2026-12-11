@@ -5,7 +5,7 @@ physbone_helper.py
 Layer 5 of 5 (Public Facade & Budget Packer / Blender Chain Builder).
 
 Provides high-level VRCPhysBone packing within RAGE engine bone budgets
-(`<= 63` custom / `<= 128` total per ped), Blender armature chain injection,
+(`<= 128` custom / `<= 255` total per ped), Blender armature chain injection,
 and unified backward-compatible re-exports of the four underlying PhysBone
 architectural layers:
   - `physbone_presets_layer`: constants, priority tiers, bone maps, tag hashes
@@ -350,7 +350,7 @@ def pack_physbone_chains_to_gtav_budget(
     marshmallow_only_chains: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Pack extracted VRChat Unity PhysBone chains safely within GTA V's `<= 63` custom-bone limit.
+    Pack extracted VRChat Unity PhysBone chains safely within GTA V's `<= 128` custom-bone budget.
 
     When a curated template matches (`>= 4` matching active source bones), populates each chain's
     exact physics parameters directly from Unity (plus optional Marshmallow PB when enabled) while
@@ -893,7 +893,7 @@ def resolve_character_physbones(
     Resolve active character PhysBones from `physbones_source` (`auto | unity | cfg`).
 
     - `cfg`: load directly from `physbones_cfg` (or fallback built-in template).
-    - `unity`: extract directly from `unity_scene` + FBXs and pack <= 63 bones.
+    - `unity`: extract directly from `unity_scene` + FBXs and pack <= 128 bones.
     - `auto`: extract from `unity_scene` when configured and present on disk; else load `cfg`.
 
     Marshmallow PB breast overrides/additions are disabled by default and enabled only when

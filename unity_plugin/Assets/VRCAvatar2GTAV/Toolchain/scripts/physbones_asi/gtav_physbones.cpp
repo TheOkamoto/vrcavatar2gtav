@@ -488,12 +488,19 @@ void ScriptMain() {
             nextSyncList.slots[slot_idx].active = false;
             nextSyncList.slots[slot_idx].count = 0;
         }
+        static uint32_t frameNumber = 0u;
+        constexpr uint32_t kReindexPeriodFrames = 30u;
+        ++frameNumber;
         for (int slot_idx = 0; slot_idx < kMaxTrackedPeds; ++slot_idx) {
             TrackedPedSlot& slot = slots[slot_idx];
             if (!slot.occupied || !slot.seenThisFrame) continue;
 
             if (slot.hasSkel) {
-                if (ResolveChainBoneIndices(
+                // Indices come with the skeleton, which is validated below every frame, so they are only asked again now
+                // and then, one ped at a time: doing it for every ped every frame cost more than the simulation (the
+                // chains meant for any avatar are looked up by name on a ped that lacks their bones)
+                const bool reindex = (frameNumber + static_cast<uint32_t>(slot_idx)) % kReindexPeriodFrames == 0u;
+                if (reindex && ResolveChainBoneIndices(
                         slot.pedHandle, slot.modelHash, slot.chains, slot.blinkProfiles, slot.refA, slot.refB)) {
                     LogBoneIndexChange(slot);
                     slot.hasSkel = false;

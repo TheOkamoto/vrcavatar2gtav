@@ -512,6 +512,19 @@ def _build_bone_local_matrix(bone_node, translation_vec) -> "mathutils.Matrix":
     return trans_matrix @ rot_matrix @ scale_matrix
 
 
+def grow_shared_matrix_set(matrix_set, bone_count: int) -> None:
+    """
+    Give the fragment's skinning matrix set one slot per bone before it is written: the exporter then lays the resource
+    pages out around it. Growing it in the written file only works when it happens to sit in the last page, which
+    stopped being true for skeletons with many custom bones.
+    """
+    if matrix_set is None:
+        return
+    present = list(matrix_set.matrices)
+    if present and len(present) < bone_count:
+        matrix_set.matrices = present + [present[-1]] * (bone_count - len(present))
+
+
 def ensure_yft_shared_matrix_set_capacity(
     yft_file_path: Union[str, Path],
 ) -> Dict[str, int]:
@@ -817,6 +830,7 @@ def patch_yft_skeleton(
             updated_bones_count += 1
 
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
+    grow_shared_matrix_set(fragment_asset.shared_matrix_set, len(skeleton_obj.get_bones()))
     gen8_module.Fragment.export_rsc(fragment_asset, str(resolved_output))
     ensure_yft_shared_matrix_set_capacity(resolved_output)
 

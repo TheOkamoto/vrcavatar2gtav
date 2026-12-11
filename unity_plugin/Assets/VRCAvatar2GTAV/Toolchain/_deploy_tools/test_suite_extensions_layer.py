@@ -41,6 +41,48 @@ except ImportError:
     from common_tools import test_suite_rpf7_share_layer
 
 
+def _bone_indices_are_not_asked_every_frame() -> bool:
+    from pathlib import Path
+
+    source_file = Path(__file__).resolve().parent.parent / "physbones_asi" / "gtav_physbones.cpp"
+    if not source_file.is_file():
+        return True
+    source = source_file.read_text(encoding="utf-8")
+    # a ped whose skeleton is known is re-indexed now and then, and still validated every frame
+    return "reindex && ResolveChainBoneIndices(" in source and "!IsResolvedSkeletonStillValid(" in source
+
+
+def _matrix_set_grows_with_bones() -> bool:
+    import types
+
+    import hand_skeleton_helper
+
+    short, full = types.SimpleNamespace(matrices=[1, 2]), types.SimpleNamespace(matrices=[1, 2, 3])
+    for matrix_set in (short, full, None):
+        hand_skeleton_helper.grow_shared_matrix_set(matrix_set, 3)
+    return short.matrices == [1, 2, 2] and full.matrices == [1, 2, 3]
+
+
+def _twist_bones_use_roll_bones() -> bool:
+    import universal_gtav_rigging_layer as rigging
+
+    parents = {"lowerarm_twist_l": "LowerArm_L", "lowerarm_l": "UpperArm_L", "twist wrist_r": "Right elbow",
+               "right elbow": "Right arm", "upper_arm_twist_r": "Upper_arm_R", "hairtwist": "Head"}
+    asked = {name: rigging._resolve_universal_target_bone(name, "Body", {}, src_parent_lookup=parents)
+             for name in ("LowerArm_twist_L", "Twist wrist_R", "Upper_arm_Twist_R", "HairTwist")}
+    return (asked["LowerArm_twist_L"], asked["Twist wrist_R"], asked["Upper_arm_Twist_R"]) == (
+        "RB_L_ForeArmRoll", "RB_R_ForeArmRoll", "RB_R_ArmRoll") and not asked["HairTwist"].startswith("RB_")
+
+
+def _fake_shadow_is_skipped() -> bool:
+    import blender_alpha_seam_layer as seam
+
+    kept = {"shader_guid": "3c79b10c7e0b2784aaa4c2f8dd17d55e"}
+    return all(seam.is_overlay_only_material({"shader_guid": guid.upper()}) for guid in seam.FAKE_SHADOW_SHADER_GUIDS) and (
+        seam.is_overlay_only_material({"is_body_alpha_overlay": True}) and not seam.is_overlay_only_material(kept)
+    )
+
+
 def test_avatar_interchangeability() -> bool:
     """Validate 3x3 protagonist <-> VRChat avatar interchangeability matrix offline."""
     import shutil
@@ -1114,8 +1156,14 @@ def test_universal_npc_pipeline() -> bool:
                 and parent_near == "SKEL_Pelvis"
                 and stem_found == "uppr_diff_000_a_uni"
                 and stem_default == "lowr_diff_000_a_uni"
-                and budget_blink == 20
-                and budget_plain == 24
+                and _fake_shadow_is_skipped()
+                and _twist_bones_use_roll_bones()
+                and _matrix_set_grows_with_bones()
+                and _bone_indices_are_not_asked_every_frame()
+                # street peds carry as much physics as the main characters; vanilla + blink + custom fit gBoneMtx[255]
+                and budget_blink == budget_plain == physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED
+                and universal_gtav_rigging_layer.COMPONENT_PED_VANILLA_BONES + universal_gtav_rigging_layer.BLINK_BONE_COUNT
+                + budget_blink <= universal_gtav_rigging_layer.RAGE_SKINNED_BONE_LIMIT
                 and models_found == {"player_one", "ig_lamardavis"}
             ),
             f"rings={chain_first}/{chain_second} models={sorted(models_found)}",

@@ -45,10 +45,10 @@ SKEL_R_FOREARM_TAG: int = 28252
 SKEL_L_HAND_TAG: int = 18905
 SKEL_R_HAND_TAG: int = 57005
 
-MAX_CUSTOM_PHYSBONES_PER_PED: int = 63
+MAX_CUSTOM_PHYSBONES_PER_PED: int = 128  # the game's ped shaders take 255 bone matrices
 
 # Ordered VRChat -> GTA V (RAGE) PhysBone prioritization tiers used when a custom
-# avatar exceeds RAGE's <= 63 custom bone limit (<= 128 total .ydd skeleton bones).
+# avatar exceeds RAGE's <= 128 custom bone budget (<= 255 skinned bones).
 # Preset avatars that already fit inside the limit keep 100% of their active chains.
 PHYSBONE_PRIORITY_TIERS: Tuple[Dict[str, Any], ...] = (
     {

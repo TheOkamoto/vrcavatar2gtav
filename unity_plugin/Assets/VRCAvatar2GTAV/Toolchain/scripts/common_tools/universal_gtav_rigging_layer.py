@@ -1278,6 +1278,12 @@ def _further_down_limb(lower: str, upper: str) -> bool:
     return False
 
 
+_ARM_ROLL_OF_LIMB = {
+    "SKEL_L_UpperArm": "RB_L_ArmRoll", "SKEL_R_UpperArm": "RB_R_ArmRoll",
+    "SKEL_L_Forearm": "RB_L_ForeArmRoll", "SKEL_R_Forearm": "RB_R_ForeArmRoll",
+}
+
+
 def _resolve_universal_target_bone(
     raw_bone_name: str,
     mesh_name: str,
@@ -1378,6 +1384,13 @@ def _resolve_universal_target_bone(
             return False
         structural = _structural_hit(bone_name)
         return structural is None or _skel_bones_on_same_limb(name_hit, structural)
+
+    # An avatar's twist bone (turned by a rotation constraint in Unity) goes to the GTA roll bone of the arm segment it
+    # hangs from: the game turns that one, so wrists and elbows twist along the arm instead of pinching
+    if "twist" in low_name and src_parent_lookup:
+        roll_bone = _ARM_ROLL_OF_LIMB.get(_structural_hit(src_parent_lookup.get(low_name, "")) or "")
+        if roll_bone:
+            return roll_bone
 
     direct_hit = _resolve_direct_token(raw_bone_name)
     if direct_hit is not None and _name_hit_belongs_here(raw_bone_name, direct_hit):
@@ -1575,8 +1588,8 @@ def _inspect_componentped_drawable_keys(
     return all_keys, primary_keys
 
 
-COMPONENT_PED_VANILLA_BONES = 104  # every GTA V human ped skeleton
-RAGE_SKINNED_BONE_LIMIT = 128
+COMPONENT_PED_VANILLA_BONES = 104  # ig_tanisha; the story peds' vanilla skeletons range from 98 to 108
+RAGE_SKINNED_BONE_LIMIT = 255  # `rage_bonemtx` holds gBoneMtx[255] in the game's ped shaders
 BLINK_BONE_COUNT = 4
 
 
@@ -1585,9 +1598,13 @@ def component_ped_custom_bone_budget(eye_blink: bool) -> int:
     Custom bones a street (componentpeds) ped can carry.
 
     The game applies the `.ydd` bone indices to the vanilla ped skeleton, so the exported skeleton must keep all
-    vanilla bones in their vanilla order and the custom bones only get what is left under RAGE's skinning limit.
+    vanilla bones in their vanilla order. What is left under the skinning limit goes to the custom bones, up to the
+    same budget as the streamed peds.
     """
-    return max(0, RAGE_SKINNED_BONE_LIMIT - COMPONENT_PED_VANILLA_BONES - (BLINK_BONE_COUNT if eye_blink else 0))
+    import physbone_helper
+
+    free = RAGE_SKINNED_BONE_LIMIT - COMPONENT_PED_VANILLA_BONES - (BLINK_BONE_COUNT if eye_blink else 0)
+    return max(0, min(physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED, free))
 
 
 def vanilla_component_texture_stem(ped_name: str, primary_component: str, ytd_candidates: Sequence[Path]) -> str:

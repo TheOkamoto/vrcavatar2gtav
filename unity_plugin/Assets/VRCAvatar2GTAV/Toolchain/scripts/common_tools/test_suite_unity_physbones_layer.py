@@ -1079,10 +1079,11 @@ def test_unity_scene_and_fallbacks() -> bool:
             _make_spoke("Bracelet_Gem.L", "SKEL_L_UpperArm", 2),
             _make_spoke("Bracelet_Gem.R", "SKEL_R_UpperArm", 2),
         ]
+        tight_budget = 63  # both fixtures below outweigh it, so the priority order decides what is dropped
         packed_heavy_custom = physbone_helper.pack_physbone_chains_to_gtav_budget(
             heavy_custom_spokes,
             gtav_prefix="PB_Hvy",
-            max_custom_bones=physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED,
+            max_custom_bones=tight_budget,
         )
         heavy_chains = packed_heavy_custom.get("chains", {})
         heavy_bones = list(packed_heavy_custom.get("custom_bones", []))
@@ -1092,7 +1093,7 @@ def test_unity_scene_and_fallbacks() -> bool:
             item["chain_key"] for item in packed_heavy_custom.get("discarded_chains", [])
         }
         priority_heavy_ok = (
-            0 < len(heavy_bones) <= physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED
+            0 < len(heavy_bones) <= tight_budget
             and len(heavy_tags) == len(set(heavy_tags))
             and not (set(heavy_tags) & set(physbone_helper.PARENT_BONE_TAGS.values()))
             and "catear_l" in heavy_chains
@@ -1117,15 +1118,15 @@ def test_unity_scene_and_fallbacks() -> bool:
         packed_skirt_breast = physbone_helper.pack_physbone_chains_to_gtav_budget(
             heavy_custom_spokes[:9] + [_make_spoke("Breast_1.L", "SKEL_Spine2", 2), _make_spoke("Breast_1.R", "SKEL_Spine2", 2)] + [_make_spoke(f"Skirt_{skirt_idx}", "SKEL_Pelvis", 5) for skirt_idx in range(18)] + [_make_spoke("Aho", "SKEL_Head", 3)],
             gtav_prefix="PB_SkB",
-            max_custom_bones=physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED,
+            max_custom_bones=tight_budget,
         )
-        breast_skirt_ok = {"breast_1_l", "breast_1_r", "aho"} <= set(packed_skirt_breast.get("chains", {})) and len(packed_skirt_breast.get("custom_bones", [])) <= physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED
+        breast_skirt_ok = {"breast_1_l", "breast_1_r", "aho"} <= set(packed_skirt_breast.get("chains", {})) and len(packed_skirt_breast.get("custom_bones", [])) <= tight_budget
         suite_passed &= print_status_result(
             i18n.translate("tests.physbones_priority_pack"),
             bool(builtin_zero_drops_ok and light_keeps_all_ok and priority_heavy_ok and breast_skirt_ok),
             (
                 f"builtin_drops=0, light_kept={len(packed_light_custom.get('chains', {}))}/{len(light_custom_spokes)}, "
-                f"heavy_kept={len(heavy_chains)}/{len(heavy_custom_spokes)} ({len(heavy_bones)}/63 bones, "
+                f"heavy_kept={len(heavy_chains)}/{len(heavy_custom_spokes)} ({len(heavy_bones)}/{tight_budget} bones, "
                 f"discarded={len(heavy_discarded_keys)})"
             ),
         )

@@ -909,7 +909,7 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "Extração de VRCPhysBones + Marshmallow PB do Unity nos 3 avatares",
     },
     "tests.physbones_budget_pack": {
-        "en": "RAGE <= 128-bone (.ydd) & <= 63 custom-bone packer with zero ELF hash collisions",
+        "en": "RAGE <= 255-bone (.ydd) & <= 128 custom-bone packer with zero ELF hash collisions",
         "ja": "RAGE 128ボーン上限 (カスタム <= 63) パッカーと ELF タグ衝突ゼロ検証",
         "pt": "Empacotador <= 128 ossos (.ydd) / <= 63 customizados sem colisões ELF",
     },

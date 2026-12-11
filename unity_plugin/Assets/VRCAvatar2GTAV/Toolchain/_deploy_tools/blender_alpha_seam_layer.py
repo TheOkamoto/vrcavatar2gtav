@@ -25,6 +25,16 @@ _DRAW_ORDER_ATTR = "vrc2gtav_draw_order"
 _OLD_FACE_ATTR = "vrc2gtav_face_before_sort"
 
 
+# A "fake shadow" shader only tints the face behind a stencil in Unity (lilToon, Poiyomi): drawn as a surface it is a
+# pale solid shell around the hair, so its faces are not exported
+FAKE_SHADOW_SHADER_GUIDS = frozenset({"00795bf598b44dc4e9bd363348e77085", "5ab467a3a3d657b40836c4493ff3e51d"})
+
+
+def is_overlay_only_material(info: Dict[str, Any]) -> bool:
+    """True for materials whose faces must not be drawn in GTA: body alpha overlays and fake shadows."""
+    return bool(info.get("is_body_alpha_overlay")) or str(info.get("shader_guid", "")).lower() in FAKE_SHADOW_SHADER_GUIDS
+
+
 def tag_draw_order(bmesh_mod: Any) -> None:
     """Remember each polygon's place in the model, before triangulation splits it."""
     order_layer = bmesh_mod.faces.layers.int.new(_DRAW_ORDER_ATTR)

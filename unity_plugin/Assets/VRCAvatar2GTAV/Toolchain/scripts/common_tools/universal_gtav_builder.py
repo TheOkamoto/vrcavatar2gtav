@@ -552,7 +552,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 or parsed_mats.get(mat_name_check)
                 or {}
             )
-            if mat_meta.get("is_body_alpha_overlay") or (
+            if blender_alpha_seam_layer.is_overlay_only_material(mat_meta) or (
                 blendshape_helper.is_body_or_face_skin_mesh(src_obj)
                 and "alpha" in mat_name_check.lower()
                 and "hair" not in mat_name_check.lower()
