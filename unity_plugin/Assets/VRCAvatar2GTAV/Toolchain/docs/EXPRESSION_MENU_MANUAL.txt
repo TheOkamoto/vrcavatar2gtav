@@ -1,0 +1,118 @@
+VRCAvatar2GTAV - EXPRESSION MENU MANUAL
+=======================================
+
+The Expression Menu is the VRChat avatar menu (toggles, outfits, emotes, sliders) shown in
+GTA V as a radial wheel with up to 8 sectors. It works for the protagonists whose avatar was
+built with the animator layers. Story characters (NPCs) do not get a menu: they only keep
+their looping accessories (a butterfly, a ring, a halo) moving.
+
+
+1. OPENING AND CLOSING
+----------------------
+                         Keyboard + mouse              Gamepad
+  Open / close           F7 (toggle) or MOUSE4         L1 + D-pad Down (PlayStation)
+                         (side mouse button)           LB + D-pad Down (Xbox)
+  Close at once          ESC or F7                     Press the combo again
+
+While the wheel is open the game slows down and gets a colour tint, like the Weapon Wheel.
+The wheel and the tint follow the character: Michael blue, Franklin green, Trevor orange.
+("wheel_color_follows_character": false keeps the green for everyone.)
+Camera look, weapons, aiming and melee are locked until you close it.
+
+
+2. USING THE WHEEL
+------------------
+  Move the pointer       Move the mouse                Right analog stick
+  Choose a sector        Point at it (it lights up)    Point at it
+  Confirm                Left click or ENTER           R2 / RT
+  Back one level         Right click or BACKSPACE      Circle / B
+  Back or close          Click the centre BACK/CLOSE   Circle / B at the first page
+
+  - A sector marked "[ON]" is a toggle that is currently on. A sector ending in ">" opens
+    a sub menu.
+  - Sliders and joysticks (puppets): confirm the sector, then move the pointer; the value
+    follows the pointer. Back leaves the puppet.
+  - The bottom of the wheel shows the button hints and the state of the slow motion.
+
+
+3. SLOW MOTION ON / OFF
+-----------------------
+  - Press F8 while the wheel is open to turn the slow motion off or on. The hint at the
+    bottom of the wheel shows "Slow motion ON" or "OFF". Each time the wheel opens it
+    starts from the setting in the config file (wheel_slow_motion_enabled).
+  - To keep it off always: "wheel_slow_motion_enabled": false
+  - To change how slow it is: "wheel_slow_motion_scale" (0.05 to 1.0, default 0.18;
+    1.0 means normal speed).
+  - To use another key, or a gamepad button: "wheel_slow_motion_toggle_keys": ["F8"]
+    (key names are listed in section 6).
+
+
+4. MOUSE FEEL
+-------------
+The pointer glides like the VRChat radial menu, and the highlight stays on a sector until
+the pointer is clearly inside the next one.
+  - mouse_sensitivity     0.03 to 1.0    how far the pointer goes per mouse movement (0.16)
+  - mouse_smoothing_ms    0 to 300       glide time; 0 is the raw mouse (70)
+  - hover_hysteresis_deg  0 to 20        extra degrees before the highlight changes sector (6)
+  - stick_sensitivity     0.02 to 0.5    the same, for the analog stick (0.075)
+
+
+5. THE CONFIG FILE
+------------------
+GTAVAnimatorControls.json is created next to GTA5.exe the first time the game starts with
+GTAVVToon.asi. Edit it with any text editor, save, and press F10 in the game to apply it
+at once. A missing key keeps its default. Delete the file to get the defaults back (files
+made by an older version keep their old gamepad combo until you edit or delete them).
+
+  Defaults:
+    "toggle_keys": ["F7"],  "hold_keys": ["MOUSE4"],
+    "confirm_keys": ["MOUSE1", "ENTER"],  "back_keys": ["MOUSE2", "BACKSPACE"],
+    "close_keys": ["ESC"],
+    "gamepad_enabled": true,
+    "gamepad_combo_buttons": ["L1"],  "gamepad_combo_trigger": "DPAD_DOWN",
+    "gamepad_confirm_button": "R2",   "gamepad_back_button": "CANCEL",
+    "wheel_color_follows_character": true,
+    "wheel_slow_motion_enabled": true,  "wheel_slow_motion_toggle_keys": ["F8"],
+    "wheel_slow_motion_scale": 0.18,    "wheel_green_tint_strength": 0.55,
+    "wheel_sound_enabled": true,        "enable_base_layer": false,
+    "mouse_sensitivity": 0.16,  "mouse_smoothing_ms": 70,
+    "hover_hysteresis_deg": 6,  "stick_sensitivity": 0.075
+
+  The wheel only reacts while the GTA V window has the focus.
+
+
+6. KEY AND BUTTON NAMES
+-----------------------
+  Keyboard and mouse: "A" to "Z", "0" to "9", "F1" to "F12", "MOUSE1" to "MOUSE5",
+                      "ESC", "ENTER", "BACKSPACE", "TAB", "SPACE", "SHIFT", "CTRL", "ALT",
+                      or a Windows virtual-key number (1 to 255).
+  Gamepad:            "SQUARE"/"X", "CIRCLE"/"B", "CROSS"/"A", "TRIANGLE"/"Y",
+                      "R2"/"RT", "L2"/"LT", "R1"/"RB", "L1"/"LB",
+                      "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "CANCEL",
+                      or a GTA V control number (0 to 360).
+  The gamepad combo is "hold any button of gamepad_combo_buttons, then press
+  gamepad_combo_trigger".
+
+  Examples
+    Gamepad, open with Triangle + R2 (the older style):
+      "gamepad_combo_buttons": ["TRIANGLE"],  "gamepad_combo_trigger": "R2"
+    No slow motion and no green tint:
+      "wheel_slow_motion_enabled": false,  "wheel_green_tint_strength": 0.0
+    Raw mouse, no glide:
+      "mouse_smoothing_ms": 0
+
+
+7. IF SOMETHING LOOKS WRONG
+---------------------------
+  - Holding L1/LB can make the game's own Weapon Wheel flash for a moment before the
+    menu opens. If that bothers you, choose another combo (section 6), for example
+    "gamepad_combo_buttons": ["TRIANGLE"] with "gamepad_combo_trigger": "R2".
+  - Pressing D-pad Down alone opens the game's character wheel in story mode; use the
+    combo, with L1/LB held first.
+  - The wheel does not open: check that GTAVAnimatorControls.json is valid JSON (a
+    missing comma is the usual cause), press F10, and make sure the avatar of that
+    character was built with the animator layers (no menu appears for NPCs).
+  - The pointer used to jump back to the centre when the mouse was dragged; this was
+    fixed (the analog stick no longer takes over while a keyboard and mouse is in use).
+  - The debug panel of the VToon shader is off by default. F11 shows or hides it in
+    the game; it is never written as "on" by the tools.
