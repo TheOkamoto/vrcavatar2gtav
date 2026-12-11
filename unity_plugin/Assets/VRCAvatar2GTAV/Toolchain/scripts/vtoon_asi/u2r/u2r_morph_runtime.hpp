@@ -265,8 +265,13 @@ public:
 
     // A short line for the plugin log when what the morphs are doing changes (capped, so it cannot fill the disk)
     std::string TakeStatus(const std::string& activePed, const U2RShapeValues& values) {
-        if (reports_ >= 120) return std::string();
         std::lock_guard<std::mutex> lockGuard(mutex_);
+        if (!report_.empty()) {
+            std::string once;
+            once.swap(report_);
+            return once;
+        }
+        if (reports_ >= 120) return std::string();
         size_t buffers = 0u, moving = 0u;
         std::string movingNames;
         for (const Tracked& tracked : buffers_) {
@@ -299,7 +304,8 @@ public:
         QueryPerformanceCounter(&ticks);
         QueryPerformanceFrequency(&perSecond);
         const U2RMorphSet* summed = nullptr;
-        std::vector<float> factors, moved;
+        double solveMillis = -1.0;  // of the player's cloth, when it has one this frame
+        std::vector<float> factors, moved, draped;  // of the avatar on screen, made once for all of its buffers
         std::vector<char> hidden;
         const double seconds = static_cast<double>(GetTickCount64()) / 1000.0;
         for (size_t index = 0; index < buffers_.size();) {
@@ -315,11 +321,18 @@ public:
             // the player's cloth, whether or not an animator drives this avatar
             const std::vector<float>* cloth = nullptr;
             if (!tracked.set->cloths.empty()) {
-                U2RClothPlayer& player = cloths_[tracked.set];
-                if (player.Advance(tracked.set->cloths, tracked.set->model, pose, ticks.QuadPart,
-                                   static_cast<double>(perSecond.QuadPart), tracked.set->vertexCount)) {
-                    cloth = &player.Offsets();
+                Cloth& entry = cloths_[tracked.set];
+                if (entry.ticks != ticks.QuadPart) {  // once a frame for the avatar, whatever its buffer count
+                    entry.ticks = ticks.QuadPart;
+                    const std::vector<float> now = tracked.set->pedName == activePed ? Factors(*tracked.set, values)
+                        : (tracked.applied.empty() ? Factors(*tracked.set, U2RShapeValues{}) : tracked.applied);
+                    SwitchedOff(*tracked.set, now, entry);
+                    entry.ready = entry.player.Advance(tracked.set->cloths, entry.hidden, tracked.set->model, pose,
+                                                       ticks.QuadPart, static_cast<double>(perSecond.QuadPart),
+                                                       tracked.set->vertexCount);
                 }
+                if (entry.ready) cloth = &entry.player.Offsets();
+                if (entry.ready) solveMillis = entry.player.SolveMillis();
             }
             if (tracked.set->pedName != activePed) {
                 // another character on screen: its looping accessories keep moving, the rest stays as it was
@@ -347,9 +360,11 @@ public:
                 moved = Offsets(*summed, factors);
                 hidden = U2RHiddenVertices(*summed, factors);
             }
-            std::vector<float> draped;
-            if (cloth) draped = moved;
-            Drape(tracked, cloth, draped);
+            if (cloth && draped.empty()) {
+                draped = moved;
+                Drape(tracked, cloth, draped);
+            }
+            tracked.draped = cloth != nullptr;
             const std::vector<float>& offsets = cloth ? draped : moved;
             if (changed || tracked.dynamic) {
                 Upload(context, tracked, offsets, hidden, seconds);
@@ -358,9 +373,44 @@ public:
                 UploadLoopStretch(context, tracked, offsets, hidden, seconds);
             }
         }
+        if (solveMillis >= 0.0) Measure(ticks.QuadPart, perSecond.QuadPart, solveMillis);
     }
 
 private:
+    // One line a session in GTAVVToon.log: what the cloth costs the solver thread and the drawing thread
+    void Measure(long long started, long long perSecond, double solveMillis) {
+        if (measured_ > kMeasureFrames) return;
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        solveSum_ += solveMillis;
+        frameSum_ += static_cast<double>(now.QuadPart - started) * 1000.0 / static_cast<double>(perSecond);
+        if (++measured_ != kMeasureFrames) return;
+        char line[160] = {};
+        std::snprintf(line, sizeof(line), "[U2R cloth] solve avg=%.3f ms on its own thread, drawing thread avg=%.3f ms (%d frames)",
+                      solveSum_ / kMeasureFrames, frameSum_ / kMeasureFrames, kMeasureFrames);
+        report_ = line;
+        ++measured_;
+    }
+
+    struct Cloth {
+        U2RClothPlayer player;
+        std::vector<float> factors;  // the ones `hidden` was found with
+        std::vector<char> hidden;    // per sheet: all of what it moves is switched off
+        long long ticks = 0;
+        bool ready = false;
+    };
+
+    // A garment that is not worn is not solved
+    static void SwitchedOff(const U2RMorphSet& set, const std::vector<float>& factors, Cloth& entry) {
+        if (entry.hidden.size() == set.cloths.size() && entry.factors == factors) return;
+        entry.factors = factors;
+        const std::vector<char> vertices = U2RHiddenVertices(set, factors);
+        entry.hidden.assign(set.cloths.size(), 0);
+        for (size_t index = 0; index < set.cloths.size(); ++index) {
+            entry.hidden[index] = u2r_cloth::SheetHidden(set.cloths[index], vertices) ? 1 : 0;
+        }
+    }
+
     struct Tracked {
         ID3D11Buffer* buffer = nullptr;
         const U2RMorphSet* set = nullptr;
@@ -544,7 +594,11 @@ private:
     std::vector<std::unique_ptr<U2RMorphSet>> sets_;
     std::mutex mutex_;
     std::vector<Tracked> buffers_;
-    std::unordered_map<const U2RMorphSet*, U2RClothPlayer> cloths_;
+    std::unordered_map<const U2RMorphSet*, Cloth> cloths_;
+    static constexpr int kMeasureFrames = 600;
+    int measured_ = 0;
+    double solveSum_ = 0.0, frameSum_ = 0.0;
+    std::string report_;
     std::vector<unsigned char> scratch_;
     std::vector<float> poses_;  // current move of each looping part
     std::string lastStatus_;

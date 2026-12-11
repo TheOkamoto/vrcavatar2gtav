@@ -187,7 +187,34 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
 
 ---
 
+## Compile from Source
+
+Nothing here is needed to use a release. The mod of each avatar is not compiled: it is generated on your PC from your own files (see Quick Start).
+
+**Unity package** (Windows, Linux or WSL, Python 3.10+). The last command writes `VRCAvatar2GTAV.unitypackage` in the repository root:
+
+```bash
+git clone https://github.com/TheOkamoto/vrcavatar2gtav.git
+cd vrcavatar2gtav
+pip install -r requirements.txt
+python scripts/common_tools/test_mod_suite.py --source-only
+python unity_plugin/build_unitypackage.py --verify
+```
+
+**Native plugins** (`GTAVVToon.asi`, `GTAVPhysBones.asi`). Prebuilt copies are in `player_zero/5_rpf_package/`; build them only if you change the C++. Install **Visual Studio 2022 Build Tools** with the *Desktop development with C++* workload, then run the scripts **from WSL**: they reach MSVC through `/mnt/c` and `cmd.exe`.
+
+```bash
+python3 scripts/vtoon_asi/build_vtoon_asi.py --no-deploy
+python3 scripts/physbones_asi/build_physbones_asi.py --game-dir /tmp/no-game
+```
+
+Both write the `.asi` into `player_zero/5_rpf_package/`; run `build_unitypackage.py` afterwards to ship it. Without `--no-deploy` / `--game-dir` they also copy it into your GTA V folder, so close the game first.
+
+---
+
 ## CLI Usage & Validation Tests
+
+In a terminal, builds keep a progress bar on the last line, like `apt`. Piped output (the Unity window, log files) is unchanged; set `VRC2GTAV_NO_PROGRESS_BAR=1` to turn the bar off.
 
 | Command | Purpose |
 | :--- | :--- |

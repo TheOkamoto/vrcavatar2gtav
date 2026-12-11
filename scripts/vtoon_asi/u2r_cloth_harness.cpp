@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "u2r/u2r_cloth_lane.hpp"
 #include "u2r/u2r_cloth_sim.hpp"
 #include "u2r/u2r_loop_motion.hpp"
 
@@ -53,9 +54,52 @@ static int PrintStretch(const char* flags) {
     return 0;
 }
 
+// `u2r_cloth_harness lane <u2r_morph.bin> <motion.bin>`: the plugin's solver thread against solving here, frame by frame;
+// then the first sheet switched off (nothing moves) and on again (it starts over from the pose)
+static int CheckLane(const std::vector<u2r_cloth::Sheet>& sheets, uint32_t vertexCount, const std::vector<u2r_cloth::Mat34>& peds,
+                     const std::vector<std::vector<std::vector<u2r_cloth::Mat34>>>& bones, float seconds) {
+    u2r_cloth::Lane lane;
+    std::vector<u2r_cloth::State> states(sheets.size());
+    auto hand = [&](size_t frame, char off) {
+        lane.Finish();
+        u2r_cloth::Job& job = lane.Next();
+        job.sheets = &sheets;
+        job.bones = bones[frame];
+        job.hidden.assign(sheets.size(), off);
+        job.ped = peds[frame];
+        job.seconds = seconds;
+        job.vertexCount = vertexCount;
+        lane.Start();
+        lane.Finish();
+    };
+    bool same = !peds.empty();
+    for (size_t frame = 0; frame < peds.size(); ++frame) {
+        std::vector<float> here(static_cast<size_t>(vertexCount) * 3u, 0.0f);
+        for (size_t index = 0; index < sheets.size(); ++index) {
+            u2r_cloth::Advance(sheets[index], states[index], bones[frame][index].data(), peds[frame], seconds);
+            u2r_cloth::AddOffsets(sheets[index], states[index], here);
+        }
+        hand(frame, 0);
+        same = same && lane.Offsets() == here;
+    }
+    hand(peds.size() - 1u, 1);
+    const bool off = lane.Offsets().empty();
+    hand(peds.size() - 1u, 0);  // the first frame of a sheet is the pose itself: nothing to move
+    bool fresh = !lane.Offsets().empty();
+    for (float value : lane.Offsets()) fresh = fresh && value > -1e-5f && value < 1e-5f;
+    std::vector<char> vertices(vertexCount, 0);
+    bool hidden = !sheets.empty() && !u2r_cloth::SheetHidden(sheets[0], vertices);
+    for (const u2r_cloth::Bound& bound : sheets[0].bound) vertices[bound.vertex] = 1;
+    hidden = hidden && u2r_cloth::SheetHidden(sheets[0], vertices);
+    std::printf("same=%d off=%d fresh=%d hidden=%d\n", same, off, fresh, hidden);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "stretch") == 0) return PrintStretch(argv[2]);
-    if (argc != 4) {
+    const bool lane = argc == 4 && std::strcmp(argv[1], "lane") == 0;
+    if (lane) ++argv;  // the two files follow the mode name
+    else if (argc != 4) {
         std::fprintf(stderr, "usage: u2r_cloth_harness <u2r_morph.bin> <motion.bin> <out.bin>\n");
         return 2;
     }
@@ -94,6 +138,27 @@ int main(int argc, char** argv) {
     if (!in.Read(&frames, 4) || !in.Read(&boneCount, 4) || boneCount > 4096) return 1;
     std::vector<uint32_t> tags(boneCount);
     if (!in.Read(tags.data(), boneCount * 4u) || !in.Read(&seconds, 4)) return 1;
+
+    if (lane) {
+        std::vector<u2r_cloth::Mat34> peds(frames), pose(boneCount);
+        std::vector<std::vector<std::vector<u2r_cloth::Mat34>>> bones(frames);
+        for (uint32_t frame = 0; frame < frames; ++frame) {
+            if (!in.Read(peds[frame].cell, 48)) return 1;
+            for (u2r_cloth::Mat34& bone : pose) {
+                if (!in.Read(bone.cell, 48)) return 1;
+            }
+            for (const u2r_cloth::Sheet& sheet : sheets) {
+                bones[frame].emplace_back(sheet.bones.size(), u2r_cloth::Mat34{});
+                for (size_t bone = 0; bone < sheet.bones.size(); ++bone) {
+                    size_t found = 0;
+                    while (found < tags.size() && tags[found] != sheet.bones[bone].tag) ++found;
+                    if (found == tags.size()) return 1;
+                    bones[frame].back()[bone] = pose[found];
+                }
+            }
+        }
+        return CheckLane(sheets, vertexCount, peds, bones, seconds);
+    }
 
     std::ofstream out(argv[3], std::ios::binary);
     auto put = [&out](const void* data, size_t count) { out.write(static_cast<const char*>(data), static_cast<std::streamsize>(count)); };

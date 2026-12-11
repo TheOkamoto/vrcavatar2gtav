@@ -116,6 +116,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
     import bpy
     import mathutils
 
+    import blender_alpha_seam_layer
     import blender_hair_helper
     import blendshape_helper
     import eye_blink_helper
@@ -589,6 +590,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
             if del_verts:
                 bmesh.ops.delete(bmesh_data, geom=del_verts, context="VERTS")
 
+        blender_alpha_seam_layer.tag_draw_order(bmesh_data)
         bmesh.ops.triangulate(bmesh_data, faces=bmesh_data.faces)
         for face_elem in bmesh_data.faces:
             face_elem.smooth = True
@@ -1053,6 +1055,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         bpy, processed_objs, enable_blood_decals=enable_blood_decals, ped_label=ped_name, lang=prog_lang,
         skin_tight_names=skin_tight_names,
     )
+    blender_alpha_seam_layer.restore_draw_order(processed_objs)  # ped_alpha is drawn in face order
 
     # Unify UV layer names before join so Blender merges all UVs into "UVMap 0"
     for proc_obj in processed_objs:
@@ -2020,4 +2023,9 @@ def _cli_main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(_cli_main())
+    import terminal_progress
+    import vrc2gtav_i18n as project_i18n
+
+    with terminal_progress.progress_bar(lambda: project_i18n.translate("progress.bar_label")):
+        exit_code = _cli_main()
+    raise SystemExit(exit_code)

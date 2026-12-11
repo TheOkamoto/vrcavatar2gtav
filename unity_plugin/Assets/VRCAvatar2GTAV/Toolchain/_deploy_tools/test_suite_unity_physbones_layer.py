@@ -36,6 +36,65 @@ except ImportError:
     from common_tools.test_suite_core_layer import print_status_result
 
 
+def _triangulation_draw_order(seam_layer: Any) -> List[int]:
+    """Source quad of each triangle after tagging three quads, appending the second halves like Blender, and sorting."""
+    import types
+
+    class Layers(dict):
+        def new(self, name: str) -> str:
+            self[name] = name
+            return name
+
+        def remove(self, layer: str) -> None:
+            del self[layer]
+
+    class Face(dict):
+        def __init__(self, quad: int) -> None:
+            super().__init__()
+            self.quad = quad
+
+    class Faces(list):
+        def index_update(self) -> None:
+            pass
+
+    faces = Faces(Face(quad) for quad in range(3))
+    faces.layers = types.SimpleNamespace(int=Layers())
+    mesh = types.SimpleNamespace(faces=faces)
+    seam_layer.tag_draw_order(mesh)
+    for face in list(faces):
+        half = Face(face.quad)
+        half.update(face)
+        faces.append(half)
+    seam_layer.sort_faces_by_draw_order(mesh)
+    return [face.quad for face in faces] + [-1] * len(faces.layers.int)
+
+
+def _progress_bar_checks() -> Tuple[bool, str]:
+    """Feed the terminal bar the lines a build prints and read back what reaches the screen."""
+    import io
+    import terminal_progress
+
+    screen = io.StringIO()
+    bar = terminal_progress.ProgressBarStream(screen, lambda: "Progress")
+    bar.write("[PROGRESS pct=40.0] [ig_x] Exporting\n")
+    bar.write("plain line\n")
+    bar.write("[PROGRESS pct=20.0] behind\n")
+    shown = screen.getvalue()
+    bar.finish()
+    piped = io.StringIO()
+    with terminal_progress.progress_bar(lambda: "Progress") as inactive:
+        terminal_progress.feed("[PROGRESS pct=1.0] ignored")
+    bar_ok = (
+        "[ig_x] Exporting\n" in shown
+        and "pct=" not in shown
+        and shown.count("[ 40%]") == 3  # redrawn under every line, and it never goes back
+        and "plain line\n" in shown
+        and screen.getvalue().endswith("\r\x1b[2K")
+        and (inactive is None or piped.getvalue() == "")
+    )
+    return bar_ok, f"redraws={shown.count('[ 40%]')}"
+
+
 def test_unity_scene_and_fallbacks() -> bool:
     """Validate Unity scene scale extraction, unit defaults, and hair/texture fallbacks."""
     import tempfile
@@ -1686,6 +1745,13 @@ def test_unity_scene_and_fallbacks() -> bool:
         fringe_grown == {1, 2, 3} and flat_grown == {1} and no_seed_grown == set(),
         f"grown={sorted(fringe_grown)} flat={sorted(flat_grown)} no_seed={sorted(no_seed_grown)}",
     )
+    draw_order = _triangulation_draw_order(blender_alpha_seam_layer)
+    suite_passed &= print_status_result(
+        "Alpha draw order: the two triangles of a quad stay together, in the model's polygon order",
+        draw_order == [0, 0, 1, 1, 2, 2],
+        f"order={draw_order}",
+    )
+    suite_passed &= print_status_result("Terminal progress bar stays under the output and only moves forward", *_progress_bar_checks())
     import tempfile
     import vtoon_bump2nd  # tiled lilToon Normal Map 2nd: region map + detail slices, tiling rescaled to the atlas cell
     import vtoon_profile_helper

@@ -28,6 +28,7 @@ try:
     import blendshape_helper
     import physbone_helper
     import setup_first_run
+    import terminal_progress
     import unity_hair_helper
     import vrc2gtav_i18n as project_i18n
     import vrc2gtav_paths as project_paths
@@ -35,6 +36,7 @@ except ImportError:
     from common_tools import blendshape_helper
     from common_tools import physbone_helper
     from common_tools import setup_first_run
+    from common_tools import terminal_progress
     from common_tools import unity_hair_helper
     from common_tools import vrc2gtav_i18n as project_i18n
     from common_tools import vrc2gtav_paths as project_paths
@@ -278,6 +280,7 @@ def execute_subcommand(
                 if not stripped_line:
                     continue
                 captured_output_lines.append(stripped_line)
+                terminal_progress.feed(stripped_line)
 
                 if verbose_mode or any(
                     status_marker in stripped_line
@@ -286,6 +289,7 @@ def execute_subcommand(
                     print(f"    {stripped_line}")
 
         process_execution.wait(timeout=timeout_sec if (timeout_sec and timeout_sec > 0) else None)
+        terminal_progress.finish()
         if watchdog_timer is not None:
             watchdog_timer.cancel()
         elapsed_seconds = time.time() - start_timestamp
@@ -1528,4 +1532,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with terminal_progress.progress_bar(lambda: project_i18n.translate("progress.bar_label")):
+        main()

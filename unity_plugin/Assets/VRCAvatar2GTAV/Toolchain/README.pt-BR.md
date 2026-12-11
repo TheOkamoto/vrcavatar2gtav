@@ -186,7 +186,34 @@ Qualquer avatar humanoide do VRChat / BOOTH (ex.: *Shinano*, *Miltina*, *Airi*, 
 
 ---
 
+## Compilar a partir do código-fonte
+
+Nada disto é necessário para usar uma release. O mod de cada avatar não é compilado: ele é gerado no seu PC a partir dos seus próprios arquivos (veja Início Rápido).
+
+**Pacote do Unity** (Windows, Linux ou WSL, Python 3.10+). O último comando grava `VRCAvatar2GTAV.unitypackage` na raiz do repositório:
+
+```bash
+git clone https://github.com/TheOkamoto/vrcavatar2gtav.git
+cd vrcavatar2gtav
+pip install -r requirements.txt
+python scripts/common_tools/test_mod_suite.py --source-only
+python unity_plugin/build_unitypackage.py --verify
+```
+
+**Plugins nativos** (`GTAVVToon.asi`, `GTAVPhysBones.asi`). Cópias já compiladas estão em `player_zero/5_rpf_package/`; compile só se mudar o C++. Instale o **Visual Studio 2022 Build Tools** com a carga *Desenvolvimento para desktop com C++* e rode os scripts **pelo WSL**: eles chamam o MSVC por `/mnt/c` e `cmd.exe`.
+
+```bash
+python3 scripts/vtoon_asi/build_vtoon_asi.py --no-deploy
+python3 scripts/physbones_asi/build_physbones_asi.py --game-dir /tmp/no-game
+```
+
+Os dois gravam o `.asi` em `player_zero/5_rpf_package/`; rode `build_unitypackage.py` depois para distribuí-lo. Sem `--no-deploy` / `--game-dir` eles também copiam para a pasta do GTA V, então feche o jogo antes.
+
+---
+
 ## Comandos da CLI e Testes
+
+No terminal, o build mantém uma barra de progresso na última linha, como no `apt`. Saída redirecionada (janela da Unity, arquivos de log) não muda; use `VRC2GTAV_NO_PROGRESS_BAR=1` para desligar a barra.
 
 | Comando | Finalidade |
 | :--- | :--- |

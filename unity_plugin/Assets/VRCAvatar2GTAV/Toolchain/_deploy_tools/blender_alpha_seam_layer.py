@@ -9,9 +9,77 @@ vertex shaders, so an edge shared by the two draws is not rasterized
 watertight and leaves dotted pixel gaps. Giving ped_alpha its own copy of the
 bordering opaque ring puts that edge inside a single draw; the copy sits
 exactly on top of its deferred original, so only the former gap pixels change.
+
+ped_alpha is also drawn in index order with depth writes, so the order of the
+triangles decides what shows through where two translucent layers overlap.
+Blender's triangulation appends the second half of every quad after all the
+first halves, so two overlapping strands draw interleaved and show a row of
+triangular teeth. `tag_draw_order` remembers the model's polygon order and
+`restore_draw_order` puts it back, as Unity draws it.
 """
 
 from typing import Any, Dict, List, Sequence, Tuple
+
+
+_DRAW_ORDER_ATTR = "vrc2gtav_draw_order"
+_OLD_FACE_ATTR = "vrc2gtav_face_before_sort"
+
+
+def tag_draw_order(bmesh_mod: Any) -> None:
+    """Remember each polygon's place in the model, before triangulation splits it."""
+    order_layer = bmesh_mod.faces.layers.int.new(_DRAW_ORDER_ATTR)
+    for position, face_item in enumerate(bmesh_mod.faces):
+        face_item[order_layer] = position
+
+
+def sort_faces_by_draw_order(bmesh_mod: Any) -> None:
+    """Put the triangles of every tagged polygon back together, in the model's order, and drop the tag."""
+    order_layer = bmesh_mod.faces.layers.int.get(_DRAW_ORDER_ATTR)
+    if order_layer is None:
+        return
+    bmesh_mod.faces.sort(key=lambda face_item: face_item[order_layer])
+    bmesh_mod.faces.layers.int.remove(order_layer)
+    bmesh_mod.faces.index_update()
+
+
+def restore_draw_order(mesh_objs: Sequence[Any]) -> None:
+    """
+    Apply `sort_faces_by_draw_order` to the tagged meshes, keeping their custom normals.
+
+    Call it after the polygon budget: decimation breaks its ties by face order, so reordering earlier
+    would change which triangles survive. Blender stores custom normals relative to the order of the
+    faces around a vertex, so they are read before the sort and written back after it.
+    """
+    import bmesh
+
+    for mesh_obj in mesh_objs:
+        mesh_data = getattr(mesh_obj, "data", None)
+        attributes = getattr(mesh_data, "attributes", None)
+        if attributes is None or attributes.get(_DRAW_ORDER_ATTR) is None:
+            continue
+        old_normals: List[Tuple[float, ...]] = []
+        old_loops: List[List[int]] = []
+        if mesh_data.has_custom_normals:
+            mesh_data.calc_normals_split()
+            old_normals = [tuple(loop_item.normal) for loop_item in mesh_data.loops]
+            old_loops = [list(poly_item.loop_indices) for poly_item in mesh_data.polygons]
+            old_face = attributes.new(_OLD_FACE_ATTR, "INT", "FACE")
+            for position, item in enumerate(old_face.data):
+                item.value = position
+        bmesh_mod = bmesh.new()
+        bmesh_mod.from_mesh(mesh_data)
+        sort_faces_by_draw_order(bmesh_mod)
+        bmesh_mod.to_mesh(mesh_data)
+        bmesh_mod.free()
+        if old_loops:
+            old_face = mesh_data.attributes[_OLD_FACE_ATTR]
+            new_normals = [(0.0, 0.0, 0.0)] * len(mesh_data.loops)
+            for poly_item in mesh_data.polygons:
+                for loop_idx, old_loop in zip(poly_item.loop_indices, old_loops[old_face.data[poly_item.index].value]):
+                    new_normals[loop_idx] = old_normals[old_loop]
+            mesh_data.attributes.remove(old_face)
+            mesh_data.normals_split_custom_set(new_normals)
+        mesh_data.update()
 
 
 def duplicate_alpha_seam_ring(

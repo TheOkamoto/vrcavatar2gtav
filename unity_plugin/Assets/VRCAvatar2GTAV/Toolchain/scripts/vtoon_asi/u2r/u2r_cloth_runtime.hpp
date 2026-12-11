@@ -2,9 +2,9 @@
 /*
  * u2r_cloth_runtime.hpp
  * =======================
- * Feeds u2r_cloth_sim.hpp from the live game. The script thread publishes where the player ped's skeleton is
- * (U2RClothFrame); the render thread reads the posed bone matrices and the ped's place there, advances each cloth of
- * that ped's avatar once per frame and hands the vertex offsets to u2r_morph_runtime.hpp.
+ * Feeds the cloth solver (u2r_cloth_lane.hpp) from the live game. The script thread publishes where the player ped's skeleton is
+ * (U2RClothFrame); the render thread reads the posed bone matrices and the ped's place there, hands them to the solver's
+ * own thread once per frame and passes the vertex offsets to u2r_morph_runtime.hpp.
  */
 
 #include <windows.h>
@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "u2r_cloth_sim.hpp"
+#include "u2r_cloth_lane.hpp"
 
 namespace gtav_vtoon {
 
@@ -79,46 +79,61 @@ inline bool U2RReadClothMatrix(uint64_t address, u2r_cloth::Mat34& out) {
     return true;
 }
 
-// The cloth of one avatar file (`animator_profiles/<ped>/u2r_morph.bin`)
+// The cloth of one avatar file (`animator_profiles/<ped>/u2r_morph.bin`), solved on its own thread
 class U2RClothPlayer {
 public:
-    // Advances the cloths once for the frame stamped `ticks`; false when this avatar is not the player's
-    bool Advance(const std::vector<u2r_cloth::Sheet>& sheets, uint32_t model, const U2RClothPose& pose, long long ticks,
-                 double ticksPerSecond, uint32_t vertexCount) {
+    // Hands this frame's pose (stamped `ticks`) to the solver and takes what the pose before gave; false when this
+    // avatar is not the player's or nothing is solved yet. `hidden`: per sheet, 1 while switched off
+    bool Advance(const std::vector<u2r_cloth::Sheet>& sheets, const std::vector<char>& hidden, uint32_t model,
+                 const U2RClothPose& pose, long long ticks, double ticksPerSecond, uint32_t vertexCount) {
         if (sheets.empty() || pose.model == 0u || pose.model != model) {
-            states_.clear();
+            if (last_) {
+                lane_.Finish();
+                lane_.Restart();
+            }
+            offsets_.clear();
             last_ = 0;
             return false;
         }
         if (ticks == last_) return !offsets_.empty();
-        const float seconds = last_ ? static_cast<float>(static_cast<double>(ticks - last_) / ticksPerSecond) : 0.0f;
-        last_ = ticks;
         u2r_cloth::Mat34 ped;
         if (!U2RReadClothMatrix(pose.pedMatrix, ped)) return false;
-        states_.resize(sheets.size());
-        offsets_.assign(static_cast<size_t>(vertexCount) * 3u, 0.0f);
-        for (size_t index = 0; index < sheets.size(); ++index) {
-            const u2r_cloth::Sheet& sheet = sheets[index];
-            bones_.assign(sheet.bones.size(), u2r_cloth::Mat34{});
-            bool complete = true;
-            for (size_t bone = 0; bone < sheet.bones.size() && complete; ++bone) {
-                const auto found = pose.boneByTag.find(sheet.bones[bone].tag);
-                complete = found != pose.boneByTag.end() && found->second >= 0 && static_cast<uint32_t>(found->second) < pose.boneCount &&
-                           U2RReadClothMatrix(pose.objectMats + static_cast<uint64_t>(found->second) * 64u, bones_[bone]);
-            }
-            if (!complete) continue;
-            u2r_cloth::Advance(sheet, states_[index], bones_.data(), ped, seconds);
-            u2r_cloth::AddOffsets(sheet, states_[index], offsets_);
-        }
-        return true;
+        lane_.Finish();  // normally over long ago: the frame in between was drawn meanwhile
+        offsets_.swap(lane_.Offsets());
+        lastSolve_ = lane_.SolveMillis();
+        u2r_cloth::Job& job = lane_.Next();
+        job.sheets = &sheets;
+        job.hidden = hidden;
+        job.ped = ped;
+        job.seconds = last_ ? static_cast<float>(static_cast<double>(ticks - last_) / ticksPerSecond) : 0.0f;
+        job.vertexCount = vertexCount;
+        job.bones.resize(sheets.size());
+        for (size_t index = 0; index < sheets.size(); ++index) ReadBones(sheets[index], pose, job.bones[index]);
+        last_ = ticks;
+        lane_.Start();
+        return !offsets_.empty();
     }
     const std::vector<float>& Offsets() const { return offsets_; }
+    double SolveMillis() const { return lastSolve_; }
 
 private:
-    std::vector<u2r_cloth::State> states_;
-    std::vector<u2r_cloth::Mat34> bones_;
+    // The sheet's bone matrices, empty when one of them cannot be read this frame
+    static void ReadBones(const u2r_cloth::Sheet& sheet, const U2RClothPose& pose, std::vector<u2r_cloth::Mat34>& out) {
+        out.assign(sheet.bones.size(), u2r_cloth::Mat34{});
+        for (size_t bone = 0; bone < sheet.bones.size(); ++bone) {
+            const auto found = pose.boneByTag.find(sheet.bones[bone].tag);
+            if (found == pose.boneByTag.end() || found->second < 0 || static_cast<uint32_t>(found->second) >= pose.boneCount ||
+                !U2RReadClothMatrix(pose.objectMats + static_cast<uint64_t>(found->second) * 64u, out[bone])) {
+                out.clear();
+                return;
+            }
+        }
+    }
+
+    u2r_cloth::Lane lane_;
     std::vector<float> offsets_;
     long long last_ = 0;
+    double lastSolve_ = 0.0;
 };
 
 }  // namespace gtav_vtoon

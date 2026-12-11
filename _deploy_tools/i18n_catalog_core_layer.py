@@ -668,6 +668,11 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "Blender 4.0.2 に Sollumz アドオンが見つかりません。ダウンロードしてインストールしますか？",
         "pt": "O add-on Sollumz não foi encontrado no Blender 4.0.2. Baixar e instalar o Sollumz agora?",
     },
+    "progress.bar_label": {
+        "en": "Progress",
+        "ja": "進行状況",
+        "pt": "Progresso",
+    },
     "manager.subcmd_starting": {
         "en": "[STARTING] {task}...",
         "ja": "[開始] {task}...",

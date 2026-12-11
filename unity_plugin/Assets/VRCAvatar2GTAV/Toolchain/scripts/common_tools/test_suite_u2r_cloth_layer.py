@@ -165,10 +165,17 @@ def _solver_checks(print_status_result, folder: Path) -> bool:
     lifted, _sheet = _run(binary, folder, _sheet_item(), _still(60, bone=_identity_at(0.0, 0.0, 0.5)))
     pose_ok = numpy.allclose(lifted[-1]["now"][0][pins, 2], 1.5, atol=1e-5) and bool(numpy.isfinite(lifted[-1]["offsets"]).all())
 
+    # the plugin's solver thread gives what solving in place gives; a garment switched off costs and moves nothing
+    path, _sheet, _positions = _build_morph(_sheet_item(collider=True), folder)
+    cloth_motion.write_motion(folder / "lane_motion.bin", [PELVIS_TAG, LEG_TAG], walk[:90], 1.0 / 60.0)
+    lane = subprocess.run([str(binary), "lane", str(path), str(folder / "lane_motion.bin")], capture_output=True, text=True)
+    lane_ok = lane.stdout.strip() == "same=1 off=1 fresh=1 hidden=1"
+
     passed = (hang_ok and rate_ok and follow_ok and limit_ok and collide_ok and inertia_ok and teleport_ok and pose_ok
-              and stretch_ok)
+              and stretch_ok and lane_ok)
     return print_status_result(label, passed, f"stretch={stretch_ok} hang={hang_ok} rate={rate_ok} follow={follow_ok} limit={limit_ok} "
-                                             f"collide={collide_ok} inertia={inertia_ok} teleport={teleport_ok} pose={pose_ok}")
+                                             f"collide={collide_ok} inertia={inertia_ok} teleport={teleport_ok} pose={pose_ok} "
+                                             f"thread={lane_ok} {lane.stdout.strip()}")
 
 
 def _wiring_checks(print_status_result) -> bool:

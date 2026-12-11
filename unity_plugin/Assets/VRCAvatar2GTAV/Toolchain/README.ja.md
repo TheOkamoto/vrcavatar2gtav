@@ -185,7 +185,34 @@
 
 ---
 
+## ソースからのビルド
+
+リリース版を使うだけなら、ここの手順は不要です。アバターごとの MOD はコンパイルするものではなく、お手持ちのファイルから PC 上で生成します（クイックスタートを参照）。
+
+**Unity パッケージ**（Windows / Linux / WSL、Python 3.10 以上）。最後のコマンドでリポジトリのルートに `VRCAvatar2GTAV.unitypackage` が出力されます。
+
+```bash
+git clone https://github.com/TheOkamoto/vrcavatar2gtav.git
+cd vrcavatar2gtav
+pip install -r requirements.txt
+python scripts/common_tools/test_mod_suite.py --source-only
+python unity_plugin/build_unitypackage.py --verify
+```
+
+**ネイティブプラグイン**（`GTAVVToon.asi`、`GTAVPhysBones.asi`）。ビルド済みのものが `player_zero/5_rpf_package/` にあるので、C++ を変更する場合のみビルドしてください。**Visual Studio 2022 Build Tools** の「C++ によるデスクトップ開発」ワークロードをインストールし、スクリプトは **WSL から** 実行します（`/mnt/c` と `cmd.exe` を経由して MSVC を呼び出します）。
+
+```bash
+python3 scripts/vtoon_asi/build_vtoon_asi.py --no-deploy
+python3 scripts/physbones_asi/build_physbones_asi.py --game-dir /tmp/no-game
+```
+
+どちらも `.asi` を `player_zero/5_rpf_package/` に出力します。配布するにはその後 `build_unitypackage.py` を実行してください。`--no-deploy` / `--game-dir` を付けないと GTA V のフォルダーにもコピーされるため、先にゲームを終了してください。
+
+---
+
 ## CLI コマンドと検証テスト
+
+ターミナルで実行すると、`apt` のように最終行に進行状況バーが表示されます。リダイレクトされた出力（Unity のウィンドウやログファイル）は変わりません。`VRC2GTAV_NO_PROGRESS_BAR=1` でバーを無効にできます。
 
 | コマンド | 用途 |
 | :--- | :--- |

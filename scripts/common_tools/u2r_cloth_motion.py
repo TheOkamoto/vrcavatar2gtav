@@ -37,7 +37,7 @@ def build_harness(out_dir: Any, source: Path = HARNESS_SOURCE, stem: str = "u2r_
     binary = out_dir / (f"{stem}.exe" if os.name == "nt" else stem)
     compiler = shutil.which("g++") or shutil.which("clang++")
     if compiler:
-        command: Any = [compiler, "-std=c++17", "-O2", str(source), "-o", str(binary)]
+        command: Any = [compiler, "-std=c++17", "-O2", "-pthread", str(source), "-o", str(binary)]
         if os.name == "nt":
             command.append("-static")
         subprocess.run(command, check=True, capture_output=True)
