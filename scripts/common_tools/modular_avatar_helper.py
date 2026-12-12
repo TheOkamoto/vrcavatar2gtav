@@ -12,10 +12,12 @@ Blender, and re-exports all primitives from `modular_avatar_yaml_layer`.
 from __future__ import annotations
 
 from collections import deque
+import hashlib
 import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 COMMON_TOOLS_DIR = Path(__file__).resolve().parent
@@ -307,6 +309,54 @@ def build_modular_avatar_bake_plan(
             extra_fbx_paths.append(path_str)
         else:
             base_fbx_paths.append(path_str)
+
+    def _embedded_material_dicts(
+        local_by_slot: Dict[int, str],
+        doc_data: Dict[str, Any],
+        scene_path: Path,
+    ) -> Dict[int, Dict[str, Any]]:
+        """Materials stored inside the scene/prefab file itself (a `--- !u!21` block, no guid) written out as `.mat` files."""
+        found: Dict[int, Dict[str, Any]] = {}
+        if not local_by_slot or not resolve_materials or unity_hair_helper is None:
+            return found
+        embedded_blocks = doc_data.get("embedded_materials") or {}
+        scene_key = hashlib.sha1(str(scene_path).lower().encode("utf-8", "replace")).hexdigest()[:10]
+        stage_dir = Path(tempfile.gettempdir()) / "vrc2gtav_embedded_materials"
+        for slot_idx, mat_fid in local_by_slot.items():
+            block_text = embedded_blocks.get(mat_fid)
+            if not block_text:
+                continue
+            mat_file = stage_dir / f"{scene_path.stem}_{scene_key}_{mat_fid}.mat"
+            mat_text = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!" + block_text.rstrip("\n") + "\n"
+            try:
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                if not mat_file.is_file() or mat_file.read_text(encoding="utf-8", errors="replace") != mat_text:
+                    mat_file.write_text(mat_text, encoding="utf-8")
+                mat_info = unity_hair_helper.parse_unity_material(mat_file, resolved_assets)
+            except Exception as exc:
+                active_logger.debug(f"Embedded material {mat_fid} of {scene_path} skipped: {exc}")
+                continue
+            mat_info["mat_path"] = str(mat_file)
+            mat_info["mat_guid"] = f"local:{mat_fid}"
+            found[slot_idx] = mat_info
+        return found
+
+    def _merge_slot_material_dicts(
+        slot_guids: Sequence[str],
+        guid_dicts: List[Dict[str, Any]],
+        local_dicts: Dict[int, Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Keep the renderer's slot order when some slots hold scene-embedded materials and others `.mat` assets."""
+        if not local_dicts:
+            return guid_dicts
+        guid_slots = [
+            slot_idx for slot_idx, slot_guid in enumerate(slot_guids) if slot_guid and not _is_builtin_unity_guid(slot_guid)
+        ]
+        if len(guid_slots) != len(guid_dicts):
+            return list(guid_dicts) + list(local_dicts.values())
+        by_slot = dict(zip(guid_slots, guid_dicts))
+        by_slot.update(local_dicts)
+        return [by_slot[slot_idx] for slot_idx in sorted(by_slot)]
 
     def _resolve_material_dicts(
         mat_guids: Sequence[str],
@@ -606,10 +656,12 @@ def build_modular_avatar_bake_plan(
             mguid = rend_info.get("mesh_guid", "") or doc_filters.get(game_object_file_id, "")
             mesh_asset = resolved_doc_guids.get(mguid) or guid_map.get(mguid)
             resolved_mesh_names: List[str] = [game_object_name] if game_object_name else []
-            mat_dicts = _resolve_material_dicts(
-                eff_rend_mats.get(game_object_file_id, rend_info.get("mat_guids", [])),
-                doc_path,
-                resolved_doc_guids,
+            slot_mat_guids = eff_rend_mats.get(game_object_file_id, rend_info.get("mat_guids", []))
+            mat_dicts = _resolve_material_dicts(slot_mat_guids, doc_path, resolved_doc_guids)
+            mat_dicts = _merge_slot_material_dicts(
+                slot_mat_guids,
+                mat_dicts,
+                _embedded_material_dicts(rend_info.get("mat_local_fids") or {}, doc_data, doc_path),
             )
             if mesh_asset is None and rend_info.get("class_id") == "137" and not _is_builtin_unity_guid(mguid or "0"):
                 found_asset = u2r_mesh_asset.find_asset(mguid, resolved_assets, asset_index)

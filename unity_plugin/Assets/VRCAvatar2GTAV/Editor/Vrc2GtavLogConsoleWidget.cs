@@ -56,7 +56,14 @@ namespace Vrc2Gtav.Editor
             {
                 if (GUILayout.Button(Vrc2GtavLocalization.Get(langMode, "btn.cancel"), GUILayout.Width(100f), GUILayout.Height(36f)))
                 {
-                    runner.Cancel();
+                    // a stray click must not kill an install half way through copying the game files
+                    bool stopBuild = EditorUtility.DisplayDialog(
+                        Vrc2GtavLocalization.Get(langMode, "dialog.cancel.title"),
+                        Vrc2GtavLocalization.Get(langMode, "dialog.cancel.body"),
+                        Vrc2GtavLocalization.Get(langMode, "dialog.cancel.yes"),
+                        Vrc2GtavLocalization.Get(langMode, "dialog.cancel.no"));
+                    if (stopBuild) runner.Cancel();
+                    GUIUtility.ExitGUI();
                 }
             }
             EditorGUILayout.EndHorizontal();

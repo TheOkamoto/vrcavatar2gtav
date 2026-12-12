@@ -203,4 +203,14 @@ BUILDERS_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "[Animator] '{avatar}' のランタイムバンドルを出力しました: マニフェスト {manifest_kb:.1f} KiB、クリップ {pack_kb:.1f} KiB、YCD/FBX {ycd_clips} 件、アイコン {icons} 件 -> {output}",
         "pt": "[Animator] Pacote de runtime gerado para '{avatar}': manifesto {manifest_kb:.1f} KiB, clipes {pack_kb:.1f} KiB, {ycd_clips} clipe(s) YCD/FBX, {icons} ícone(s) no atlas -> {output}",
     },
+    "atlas.unresolved_mesh_materials": {
+        "en": "[Atlas] WARNING: active mesh(es) have no resolved materials (possibly scene-embedded); their polygons will fall back to the first atlas tile: {meshes}",
+        "ja": "[Atlas] 警告: アクティブなメッシュに解決済みのマテリアルがありません (シーン埋め込みの可能性があります)。ポリゴンは最初のアトラスタイルにフォールバックします: {meshes}",
+        "pt": "[Atlas] AVISO: malha(s) ativa(s) sem material resolvido (talvez embutido na cena); seus polígonos cairão no primeiro tile do atlas: {meshes}",
+    },
+    "atlas.unresolved_mesh_materials_more": {
+        "en": ", +{count} more",
+        "ja": ", 他 +{count} 件",
+        "pt": ", +{count} mais",
+    },
 }

@@ -349,6 +349,15 @@ namespace Vrc2Gtav.Editor
 
             ["btn.start"] = new[] { "Start", "Iniciar", "スタート" },
             ["btn.cancel"] = new[] { "Cancel", "Cancelar", "中止" },
+            ["dialog.cancel.title"] = new[] { "Cancel the build?", "Cancelar a build?", "ビルドを中止しますか？" },
+            ["dialog.cancel.body"] = new[]
+            {
+                "This stops the build right now. Game files already copied stay as they are, so the install can be left half done. Run Start again to finish it.",
+                "Isso interrompe a build agora. Os arquivos do jogo que já foram copiados ficam como estão, então a instalação pode ficar pela metade. Clique em Iniciar de novo para concluir.",
+                "ビルドをすぐに停止します。コピー済みのゲームファイルはそのまま残るため、インストールが途中の状態になることがあります。完了するにはもう一度スタートしてください。"
+            },
+            ["dialog.cancel.yes"] = new[] { "Stop the build", "Parar a build", "ビルドを停止" },
+            ["dialog.cancel.no"] = new[] { "Keep running", "Continuar", "続行" },
             ["sec.logs"] = new[] { "Execution Logs", "Logs de Execução", "実行ログ" },
             ["btn.copy_logs"] = new[] { "Copy Logs", "Copiar Logs", "ログをコピー" },
             ["btn.clear_logs"] = new[] { "Clear", "Limpar", "クリア" },

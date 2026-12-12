@@ -43,6 +43,7 @@ try:
     import ped_damage_helper
     import unity_hair_bake_layer as hair_bake_layer
     import unity_hair_helper
+    import vrc2gtav_i18n as project_i18n
     import vrc2gtav_paths as project_paths
     import vtoon_emission_anim
 except ImportError:
@@ -52,6 +53,7 @@ except ImportError:
     from common_tools import ped_damage_helper
     from common_tools import unity_hair_bake_layer as hair_bake_layer
     from common_tools import unity_hair_helper
+    from common_tools import vrc2gtav_i18n as project_i18n
     from common_tools import vrc2gtav_paths as project_paths
     from common_tools import vtoon_emission_anim
 
@@ -106,6 +108,66 @@ def _report_material_roles(records: Sequence[Dict[str, Any]]) -> None:
     for slot_type in sorted(grouped):
         label = labels[slot_type] if 0 <= slot_type < len(labels) else str(slot_type)
         print(f"[VToon] shaded as {label}: {', '.join(sorted(grouped[slot_type]))}", flush=True)
+
+
+def _warn_unresolved_active_mesh_materials(ma_plan: Optional[Dict[str, Any]]) -> None:
+    """Warn (never raise) when active MA meshes lack resolved materials and fall back to tile 0."""
+    try:
+        if not isinstance(ma_plan, dict) or not ma_plan.get("loaded"):
+            return
+        active_meshes = ma_plan.get("active_meshes")
+        if not isinstance(active_meshes, (list, tuple, set)):
+            return
+        resolved_meshes: set[str] = set()
+        top_mesh_mats = ma_plan.get("mesh_materials")
+        if isinstance(top_mesh_mats, dict):
+            for mesh_key, mat_entries in top_mesh_mats.items():
+                if mat_entries:
+                    resolved_meshes.add(str(mesh_key).strip())
+        for inst_entry in ma_plan.get("fbx_instances") or ():
+            if not isinstance(inst_entry, dict):
+                continue
+            inst_mesh_mats = inst_entry.get("mesh_materials")
+            if isinstance(inst_mesh_mats, dict):
+                for mesh_key, mat_entries in inst_mesh_mats.items():
+                    if mat_entries:
+                        resolved_meshes.add(str(mesh_key).strip())
+        asset_mesh_names: set[str] = set()
+        for asset_entry in ma_plan.get("asset_meshes") or ():
+            if isinstance(asset_entry, dict):
+                asset_name = str(asset_entry.get("name") or "").strip()
+            else:
+                asset_name = str(asset_entry or "").strip()
+            if asset_name:
+                asset_mesh_names.add(asset_name)
+        unresolved_meshes: List[str] = []
+        seen_unresolved: set[str] = set()
+        for raw_mesh_name in active_meshes:
+            mesh_name = str(raw_mesh_name or "").strip()
+            if not mesh_name or mesh_name in seen_unresolved:
+                continue
+            if mesh_name in asset_mesh_names or mesh_name in resolved_meshes:
+                continue
+            seen_unresolved.add(mesh_name)
+            unresolved_meshes.append(mesh_name)
+        if not unresolved_meshes:
+            return
+        max_listed = 8
+        listed_part = ", ".join(unresolved_meshes[:max_listed])
+        if len(unresolved_meshes) > max_listed:
+            listed_part += project_i18n.translate(
+                "atlas.unresolved_mesh_materials_more",
+                count=len(unresolved_meshes) - max_listed,
+            )
+        print(
+            project_i18n.translate(
+                "atlas.unresolved_mesh_materials",
+                meshes=listed_part,
+            ),
+            flush=True,
+        )
+    except Exception:
+        pass
 
 
 def _guess_atlas_vtoon_slot(mat_names: Sequence[str], mat_path: str = "") -> int:
@@ -1474,6 +1536,8 @@ def build_universal_avatar_atlas(
                 matcap2nd_textures=matcap2nd_textures,
                 matcap_main_textures=matcap_main_textures,
             )
+
+    _warn_unresolved_active_mesh_materials(ma_plan)
 
     resampling_enum = getattr(Image, "Resampling", Image)
     lanczos_filter = getattr(resampling_enum, "LANCZOS", Image.LANCZOS)

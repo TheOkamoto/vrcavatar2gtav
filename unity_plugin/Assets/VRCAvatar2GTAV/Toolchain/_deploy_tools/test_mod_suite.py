@@ -1596,6 +1596,181 @@ def test_cross_avatar_and_cfg_naming_regressions() -> bool:
     return suite_passed
 
 
+def test_embedded_scene_materials_and_atlas_collection() -> bool:
+    """Verify scene-embedded (!u!21) materials and lilToon-folder materials resolve into atlas collection."""
+    import tempfile
+    from PIL import Image as pil_image
+    import modular_avatar_helper
+    import universal_atlas_builder
+
+    skin_mat_guid = "e1a00000000000000000000000000001"
+    cloth_mat_guid = "e1a00000000000000000000000000002"
+    avatar_fbx_guid = "e1a00000000000000000000000000003"
+    skin_tex_guid = "e1a00000000000000000000000000004"
+    face_tex_guid = "e1a00000000000000000000000000005"
+
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_embedded_mat_") as tmp_dir:
+        project_dir = Path(tmp_dir)
+        assets_dir = project_dir / "Assets"
+        liltoon_dir = assets_dir / "Avatar" / "Materials" / "lilToon"
+        textures_dir = assets_dir / "Avatar" / "Textures"
+        outfit_dir = assets_dir / "Outfit"
+        liltoon_dir.mkdir(parents=True, exist_ok=True)
+        textures_dir.mkdir(parents=True, exist_ok=True)
+        outfit_dir.mkdir(parents=True, exist_ok=True)
+
+        skin_tex = textures_dir / "Skin_Main.png"
+        face_tex = textures_dir / "Face_Main.png"
+        pil_image.new("RGBA", (4, 4), (240, 200, 190, 255)).save(skin_tex)
+        pil_image.new("RGBA", (4, 4), (250, 210, 200, 255)).save(face_tex)
+        (textures_dir / "Skin_Main.png.meta").write_text(f"fileFormatVersion: 2\nguid: {skin_tex_guid}\n", encoding="utf-8")
+        (textures_dir / "Face_Main.png.meta").write_text(f"fileFormatVersion: 2\nguid: {face_tex_guid}\n", encoding="utf-8")
+
+        avatar_fbx = assets_dir / "Avatar" / "TestAvatar.fbx"
+        avatar_fbx.write_bytes(b"Kaydara FBX Binary  \x00\x1a\x00")
+        (assets_dir / "Avatar" / "TestAvatar.fbx.meta").write_text(f"fileFormatVersion: 2\nguid: {avatar_fbx_guid}\n", encoding="utf-8")
+
+        skin_mat = liltoon_dir / "Skin_External.mat"
+        skin_mat.write_text(
+            "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Skin_External\n"
+            "  m_SavedProperties:\n    m_TexEnvs:\n    - _MainTex:\n"
+            f"        m_Texture: {{fileID: 2800000, guid: {skin_tex_guid}, type: 3}}\n"
+            "    m_Colors:\n    - _Color: {r: 1, g: 1, b: 1, a: 1}\n",
+            encoding="utf-8",
+        )
+        (liltoon_dir / "Skin_External.mat.meta").write_text(f"fileFormatVersion: 2\nguid: {skin_mat_guid}\n", encoding="utf-8")
+
+        cloth_mat = outfit_dir / "Cloth.mat"
+        cloth_mat.write_text(
+            "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Cloth\n"
+            "  m_SavedProperties:\n    m_Colors:\n    - _Color: {r: 0.3, g: 0.4, b: 0.8, a: 1}\n",
+            encoding="utf-8",
+        )
+        (outfit_dir / "Cloth.mat.meta").write_text(f"fileFormatVersion: 2\nguid: {cloth_mat_guid}\n", encoding="utf-8")
+
+        scene_path = assets_dir / "TestAvatar.unity"
+        scene_path.write_text(
+            "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
+            "--- !u!1 &100\nGameObject:\n  m_Name: TestAvatar\n  m_IsActive: 1\n"
+            "--- !u!4 &200\nTransform:\n  m_GameObject: {fileID: 100}\n"
+            "  m_Children:\n  - {fileID: 201}\n  - {fileID: 202}\n  - {fileID: 203}\n  m_Father: {fileID: 0}\n"
+            "--- !u!1 &101\nGameObject:\n  m_Name: ClothMesh\n  m_IsActive: 1\n"
+            "--- !u!4 &201\nTransform:\n  m_GameObject: {fileID: 101}\n  m_Father: {fileID: 200}\n"
+            "--- !u!137 &301\nSkinnedMeshRenderer:\n  m_GameObject: {fileID: 101}\n  m_Enabled: 1\n"
+            f"  m_Mesh: {{fileID: 4300000, guid: {avatar_fbx_guid}, type: 3}}\n"
+            f"  m_Materials:\n  - {{fileID: 2100000, guid: {cloth_mat_guid}, type: 2}}\n"
+            "--- !u!1 &102\nGameObject:\n  m_Name: Body\n  m_IsActive: 1\n"
+            "--- !u!4 &202\nTransform:\n  m_GameObject: {fileID: 102}\n  m_Father: {fileID: 200}\n"
+            "--- !u!137 &302\nSkinnedMeshRenderer:\n  m_GameObject: {fileID: 102}\n  m_Enabled: 1\n"
+            f"  m_Mesh: {{fileID: 4300000, guid: {avatar_fbx_guid}, type: 3}}\n"
+            "  m_Materials:\n  - {fileID: 9001}\n"
+            "--- !u!1 &103\nGameObject:\n  m_Name: Body all\n  m_IsActive: 1\n"
+            "--- !u!4 &203\nTransform:\n  m_GameObject: {fileID: 103}\n  m_Father: {fileID: 200}\n"
+            "--- !u!137 &303\nSkinnedMeshRenderer:\n  m_GameObject: {fileID: 103}\n  m_Enabled: 1\n"
+            f"  m_Mesh: {{fileID: 4300000, guid: {avatar_fbx_guid}, type: 3}}\n"
+            f"  m_Materials:\n  - {{fileID: 2100000, guid: {skin_mat_guid}, type: 2}}\n"
+            "--- !u!21 &9001\nMaterial:\n  m_Name: SceneEmbeddedFace\n"
+            "  m_SavedProperties:\n    m_TexEnvs:\n    - _MainTex:\n"
+            f"        m_Texture: {{fileID: 2800000, guid: {face_tex_guid}, type: 3}}\n"
+            "    m_Colors:\n    - _Color: {r: 1, g: 1, b: 1, a: 1}\n",
+            encoding="utf-8",
+        )
+
+        plan_res = modular_avatar_helper.build_modular_avatar_bake_plan(
+            scene_path,
+            avatar_name="TestAvatar",
+            assets_root=assets_dir,
+            resolve_materials=True,
+        )
+        mesh_mats = plan_res.get("mesh_materials") or {}
+        body_mats = mesh_mats.get("Body") or []
+        body_all_mats = mesh_mats.get("Body all") or []
+        body_entry = body_mats[0] if body_mats and isinstance(body_mats[0], dict) else {}
+        body_mat_path = Path(str(body_entry.get("mat_path") or ""))
+        body_mat_ok = (
+            body_mat_path.is_file()
+            and body_entry.get("name") == "SceneEmbeddedFace"
+            and "m_Name: SceneEmbeddedFace" in body_mat_path.read_text(encoding="utf-8", errors="replace")
+        )
+        body_all_ok = any(
+            isinstance(mat_item, dict) and mat_item.get("name") == "Skin_External"
+            for mat_item in body_all_mats
+        )
+        collected_mats = universal_atlas_builder.collect_avatar_materials(
+            scene_path,
+            project_dir,
+            avatar_fbx,
+            ma_plan=plan_res,
+            avatar_name="TestAvatar",
+        )
+        expected_names = {"Cloth", "SceneEmbeddedFace", "Skin_External"}
+        collected_all_present = expected_names.issubset(set(collected_mats.keys()))
+        passed = bool(plan_res.get("loaded")) and body_mat_ok and body_all_ok and collected_all_present
+        return print_status_result(
+            "Embedded scene materials (!u!21) & atlas collection",
+            passed,
+            f"body={body_entry.get('name')} collected={sorted(collected_mats.keys())}",
+        )
+
+
+def test_unresolved_mesh_materials_warning() -> bool:
+    """Verify atlas builder warns on active meshes missing materials and stays silent when resolved."""
+    import contextlib
+    import io as io_stream
+    import universal_atlas_builder
+
+    missing_plan = {
+        "loaded": True,
+        "active_meshes": ["Body", "ClothMesh", "AssetHair"],
+        "mesh_materials": {"ClothMesh": [{"name": "Cloth"}]},
+        "fbx_instances": [],
+        "asset_meshes": [{"name": "AssetHair", "asset": "Assets/AssetHair.asset", "bones": ["Head"]}],
+    }
+    missing_buf = io_stream.StringIO()
+    with contextlib.redirect_stdout(missing_buf):
+        universal_atlas_builder._warn_unresolved_active_mesh_materials(missing_plan)
+    missing_out = missing_buf.getvalue()
+
+    complete_plan = {
+        "loaded": True,
+        "active_meshes": ["Body", "ClothMesh", "AssetHair"],
+        "mesh_materials": {"Body": [{"name": "SceneEmbeddedFace"}]},
+        "fbx_instances": [{"mesh_materials": {"ClothMesh": [{"name": "Cloth"}]}}],
+        "asset_meshes": [{"name": "AssetHair", "asset": "Assets/AssetHair.asset", "bones": ["Head"]}],
+    }
+    complete_buf = io_stream.StringIO()
+    with contextlib.redirect_stdout(complete_buf):
+        universal_atlas_builder._warn_unresolved_active_mesh_materials(complete_plan)
+    complete_out = complete_buf.getvalue()
+
+    many_plan = {
+        "loaded": True,
+        "active_meshes": [f"UnresolvedMesh_{idx:02d}" for idx in range(10)],
+        "mesh_materials": {},
+        "fbx_instances": [],
+        "asset_meshes": [],
+    }
+    many_buf = io_stream.StringIO()
+    with contextlib.redirect_stdout(many_buf):
+        universal_atlas_builder._warn_unresolved_active_mesh_materials(many_plan)
+    many_out = many_buf.getvalue()
+
+    passed = (
+        "Body" in missing_out
+        and "ClothMesh" not in missing_out
+        and "AssetHair" not in missing_out
+        and complete_out == ""
+        and "UnresolvedMesh_00" in many_out
+        and "UnresolvedMesh_08" not in many_out
+        and "+2" in many_out
+    )
+    return print_status_result(
+        "Unresolved active mesh material warning",
+        passed,
+        f"missing_len={len(missing_out)} complete_len={len(complete_out)}",
+    )
+
+
 def run_source_only_validation_suite() -> bool:
     """Run source-only checks (syntax, templates, i18n, quality, mirrors, First-Run/MA)."""
     separator_banner = "=" * 70
@@ -1611,6 +1786,8 @@ def run_source_only_validation_suite() -> bool:
         (i18n.translate("tests.suite_custom_hair"), test_custom_unity_hair_support()),
         (i18n.translate("tests.suite_first_run_ma"), test_first_run_modular_avatar_and_error_handling()),
         ("MA ShapeChanger & Manual Shrink Suite", test_ma_shape_changer_and_manual_shrink()),
+        ("Embedded Scene Materials & Atlas Collection Suite", test_embedded_scene_materials_and_atlas_collection()),
+        ("Unresolved Mesh Materials Warning Suite", test_unresolved_mesh_materials_warning()),
         (i18n.translate("tests.suite_npc"), test_universal_npc_pipeline()),
         ("Restore-Vanilla & Multi-Slot Suite", test_restore_and_multislot_regressions()),
         ("Booth Cross-Avatar & CFG Header Suite", test_cross_avatar_and_cfg_naming_regressions()),
@@ -1640,6 +1817,8 @@ def run_full_validation_suite() -> bool:
         (i18n.translate("tests.suite_custom_hair"), test_custom_unity_hair_support()),
         (i18n.translate("tests.suite_first_run_ma"), test_first_run_modular_avatar_and_error_handling()),
         ("MA ShapeChanger & Manual Shrink Suite", test_ma_shape_changer_and_manual_shrink()),
+        ("Embedded Scene Materials & Atlas Collection Suite", test_embedded_scene_materials_and_atlas_collection()),
+        ("Unresolved Mesh Materials Warning Suite", test_unresolved_mesh_materials_warning()),
         (i18n.translate("tests.suite_npc"), test_universal_npc_pipeline()),
         ("Restore-Vanilla & Multi-Slot Suite", test_restore_and_multislot_regressions()),
         ("Booth Cross-Avatar & CFG Header Suite", test_cross_avatar_and_cfg_naming_regressions()),

@@ -371,6 +371,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
         "activators": [],
         "physbones": [],
         "menu_items": {},
+        "embedded_materials": {},
     }
     if not resolved_path.is_file():
         return empty_doc
@@ -410,6 +411,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
     activators: List[Dict[str, Any]] = []
     physbones: List[Dict[str, Any]] = []
     menu_items: Dict[str, Dict[str, Any]] = {}
+    embedded_materials: Dict[str, str] = {}
 
     for block in blocks[1:]:
         newline_idx = block.find("\n")
@@ -466,14 +468,16 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
                 block,
                 re.DOTALL | re.MULTILINE,
             )
-            mat_guids = (
-                [
-                    _extract_inline_ref(entry_txt)[1]
-                    for entry_txt in re.findall(r"-\s*\{([^}]*)\}", mat_sec.group(1))
-                ]
+            mat_refs = (
+                [_extract_inline_ref(entry_txt) for entry_txt in re.findall(r"-\s*\{([^}]*)\}", mat_sec.group(1))]
                 if mat_sec
                 else []
             )
+            mat_guids = [ref_item[1] for ref_item in mat_refs]
+            # slots that point at a Material stored inside this very scene/prefab file (fileID without a guid)
+            local_mat_fids = {
+                slot_idx: ref_item[0] for slot_idx, ref_item in enumerate(mat_refs) if not ref_item[1] and ref_item[0] != "0"
+            }
             mesh_fid, mesh_guid = _extract_inline_ref(mesh_match.group(1)) if mesh_match else ("0", "")
             root_bone = root_bone_match.group(1) if root_bone_match else "0"
             # Unity draws a SkinnedMeshRenderer without bones as a rigid mesh on its own transform, like a MeshRenderer
@@ -488,7 +492,10 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
                     "mesh_guid": mesh_guid,
                     "root_bone_tr": root_bone,
                     "mat_guids": mat_guids,
+                    "mat_local_fids": local_mat_fids,
                 }
+        elif class_id == "21" and not is_stripped:
+            embedded_materials[file_id] = block
         elif class_id == "33":
             game_object_match = re.search(r"m_GameObject:\s*\{fileID:\s*(-?\d+)", block)
             mesh_match = re.search(r"m_Mesh:\s*\{([^\}]*)\}", block)
@@ -759,6 +766,7 @@ def parse_unity_yaml_with_ma(yaml_path: Union[str, Path]) -> Dict[str, Any]:
         "activators": activators,
         "physbones": physbones,
         "menu_items": menu_items,
+        "embedded_materials": embedded_materials,
     }
     if cache_key is not None:
         _MA_PARSED_YAML_CACHE[cache_key] = parsed_doc
