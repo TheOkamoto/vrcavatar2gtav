@@ -897,7 +897,8 @@ def resolve_character_physbones(
     - `auto`: extract from `unity_scene` when configured and present on disk; else load `cfg`.
 
     Marshmallow PB breast overrides/additions are disabled by default and enabled only when
-    `override_marshmallow=True` or `physbones_marshmallow = true` is configured.
+    `override_marshmallow=True` or `physbones_marshmallow = true` is configured, or when none is set and the
+    scene has an active Marshmallow PB (`physbones_marshmallow = auto`).
     """
     try:
         import vrc2gtav_paths as project_paths
@@ -918,6 +919,8 @@ def resolve_character_physbones(
         if override_marshmallow is not None
         else parse_bool_flag(char_cfg.get("physbones_marshmallow", False), default=False)
     )
+    # No explicit choice (flag unset, cfg missing or "auto"): enabled when the avatar scene carries an active Marshmallow PB
+    detect_marshmallow = override_marshmallow is None and str(char_cfg.get("physbones_marshmallow", "") or "").strip().lower() in ("", "auto")
 
     effective_cfg = (
         str(override_cfg_path)
@@ -985,7 +988,7 @@ def resolve_character_physbones(
             unity_assets_root=unity_assets_root,
             fbx_paths=candidate_fbxs,
             fallback_prefab_paths=fallback_prefabs,
-            include_marshmallow_pb=use_marshmallow,
+            include_marshmallow_pb=use_marshmallow or detect_marshmallow,
             character_hints=character_hints,
             excluded_meshes=override_excluded_meshes,
             active_meshes=override_active_meshes,
@@ -993,6 +996,8 @@ def resolve_character_physbones(
             precomputed_ma_plan=precomputed_ma_plan,
             verbose=verbose,
         )
+        if detect_marshmallow:
+            use_marshmallow = bool(extracted.get("marshmallow_breasts"))
         orphaned_physbones = list(extracted.get("orphaned_physbones") or ())
         if extracted.get("excluded_meshes"):
             excluded_meshes_used = list(extracted["excluded_meshes"])

@@ -580,7 +580,7 @@ def test_unity_scene_and_fallbacks() -> bool:
             f"fileFormatVersion: 2\nguid: {marsh_asset_guid}\n",
             encoding="utf-8",
         )
-        marsh_prefab = pb_root / "Marshmallow_PB.prefab"
+        marsh_prefab = pb_root / "marshmallow_PB_Setup.prefab"
         marsh_prefab.write_text(
             "\n".join(
                 [
@@ -611,7 +611,7 @@ def test_unity_scene_and_fallbacks() -> bool:
             encoding="utf-8",
         )
         marsh_prefab_guid = "aaaaaaaaaaaaaaaa22222222bbbbbbbb"
-        (pb_root / "Marshmallow_PB.prefab.meta").write_text(
+        (pb_root / "marshmallow_PB_Setup.prefab.meta").write_text(
             f"fileFormatVersion: 2\nguid: {marsh_prefab_guid}\n",
             encoding="utf-8",
         )
@@ -1786,6 +1786,7 @@ def test_unity_scene_and_fallbacks() -> bool:
         face_spec == 0.0 and skin_spec > 0.3 and vtoon_profile_helper.compute_material_gloss_metrics(reflect_face, vtoon_profile_helper.SLOT_FACE)["specular_intensity"] > 0.3,
         f"face={face_spec} skin={skin_spec}",
     )
+    suite_passed &= _marshmallow_detection_checks()
     import test_suite_animator_manifest_layer, test_suite_scene_overrides_layer, test_suite_u2r_layer, test_suite_vtoon_features_layer
 
     suite_passed &= (
@@ -1796,3 +1797,37 @@ def test_unity_scene_and_fallbacks() -> bool:
     )
     return suite_passed
 
+
+def _marshmallow_detection_checks() -> bool:
+    """Marshmallow PB follows the scene when nothing is chosen; an explicit True/False or cfg value always wins."""
+    import tempfile
+
+    import physbone_helper
+
+    stub_scene = {"loaded": False, "chains": {}, "marshmallow_breasts": [{"root_bone": "Breast_1.L"}]}
+    real_extract = physbone_helper.extract_unity_scene_physbones
+    outcome: Dict[str, bool] = {}
+    with tempfile.TemporaryDirectory() as scene_dir:
+        scene_path = Path(scene_dir) / "avatar.unity"
+        scene_path.write_text("%YAML 1.1\n", encoding="utf-8")
+        for label, scene_data, override, cfg_value in (
+            ("found", stub_scene, None, "auto"), ("absent", {**stub_scene, "marshmallow_breasts": []}, None, ""),
+            ("forced_off", stub_scene, False, "auto"), ("cfg_off", stub_scene, None, "false"), ("forced_on", {**stub_scene, "marshmallow_breasts": []}, True, "auto"),
+        ):
+            physbone_helper.extract_unity_scene_physbones = lambda *args, _data=scene_data, **kwargs: dict(_data)
+            try:
+                resolved = physbone_helper.resolve_character_physbones(
+                    {"physbones_marshmallow": cfg_value}, override_source="unity", override_unity_scene=scene_path, override_marshmallow=override)
+                outcome[label] = bool(resolved["marshmallow_pb"])
+            finally:
+                physbone_helper.extract_unity_scene_physbones = real_extract
+    from physbone_unity_fbx_layer import is_marshmallow_setup_prefab
+
+    by_name = {name_str: is_marshmallow_setup_prefab(Path(name_str)) for name_str in (
+        "marshmallow_PB_Setup.prefab", "MARSHMALLOW_PB_SETUP.prefab", "marshmallow_PB.prefab", "Marshmallow_PB_Setup_copy.prefab", "Marshmallow Outfit.prefab")}
+    return print_status_result(
+        "Marshmallow PB is detected from the avatar scene (exact marshmallow_PB_Setup prefab) unless the flag or cfg chooses",
+        outcome == {"found": True, "absent": False, "forced_off": False, "cfg_off": False, "forced_on": True}
+        and list(by_name.values()) == [True, True, False, False, False],
+        f"{outcome} {by_name}",
+    )

@@ -703,7 +703,7 @@ def prepare_universal_npc_build(
         "face_anim": str(face_anim_path or ""),
         "blendshapes_source": str(blendshapes_source or "auto"),
         "physbones_source": str(physbones_source or "auto"),
-        "physbones_marshmallow": "true" if physbones_marshmallow else "false",
+        "physbones_marshmallow": "auto" if physbones_marshmallow is None else ("true" if physbones_marshmallow else "false"),
         "eye_blink": "on" if eye_blink is True else ("off" if eye_blink is False else "auto"),
         "eye_blink_strength": str(eye_blink_strength) if eye_blink_strength is not None else "0.80",
         "mouth_open_strength": str(

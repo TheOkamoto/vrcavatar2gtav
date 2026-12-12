@@ -1130,6 +1130,15 @@ def _parse_marshmallow_asset_file(asset_path: Path) -> Dict[str, Any]:
     return data
 
 
+# The paid Marshmallow PB asset is placed in the avatar as this prefab; nothing else with "marshmallow" in its name counts
+MARSHMALLOW_SETUP_PREFAB = "marshmallow_PB_Setup"
+
+
+def is_marshmallow_setup_prefab(prefab_path: Any) -> bool:
+    """True for the Marshmallow PB asset's own setup prefab (matched by exact file name, case-insensitive)."""
+    return bool(prefab_path) and Path(prefab_path).stem.lower() == MARSHMALLOW_SETUP_PREFAB.lower()
+
+
 def _collect_marshmallow_pb_overrides(
     scene_doc: Dict[str, Any],
     visited_pis: Set[str],
@@ -1150,7 +1159,7 @@ def _collect_marshmallow_pb_overrides(
             continue
         stripped_prefab_ref = prefab_instance_info.get("source_prefab")
         src_path = guid_map.get(stripped_prefab_ref[1]) if stripped_prefab_ref else None
-        if not src_path or "marshmallow" not in src_path.name.lower() or not src_path.is_file():
+        if not is_marshmallow_setup_prefab(src_path) or not src_path.is_file():
             continue
         if src_path not in doc_cache:
             doc_cache[src_path] = _stream_parse_unity_physbone_doc(src_path)

@@ -248,7 +248,7 @@ namespace Vrc2Gtav.Editor
                 "\"blendshapes_cfg\": \"" + EscapeJson(NormalizeBackendPath(prof.BlendshapesCfg, useWsl)) + "\"",
                 "\"face_anim\": \"" + EscapeJson(NormalizeBackendPath(prof.FaceBlendshapesAnim, useWsl)) + "\"",
                 "\"physbones_cfg\": \"" + EscapeJson(NormalizeBackendPath(prof.PhysbonesCfg, useWsl)) + "\"",
-                "\"physbones_marshmallow\": " + (prof.PhysbonesMarshmallow ? "true" : "false"),
+                "\"physbones_marshmallow\": " + (prof.PhysbonesMarshmallow ? "true" : "null"),
                 "\"force_reextract\": " + (prof.ForceReextract ? "true" : "false")
             };
             if (prof.EyeBlink && prof.EyeBlinkStrength > 0.01f)

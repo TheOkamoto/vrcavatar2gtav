@@ -112,15 +112,15 @@ namespace Vrc2Gtav.Editor
             },
             ["sec.avatar_for"] = new[]
             {
-                "2. Avatar Source - {0}",
-                "2. Avatar de Origem - {0}",
-                "2. アバター選択 - {0}"
+                "1. Avatar Source - {0}",
+                "1. Avatar de Origem - {0}",
+                "1. アバター選択 - {0}"
             },
             ["sec.targets_multi"] = new[]
             {
-                "1. GTA V Protagonists & Active Slot",
-                "1. Protagonistas do GTA V e Slot Ativo",
-                "1. GTA V 主人公とアクティブスロット"
+                "2. GTA V Protagonists & Active Slot",
+                "2. Protagonistas do GTA V e Slot Ativo",
+                "2. GTA V 主人公とアクティブスロット"
             },
             ["sec.textures_for"] = new[]
             {
@@ -294,9 +294,9 @@ namespace Vrc2Gtav.Editor
             ["opt.pb_source"] = new[] { "PhysBones Priority", "Prioridade PhysBones", "PhysBones 取得元" },
             ["opt.marshmallow"] = new[]
             {
-                "Enable Marshmallow PB Breast Override",
-                "Ativar Marshmallow PB (Física Opcional)",
-                "Marshmallow PB 物理上書きを有効化"
+                "Force Marshmallow PB (otherwise detected in the avatar)",
+                "Forçar Marshmallow PB (senão, detectado no avatar)",
+                "Marshmallow PB を強制（未チェック時はアバターから自動検出）"
             },
             ["opt.force_reextract"] = new[]
             {

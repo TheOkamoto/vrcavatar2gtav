@@ -108,16 +108,21 @@ namespace Vrc2Gtav.Editor
             }
             else
             {
-                ProtagonistAvatarSlot activeSlot = DrawTargetsSection();
+                // 1. avatar of the slot being edited (its tab strip above), 2. which characters it replaces
+                ProtagonistAvatarSlot activeSlot = DrawSlotTabs();
+                if (activeSlot != null)
+                {
+                    activeSlot.Avatar = DrawAvatarSourceCard(
+                        activeSlot.Avatar,
+                        Vrc2GtavLocalization.Format(_langMode, "sec.avatar_for", T(activeSlot.ShortLabelKey)),
+                        true,
+                        selected => { activeSlot.Avatar = selected; Repaint(); });
+                }
+                EditorGUILayout.Space(6f);
+                DrawTargetsSection();
                 if (activeSlot != null)
                 {
                     string shortPed = T(activeSlot.ShortLabelKey);
-                    EditorGUILayout.Space(6f);
-                    activeSlot.Avatar = DrawAvatarSourceCard(
-                        activeSlot.Avatar,
-                        Vrc2GtavLocalization.Format(_langMode, "sec.avatar_for", shortPed),
-                        true,
-                        selected => { activeSlot.Avatar = selected; Repaint(); });
                     EditorGUILayout.Space(6f);
                     activeSlot.Textures.DrawSection(
                         activeSlot.Profile,
@@ -252,7 +257,14 @@ namespace Vrc2Gtav.Editor
             return av;
         }
 
-        private ProtagonistAvatarSlot DrawTargetsSection()
+        private ProtagonistAvatarSlot DrawSlotTabs()
+        {
+            return _options.PerProtagonistSlots
+                ? Vrc2GtavMultiSlotUi.DrawSlotTabStrip(_langMode, _options, _protagonistSlots, ref _activeSlotPed, Repaint)
+                : null;
+        }
+
+        private void DrawTargetsSection()
         {
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             EditorGUILayout.LabelField(T(_options.PerProtagonistSlots ? "sec.targets_multi" : "sec.targets"), EditorStyles.boldLabel);
@@ -274,12 +286,8 @@ namespace Vrc2Gtav.Editor
                 else if (!prevF && _options.TargetFranklin) _activeSlotPed = "player_one";
                 else if (!prevT && _options.TargetTrevor) _activeSlotPed = "player_two";
             }
-            ProtagonistAvatarSlot activeSlot = _options.PerProtagonistSlots
-                ? Vrc2GtavMultiSlotUi.DrawSlotTabStrip(_langMode, _options, _protagonistSlots, ref _activeSlotPed, Repaint)
-                : null;
             if (!Vrc2GtavCommandBuilder.HasAnyTarget(_options)) EditorGUILayout.HelpBox(T("target.none_err"), MessageType.Error);
             EditorGUILayout.EndVertical();
-            return activeSlot;
         }
 
         private void DrawOptionsSection(Vrc2GtavSlotProfile profile, string title)

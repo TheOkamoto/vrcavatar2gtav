@@ -158,7 +158,7 @@ def prepare_universal_avatar_job(
     import_face: Optional[bool] = None,
     import_body: Optional[bool] = None,
     face_anim: Optional[str] = None,
-    physbones_marshmallow: bool = False,
+    physbones_marshmallow: Optional[bool] = None,
     blood_decals: bool = True,
     physbone_colliders: bool = True,
     eye_blink: Optional[bool] = None,
@@ -682,7 +682,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--physbones-marshmallow",
         action="store_true",
-        help="Enable optional chest/breast Marshmallow PhysBones",
+        help="Force the optional chest/breast Marshmallow PhysBones (auto-detected in the scene when omitted)",
     )
     parser.add_argument(
         "--blood-decals",
@@ -800,7 +800,7 @@ def main(argv_list: Optional[Sequence[str]] = None) -> int:
             import_face=args.import_face_blendshapes,
             import_body=args.import_body_blendshapes,
             face_anim=getattr(args, "face_anim", None),
-            physbones_marshmallow=bool(args.physbones_marshmallow),
+            physbones_marshmallow=True if args.physbones_marshmallow else None,
             blood_decals=bool(getattr(args, "blood_decals", True)),
             physbone_colliders=bool(getattr(args, "physbone_colliders", True)),
             eye_blink=getattr(args, "eye_blink", None),

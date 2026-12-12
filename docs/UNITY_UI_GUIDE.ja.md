@@ -82,7 +82,7 @@
 - **`Enable GTA V Blood / Wound Decals`:** `ped.sps` 向け `UVMap 1` 出血デカールを付与します（無効化時は `ped_default.sps`）。
 - **`lilToon 反転ハルアウトライン (追加ジオメトリ・実験的)`:** 既定は無効です。lilToon アウトラインのマテリアルの面を実際の反転ハルとして複製します（`--outline-hull 1` / スロットの `outline_hull`）。有効にするとリスクの警告が表示されます: 多くの場合 `100,000` 以上の三角形が増えるため、GTA V のポリゴン上限に収めるようエクスポーターが他のメッシュのディテールをさらに削り、重いアバターではビルドが失敗することがあります。`_OutlineWidthMask` のないマテリアルでは顔や目に暗い殻がかかる場合があります。`GTAVVToon.asi` はポリゴンを使わずに画面上で lilToon アウトラインを描画済みなので、軽いアバターでのみ使用してください。
 - **`先にアバターへ NDMF を実行`:** 既定でオン。クローンに対して（VRChat のアップロードと同様に）NDMF を実行し、Modular Avatar・lilycalInventory などあらゆる NDMF プラグインのホイールメニュー・トグル・サウンドを出力します。NDMF が無い場合はオフラインの Modular Avatar 処理に切り替わります。[Animator 操作ガイド](ANIMATOR_CONTROLS_GUIDE.ja.md)を参照。
-- **`Advanced Options & Command Line` / `Execution Backend`:** 顔表情 `.anim` (`AnimationClip`) 指定、`auto | unity | cfg` ソース切替、Marshmallow PhysBones 有効化、再抽出強制、**`Auto` / `Windows Native` / `WSL`** 切替、CLI コマンドプレビューを利用できます。
+- **`Advanced Options & Command Line` / `Execution Backend`:** 顔表情 `.anim` (`AnimationClip`) 指定、`auto | unity | cfg` ソース切替、Marshmallow PhysBones の強制（未指定時はアバターのシーンから自動検出）、再抽出強制、**`Auto` / `Windows Native` / `WSL`** 切替、CLI コマンドプレビューを利用できます。
 
 ---
 
