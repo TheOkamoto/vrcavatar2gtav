@@ -512,17 +512,37 @@ def _build_bone_local_matrix(bone_node, translation_vec) -> "mathutils.Matrix":
     return trans_matrix @ rot_matrix @ scale_matrix
 
 
+# The matrix set stores its count and capacity in one byte each, and the game's ped shaders take 255 bone matrices:
+# a skeleton with more bones (cutscene models start above 250 before any custom bone) still gets 255 slots, never more.
+SHARED_MATRIX_SET_MAX = 255
+
+
+def read_yft_bone_and_matrix_counts(yft_file_path: Union[str, Path]) -> Tuple[int, int]:
+    """(skeleton bones, skinning matrices in its shared matrix set) of an `.yft`; (0, 0) when it cannot be read."""
+    try:
+        raw_container = Path(yft_file_path).read_bytes()
+        raw_bytes = zlib.decompress(raw_container[16:], -15)
+        matrix_ptr = struct.unpack_from("<Q", raw_bytes, 0xA8)[0]
+        matrix_off = int(matrix_ptr) & 0x0FFFFFFF
+        matrix_count = raw_bytes[matrix_off + 0x10] if matrix_ptr else 0
+        return int(struct.unpack_from("<Q", raw_bytes, 0x130)[0]), int(matrix_count)
+    except (OSError, ValueError, struct.error, zlib.error, IndexError):
+        return 0, 0
+
+
 def grow_shared_matrix_set(matrix_set, bone_count: int) -> None:
     """
-    Give the fragment's skinning matrix set one slot per bone before it is written: the exporter then lays the resource
-    pages out around it. Growing it in the written file only works when it happens to sit in the last page, which
-    stopped being true for skeletons with many custom bones.
+    Give the fragment's skinning matrix set one slot per bone (up to SHARED_MATRIX_SET_MAX) before it is written: the
+    exporter then lays the resource pages out around it. Growing it in the written file only works when it happens to
+    sit in the last page, which stopped being true for skeletons with many custom bones. Asking for more slots than
+    fit makes the exporter spin forever.
     """
     if matrix_set is None:
         return
     present = list(matrix_set.matrices)
-    if present and len(present) < bone_count:
-        matrix_set.matrices = present + [present[-1]] * (bone_count - len(present))
+    wanted = min(int(bone_count), SHARED_MATRIX_SET_MAX)
+    if present and len(present) < wanted:
+        matrix_set.matrices = present + [present[-1]] * (wanted - len(present))
 
 
 def ensure_yft_shared_matrix_set_capacity(
@@ -586,7 +606,7 @@ def ensure_yft_shared_matrix_set_capacity(
         )
 
     containing_page = sys_pages[containing_idx]
-    clamped_count = min(int(frag_bone_count), 255)
+    clamped_count = min(int(frag_bone_count), SHARED_MATRIX_SET_MAX)
     needs_rewrite = False
     if raw_bytes[matrix_set_off + 0x10] < clamped_count:
         raw_bytes[matrix_set_off + 0x10] = clamped_count

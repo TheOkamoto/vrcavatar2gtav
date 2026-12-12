@@ -1346,8 +1346,36 @@ def test_source_templates_and_dummies() -> bool:
             yft_rejected = True
         yft_repair_info = hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(synth_yft_path)
         yft_verify_info = ped_damage_helper.validate_yft_rsc7_page_bounds(synth_yft_path)
+        struct.pack_into("<Q", synth_raw_yft, 0x130, 376)  # cutscene skeleton: more bones than the byte-sized matrix count holds
+        synth_big_path = tmp_path / "synth_cs.yft"
+        synth_comp_obj = zlib.compressobj(level=6, wbits=-15)
+        synth_big_path.write_bytes(
+            struct.pack("<4sIII", b"RSC7", 162, 0xA0021800, 0x20000000) + synth_comp_obj.compress(bytes(synth_raw_yft)) + synth_comp_obj.flush()
+        )
+        import universal_gtav_rigging_layer as rigging_layer
+
+        synth_empty_path = tmp_path / "synth_player.yft"
+        synth_raw_yft[0xC010] = synth_raw_yft[0xC011] = 0  # protagonists: empty matrix set
+        synth_empty_path.write_bytes(
+            struct.pack("<4sIII", b"RSC7", 162, 0xA0021800, 0x20000000) + zlib.compress(bytes(synth_raw_yft), 6)[2:-4]
+        )
+        struct.pack_into("<Q", synth_raw_yft, 0x130, 300)
+        synth_raw_yft[0xC010] = synth_raw_yft[0xC011] = 108
+        synth_mid_path = tmp_path / "synth_mid.yft"
+        synth_mid_path.write_bytes(
+            struct.pack("<4sIII", b"RSC7", 162, 0xA0021800, 0x20000000) + zlib.compress(bytes(synth_raw_yft), 6)[2:-4]
+        )
+        yft_budget_ok = (
+            hand_skeleton_helper.read_yft_bone_and_matrix_counts(synth_big_path) == (376, 108)
+            and rigging_layer.streamed_ped_custom_bone_budget(synth_big_path, True) == 0
+            and rigging_layer.streamed_ped_custom_bone_budget(synth_mid_path, True) == 36
+            and rigging_layer.streamed_ped_custom_bone_budget(synth_mid_path, False) == 40
+            and rigging_layer.streamed_ped_custom_bone_budget(synth_empty_path, True) == 128
+            and hand_skeleton_helper.read_yft_bone_and_matrix_counts(tmp_path / "missing.yft") == (0, 0)
+        )
         yft_matrix_guard_ok = (
             yft_rejected
+            and yft_budget_ok
             and yft_repair_info["expanded"] == 1
             and yft_repair_info["new_raw_bytes"] == 0x10000
             and yft_verify_info["system_flags"] == 0xA0002000

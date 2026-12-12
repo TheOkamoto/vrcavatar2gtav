@@ -58,9 +58,10 @@ def _matrix_set_grows_with_bones() -> bool:
     import hand_skeleton_helper
 
     short, full = types.SimpleNamespace(matrices=[1, 2]), types.SimpleNamespace(matrices=[1, 2, 3])
-    for matrix_set in (short, full, None):
-        hand_skeleton_helper.grow_shared_matrix_set(matrix_set, 3)
-    return short.matrices == [1, 2, 2] and full.matrices == [1, 2, 3]
+    huge = types.SimpleNamespace(matrices=[1, 2])
+    for matrix_set, wanted in ((short, 3), (full, 3), (None, 3), (huge, 376)):
+        hand_skeleton_helper.grow_shared_matrix_set(matrix_set, wanted)
+    return short.matrices == [1, 2, 2] and full.matrices == [1, 2, 3] and len(huge.matrices) == 255
 
 
 def _twist_bones_use_roll_bones() -> bool:

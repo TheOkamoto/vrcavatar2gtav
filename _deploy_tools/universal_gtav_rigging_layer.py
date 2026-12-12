@@ -803,7 +803,7 @@ def prepare_universal_npc_build(
         header_comments=physbone_headers,
         max_custom_bones=component_ped_custom_bone_budget(eye_blink is not False)
         if npc_location["ped_format"] == "componentpeds"
-        else physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED,
+        else streamed_ped_custom_bone_budget(skeleton_yft, eye_blink is not False),
         override_excluded_meshes=disabled_meshes,
         override_active_meshes=active_meshes,
         precomputed_ma_plan=ma_plan if ma_plan.get("loaded") else None,
@@ -1604,6 +1604,27 @@ def component_ped_custom_bone_budget(eye_blink: bool) -> int:
     import physbone_helper
 
     free = RAGE_SKINNED_BONE_LIMIT - COMPONENT_PED_VANILLA_BONES - (BLINK_BONE_COUNT if eye_blink else 0)
+    return max(0, min(physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED, free))
+
+
+# A matrix set of up to 255 matrices is laid out in one 16 KiB page, which holds the matrices of 340 bones
+YFT_MATRIX_PAGE_BONES = (0x4000 - 0x20) // 0x30
+
+
+def streamed_ped_custom_bone_budget(skeleton_yft: Path, eye_blink: bool) -> int:
+    """
+    Custom bones a streamed ped (story characters, cutscene models, protagonists) can carry.
+
+    Its `.yft` keeps one skinning matrix per bone in a fixed page, so vanilla + custom bones must fit that page. A
+    skeleton whose matrix set is empty (the protagonists') has a page of its own big enough for any budget.
+    """
+    import hand_skeleton_helper
+    import physbone_helper
+
+    vanilla_bones, matrix_count = hand_skeleton_helper.read_yft_bone_and_matrix_counts(skeleton_yft)
+    if not matrix_count:
+        return physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED
+    free = YFT_MATRIX_PAGE_BONES - vanilla_bones - (BLINK_BONE_COUNT if eye_blink else 0)
     return max(0, min(physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED, free))
 
 
