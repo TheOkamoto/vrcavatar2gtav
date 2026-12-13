@@ -87,9 +87,14 @@ inline void ComputeChainMatrices(
     if (chain.version >= 1) BendPoseTowardGravity(chain, posePos, node_count);
     const bool onHead = U2RFollowsHead(chain);
     float simLen[kMaxBonesPerChain]{};
+    float totalRealLen = 0.0f;
+    float totalSimLen = 0.0f;
     for (size_t idx = 0; idx + 1 < node_count; ++idx) {
         simLen[idx] = onHead ? U2RSimLength(chain.segLengths[idx], simBones[idx].joints) : chain.segLengths[idx];
+        totalRealLen += chain.segLengths[idx];
+        totalSimLen += simLen[idx];
     }
+    const float locoScale = (onHead && totalRealLen > 1e-4f) ? (totalSimLen / totalRealLen) : 1.0f;
     if (onHead) U2RShrinkPose(simLen, posePos, node_count);
 
     Vec3 rootStepDelta = VecSub(posePos[0], chain.prevRootWorldPos);
@@ -130,6 +135,19 @@ inline void ComputeChainMatrices(
         float velRetention = springClamped < 0.95f ? springClamped : 0.95f;
         float pullClamped =
             (chain.pull < 0.0f) ? 0.0f : (chain.pull > 1.0f ? 1.0f : chain.pull);
+        // Very soft Simplified body springs (pull < 0.12, spring ~1.0, e.g. Marshmallow chest setup) hit walking/running
+        // step cadence resonance (~1.9 Hz) under raw 0.95 retention; add critical-ratio damping only in that band.
+        if (!onHead && chain.integrationType == 0 && pullClamped < 0.12f) {
+            const float softMix = (0.12f - pullClamped) / 0.08f;
+            const float softClamped = softMix > 1.0f ? 1.0f : softMix;
+            const float retCap = 0.95f - 0.40f * softClamped;
+            if (velRetention > retCap) velRetention = retCap;
+        }
+        // Very short body segments (< 0.09 m) magnify linear chest bounce rotationally; normalize excitation lever arm.
+        const float softLeverScale = (!onHead && chain.integrationType == 0 && pullClamped < 0.12f &&
+                                      node_count == 2 && chain.segLengths[0] > 1e-4f && chain.segLengths[0] < 0.09f)
+                                         ? ((chain.segLengths[0] / 0.09f) < 0.32f ? 0.32f : (chain.segLengths[0] / 0.09f))
+                                         : 1.0f;
         // a stiff bone with a lot of Spring bounces around its rest pose instead of snapping onto it
         const float pullLimit = 1.0f - 0.65f * velRetention;
         if (pullClamped > pullLimit) pullClamped = pullLimit;
@@ -168,8 +186,10 @@ inline void ComputeChainMatrices(
             chain.prevEntWorldPos = stepEnt;
             chain.prevRootWorldPos = stepPose[0];
 
-            Vec3 immobileShift = onHead ? U2RCarriedShift(chain, stepRootDelta, entDelta)
-                                        : VecAdd(steadyShift, VecScale(oscRootDelta, immobileScale));
+            Vec3 immobileShift = onHead ? U2RCarriedShift(chain, stepRootDelta, entDelta, locoScale)
+                                        : VecAdd(steadyShift,
+                                                 VecScale(oscRootDelta,
+                                                          1.0f - (1.0f - immobileScale) * softLeverScale));
             // Simplified integration keeps its momentum relative to the moving root
             const Vec3 relativeBrake = onHead && chain.integrationType == 0
                                            ? VecScale(VecSub(stepRootDelta, immobileShift), velRetention)
@@ -224,8 +244,9 @@ inline void ComputeChainMatrices(
                     if (cosAng > 1.0f) cosAng = 1.0f;
                     if (cosAng < -1.0f) cosAng = -1.0f;
                     float curAng = std::acos(cosAng);
-                    const float maxDeg = onHead ? U2RSimMaxAngle(simBones[idx].maxAngleDeg, simBones[idx].joints)
-                                                : simBones[idx].maxAngleDeg;
+                    const float maxDeg = onHead
+                                             ? U2RSimMaxAngle(simBones[idx].maxAngleDeg, simBones[idx].joints, node_count - 1)
+                                             : simBones[idx].maxAngleDeg;
                     float maxAng = maxDeg * (kPi / 180.0f);
                     if (curAng > maxAng && maxAng >= 0.0f) {
                         Vec3 tang = VecSub(curDir, VecScale(limRef, cosAng));

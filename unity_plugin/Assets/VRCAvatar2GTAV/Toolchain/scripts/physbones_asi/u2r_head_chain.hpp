@@ -14,9 +14,10 @@
 namespace gtav_physbones {
 
 constexpr int kU2RNeckTag = 39317;
-// above a sprint the travel is a vehicle's: it stops dragging the chain between these two speeds (m/s)
-constexpr float kU2RDragFullSpeed = 9.0f;
-constexpr float kU2RDragGoneSpeed = 14.0f;
+// Steady entity travel fades down so walking/running does not pin long multi-joint hair horizontally like a car wind tunnel
+constexpr float kU2RWalkFadeStartSpeed = 1.2f;
+constexpr float kU2RDragFullSpeed = 6.5f;
+constexpr float kU2RDragGoneSpeed = 12.0f;
 
 inline bool U2RFollowsHead(const PhysBoneChain& chain) {
     return chain.parentBoneTag == kSkelHeadTag || chain.parentBoneTag == kU2RNeckTag;
@@ -29,19 +30,48 @@ inline float U2RSimLength(float seg_len, int joints) {
     return seg_len / count * (0.5f + 0.5f / count);
 }
 
-/** The joint limit applies to every Unity joint, so a segment of several can lean further (up to double). */
-inline float U2RSimMaxAngle(float max_deg, int joints) {
-    const float gain = joints <= 1 ? 1.0f : (joints >= 3 ? 2.0f : 1.5f);
+/**
+ * The joint limit applies to every Unity joint, so a single game segment representing several can lean further.
+ * When the chain already has 2+ simulated segments in series, each segment stacks on its parent, so avoid doubling
+ * every segment's cone limit simultaneously.
+ */
+inline float U2RSimMaxAngle(float max_deg, int joints, size_t seg_count = 1) {
+    float gain = joints <= 1 ? 1.0f : (joints >= 3 ? 2.0f : 1.5f);
+    if (seg_count >= 2 && gain > 1.0f) {
+        gain = 1.0f + (gain - 1.0f) * 0.25f;
+    }
     return max_deg * gain > 150.0f ? 150.0f : max_deg * gain;
 }
 
-/** Part of this step's movement the chain is carried along with; what is left over is what swings it. */
-inline Vec3 U2RCarriedShift(const PhysBoneChain& chain, const Vec3& root_delta, const Vec3& ent_delta) {
-    const Vec3 moved = chain.immobileType == 1 ? ent_delta : root_delta;
+/**
+ * Part of this step's movement the chain is carried along with; what is left over is what swings it.
+ * Head/body animation (`root_delta - ent_delta`) keeps full responsiveness, while steady world locomotion (`ent_delta`)
+ * is scaled by `loco_scale` (so `U2RShrinkPose` never multiplies walking wind) and tapers cleanly above walk speed.
+ */
+inline Vec3 U2RCarriedShift(
+    const PhysBoneChain& chain,
+    const Vec3& root_delta,
+    const Vec3& ent_delta,
+    float loco_scale = 1.0f
+) {
     const float held = chain.immobile < 0.0f ? 0.0f : (chain.immobile > 1.0f ? 1.0f : chain.immobile);
-    float fade = (kU2RDragGoneSpeed - VecLen(ent_delta) * 60.0f) / (kU2RDragGoneSpeed - kU2RDragFullSpeed);
+    const float travel_speed = VecLen(ent_delta) * 60.0f;
+    float fade = (kU2RDragGoneSpeed - travel_speed) / (kU2RDragGoneSpeed - kU2RDragFullSpeed);
     fade = fade < 0.0f ? 0.0f : (fade > 1.0f ? 1.0f : fade);
-    return VecSub(moved, VecScale(moved, (1.0f - held) * fade));
+    if (chain.immobileType == 1) {
+        return VecSub(ent_delta, VecScale(ent_delta, (1.0f - held) * fade));
+    }
+    const float walk_taper = (travel_speed <= kU2RWalkFadeStartSpeed)
+                                 ? 0.65f
+                                 : (0.65f - 0.35f * ((travel_speed - kU2RWalkFadeStartSpeed) /
+                                                     (kU2RDragFullSpeed - kU2RWalkFadeStartSpeed)));
+    const float clamped_taper = walk_taper < 0.30f ? 0.30f : (walk_taper > 0.65f ? 0.65f : walk_taper);
+    const float clamped_scale = loco_scale < 0.20f ? 0.20f : (loco_scale > 1.0f ? 1.0f : loco_scale);
+    const float ent_fade = fade * clamped_taper * clamped_scale;
+    const Vec3 anim_move = VecSub(root_delta, ent_delta);
+    const Vec3 ent_swing = VecScale(ent_delta, (1.0f - held) * ent_fade);
+    const Vec3 anim_swing = VecScale(anim_move, 1.0f - held);
+    return VecSub(root_delta, VecAdd(ent_swing, anim_swing));
 }
 
 /** Share of the previous direction a stiff bone keeps on each 60 Hz step. */
