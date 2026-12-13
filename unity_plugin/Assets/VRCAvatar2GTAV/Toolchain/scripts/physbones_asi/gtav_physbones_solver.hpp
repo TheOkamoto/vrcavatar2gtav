@@ -556,7 +556,7 @@ inline void UpdatePedChainsAndBuildSync(
                 const float rotDot = std::fabs(
                     parentRotNow.quat_x * chain_ref.goodParentRot.quat_x + parentRotNow.quat_y * chain_ref.goodParentRot.quat_y +
                     parentRotNow.quat_z * chain_ref.goodParentRot.quat_z + parentRotNow.quat_w * chain_ref.goodParentRot.quat_w);
-                if ((VecLen(shift) > 0.15f || rotDot < 0.8f) && chain_ref.parentRejectStreak < 3) {
+                if ((VecLen(shift) > 0.55f || rotDot < 0.8f) && chain_ref.parentRejectStreak < 3) {
                     ++chain_ref.parentRejectStreak;
                     parentObjMtx = QuatTransToMat34(chain_ref.goodParentRot, chain_ref.goodParentPos);
                 } else {

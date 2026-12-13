@@ -230,6 +230,8 @@ inline bool SafeWriteSkeletonBatch(
  * True when the parent bone read from the skeleton is turned away from the one the chain was simulated from. The
  * game hands over a half-reset parent now and then (bind pose, ~180 degrees off in yaw but only a few cm away), and
  * a chain written against it is thrown to the wrong side for a frame while the head the game draws stays right.
+ * Pure vertical/lateral pelvis IK shifts (curbs, steps, car roofs) keep matching orientation (axisDot >= 0.7),
+ * so do not reject aligned poses solely on small translation deltas.
  */
 inline bool ParentLooksReset(const Mat34V& live, const Mat34V& simulated) {
     const auto axisDot = [](const float* axisA, const float* axisB) {
@@ -238,11 +240,7 @@ inline bool ParentLooksReset(const Mat34V& live, const Mat34V& simulated) {
         if (lenA < 1e-6f || lenB < 1e-6f) return 1.0f;
         return (axisA[0] * axisB[0] + axisA[1] * axisB[1] + axisA[2] * axisB[2]) / (lenA * lenB);
     };
-    const float shiftX = live.col3[0] - simulated.col3[0];
-    const float shiftY = live.col3[1] - simulated.col3[1];
-    const float shiftZ = live.col3[2] - simulated.col3[2];
-    return axisDot(live.col0, simulated.col0) < 0.7f || axisDot(live.col1, simulated.col1) < 0.7f ||
-           shiftX * shiftX + shiftY * shiftY + shiftZ * shiftZ > 0.15f * 0.15f;
+    return axisDot(live.col0, simulated.col0) < 0.7f || axisDot(live.col1, simulated.col1) < 0.7f;
 }
 
 /**
