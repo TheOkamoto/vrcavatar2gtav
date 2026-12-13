@@ -266,6 +266,18 @@ namespace Vrc2Gtav.Editor
                 "Abertura da Boca (0 = Fechada)",
                 "口の開き (0 = 閉じる)"
             },
+            ["opt.disable_idle_mouth"] = new[]
+            {
+                "Keep Mouth Closed in Idle (Keep Speech & Cutscenes)",
+                "Desligar Abertura da Boca em Idle (Mantém Falas e Cutscenes)",
+                "待機中の口開きを無効化（会話・カットシーン中は有効）"
+            },
+            ["opt.disable_idle_mouth.tip"] = new[]
+            {
+                "Locks the jaw closed while standing idle so GTA V ambient facial animations do not leave the mouth open (e.g. Michael/Trevor), while automatically unlocking during speech, phone calls, and cutscenes.",
+                "Mantém a mandíbula fechada em idle para que animações faciais do GTA V não deixem a boca aberta (ex.: Michael e Trevor), liberando automaticamente em falas, ligações e cutscenes.",
+                "待機中は顎を閉じた状態に保ち、GTA Vの待機表情で口が開き続けるのを防ぎます。会話・通話・カットシーン中は自動で解除されます。"
+            },
             ["opt.blood_decals"] = new[]
             {
                 "Enable GTA V Blood / Wound Decals",

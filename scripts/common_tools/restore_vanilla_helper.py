@@ -528,6 +528,7 @@ def run_multi_slot_builds(
             "eye_blink_strength": slot_item.get("eye_blink_strength", merged_defaults.get("eye_blink_strength")),
             "force_blink": slot_item.get("force_blink", merged_defaults.get("force_blink")),
             "mouth_open_strength": slot_item.get("mouth_open_strength", merged_defaults.get("mouth_open_strength")),
+            "disable_idle_mouth_open": slot_item.get("disable_idle_mouth_open", merged_defaults.get("disable_idle_mouth_open")),
             "physbones_marshmallow": slot_item.get("physbones_marshmallow", merged_defaults.get("physbones_marshmallow")),
             "import_face_blendshapes": slot_item.get("import_face_blendshapes", merged_defaults.get("import_face_blendshapes")),
             "import_body_blendshapes": slot_item.get("import_body_blendshapes", merged_defaults.get("import_body_blendshapes")),

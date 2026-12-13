@@ -247,6 +247,9 @@ def parse_mouth_open_strength(
     return max(0.0, min(1.0, parsed_val))
 
 
+PROTAGONIST_PED_MODELS = ("player_zero", "player_one", "player_two")
+
+
 def resolve_mouth_open_strength(
     cli_strength: Optional[float],
     char_cfg: Optional[Mapping[str, Any]] = None,
@@ -265,6 +268,34 @@ def resolve_mouth_open_strength(
         ):
             return parse_mouth_open_strength(raw_cfg_strength, default=default)
     return float(default)
+
+
+def resolve_disable_idle_mouth_open(
+    cli_flag: Optional[bool],
+    ped_model: str = "",
+    char_cfg: Optional[Mapping[str, Any]] = None,
+) -> bool:
+    """Resolve whether idle jaw motion should be suppressed (defaults on for protagonists)."""
+    if cli_flag is not None:
+        return bool(cli_flag)
+    if char_cfg and "disable_idle_mouth_open" in char_cfg:
+        raw_val = char_cfg.get("disable_idle_mouth_open")
+        if isinstance(raw_val, bool):
+            return raw_val
+        text_val = str(raw_val or "").strip().lower()
+        if text_val in ("1", "true", "yes", "on"):
+            return True
+        if text_val in ("0", "false", "no", "off"):
+            return False
+    return str(ped_model or "").strip().lower() in PROTAGONIST_PED_MODELS
+
+
+def build_mouth_profile_for_ped(ped_model: str, disable_idle_open: bool) -> Dict[str, Any]:
+    """Build one GTAVPhysBones.ini `[Mouth_*]` profile dict for `ped_model`."""
+    return {
+        "model": str(ped_model or "all").strip().lower() or "all",
+        "disable_idle_open": 1 if disable_idle_open else 0,
+    }
 
 
 def extract_facial_jaw_weights(

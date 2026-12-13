@@ -383,6 +383,7 @@ namespace Vrc2Gtav.Editor
         public float EyeBlinkStrength;
         public bool ForceBlink;
         public float MouthOpenStrength = 0.70f;
+        public bool DisableIdleMouthOpen = true;
         public bool BloodDecals = true;
         public bool PhysBoneColliders = true;
         public bool OutlineHull;
@@ -435,6 +436,7 @@ namespace Vrc2Gtav.Editor
             EyeBlinkStrength = src.EyeBlinkStrength;
             ForceBlink = src.ForceBlink;
             MouthOpenStrength = src.MouthOpenStrength;
+            DisableIdleMouthOpen = src.DisableIdleMouthOpen;
             BloodDecals = src.BloodDecals;
             PhysBoneColliders = src.PhysBoneColliders;
             OutlineHull = src.OutlineHull;

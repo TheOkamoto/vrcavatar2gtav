@@ -1070,6 +1070,12 @@ def main() -> None:
         help=project_i18n.translate("eye_blink.mouth_open_cli_opt"),
     )
     argument_parser.add_argument(
+        "--disable-idle-mouth-open",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=project_i18n.translate("eye_blink.disable_idle_mouth_cli_opt"),
+    )
+    argument_parser.add_argument(
         "--avatar-zip",
         default=None,
         help="Path to avatar .zip or .unitypackage archive",
@@ -1284,6 +1290,7 @@ def main() -> None:
                 eye_blink_strength=parsed_arguments.eye_blink_strength,
                 force_blink=parsed_arguments.force_blink,
                 mouth_open_strength=parsed_arguments.mouth_open_strength,
+                disable_idle_mouth_open=parsed_arguments.disable_idle_mouth_open,
                 face_anim=parsed_arguments.face_anim,
             )
             print_section_header(project_i18n.translate("manager.cli_automated_done"))
@@ -1354,6 +1361,10 @@ def main() -> None:
             universal_argv.extend(
                 ["--mouth-open-strength", str(parsed_arguments.mouth_open_strength)]
             )
+        if parsed_arguments.disable_idle_mouth_open is True:
+            universal_argv.append("--disable-idle-mouth-open")
+        elif parsed_arguments.disable_idle_mouth_open is False:
+            universal_argv.append("--no-disable-idle-mouth-open")
         if parsed_arguments.face_anim:
             universal_argv.extend(["--face-anim", str(parsed_arguments.face_anim)])
         if not parsed_arguments.non_interactive:
@@ -1502,6 +1513,10 @@ def main() -> None:
             extra_blender_args.extend(
                 ["--mouth-open-strength", str(parsed_arguments.mouth_open_strength)]
             )
+        if parsed_arguments.disable_idle_mouth_open is True:
+            extra_blender_args.append("--disable-idle-mouth-open")
+        elif parsed_arguments.disable_idle_mouth_open is False:
+            extra_blender_args.append("--no-disable-idle-mouth-open")
         if parsed_arguments.face_anim:
             extra_blender_args.extend(["--face-anim", str(parsed_arguments.face_anim)])
         blender_status = execute_blender_build(

@@ -157,6 +157,13 @@ struct BlinkRuntimeState {
     uint32_t rngState = 0x9E3779B9U;
 };
 
+/** Per-ped idle mouth suppression setting parsed from `[Mouth_*]`. */
+struct MouthProfile {
+    std::string model = "all";
+    uint32_t modelHash = 0;
+    bool disableIdleOpen = false;
+};
+
 /** Parsed contents of GTAVPhysBones.ini (general knobs, chains, blink profiles). */
 struct PluginConfig {
     bool enabled = true;
@@ -167,8 +174,10 @@ struct PluginConfig {
     bool debugGizmos = false;  // draws colliders and colliding chains in the world (F9 or `debug_gizmos = 1`)
     bool collisionsEnabled = true;  // `collisions = 0` in [General] switches the VRCPhysBoneCollider push-out off
     bool debugTrace = false;  // `debug_trace = 1` writes GTAVPhysBonesTrace.csv: one row per chain and tick
+    bool disableIdleMouthDefault = false;
     std::vector<PhysBoneChain> chains;
     std::vector<BlinkProfile> blinkProfiles;
+    std::vector<MouthProfile> mouthProfiles;
 };
 
 /** Reference bone index + expected rest local position for RAGE skeleton fingerprinting. */
@@ -245,6 +254,10 @@ struct TrackedPedSlot {
     std::vector<ColliderWorld> debugColliders;  // placed colliders of the latest frame, only filled while gizmos are on
     std::vector<BlinkProfile> blinkProfiles;
     BlinkRuntimeState blinkState{};
+    int jawSkelIndex = -1;
+    int jawParentSkelIndex = -1;
+    bool jawWasOpen = false;
+    bool jawLoggedActive = false;
     uint8_t* lastLoggedCrSkeleton = nullptr;
     uint32_t lastLoggedNumBones = 0;
     bool loggedFailure = false;
@@ -377,6 +390,7 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
     std::string currentSection;
     int activeChainIdx = -1;
     int activeBlinkIdx = -1;
+    int activeMouthIdx = -1;
 
     while (std::getline(file, line)) {
         std::string trimmed = Trim(line);
@@ -387,13 +401,21 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 outCfg.chains.emplace_back();
                 activeChainIdx = static_cast<int>(outCfg.chains.size()) - 1;
                 activeBlinkIdx = -1;
+                activeMouthIdx = -1;
             } else if (currentSection.rfind("Blink_", 0) == 0) {
                 outCfg.blinkProfiles.emplace_back();
                 activeBlinkIdx = static_cast<int>(outCfg.blinkProfiles.size()) - 1;
                 activeChainIdx = -1;
+                activeMouthIdx = -1;
+            } else if (currentSection.rfind("Mouth_", 0) == 0) {
+                outCfg.mouthProfiles.emplace_back();
+                activeMouthIdx = static_cast<int>(outCfg.mouthProfiles.size()) - 1;
+                activeChainIdx = -1;
+                activeBlinkIdx = -1;
             } else {
                 activeChainIdx = -1;
                 activeBlinkIdx = -1;
+                activeMouthIdx = -1;
             }
             continue;
         }
@@ -415,6 +437,8 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 outCfg.collisionsEnabled = (std::atoi(val.c_str()) != 0);
             } else if (key == "debug_trace") {
                 outCfg.debugTrace = (std::atoi(val.c_str()) != 0);
+            } else if (key == "disable_idle_mouth_open") {
+                outCfg.disableIdleMouthDefault = (std::atoi(val.c_str()) != 0);
             }
         } else if (activeChainIdx >= 0) {
             PhysBoneChain& chain_ref = outCfg.chains[activeChainIdx];
@@ -555,6 +579,12 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                     }
                 }
             }
+        } else if (activeMouthIdx >= 0) {
+            MouthProfile& mouth_prof = outCfg.mouthProfiles[activeMouthIdx];
+            if (key == "model") mouth_prof.model = val;
+            else if (key == "disable_idle_open") {
+                mouth_prof.disableIdleOpen = (std::atoi(val.c_str()) != 0);
+            }
         }
     }
 
@@ -593,7 +623,13 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
         if (blink_prof.maxBlink < 0.0f) blink_prof.maxBlink = 0.0f;
         if (blink_prof.maxBlink > 1.5f) blink_prof.maxBlink = 1.5f;
     }
-    return !outCfg.chains.empty() || !outCfg.blinkProfiles.empty();
+    for (MouthProfile& mouth_prof : outCfg.mouthProfiles) {
+        mouth_prof.modelHash = (mouth_prof.model.empty() || mouth_prof.model == "all")
+                                   ? 0U
+                                   : JoaatLower(mouth_prof.model);
+    }
+    return !outCfg.chains.empty() || !outCfg.blinkProfiles.empty() ||
+           !outCfg.mouthProfiles.empty() || outCfg.disableIdleMouthDefault;
 }
 
 /**

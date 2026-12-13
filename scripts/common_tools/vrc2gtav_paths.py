@@ -880,6 +880,7 @@ _NON_PATH_OPTION_KEYS = frozenset(
         "eye_blink",
         "eye_blink_strength",
         "mouth_open_strength",
+        "disable_idle_mouth_open",
         "hair_scale",
         "hair_offset",
         "target_z_min",
@@ -896,7 +897,7 @@ _HAIR_OVERRIDE_OPTION_KEYS = frozenset(
     {"custom_hair", "fbx_hair", "hair_mat", "hair_tex", "hair_scale", "hair_offset"}
 )
 _PHYSBONE_OVERRIDE_OPTION_KEYS = frozenset(
-    {"physbones_source", "physbones_marshmallow", "eye_blink", "eye_blink_strength", "mouth_open_strength"}
+    {"physbones_source", "physbones_marshmallow", "eye_blink", "eye_blink_strength", "mouth_open_strength", "disable_idle_mouth_open"}
 )
 _HAIR_MODE_KEYWORDS = frozenset({"auto", "default", "none"})
 

@@ -558,6 +558,33 @@ def _load_ini_blink_profiles(ini_path: Path) -> List[Dict[str, object]]:
     return profiles
 
 
+def _load_ini_mouth_profiles(ini_path: Path) -> List[Dict[str, object]]:
+    """Parse existing `[Mouth_*]` sections from GTAVPhysBones.ini into profile dicts."""
+    if not ini_path.is_file():
+        return []
+    parser = ConfigParser()
+    parser.optionxform = str
+    with ini_path.open("r", encoding="utf-8", errors="replace") as handle:
+        parser.read_file(handle)
+
+    mouth_profiles: List[Dict[str, object]] = []
+    mouth_secs = [sec_item for sec_item in parser.sections() if sec_item.startswith("Mouth_")]
+    mouth_secs.sort(
+        key=lambda sec_item: int(sec_item.split("_", 1)[1])
+        if sec_item.split("_", 1)[1].isdigit()
+        else 0
+    )
+    for sec_name in mouth_secs:
+        sec = parser[sec_name]
+        mouth_profiles.append(
+            {
+                "model": sec.get("model", "all").strip().lower() or "all",
+                "disable_idle_open": sec.getint("disable_idle_open", 0),
+            }
+        )
+    return mouth_profiles
+
+
 def merge_physbone_asi_ini(
     ini_path: str | Path,
     chain_records: Sequence[Dict[str, object]],
@@ -567,6 +594,8 @@ def merge_physbone_asi_ini(
     blink_profiles: Optional[Sequence[Dict[str, object]]] = None,
     own_blink_models: Sequence[str] = (),
     own_chain_models: Sequence[str] = (),
+    mouth_profiles: Optional[Sequence[Dict[str, object]]] = None,
+    own_mouth_models: Sequence[str] = (),
 ) -> Path:
     """
     Merge new chain_records (and optional blink_profiles) into ini_path, replacing
@@ -642,11 +671,38 @@ def merge_physbone_asi_ini(
         if blink_profiles:
             merged_blinks.extend(blink_profiles)
 
+    existing_mouths = _load_ini_mouth_profiles(resolved_ini)
+    if not existing_mouths:
+        for alt_path in extra_sync_paths:
+            alt_mouths = _load_ini_mouth_profiles(Path(alt_path))
+            if alt_mouths:
+                existing_mouths = alt_mouths
+                break
+
+    merged_mouths: List[Dict[str, object]] = []
+    if mouth_profiles is None and not own_mouth_models:
+        merged_mouths = list(existing_mouths)
+    else:
+        replaced_mouths = {str(model_name).strip().lower() for model_name in own_mouth_models if str(model_name).strip()}
+        if mouth_profiles:
+            for prof_item in mouth_profiles:
+                model_key = str(prof_item.get("model", "")).strip().lower()
+                if model_key:
+                    replaced_mouths.add(model_key)
+        for prof_item in existing_mouths:
+            model_key = str(prof_item.get("model", "")).strip().lower()
+            if model_key in replaced_mouths:
+                continue
+            merged_mouths.append(prof_item)
+        if mouth_profiles:
+            merged_mouths.extend(mouth_profiles)
+
     export_physbone_asi_ini(
         resolved_ini,
         merged,
         target_ped_model=target_ped_model,
         blink_profiles=merged_blinks,
+        mouth_profiles=merged_mouths,
     )
     for sync_target in extra_sync_paths:
         sync_path = Path(sync_target)
@@ -658,6 +714,7 @@ def merge_physbone_asi_ini(
                 merged,
                 target_ped_model=target_ped_model,
                 blink_profiles=merged_blinks,
+                mouth_profiles=merged_mouths,
             )
     return resolved_ini
 
@@ -697,11 +754,18 @@ def remove_ped_from_physbone_ini(
         for prof in existing_blinks
         if str(prof.get("model", "")).strip().lower() != norm_model
     ]
+    existing_mouths = _load_ini_mouth_profiles(resolved_ini)
+    kept_mouths = [
+        prof
+        for prof in existing_mouths
+        if str(prof.get("model", "")).strip().lower() != norm_model
+    ]
     export_physbone_asi_ini(
         resolved_ini,
         kept_chains,
         target_ped_model="all",
         blink_profiles=kept_blinks,
+        mouth_profiles=kept_mouths,
     )
     for sync_target in extra_sync_paths:
         sync_path = Path(sync_target)
@@ -711,6 +775,7 @@ def remove_ped_from_physbone_ini(
                 kept_chains,
                 target_ped_model="all",
                 blink_profiles=kept_blinks,
+                mouth_profiles=kept_mouths,
             )
     return resolved_ini
 
@@ -720,6 +785,7 @@ def export_physbone_asi_ini(
     chain_records: Sequence[Dict[str, object]],
     target_ped_model: str = "player_zero",
     blink_profiles: Sequence[Dict[str, object]] = (),
+    mouth_profiles: Sequence[Dict[str, object]] = (),
 ) -> Path:
     """
     Export runtime chain parameters, optional eye-blink profiles, and baked GTA V
@@ -749,6 +815,8 @@ def export_physbone_asi_ini(
         f"chain_count = {len(chain_records)}",
         f"blink_count = {len(blink_profiles)}",
     ]
+    if mouth_profiles:
+        lines.append(f"mouth_count = {len(mouth_profiles)}")
 
     for chain_idx, record in enumerate(chain_records):
         cfg_data = record["config"]
@@ -834,8 +902,67 @@ def export_physbone_asi_ini(
             lines.append(f"bone_{bone_idx}_delta_pos = {delta_pos[0]:.7f}, {delta_pos[1]:.7f}, {delta_pos[2]:.7f}")
             lines.append(f"bone_{bone_idx}_delta_rot = {delta_rot[0]:.7f}, {delta_rot[1]:.7f}, {delta_rot[2]:.7f}, {delta_rot[3]:.7f}")
 
+    for mouth_idx, mouth_entry in enumerate(mouth_profiles):
+        lines.extend(["", f"[Mouth_{mouth_idx}]"])
+        lines.append(f"model = {mouth_entry.get('model', 'all')}")
+        lines.append(f"disable_idle_open = {int(mouth_entry.get('disable_idle_open', 0))}")
+
     resolved_ini.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return resolved_ini
+
+
+def sync_ped_runtime_ini(
+    exported_dir: str | Path,
+    ped_name: str,
+    chain_records: Sequence[Dict[str, object]],
+    blink_profiles: Sequence[Dict[str, object]],
+    mouth_profiles: Sequence[Dict[str, object]],
+    eye_blink_mode: str = "auto",
+    should_deploy: bool = True,
+) -> Optional[Path]:
+    """Export local `GTAVPhysBones.ini` and merge/sync into the live game directory when deployed."""
+    if not (chain_records or blink_profiles or mouth_profiles or str(eye_blink_mode or "").lower() == "off"):
+        return None
+    local_ini = Path(exported_dir) / "GTAVPhysBones.ini"
+    export_physbone_asi_ini(
+        local_ini,
+        chain_records,
+        target_ped_model=ped_name,
+        blink_profiles=blink_profiles,
+        mouth_profiles=mouth_profiles,
+    )
+    if should_deploy:
+        import u2r_parallel_build
+        import vrc2gtav_paths as project_paths
+
+        with u2r_parallel_build.shared_files_lock():
+            repo_root = project_paths.get_project_root()
+            gtav_root = project_paths.get_gtav_root_dir()
+            if gtav_root.is_dir():
+                gtav_ini = gtav_root / "GTAVPhysBones.ini"
+                seed_ini = (
+                    gtav_ini
+                    if gtav_ini.is_file()
+                    else repo_root / "player_zero" / "5_rpf_package" / "GTAVPhysBones.ini"
+                )
+                primary_merge_ini = seed_ini if seed_ini.is_file() else local_ini
+                merge_physbone_asi_ini(
+                    primary_merge_ini,
+                    chain_records,
+                    own_prefixes=(),
+                    target_ped_model="all",
+                    extra_sync_paths=[local_ini, gtav_ini],
+                    blink_profiles=blink_profiles,
+                    own_blink_models=(ped_name,),
+                    own_chain_models=(ped_name,),
+                    mouth_profiles=mouth_profiles,
+                    own_mouth_models=(ped_name,),
+                )
+    print(
+        f"[PhysBones] Merged {len(chain_records)} chains + {len(blink_profiles)} blink profiles + {len(mouth_profiles)} mouth profiles for model={ped_name}",
+        flush=True,
+    )
+    return local_ini
 
 
 def _vec_add(vec_first: Tuple[float, float, float], vec_second: Tuple[float, float, float]) -> Tuple[float, float, float]:

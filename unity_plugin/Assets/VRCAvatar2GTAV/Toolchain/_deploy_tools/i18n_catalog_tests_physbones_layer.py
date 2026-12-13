@@ -968,6 +968,11 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "口の開き具合 (`FACIAL_jaw` 最大ウェイト 0.00〜1.00; 0.00=閉じる / 0.70=既定)",
         "pt": "Intensidade de abertura da boca (peso máximo de `FACIAL_jaw` de 0.00 a 1.00; 0.00 fechada, 0.70 padrão)",
     },
+    "eye_blink.disable_idle_mouth_cli_opt": {
+        "en": "Keep mouth closed during idle while keeping speech, phone calls, and cutscenes active",
+        "ja": "待機中は口を閉じたままにし、会話・通話・カットシーン中の口パクを維持",
+        "pt": "Manter a boca fechada em idle preservando falas, ligações e cutscenes",
+    },
     "eye_blink.applied": {
         "en": "[OK] Natural eye blink rigged: shape_key='{key}', eyelid_verts={verts}, travel=(L:{left_mm:.1f}mm, R:{right_mm:.1f}mm)",
         "ja": "[OK] 自然なまばたき設定完了: shape_key='{key}', まぶた頂点={verts}, 可動量=(L:{left_mm:.1f}mm, R:{right_mm:.1f}mm)",

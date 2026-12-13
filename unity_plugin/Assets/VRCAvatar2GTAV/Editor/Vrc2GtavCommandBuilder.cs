@@ -82,15 +82,10 @@ namespace Vrc2Gtav.Editor
         }
 
         private static void AppendProfileExportFlags(
-            List<string> args,
-            Vrc2GtavToolPaths paths,
-            Vrc2GtavSlotProfile prof,
-            bool deployToMods,
-            UiLanguageMode langMode,
-            IReadOnlyDictionary<string, string> textureOverrides)
+            List<string> args, Vrc2GtavToolPaths paths, Vrc2GtavSlotProfile prof,
+            bool deployToMods, UiLanguageMode langMode, IReadOnlyDictionary<string, string> textureOverrides)
         {
-            args.Add("--lang");
-            args.Add(Vrc2GtavLocalization.ToCliLanguageArg(langMode));
+            args.Add("--lang"); args.Add(Vrc2GtavLocalization.ToCliLanguageArg(langMode));
             args.Add(prof.ImportFaceBlendshapes ? "--import-face-blendshapes" : "--no-import-face-blendshapes");
             args.Add(prof.ImportBodyBlendshapes ? "--import-body-blendshapes" : "--no-import-body-blendshapes");
             args.Add(prof.EyeBlink ? "--eye-blink" : "--no-eye-blink");
@@ -98,24 +93,13 @@ namespace Vrc2Gtav.Editor
             args.Add(prof.BloodDecals ? "--blood-decals" : "--no-blood-decals");
             args.Add(prof.PhysBoneColliders ? "--physbone-colliders" : "--no-physbone-colliders");
             if (prof.OutlineHull) { args.Add("--outline-hull"); args.Add("1"); }
-            args.Add("--blendshapes-source");
-            args.Add(SourceModes[Mathf.Clamp(prof.BlendshapesSourceIdx, 0, SourceModes.Length - 1)]);
-            args.Add("--physbones-source");
-            args.Add(SourceModes[Mathf.Clamp(prof.PhysbonesSourceIdx, 0, SourceModes.Length - 1)]);
-            args.Add("--atlas-size");
-            args.Add(GetAtlasResolution(prof).ToString(CultureInfo.InvariantCulture));
+            args.Add("--blendshapes-source"); args.Add(SourceModes[Mathf.Clamp(prof.BlendshapesSourceIdx, 0, SourceModes.Length - 1)]);
+            args.Add("--physbones-source"); args.Add(SourceModes[Mathf.Clamp(prof.PhysbonesSourceIdx, 0, SourceModes.Length - 1)]);
+            args.Add("--atlas-size"); args.Add(GetAtlasResolution(prof).ToString(CultureInfo.InvariantCulture));
             int normPx = GetNormalResolution(prof);
-            if (normPx > 0)
-            {
-                args.Add("--normal-size");
-                args.Add(normPx.ToString(CultureInfo.InvariantCulture));
-            }
+            if (normPx > 0) { args.Add("--normal-size"); args.Add(normPx.ToString(CultureInfo.InvariantCulture)); }
             int secPx = GetSecondaryResolution(prof);
-            if (secPx > 0)
-            {
-                args.Add("--secondary-atlas-size");
-                args.Add(secPx.ToString(CultureInfo.InvariantCulture));
-            }
+            if (secPx > 0) { args.Add("--secondary-atlas-size"); args.Add(secPx.ToString(CultureInfo.InvariantCulture)); }
             if (textureOverrides != null && textureOverrides.Count > 0)
             {
                 bool useWsl = Vrc2GtavConfigDiscovery.DetermineShouldUseWsl(paths, paths.BackendMode);
@@ -135,6 +119,7 @@ namespace Vrc2Gtav.Editor
             }
             args.Add("--mouth-open-strength");
             args.Add(Mathf.Clamp01(prof.MouthOpenStrength).ToString("0.00", CultureInfo.InvariantCulture));
+            args.Add(prof.DisableIdleMouthOpen ? "--disable-idle-mouth-open" : "--no-disable-idle-mouth-open");
             if (prof.PhysbonesMarshmallow) args.Add("--physbones-marshmallow");
             if (prof.ForceReextract) args.Add("--force-reextract");
             if (!string.IsNullOrWhiteSpace(prof.BlendshapesCfg)) { args.Add("--blendshapes-cfg"); args.Add(prof.BlendshapesCfg); }
@@ -240,6 +225,7 @@ namespace Vrc2Gtav.Editor
                 "\"eye_blink\": " + (prof.EyeBlink ? "true" : "false"),
                 "\"force_blink\": " + (prof.EyeBlink && prof.ForceBlink ? "true" : "false"),
                 "\"mouth_open_strength\": " + Mathf.Clamp01(prof.MouthOpenStrength).ToString("0.00", CultureInfo.InvariantCulture),
+                "\"disable_idle_mouth_open\": " + (prof.DisableIdleMouthOpen ? "true" : "false"),
                 "\"blood_decals\": " + (prof.BloodDecals ? "true" : "false"),
                 "\"physbone_colliders\": " + (prof.PhysBoneColliders ? "true" : "false"),
                 "\"outline_hull\": " + (prof.OutlineHull ? "1.0" : "0.0"),
@@ -555,6 +541,7 @@ namespace Vrc2Gtav.Editor
                 }
                 opts.Shared.EyeBlinkStrength = Mathf.Clamp01(EditorPrefs.GetFloat(prefix + "EyeBlinkStrength", 0f));
                 opts.Shared.MouthOpenStrength = Mathf.Clamp01(EditorPrefs.GetFloat(prefix + "MouthOpenStrength", 0.70f));
+                opts.Shared.DisableIdleMouthOpen = EditorPrefs.GetBool(prefix + "DisableIdleMouthOpen", true);
                 opts.Shared.FaceBlendshapesAnim = EditorPrefs.GetString(prefix + "FaceBlendshapesAnim", string.Empty);
                 opts.Shared.AtlasResolutionIdx = EditorPrefs.GetInt(prefix + "AtlasResIdx", 2);
                 opts.Shared.NormalResolutionIdx = EditorPrefs.GetInt(prefix + "NormalResIdx", 0);
@@ -586,6 +573,7 @@ namespace Vrc2Gtav.Editor
                 EditorPrefs.SetString(prefix + "StoryNpcs", string.Join(",", opts.StoryNpcs));
                 EditorPrefs.SetFloat(prefix + "EyeBlinkStrength", Mathf.Clamp01(opts.Shared.EyeBlinkStrength));
                 EditorPrefs.SetFloat(prefix + "MouthOpenStrength", Mathf.Clamp01(opts.Shared.MouthOpenStrength));
+                EditorPrefs.SetBool(prefix + "DisableIdleMouthOpen", opts.Shared.DisableIdleMouthOpen);
                 EditorPrefs.SetString(prefix + "FaceBlendshapesAnim", opts.Shared.FaceBlendshapesAnim ?? string.Empty);
                 EditorPrefs.SetInt(prefix + "AtlasResIdx", opts.Shared.AtlasResolutionIdx);
                 EditorPrefs.SetInt(prefix + "NormalResIdx", opts.Shared.NormalResolutionIdx);

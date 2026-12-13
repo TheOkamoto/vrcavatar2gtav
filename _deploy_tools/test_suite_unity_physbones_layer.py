@@ -1605,6 +1605,86 @@ def test_unity_scene_and_fallbacks() -> bool:
             f"def={jaw_def.get(1, 0.0):.2f} wide={jaw_wide.get(1, 0.0):.2f} shut={len(jaw_shut)}",
         )
 
+        # Idle mouth suppression (protagonist default ON, speech/cutscene C++ release, INI [Mouth_*], Unity UI)
+        import physbone_helper as physbone_mod
+
+        with tempfile.TemporaryDirectory() as mouth_tmp:
+            mouth_ini_path = Path(mouth_tmp) / "GTAVPhysBones.ini"
+            physbone_mod.export_physbone_asi_ini(
+                mouth_ini_path,
+                [],
+                target_ped_model="all",
+                mouth_profiles=[
+                    blink_mod.build_mouth_profile_for_ped("player_one", True),
+                    blink_mod.build_mouth_profile_for_ped("player_two", True),
+                ],
+            )
+            loaded_mouths_init = physbone_mod._load_ini_mouth_profiles(mouth_ini_path)
+            physbone_mod.merge_physbone_asi_ini(
+                mouth_ini_path,
+                [],
+                target_ped_model="all",
+                mouth_profiles=[blink_mod.build_mouth_profile_for_ped("player_one", False)],
+                own_mouth_models=("player_one",),
+            )
+            loaded_mouths_merged = {
+                item["model"]: int(item["disable_idle_open"])
+                for item in physbone_mod._load_ini_mouth_profiles(mouth_ini_path)
+            }
+            physbone_mod.remove_ped_from_physbone_ini(mouth_ini_path, "player_two")
+            loaded_mouths_removed = [
+                item["model"] for item in physbone_mod._load_ini_mouth_profiles(mouth_ini_path)
+            ]
+
+        csharp_loc_file = csharp_editor_dir / "Vrc2GtavLocalization.cs"
+        cpp_dir = PROJECT_ROOT_DIR / "scripts" / "physbones_asi"
+        idle_mouth_hpp = cpp_dir / "u2r_idle_mouth.hpp"
+        pb_cfg_hpp = cpp_dir / "gtav_physbones_config.hpp"
+        pb_cpp = cpp_dir / "gtav_physbones.cpp"
+        idle_mouth_logic_ok = (
+            blink_mod.resolve_disable_idle_mouth_open(None, "player_zero") is True
+            and blink_mod.resolve_disable_idle_mouth_open(None, "player_one") is True
+            and blink_mod.resolve_disable_idle_mouth_open(None, "player_two") is True
+            and blink_mod.resolve_disable_idle_mouth_open(None, "ig_tracydisanto") is False
+            and blink_mod.resolve_disable_idle_mouth_open(False, "player_one") is False
+            and blink_mod.resolve_disable_idle_mouth_open(True, "ig_tracydisanto") is True
+            and blink_mod.resolve_disable_idle_mouth_open(
+                None, "ig_tracydisanto", {"disable_idle_mouth_open": "true"}
+            )
+            is True
+            and len(loaded_mouths_init) == 2
+            and loaded_mouths_merged.get("player_one") == 0
+            and loaded_mouths_merged.get("player_two") == 1
+            and loaded_mouths_removed == ["player_one"]
+        )
+        idle_mouth_cli_ok = all(
+            "--disable-idle-mouth-open" in (CURRENT_SCRIPT_DIR / mod_name).read_text(encoding="utf-8")
+            for mod_name in ("run_mod_manager.py", "build_universal_avatar.py", "universal_gtav_builder.py")
+        )
+        idle_mouth_ui_ok = (
+            csharp_loc_file.is_file()
+            and '"opt.disable_idle_mouth"' in csharp_loc_file.read_text(encoding="utf-8")
+            and "DisableIdleMouthOpen" in csharp_window_file.read_text(encoding="utf-8")
+            and "--disable-idle-mouth-open" in csharp_cmd_file.read_text(encoding="utf-8")
+            and "DisableIdleMouthOpen = true;" in csharp_ini_file.read_text(encoding="utf-8")
+        )
+        idle_mouth_cpp_ok = (
+            idle_mouth_hpp.is_file()
+            and pb_cfg_hpp.is_file()
+            and pb_cpp.is_file()
+            and "0xD3C2E180A40F031EULL" in idle_mouth_hpp.read_text(encoding="utf-8")
+            and "0x729072355FA39EC9ULL" in idle_mouth_hpp.read_text(encoding="utf-8")
+            and "0x7497D2CE2C30D24CULL" in idle_mouth_hpp.read_text(encoding="utf-8")
+            and "outSnap.writeDefault[outSnap.count] = 0;" in idle_mouth_hpp.read_text(encoding="utf-8")
+            and "struct MouthProfile" in pb_cfg_hpp.read_text(encoding="utf-8")
+            and "ApplyIdleMouthSuppression(" in pb_cpp.read_text(encoding="utf-8")
+        )
+        suite_passed &= print_status_result(
+            "Idle mouth suppression (protagonist default, INI [Mouth_*], CLI, Unity UI & C++ speech/cutscene gate)",
+            idle_mouth_logic_ok and idle_mouth_cli_ok and idle_mouth_ui_ok and idle_mouth_cpp_ok,
+            f"logic={idle_mouth_logic_ok} cli={idle_mouth_cli_ok} ui={idle_mouth_ui_ok} cpp={idle_mouth_cpp_ok}",
+        )
+
         with tempfile.TemporaryDirectory() as anim_tmp:
             anim_ovr = Path(anim_tmp) / "FaceOverride_v3.anim"
             anim_ovr.write_text(

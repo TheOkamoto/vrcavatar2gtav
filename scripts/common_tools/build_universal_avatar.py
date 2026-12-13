@@ -165,6 +165,7 @@ def prepare_universal_avatar_job(
     eye_blink_strength: Optional[float] = None,
     force_blink: Optional[bool] = None,
     mouth_open_strength: Optional[float] = None,
+    disable_idle_mouth_open: Optional[bool] = None,
     out_dir: Optional[str] = None,
     interactive: bool = False,
     auto_download_blender: bool = False,
@@ -444,6 +445,11 @@ def prepare_universal_avatar_job(
     resolved_mouth_strength = eye_blink_helper.resolve_mouth_open_strength(
         mouth_open_strength, char_cfg
     )
+    resolved_disable_idle_mouth = eye_blink_helper.resolve_disable_idle_mouth_open(
+        disable_idle_mouth_open,
+        str(char_cfg.get("ped_name") or ""),
+        char_cfg,
+    )
     body_blendshape_weights = (blendshape_result.get("mesh_weights") or {}).get("Body") or {}
     blink_conflict = (
         eye_blink_helper.detect_custom_eye_expression_conflict(body_blendshape_weights)
@@ -485,6 +491,7 @@ def prepare_universal_avatar_job(
         "eye_blink_strength": resolved_blink_strength,
         "force_blink": bool(force_blink),
         "mouth_open_strength": resolved_mouth_strength,
+        "disable_idle_mouth_open": resolved_disable_idle_mouth,
         "eye_blink_conflict": blink_conflict or "",
         "out_dir": str(work_out_dir),
         "blender_exe": str(resolved_blender) if resolved_blender else "",
@@ -721,6 +728,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional mouth opening / FACIAL_jaw weight scale in [0.0, 1.0] (default: 0.70)",
     )
     parser.add_argument(
+        "--disable-idle-mouth-open",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Disable ambient idle jaw opening while keeping speech, phone calls, and cutscenes working (default: on for protagonists)",
+    )
+    parser.add_argument(
         "--face-anim",
         default=None,
         help="Optional Unity .anim file overriding face blendshapes",
@@ -787,6 +800,7 @@ def main(argv_list: Optional[Sequence[str]] = None) -> int:
                 eye_blink_strength=getattr(args, "eye_blink_strength", None),
                 force_blink=getattr(args, "force_blink", None),
                 mouth_open_strength=getattr(args, "mouth_open_strength", None),
+                disable_idle_mouth_open=getattr(args, "disable_idle_mouth_open", None),
                 face_anim=getattr(args, "face_anim", None),
             )
             return 0
@@ -807,6 +821,7 @@ def main(argv_list: Optional[Sequence[str]] = None) -> int:
             eye_blink_strength=getattr(args, "eye_blink_strength", None),
             force_blink=getattr(args, "force_blink", None),
             mouth_open_strength=getattr(args, "mouth_open_strength", None),
+            disable_idle_mouth_open=getattr(args, "disable_idle_mouth_open", None),
             out_dir=args.out_dir,
             interactive=bool(args.interactive) and not bool(args.non_interactive),
             auto_download_blender=bool(args.auto_download_blender),

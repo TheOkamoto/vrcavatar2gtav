@@ -1466,42 +1466,22 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
     # 9. Export & merge GTAVPhysBones.ini scoped by `model = <ped_name>`
     should_deploy_ini = bool(manifest.get("deploy", True))
-    if physbone_chain_records or blink_profiles_to_merge or eye_blink_mode == "off":
-        local_ini = Path(exported_dir) / "GTAVPhysBones.ini"
-        physbone_helper.export_physbone_asi_ini(
-            local_ini,
-            physbone_chain_records,
-            target_ped_model=ped_name,
-            blink_profiles=blink_profiles_to_merge,
-        )
-        if should_deploy_ini:
-            import u2r_parallel_build
-
-            with u2r_parallel_build.shared_files_lock():
-                repo_root = project_paths.get_project_root()
-                gtav_root = project_paths.get_gtav_root_dir()
-                if gtav_root.is_dir():
-                    gtav_ini = gtav_root / "GTAVPhysBones.ini"
-                    seed_ini = (
-                        gtav_ini
-                        if gtav_ini.is_file()
-                        else repo_root / "player_zero" / "5_rpf_package" / "GTAVPhysBones.ini"
-                    )
-                    primary_merge_ini = seed_ini if seed_ini.is_file() else local_ini
-                    physbone_helper.merge_physbone_asi_ini(
-                        primary_merge_ini,
-                        physbone_chain_records,
-                        own_prefixes=(),
-                        target_ped_model="all",
-                        extra_sync_paths=[local_ini, gtav_ini],
-                        blink_profiles=blink_profiles_to_merge,
-                        own_blink_models=(ped_name,),
-                        own_chain_models=(ped_name,),
-                    )
-        print(
-            f"[PhysBones] Merged {len(physbone_chain_records)} chains + {len(blink_profiles_to_merge)} blink profiles for model={ped_name}",
-            flush=True,
-        )
+    disable_idle_mouth = eye_blink_helper.resolve_disable_idle_mouth_open(
+        manifest.get("disable_idle_mouth_open"),
+        ped_name,
+    )
+    mouth_profiles_to_merge = [
+        eye_blink_helper.build_mouth_profile_for_ped(ped_name, disable_idle_mouth)
+    ]
+    physbone_helper.sync_ped_runtime_ini(
+        exported_dir,
+        ped_name,
+        physbone_chain_records,
+        blink_profiles_to_merge,
+        mouth_profiles_to_merge,
+        eye_blink_mode=eye_blink_mode,
+        should_deploy=should_deploy_ini,
+    )
 
     # 9b. First-person viewpoint (GTAVView.ini, read by GTAVPhysBones.asi); a build without one clears the old entry
     local_view_ini = Path(exported_dir) / u2r_view_point.VIEW_INI_NAME
@@ -1585,6 +1565,7 @@ def build_and_deploy_npc_from_source(
     eye_blink_strength: Optional[float] = None,
     force_blink: Optional[bool] = None,
     mouth_open_strength: Optional[float] = None,
+    disable_idle_mouth_open: Optional[bool] = None,
     physbones_marshmallow: Optional[bool] = None,
     import_face_blendshapes: Optional[bool] = None,
     import_body_blendshapes: Optional[bool] = None,
@@ -1621,6 +1602,7 @@ def build_and_deploy_npc_from_source(
         eye_blink_strength=eye_blink_strength,
         force_blink=force_blink,
         mouth_open_strength=mouth_open_strength,
+        disable_idle_mouth_open=disable_idle_mouth_open,
         physbones_marshmallow=physbones_marshmallow,
         import_face_blendshapes=import_face_blendshapes,
         import_body_blendshapes=import_body_blendshapes,
@@ -1754,6 +1736,7 @@ def _cli_main() -> int:
     parser.add_argument("--eye-blink-strength", type=float, default=None, help="Eyelid travel of the blink, 0..1")
     parser.add_argument("--force-blink", action="store_true", default=None, help="Exception: keep the procedural blink on even when the avatar animator (FaceEmo) switches its blink off. By default the avatar decides, like VRChat")
     parser.add_argument("--mouth-open-strength", type=float, default=None, help="Lip sync jaw opening ceiling (default 0.70)")
+    parser.add_argument("--disable-idle-mouth-open", action=argparse.BooleanOptionalAction, default=None, help="Disable ambient idle mouth opening while keeping speech, phone calls, and cutscenes working (default: on for protagonists)")
     parser.add_argument("--physbones-marshmallow", action=argparse.BooleanOptionalAction, default=None, help="Port marshmallow-style breast PhysBones (default: from vrc2gtav.cfg)")
     parser.add_argument("--import-face-blendshapes", action=argparse.BooleanOptionalAction, default=None, help="Apply the scene's face blendshape weights")
     parser.add_argument("--import-body-blendshapes", action=argparse.BooleanOptionalAction, default=None, help="Apply the scene's body/outfit blendshape weights (MA ShapeChanger, BlendshapeSync and the VRChat FX starting state included)")
@@ -1887,6 +1870,7 @@ def _cli_main() -> int:
             "eye_blink_strength": parsed.eye_blink_strength,
             "force_blink": parsed.force_blink,
             "mouth_open_strength": parsed.mouth_open_strength,
+            "disable_idle_mouth_open": parsed.disable_idle_mouth_open,
             "physbones_marshmallow": parsed.physbones_marshmallow,
             "import_face_blendshapes": parsed.import_face_blendshapes,
             "import_body_blendshapes": parsed.import_body_blendshapes,
@@ -1954,6 +1938,7 @@ def _cli_main() -> int:
             eye_blink_strength=parsed.eye_blink_strength,
             force_blink=parsed.force_blink,
             mouth_open_strength=parsed.mouth_open_strength,
+            disable_idle_mouth_open=parsed.disable_idle_mouth_open,
             physbones_marshmallow=parsed.physbones_marshmallow,
             import_face_blendshapes=parsed.import_face_blendshapes,
             import_body_blendshapes=parsed.import_body_blendshapes,

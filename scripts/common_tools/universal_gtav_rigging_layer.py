@@ -448,6 +448,7 @@ def prepare_universal_npc_build(
     eye_blink_strength: Optional[float] = None,
     force_blink: Optional[bool] = None,
     mouth_open_strength: Optional[float] = None,
+    disable_idle_mouth_open: Optional[bool] = None,
     physbones_marshmallow: Optional[bool] = None,
     import_face_blendshapes: Optional[bool] = None,
     import_body_blendshapes: Optional[bool] = None,
@@ -709,6 +710,9 @@ def prepare_universal_npc_build(
         "mouth_open_strength": str(
             eye_blink_helper.resolve_mouth_open_strength(mouth_open_strength)
         ),
+        "disable_idle_mouth_open": eye_blink_helper.resolve_disable_idle_mouth_open(
+            disable_idle_mouth_open, norm_ped
+        ),
     }
 
     disabled_meshes = list(ma_plan.get("disabled_meshes") or ())
@@ -942,6 +946,7 @@ def prepare_universal_npc_build(
         "eye_blink_strength": float(char_pseudo_cfg["eye_blink_strength"]),
         "force_blink": bool(force_blink),
         "mouth_open_strength": float(char_pseudo_cfg["mouth_open_strength"]),
+        "disable_idle_mouth_open": bool(char_pseudo_cfg["disable_idle_mouth_open"]),
         "atlas_size": resolved_atlas_size,
         "normal_size": resolved_normal_size,
         "secondary_atlas_size": resolved_secondary_size,

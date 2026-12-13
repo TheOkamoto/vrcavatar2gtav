@@ -17,6 +17,7 @@
 
 #include "gtav_physbones_solver.hpp"
 #include "gtav_physbones_viewpoint.hpp"
+#include "u2r_idle_mouth.hpp"
 
 #include <atomic>
 #include <sstream>
@@ -177,7 +178,10 @@ bool HasCustomChainBones(int ped, uint32_t pedModelHash, bool& outHasHead) {
         outHasHead = CallGetPedBoneIndex(ped, kSkelHeadTag) >= 0;
         return outHasHead;
     }
-    if (g_cfg.chains.empty() && g_cfg.blinkProfiles.empty()) return false;
+    if (g_cfg.chains.empty() && g_cfg.blinkProfiles.empty() &&
+        !ShouldSuppressIdleMouth(g_cfg, pedModelHash)) {
+        return false;
+    }
     if (CallGetPedBoneIndex(ped, kSkelHeadTag) < 0) return false;
     outHasHead = true;
     for (const auto& chain_ref : g_cfg.chains) {
@@ -202,6 +206,12 @@ bool HasCustomChainBones(int ped, uint32_t pedModelHash, bool& outHasHead) {
         if (bone_node.tag != 0 && CallGetPedBoneIndex(ped, bone_node.tag) >= 0) {
             return true;
         }
+    }
+    if (ShouldSuppressIdleMouth(g_cfg, pedModelHash)) {
+        int jawIdx = -1;
+        int jawParentIdx = -1;
+        ResolveJawBoneIndices(ped, jawIdx, jawParentIdx);
+        if (jawIdx >= 0 && jawParentIdx >= 0) return true;
     }
     return false;
 }
@@ -353,6 +363,7 @@ void ScriptMain() {
                 << " hash=0x" << std::hex << g_cfg.targetModelHash
                 << std::dec << " chains=" << g_cfg.chains.size()
                 << " blinks=" << g_cfg.blinkProfiles.size()
+                << " mouths=" << g_cfg.mouthProfiles.size()
                 << " velScale=" << g_cfg.velocityScale
                 << " collisions=" << (g_cfg.collisionsEnabled ? 1 : 0)
                 << " worldScan=" << (g_shv.worldGetAllPeds ? 1 : 0);
@@ -381,13 +392,16 @@ void ScriptMain() {
                 ClearSyncSnapshot();
                 g_cfg = std::move(nextCfg);
                 g_blinkLoggedModels.clear();
+                g_mouthLoggedModels.clear();
+                g_mouthDiagModels.clear();
                 for (auto& slot : slots) {
                     slot = TrackedPedSlot{};
                 }
                 std::ostringstream relOss;
                 relOss << "[INIT] Hot-reloaded ini=" << iniPath
                        << " chains=" << g_cfg.chains.size()
-                       << " blinks=" << g_cfg.blinkProfiles.size();
+                       << " blinks=" << g_cfg.blinkProfiles.size()
+                       << " mouths=" << g_cfg.mouthProfiles.size();
                 WriteLog(relOss.str());
             }
         }
@@ -500,6 +514,9 @@ void ScriptMain() {
                 // and then, one ped at a time: doing it for every ped every frame cost more than the simulation (the
                 // chains meant for any avatar are looked up by name on a ped that lacks their bones)
                 const bool reindex = (frameNumber + static_cast<uint32_t>(slot_idx)) % kReindexPeriodFrames == 0u;
+                if (reindex) {
+                    ResolveJawBoneIndices(slot.pedHandle, slot.jawSkelIndex, slot.jawParentSkelIndex);
+                }
                 if (reindex && ResolveChainBoneIndices(
                         slot.pedHandle, slot.modelHash, slot.chains, slot.blinkProfiles, slot.refA, slot.refB)) {
                     LogBoneIndexChange(slot);
@@ -520,6 +537,7 @@ void ScriptMain() {
                 int headIdx = CallGetPedBoneIndex(slot.pedHandle, kSkelHeadTag);
                 ResolveChainBoneIndices(
                     slot.pedHandle, slot.modelHash, slot.chains, slot.blinkProfiles, slot.refA, slot.refB);
+                ResolveJawBoneIndices(slot.pedHandle, slot.jawSkelIndex, slot.jawParentSkelIndex);
                 bool allowHeavy = (slot.heavyScanCooldown <= 0);
                 if (!TryResolvePedSkeleton(
                         slot.pedHandle, headIdx, slot.refA, slot.refB, allowHeavy, slot.skel)) {
@@ -569,7 +587,13 @@ void ScriptMain() {
             if (nextSyncList.slotCount < kMaxTrackedPeds) {
                 SyncSnapshot& outSnap = nextSyncList.slots[nextSyncList.slotCount];
                 UpdatePedChainsAndBuildSync(slot, entMtx, delta_time, outSnap);
+                const bool suppressIdleMouth = ShouldSuppressIdleMouth(g_cfg, slot.modelHash);
+                const bool allowJawOpen = suppressIdleMouth
+                    ? ShouldAllowMouthOpenForContext(slot.pedHandle, slot.pedHandle == playerPedHandle)
+                    : true;
+                ApplyIdleMouthSuppression(slot, suppressIdleMouth, allowJawOpen, outSnap);
                 if (g_cfg.debugGizmos) DrawPedGizmos(slot);
+                outSnap.active = (outSnap.count > 0);
                 if (outSnap.active) {
                     nextSyncList.slotCount++;
                 }

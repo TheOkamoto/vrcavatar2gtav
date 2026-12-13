@@ -307,6 +307,9 @@ namespace Vrc2Gtav.Editor
             profile.MouthOpenStrength = Mathf.Round(Mathf.Clamp01(nextMouthOpen) * 100f) / 100f;
             if (GUILayout.Button("0.70", GUILayout.Width(44f))) profile.MouthOpenStrength = 0.70f;
             EditorGUILayout.EndHorizontal();
+            profile.DisableIdleMouthOpen = EditorGUILayout.ToggleLeft(
+                new GUIContent(T("opt.disable_idle_mouth"), T("opt.disable_idle_mouth.tip")),
+                profile.DisableIdleMouthOpen);
         }
 
         private void DrawToolsSection(float baseLabelW)

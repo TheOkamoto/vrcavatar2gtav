@@ -117,6 +117,7 @@ private:
         int rowFocus = -1;        // `focus = index`: which ped of the row the camera looks at (default: the middle one)
         bool hidePlayer = false;  // `hide_player = 1`: keeps the player's own ped out of a wide row shot
         std::string cutsceneName;
+        std::string saySpeech;
     };
 
     static constexpr uint64_t kPlayerId = 0x4F8644AF03D0E0D6ull;
@@ -163,6 +164,7 @@ private:
     static constexpr uint64_t kClearTasks = 0xE1EF3C1216AFF2CDull;
     static constexpr uint64_t kAttachCamToEntity = 0xFEDB7D269E8C60E3ull;
     static constexpr uint64_t kPointCamAtEntity = 0x5640BFF86B16E8DCull;
+    static constexpr uint64_t kPlayPedAmbientSpeechNative = 0x8E04FEDD28D42462ull;
     static constexpr int kHeadBoneId = 31086;
 
     static std::wstring Wide(const char* asciiText) {
@@ -237,6 +239,7 @@ private:
         shotSpec.rowFocus = static_cast<int>(std::wcstol(ReadText(iniPath, secName.c_str(), Wide("focus"), Wide("-1")).c_str(), nullptr, 10));
         shotSpec.hidePlayer = ReadText(iniPath, secName.c_str(), Wide("hide_player"), Wide("0")) == Wide("1");
         shotSpec.cutsceneName = Narrow(ReadText(iniPath, secName.c_str(), Wide("cutscene"), Wide("")));
+        shotSpec.saySpeech = Narrow(ReadText(iniPath, secName.c_str(), Wide("say"), Wide("")));
         return shotSpec;
     }
 
@@ -458,6 +461,9 @@ private:
             VToonRadialMenu::Instance().AutotestSelectSector(natives, shotSpec.selectSector);
         }
         if (shotSpec.closeWheel) VToonRadialMenu::Instance().AutotestCloseWheel(natives);
+        if (!shotSpec.saySpeech.empty()) {
+            natives.Call(kPlayPedAmbientSpeechNative, pedHandle, shotSpec.saySpeech.c_str(), "SPEECH_PARAMS_FORCE", 0);
+        }
 
         const uint64_t shotWait = (shotSpec.waitMs > 0) ? static_cast<uint64_t>(shotSpec.waitMs) : settleMs_;
         waitUntilMs_ = nowMs + shotWait;
