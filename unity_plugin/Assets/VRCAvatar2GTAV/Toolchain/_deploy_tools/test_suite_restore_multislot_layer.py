@@ -1315,6 +1315,18 @@ def _test_single_tex_ytd_and_physbone_unwrap() -> bool:
                                                   [("aho", "PB_Aho", ["aho.1", "aho.2"], ["pb_aho_0", "pb_aho_1"])], places.get)
     rig_ok = rig_ok and released == 2 and borrowed == {  # each strand whole, judged where it starts
         "corsage": "SKEL_Head", "corsage.1": "SKEL_Head", "fringe": "pb_aho_0", "fringe.1": "pb_aho_0"}
+    # a discarded chain parented to Thigh.R in Unity but pinned at Head by a constraint follows SKEL_Head, not Thigh
+    ped_joints = {"SKEL_Head": (0.0, 0.0, 1.55), "SKEL_Pelvis": (0.0, 0.0, 0.95), "SKEL_R_Thigh": (0.10, 0.0, 0.85)}
+    disc_map = {"bone": "SKEL_R_Thigh", "bone.002": "SKEL_R_Thigh", "hair1": "SKEL_Head", "hair2": "SKEL_Head", "bow": "SKEL_R_Thigh"}
+    disc_parents = {"bone": "UpperLeg_R", "bone.002": "bone", "bone.003": "bone.002", "hair1": "Head", "hair2": "hair1", "bow": "UpperLeg_R"}
+    disc_places = {"bone": (0.04, 0.0, 1.56), "bone.002": (0.06, 0.0, 1.57), "hair1": (0.0, 0.0, 1.54), "hair2": (0.0, 0.05, 0.90)}
+    rider_strands = dict(strands, bow="SKEL_R_Thigh|bone")
+    verified = u2r_rider_reach.reparent_far_discarded(disc_map, rider_strands, None, disc_parents, disc_places.get, ped_joints)
+    resolved_head = rig_layer._resolve_universal_target_bone("Bone", "Hair", disc_map, disc_parents, verified)
+    resolved_child = rig_layer._resolve_universal_target_bone("Bone.003", "Hair", disc_map, disc_parents, verified)
+    rig_ok = (rig_ok and verified == {"bone", "bone.002", "bow"}
+              and disc_map == {"bone": "SKEL_Head", "bone.002": "SKEL_Head", "hair1": "SKEL_Head", "hair2": "SKEL_Head", "bow": "SKEL_Head"}
+              and resolved_head == "SKEL_Head" and resolved_child == "SKEL_Head")
     import physbone_cfg_ini_layer
 
     with tempfile.TemporaryDirectory() as folder:  # a bone name with `%` survives the cfg

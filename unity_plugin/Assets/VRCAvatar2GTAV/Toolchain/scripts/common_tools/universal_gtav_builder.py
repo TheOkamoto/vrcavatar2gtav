@@ -457,7 +457,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
         found = u2r_chain_joints.find_source_bone(posed, bone_name)
         return None if found is None else tuple(src_armature.matrix_world @ found.head)
 
-    u2r_rider_reach.release_far_riders(pb_bone_map_lower, pb_cfg.get("riders"), pb_chain_specs, _rest_place)
+    verified_bones = u2r_rider_reach.release_and_reparent(
+        pb_bone_map_lower, pb_cfg, pb_chain_specs, _rest_place, src_armature, ped_armature, scale_factor, z_offset, physbone_helper.PARENT_BONE_TAGS)
     import u2r_hanging_pieces  # an arm strap left without bones hangs with the lowered arm
 
     u2r_hanging_pieces.hang_loose_pieces(
@@ -668,11 +669,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
         vgroup_names_by_idx = {vgrp.index: vgrp.name for vgrp in src_obj.vertex_groups}
         vgroup_target_names = {
             vgrp.index: _resolve_universal_target_bone(
-                vgrp.name,
-                src_obj.name,
-                pb_bone_map_lower,
-                src_parent_lookup=src_parent_lookup,
-            )
+                vgrp.name, src_obj.name, pb_bone_map_lower,
+                src_parent_lookup=src_parent_lookup, verified_bones=verified_bones)
             for vgrp in src_obj.vertex_groups
         }
 

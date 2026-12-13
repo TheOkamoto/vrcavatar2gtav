@@ -24,7 +24,7 @@ import zlib
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 _MODULE_DIR = Path(__file__).resolve().parent
 if str(_MODULE_DIR) not in sys.path:
@@ -1289,6 +1289,7 @@ def _resolve_universal_target_bone(
     mesh_name: str,
     pb_bone_mapping_lower: Dict[str, str],
     src_parent_lookup: Optional[Dict[str, str]] = None,
+    verified_bones: Optional[Set[str]] = None,
 ) -> str:
     """Resolve an arbitrary Unity bone weight name onto the GTA V + PhysBone skeleton."""
     import hand_skeleton_helper
@@ -1376,7 +1377,7 @@ def _resolve_universal_target_bone(
     def _name_hit_belongs_here(bone_name: str, name_hit: str) -> bool:
         # The PhysBone map is keyed by Unity bone names, and unrelated parts reuse names (`Bone`, `Bone.001`).
         # A hit pointing to another limb than the bone's own hierarchy belongs to a different bone.
-        if name_hit.startswith("PB_") or not src_parent_lookup:
+        if name_hit.startswith("PB_") or not src_parent_lookup or (verified_bones and bone_name.strip().lower() in verified_bones):
             return True
         # a "shoulder" bone hanging from the upper arm is not the shoulder: it has to follow the arm
         parent_hit = _structural_hit((src_parent_lookup or {}).get(bone_name.strip().lower(), ""))
