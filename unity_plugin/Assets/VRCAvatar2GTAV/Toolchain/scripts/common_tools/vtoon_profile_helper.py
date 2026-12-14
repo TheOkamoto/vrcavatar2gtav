@@ -391,6 +391,8 @@ def build_vtoon_slot_from_mat(
     shadow_2nd_border = floats.get("_Shadow2ndBorder", 0.38)
     shadow_2nd_blur = floats.get("_Shadow2ndBlur", 0.25)
     shadow_border_range = floats.get("_ShadowBorderRange", 0.08 if slot_type in (SLOT_SKIN, SLOT_FACE) else 0.04)
+    if not use_shadow or shadow_strength <= 0.01:
+        shadow_border_range = 0.0
     shadow_receive = floats.get("_ShadowReceive", 0.75)
 
     gloss_info = compute_material_gloss_metrics(parsed_mat, slot_type)
@@ -398,8 +400,8 @@ def build_vtoon_slot_from_mat(
 
     # Calibrated lilToon defaults per surface role
     if slot_type in (SLOT_SKIN, SLOT_FACE):
-        # Skin & face: prevent chalky GTA V HDR blowout, preserve warm peach terminator + optional oiliness
-        shadow_strength = min(0.85, max(0.50, shadow_strength))
+        # Skin & face: keep explicit low _ShadowStrength (e.g. Mafuyu 0.103, Karin 0.35), cap upper blowout
+        shadow_strength = min(0.85, max(0.0, shadow_strength)) if "_ShadowStrength" in floats else (0.50 if use_shadow else 0.0)
         shadow_blur = max(shadow_blur, 0.16)
         # an explicit `_ShadowBorderRange: 0` turns the border colour off in lilToon (forcing 0.08 drew a pink band
         # along the terminator, e.g. on the breasts under a camisole); the 0.08 default above only covers a missing value

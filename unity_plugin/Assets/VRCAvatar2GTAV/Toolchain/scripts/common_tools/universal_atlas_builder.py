@@ -1334,6 +1334,7 @@ def build_universal_avatar_atlas(
         metal_tokens = (
             "metal", "silver", "gold", "halo", "pin", "acc", "chain",
             "ring", "buckle", "zip", "button", "glass", "lens", "pearl",
+            "jewel", "gem", "crystal",
         )
         face_materials = _face_mesh_materials(ma_plan)
         region_records = []
@@ -1459,6 +1460,30 @@ def build_universal_avatar_atlas(
         # Materials of one surface type with different lilToon settings get their own LUT slot (vtoon_slot_variants.py)
         variant_slots = vtoon_slot_variants.assign_variant_slots(region_records)
         _report_material_roles(region_records)
+        # Populate slot_materials largest-area-first (quantizing 1px grid rounding jitter) and break ties
+        # in favor of shadowed materials so unshadowed charms cannot override primary garments.
+        ordered_slot_pairs = sorted(
+            zip(region_records, variant_slots),
+            key=lambda pair: (
+                -round(float(pair[0].get("area", 0.0)), 3),
+                0 if float(pair[0]["fields"].get("shadow_strength", 0.0)) > 0.01 else 1,
+                0 if float(pair[0]["fields"].get("glitter_color", (0, 0, 0, 0))[3]) <= 0.5 else 1,
+                -float(pair[0].get("area", 0.0)),
+            ),
+        )
+        for rec_item, slot_id in ordered_slot_pairs:
+            reg_name, reg_mat_path, parsed_mat = rec_item["reg_name"], rec_item["reg_mat_path"], rec_item["parsed_mat"]
+            if slot_id in slot_materials and slot_materials[slot_id].get("outline_width", 0.0) <= 0.0:
+                # A slot draws the outline when any of its materials uses a lilToon outline shader
+                slot_materials[slot_id].update(vtoon_profile_helper.outline_fields_from_mat(parsed_mat))
+            if slot_id not in slot_materials:
+                if reg_mat_path:
+                    matcap_candidates.append(reg_mat_path)
+                    matcap2nd_textures[slot_id] = vtoon_profile_helper.vtoon_matcap2nd.matcap2nd_texture_from_mat(
+                        parsed_mat, lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor))
+                    matcap_main_textures[slot_id] = rec_item["matcap_tex"]
+                slot_materials[slot_id] = rec_item["fields"]
+
         for rec_item, slot_id in zip(region_records, variant_slots):
             reg_name, reg_data, reg_mat_path, parsed_mat = rec_item["reg_name"], rec_item["reg_data"], rec_item["reg_mat_path"], rec_item["parsed_mat"]
             rim_mask, rim_mask_second = rec_item["rim_mask"], rec_item["rim_mask_second"]
@@ -1494,24 +1519,6 @@ def build_universal_avatar_atlas(
                 lut_regions[-1].update(vtoon_emission_anim.emission_fields_from_mat(parsed_mat, resolve_mat_tex))
                 # lilToon Fur: fins grown by the G-buffer geometry shader (vtoon_fur.py)
                 lut_regions[-1].update(vtoon_profile_helper.vtoon_fur.fur_fields_from_mat(parsed_mat, resolve_mat_tex, reg_mat_path))
-            if slot_id in slot_materials and slot_materials[slot_id].get("outline_width", 0.0) <= 0.0:
-                # A slot draws the outline when any of its materials uses a lilToon outline shader
-                slot_materials[slot_id].update(vtoon_profile_helper.outline_fields_from_mat(parsed_mat))
-            if slot_id not in slot_materials:
-                if reg_mat_path:
-                    matcap_candidates.append(reg_mat_path)
-                    matcap2nd_textures[slot_id] = vtoon_profile_helper.vtoon_matcap2nd.matcap2nd_texture_from_mat(
-                        parsed_mat, lambda tex_guid: hair_bake_layer.resolve_unity_guid(tex_guid, Path(reg_mat_path), unity_assets_root=assets_anchor))
-                    matcap_main_textures[slot_id] = rec_item["matcap_tex"]
-                slot_materials[slot_id] = rec_item["fields"]
-            elif rec_item["slot_type"] == vtoon_profile_helper.SLOT_CLOTH and max(rim_mask, rim_mask_second) >= 0.35:
-                if reg_mat_path:
-                    matcap_candidates.append(reg_mat_path)
-                if slot_materials[slot_id].get("use_matcap", 0.0) < 0.5:
-                    slot_materials[slot_id]["use_matcap"] = 1.0
-                    matcap_rgba = list(slot_materials[slot_id].get("matcap_color", (1.0, 1.0, 1.0, 1.0)))
-                    matcap_rgba[3] = 1.0
-                    slot_materials[slot_id]["matcap_color"] = tuple(matcap_rgba)
         import u2r_parallel_build
 
         pkg_dir = output_dir.parent / "5_rpf_package" if (output_dir.parent / "5_rpf_package").is_dir() else output_dir

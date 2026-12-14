@@ -1286,6 +1286,7 @@ def _further_down_limb(lower: str, upper: str) -> bool:
 _ARM_ROLL_OF_LIMB = {
     "SKEL_L_UpperArm": "RB_L_ArmRoll", "SKEL_R_UpperArm": "RB_R_ArmRoll",
     "SKEL_L_Forearm": "RB_L_ForeArmRoll", "SKEL_R_Forearm": "RB_R_ForeArmRoll",
+    "SKEL_L_Thigh": "RB_L_ThighRoll", "SKEL_R_Thigh": "RB_R_ThighRoll",
 }
 
 
@@ -1452,6 +1453,7 @@ def _compute_soft_skirt_weights(
     ydd_coord: Any,
     vgroup_names_by_idx: Dict[int, str],
     vgroup_target_names: Dict[int, str],
+    weight_splits: Optional[Dict[str, Dict[str, float]]] = None,
 ) -> Dict[str, float]:
     """Blend skirt bone weights softly with Pelvis + Thighs to minimize leg clipping."""
     remapped: Dict[str, float] = {}
@@ -1463,8 +1465,19 @@ def _compute_soft_skirt_weights(
             if grp_elem.weight <= 0.001 or grp_elem.group not in vgroup_target_names:
                 continue
             raw_name = vgroup_names_by_idx.get(grp_elem.group, "")
+            raw_low = raw_name.strip().lower()
+            split = (weight_splits or {}).get(raw_low)
+            if split:
+                for tgt_bone, frac in split.items():
+                    weight_part = grp_elem.weight * frac
+                    if tgt_bone.startswith("PB_"):
+                        remapped[tgt_bone] = remapped.get(tgt_bone, 0.0) + weight_part * 0.78
+                        skirt_weight += weight_part * 0.22
+                    else:
+                        remapped[tgt_bone] = remapped.get(tgt_bone, 0.0) + weight_part
+                continue
             target_bone = vgroup_target_names[grp_elem.group]
-            if "skirt" in raw_name.lower():
+            if "skirt" in raw_low:
                 if target_bone.startswith("PB_"):
                     physbone_weight = grp_elem.weight * 0.78
                     remapped[target_bone] = remapped.get(target_bone, 0.0) + physbone_weight

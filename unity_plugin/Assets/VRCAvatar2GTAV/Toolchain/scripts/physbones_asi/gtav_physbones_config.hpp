@@ -164,6 +164,43 @@ struct MouthProfile {
     bool disableIdleOpen = false;
 };
 
+constexpr int kMaxConstraintSources = 8;
+
+/** One weighted source reference for a runtime constraint node. */
+struct ConstraintSourceCfg {
+    std::string name;
+    int tag = 0;
+    int parentTag = 0;
+    int skelIndex = -1;
+    int parentSkelIndex = -1;
+    float weight = 0.0f;
+    Vec3 restObjPos{};
+    Quat restObjRot{0.0f, 0.0f, 0.0f, 1.0f};
+    Quat restLocalRot{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
+/** Runtime Unity/VRChat Constraint definition parsed from `[Constraint_*]`. */
+struct ConstraintCfg {
+    std::string model = "all";
+    uint32_t modelHash = 0;
+    std::string name;
+    int tag = 0;
+    std::string parentName;
+    int parentTag = 0;
+    int skelIndex = -1;
+    int parentSkelIndex = -1;
+    int kind = 0;  // 0 rotation, 1 parent, 2 position, 3 aim, 4 lookat
+    float globalWeight = 1.0f;
+    int axesMask = 63;
+    bool solveLocal = false;
+    Vec3 restLocalPos{};
+    Quat restLocalRot{0.0f, 0.0f, 0.0f, 1.0f};
+    Vec3 restObjPos{};
+    Quat restObjRot{0.0f, 0.0f, 0.0f, 1.0f};
+    Vec3 aimDirObj{0.0f, 0.0f, 1.0f};
+    std::vector<ConstraintSourceCfg> sources;
+};
+
 /** Parsed contents of GTAVPhysBones.ini (general knobs, chains, blink profiles). */
 struct PluginConfig {
     bool enabled = true;
@@ -178,6 +215,7 @@ struct PluginConfig {
     std::vector<PhysBoneChain> chains;
     std::vector<BlinkProfile> blinkProfiles;
     std::vector<MouthProfile> mouthProfiles;
+    std::vector<ConstraintCfg> constraints;
 };
 
 /** Reference bone index + expected rest local position for RAGE skeleton fingerprinting. */
@@ -254,6 +292,7 @@ struct TrackedPedSlot {
     std::vector<ColliderWorld> debugColliders;  // placed colliders of the latest frame, only filled while gizmos are on
     std::vector<BlinkProfile> blinkProfiles;
     BlinkRuntimeState blinkState{};
+    std::vector<ConstraintCfg> constraints;
     int jawSkelIndex = -1;
     int jawParentSkelIndex = -1;
     bool jawWasOpen = false;
@@ -391,6 +430,7 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
     int activeChainIdx = -1;
     int activeBlinkIdx = -1;
     int activeMouthIdx = -1;
+    int activeConIdx = -1;
 
     while (std::getline(file, line)) {
         std::string trimmed = Trim(line);
@@ -402,20 +442,30 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 activeChainIdx = static_cast<int>(outCfg.chains.size()) - 1;
                 activeBlinkIdx = -1;
                 activeMouthIdx = -1;
+                activeConIdx = -1;
             } else if (currentSection.rfind("Blink_", 0) == 0) {
                 outCfg.blinkProfiles.emplace_back();
                 activeBlinkIdx = static_cast<int>(outCfg.blinkProfiles.size()) - 1;
                 activeChainIdx = -1;
                 activeMouthIdx = -1;
+                activeConIdx = -1;
             } else if (currentSection.rfind("Mouth_", 0) == 0) {
                 outCfg.mouthProfiles.emplace_back();
                 activeMouthIdx = static_cast<int>(outCfg.mouthProfiles.size()) - 1;
                 activeChainIdx = -1;
                 activeBlinkIdx = -1;
+                activeConIdx = -1;
+            } else if (currentSection.rfind("Constraint_", 0) == 0) {
+                outCfg.constraints.emplace_back();
+                activeConIdx = static_cast<int>(outCfg.constraints.size()) - 1;
+                activeChainIdx = -1;
+                activeBlinkIdx = -1;
+                activeMouthIdx = -1;
             } else {
                 activeChainIdx = -1;
                 activeBlinkIdx = -1;
                 activeMouthIdx = -1;
+                activeConIdx = -1;
             }
             continue;
         }
@@ -585,6 +635,43 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
             else if (key == "disable_idle_open") {
                 mouth_prof.disableIdleOpen = (std::atoi(val.c_str()) != 0);
             }
+        } else if (activeConIdx >= 0) {
+            ConstraintCfg& con_cfg = outCfg.constraints[activeConIdx];
+            if (key == "model") con_cfg.model = val;
+            else if (key == "name") con_cfg.name = val;
+            else if (key == "tag") con_cfg.tag = std::atoi(val.c_str());
+            else if (key == "parent_name") con_cfg.parentName = val;
+            else if (key == "parent_tag") con_cfg.parentTag = std::atoi(val.c_str());
+            else if (key == "kind") con_cfg.kind = std::atoi(val.c_str());
+            else if (key == "global_weight") con_cfg.globalWeight = static_cast<float>(std::atof(val.c_str()));
+            else if (key == "axes_mask") con_cfg.axesMask = std::atoi(val.c_str());
+            else if (key == "solve_local") con_cfg.solveLocal = (std::atoi(val.c_str()) != 0);
+            else if (key == "rest_local_pos") con_cfg.restLocalPos = ParseVec3(val, {0.0f, 0.0f, 0.0f});
+            else if (key == "rest_local_rot") con_cfg.restLocalRot = ParseQuat(val);
+            else if (key == "rest_obj_pos") con_cfg.restObjPos = ParseVec3(val, {0.0f, 0.0f, 0.0f});
+            else if (key == "rest_obj_rot") con_cfg.restObjRot = ParseQuat(val);
+            else if (key == "aim_dir_obj") con_cfg.aimDirObj = VecNorm(ParseVec3(val, {0.0f, 0.0f, 1.0f}));
+            else if (key == "source_count") {
+                const int cnt = std::atoi(val.c_str());
+                if (cnt > 0 && cnt <= kMaxConstraintSources) con_cfg.sources.resize(cnt);
+            } else if (key.rfind("src_", 0) == 0) {
+                const size_t under = key.find('_', 4);
+                if (under != std::string::npos) {
+                    const int sIdx = std::atoi(key.substr(4, under - 4).c_str());
+                    const std::string subKey = key.substr(under + 1);
+                    if (sIdx >= 0 && sIdx < kMaxConstraintSources) {
+                        if (sIdx >= static_cast<int>(con_cfg.sources.size())) con_cfg.sources.resize(sIdx + 1);
+                        ConstraintSourceCfg& src = con_cfg.sources[sIdx];
+                        if (subKey == "name") src.name = val;
+                        else if (subKey == "tag") src.tag = std::atoi(val.c_str());
+                        else if (subKey == "parent_tag") src.parentTag = std::atoi(val.c_str());
+                        else if (subKey == "weight") src.weight = static_cast<float>(std::atof(val.c_str()));
+                        else if (subKey == "rest_pos") src.restObjPos = ParseVec3(val, {0.0f, 0.0f, 0.0f});
+                        else if (subKey == "rest_rot") src.restObjRot = ParseQuat(val);
+                        else if (subKey == "rest_local_rot") src.restLocalRot = ParseQuat(val);
+                    }
+                }
+            }
         }
     }
 
@@ -628,8 +715,14 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                                    ? 0U
                                    : JoaatLower(mouth_prof.model);
     }
+    for (ConstraintCfg& con_cfg : outCfg.constraints) {
+        con_cfg.modelHash = (con_cfg.model.empty() || con_cfg.model == "all")
+                                ? 0U
+                                : JoaatLower(con_cfg.model);
+    }
     return !outCfg.chains.empty() || !outCfg.blinkProfiles.empty() ||
-           !outCfg.mouthProfiles.empty() || outCfg.disableIdleMouthDefault;
+           !outCfg.mouthProfiles.empty() || !outCfg.constraints.empty() ||
+           outCfg.disableIdleMouthDefault;
 }
 
 /**
@@ -650,6 +743,19 @@ inline std::vector<PhysBoneChain> SelectChainsForModel(const std::vector<PhysBon
             for (const BoneNodeCfg& bone_node : chain_ref.bones) wanted = wanted && ownTags.count(bone_node.tag) == 0;
         }
         if (wanted) picked.push_back(chain_ref);
+    }
+    return picked;
+}
+
+inline std::vector<ConstraintCfg> SelectConstraintsForModel(
+    const std::vector<ConstraintCfg>& all,
+    uint32_t pedModelHash
+) {
+    std::vector<ConstraintCfg> picked;
+    for (const ConstraintCfg& con : all) {
+        if (con.modelHash == pedModelHash || con.modelHash == 0U) {
+            picked.push_back(con);
+        }
     }
     return picked;
 }

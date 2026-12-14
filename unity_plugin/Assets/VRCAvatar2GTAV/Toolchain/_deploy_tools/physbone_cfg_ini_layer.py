@@ -585,6 +585,69 @@ def _load_ini_mouth_profiles(ini_path: Path) -> List[Dict[str, object]]:
     return mouth_profiles
 
 
+def _parse_vec3_string(raw_val: str) -> Tuple[float, float, float]:
+    parts = [float(item.strip()) for item in str(raw_val).split(",") if item.strip()]
+    if len(parts) == 3:
+        return (parts[0], parts[1], parts[2])
+    return (0.0, 0.0, 0.0)
+
+
+def _load_ini_constraint_records(ini_path: Path) -> List[Dict[str, object]]:
+    """Parse existing `[Constraint_*]` sections from GTAVPhysBones.ini into constraint dicts."""
+    if not ini_path.is_file():
+        return []
+    parser = ConfigParser()
+    parser.optionxform = str
+    with ini_path.open("r", encoding="utf-8", errors="replace") as handle:
+        parser.read_file(handle)
+
+    constraints: List[Dict[str, object]] = []
+    con_secs = [sec_item for sec_item in parser.sections() if sec_item.startswith("Constraint_")]
+    con_secs.sort(
+        key=lambda sec_item: int(sec_item.split("_", 1)[1])
+        if sec_item.split("_", 1)[1].isdigit()
+        else 0
+    )
+    for sec_name in con_secs:
+        sec = parser[sec_name]
+        src_count = sec.getint("source_count", 0)
+        sources: List[Dict[str, object]] = []
+        for src_idx in range(max(0, src_count)):
+            if f"src_{src_idx}_tag" not in sec:
+                continue
+            sources.append(
+                {
+                    "name": sec.get(f"src_{src_idx}_name", ""),
+                    "tag": sec.getint(f"src_{src_idx}_tag", 0),
+                    "parent_tag": sec.getint(f"src_{src_idx}_parent_tag", 0),
+                    "weight": sec.getfloat(f"src_{src_idx}_weight", 0.0),
+                    "rest_obj_pos": _parse_vec3_string(sec.get(f"src_{src_idx}_rest_pos", "0,0,0")),
+                    "rest_obj_rot": _parse_quat_string(sec.get(f"src_{src_idx}_rest_rot", "0,0,0,1")),
+                    "rest_local_rot": _parse_quat_string(sec.get(f"src_{src_idx}_rest_local_rot", "0,0,0,1")),
+                }
+            )
+        constraints.append(
+            {
+                "model": sec.get("model", "all").strip().lower() or "all",
+                "name": sec.get("name", ""),
+                "tag": sec.getint("tag", 0),
+                "parent_name": sec.get("parent_name", ""),
+                "parent_tag": sec.getint("parent_tag", 0),
+                "kind": sec.getint("kind", 0),
+                "global_weight": sec.getfloat("global_weight", 1.0),
+                "axes_mask": sec.getint("axes_mask", 63),
+                "solve_local": sec.getint("solve_local", 0) != 0,
+                "rest_local_pos": _parse_vec3_string(sec.get("rest_local_pos", "0,0,0")),
+                "rest_local_rot": _parse_quat_string(sec.get("rest_local_rot", "0,0,0,1")),
+                "rest_obj_pos": _parse_vec3_string(sec.get("rest_obj_pos", "0,0,0")),
+                "rest_obj_rot": _parse_quat_string(sec.get("rest_obj_rot", "0,0,0,1")),
+                "aim_dir_obj": _parse_vec3_string(sec.get("aim_dir_obj", "0,0,1")),
+                "sources": sources,
+            }
+        )
+    return constraints
+
+
 def merge_physbone_asi_ini(
     ini_path: str | Path,
     chain_records: Sequence[Dict[str, object]],
@@ -596,6 +659,8 @@ def merge_physbone_asi_ini(
     own_chain_models: Sequence[str] = (),
     mouth_profiles: Optional[Sequence[Dict[str, object]]] = None,
     own_mouth_models: Sequence[str] = (),
+    constraint_records: Optional[Sequence[Dict[str, object]]] = None,
+    own_constraint_models: Sequence[str] = (),
 ) -> Path:
     """
     Merge new chain_records (and optional blink_profiles) into ini_path, replacing
@@ -697,12 +762,39 @@ def merge_physbone_asi_ini(
         if mouth_profiles:
             merged_mouths.extend(mouth_profiles)
 
+    existing_constraints = _load_ini_constraint_records(resolved_ini)
+    if not existing_constraints:
+        for alt_path in extra_sync_paths:
+            alt_constraints = _load_ini_constraint_records(Path(alt_path))
+            if alt_constraints:
+                existing_constraints = alt_constraints
+                break
+
+    merged_constraints: List[Dict[str, object]] = []
+    if constraint_records is None and not own_constraint_models:
+        merged_constraints = list(existing_constraints)
+    else:
+        replaced_con_models = {str(mod_tok).strip().lower() for mod_tok in own_constraint_models if str(mod_tok).strip()}
+        if constraint_records:
+            for con_item in constraint_records:
+                model_key = str(con_item.get("model", "")).strip().lower()
+                if model_key:
+                    replaced_con_models.add(model_key)
+        for con_item in existing_constraints:
+            model_key = str(con_item.get("model", "")).strip().lower()
+            if model_key in replaced_con_models:
+                continue
+            merged_constraints.append(con_item)
+        if constraint_records:
+            merged_constraints.extend(constraint_records)
+
     export_physbone_asi_ini(
         resolved_ini,
         merged,
         target_ped_model=target_ped_model,
         blink_profiles=merged_blinks,
         mouth_profiles=merged_mouths,
+        constraint_records=merged_constraints,
     )
     for sync_target in extra_sync_paths:
         sync_path = Path(sync_target)
@@ -715,6 +807,7 @@ def merge_physbone_asi_ini(
                 target_ped_model=target_ped_model,
                 blink_profiles=merged_blinks,
                 mouth_profiles=merged_mouths,
+                constraint_records=merged_constraints,
             )
     return resolved_ini
 
@@ -760,12 +853,18 @@ def remove_ped_from_physbone_ini(
         for prof in existing_mouths
         if str(prof.get("model", "")).strip().lower() != norm_model
     ]
+    kept_constraints = [
+        con
+        for con in _load_ini_constraint_records(resolved_ini)
+        if str(con.get("model", "")).strip().lower() != norm_model
+    ]
     export_physbone_asi_ini(
         resolved_ini,
         kept_chains,
         target_ped_model="all",
         blink_profiles=kept_blinks,
         mouth_profiles=kept_mouths,
+        constraint_records=kept_constraints,
     )
     for sync_target in extra_sync_paths:
         sync_path = Path(sync_target)
@@ -776,6 +875,7 @@ def remove_ped_from_physbone_ini(
                 target_ped_model="all",
                 blink_profiles=kept_blinks,
                 mouth_profiles=kept_mouths,
+                constraint_records=kept_constraints,
             )
     return resolved_ini
 
@@ -786,6 +886,7 @@ def export_physbone_asi_ini(
     target_ped_model: str = "player_zero",
     blink_profiles: Sequence[Dict[str, object]] = (),
     mouth_profiles: Sequence[Dict[str, object]] = (),
+    constraint_records: Sequence[Dict[str, object]] = (),
 ) -> Path:
     """
     Export runtime chain parameters, optional eye-blink profiles, and baked GTA V
@@ -817,6 +918,8 @@ def export_physbone_asi_ini(
     ]
     if mouth_profiles:
         lines.append(f"mouth_count = {len(mouth_profiles)}")
+    if constraint_records:
+        lines.append(f"constraint_count = {len(constraint_records)}")
 
     for chain_idx, record in enumerate(chain_records):
         cfg_data = record["config"]
@@ -907,6 +1010,41 @@ def export_physbone_asi_ini(
         lines.append(f"model = {mouth_entry.get('model', 'all')}")
         lines.append(f"disable_idle_open = {int(mouth_entry.get('disable_idle_open', 0))}")
 
+    for con_idx, con_entry in enumerate(constraint_records):
+        srcs = con_entry.get("sources") or ()
+        lines.extend(["", f"[Constraint_{con_idx}]"])
+        lines.append(f"model = {con_entry.get('model', 'all')}")
+        lines.append(f"name = {con_entry.get('name', '')}")
+        lines.append(f"tag = {int(con_entry.get('tag', 0))}")
+        lines.append(f"parent_name = {con_entry.get('parent_name', '')}")
+        lines.append(f"parent_tag = {int(con_entry.get('parent_tag', 0))}")
+        lines.append(f"kind = {int(con_entry.get('kind', 0))}")
+        lines.append(f"global_weight = {float(con_entry.get('global_weight', 1.0)):.6f}")
+        lines.append(f"axes_mask = {int(con_entry.get('axes_mask', 63))}")
+        lines.append(f"solve_local = {int(bool(con_entry.get('solve_local', False)))}")
+        rlp = con_entry.get("rest_local_pos", (0.0, 0.0, 0.0))
+        rlr = con_entry.get("rest_local_rot", (0.0, 0.0, 0.0, 1.0))
+        rop = con_entry.get("rest_obj_pos", (0.0, 0.0, 0.0))
+        ror = con_entry.get("rest_obj_rot", (0.0, 0.0, 0.0, 1.0))
+        ado = con_entry.get("aim_dir_obj", (0.0, 0.0, 1.0))
+        lines.append(f"rest_local_pos = {rlp[0]:.7f}, {rlp[1]:.7f}, {rlp[2]:.7f}")
+        lines.append(f"rest_local_rot = {rlr[0]:.7f}, {rlr[1]:.7f}, {rlr[2]:.7f}, {rlr[3]:.7f}")
+        lines.append(f"rest_obj_pos = {rop[0]:.7f}, {rop[1]:.7f}, {rop[2]:.7f}")
+        lines.append(f"rest_obj_rot = {ror[0]:.7f}, {ror[1]:.7f}, {ror[2]:.7f}, {ror[3]:.7f}")
+        lines.append(f"aim_dir_obj = {ado[0]:.7f}, {ado[1]:.7f}, {ado[2]:.7f}")
+        lines.append(f"source_count = {len(srcs)}")
+        for src_idx, src in enumerate(srcs):
+            src_pos = src.get("rest_obj_pos", (0.0, 0.0, 0.0))
+            src_rot = src.get("rest_obj_rot", (0.0, 0.0, 0.0, 1.0))
+            src_loc_rot = src.get("rest_local_rot", (0.0, 0.0, 0.0, 1.0))
+            lines.append(f"src_{src_idx}_name = {src.get('name', '')}")
+            lines.append(f"src_{src_idx}_tag = {int(src.get('tag', 0))}")
+            lines.append(f"src_{src_idx}_parent_tag = {int(src.get('parent_tag', 0))}")
+            lines.append(f"src_{src_idx}_weight = {float(src.get('weight', 0.0)):.6f}")
+            lines.append(f"src_{src_idx}_rest_pos = {src_pos[0]:.7f}, {src_pos[1]:.7f}, {src_pos[2]:.7f}")
+            lines.append(f"src_{src_idx}_rest_rot = {src_rot[0]:.7f}, {src_rot[1]:.7f}, {src_rot[2]:.7f}, {src_rot[3]:.7f}")
+            lines.append(f"src_{src_idx}_rest_local_rot = {src_loc_rot[0]:.7f}, {src_loc_rot[1]:.7f}, {src_loc_rot[2]:.7f}, {src_loc_rot[3]:.7f}")
+
     resolved_ini.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return resolved_ini
 
@@ -919,9 +1057,10 @@ def sync_ped_runtime_ini(
     mouth_profiles: Sequence[Dict[str, object]],
     eye_blink_mode: str = "auto",
     should_deploy: bool = True,
+    constraint_records: Sequence[Dict[str, object]] = (),
 ) -> Optional[Path]:
     """Export local `GTAVPhysBones.ini` and merge/sync into the live game directory when deployed."""
-    if not (chain_records or blink_profiles or mouth_profiles or str(eye_blink_mode or "").lower() == "off"):
+    if not (chain_records or blink_profiles or mouth_profiles or constraint_records or str(eye_blink_mode or "").lower() == "off"):
         return None
     local_ini = Path(exported_dir) / "GTAVPhysBones.ini"
     export_physbone_asi_ini(
@@ -930,6 +1069,7 @@ def sync_ped_runtime_ini(
         target_ped_model=ped_name,
         blink_profiles=blink_profiles,
         mouth_profiles=mouth_profiles,
+        constraint_records=constraint_records,
     )
     if should_deploy:
         import u2r_parallel_build
@@ -957,9 +1097,12 @@ def sync_ped_runtime_ini(
                     own_chain_models=(ped_name,),
                     mouth_profiles=mouth_profiles,
                     own_mouth_models=(ped_name,),
+                    constraint_records=constraint_records,
+                    own_constraint_models=(ped_name,),
                 )
     print(
-        f"[PhysBones] Merged {len(chain_records)} chains + {len(blink_profiles)} blink profiles + {len(mouth_profiles)} mouth profiles for model={ped_name}",
+        f"[PhysBones] Merged {len(chain_records)} chains + {len(blink_profiles)} blink profiles + "
+        f"{len(mouth_profiles)} mouth profiles + {len(constraint_records)} constraints for model={ped_name}",
         flush=True,
     )
     return local_ini

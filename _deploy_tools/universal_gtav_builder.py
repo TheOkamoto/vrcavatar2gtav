@@ -260,6 +260,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
             for seg_idx in range(3):
                 target_bones.add(f"SKEL_{side_code}_Finger{finger_idx}{seg_idx}")
     target_bones.update(hand_skeleton_helper.EXTRA_ARM_HELPER_BONES)
+    target_bones.update(thigh_bone for thigh_bone in hand_skeleton_helper.EXTRA_THIGH_HELPER_BONES if thigh_bone in ped_armature.data.bones)
 
     eye_blink_mode = str(manifest.get("eye_blink", "auto")).lower()
     eye_blink_strength = float(manifest.get("eye_blink_strength", 0.80))
@@ -466,6 +467,14 @@ def run_in_blender_build(manifest_path: Path) -> None:
         lambda name: u2r_chain_joints.find_source_bone(posed, name), _find_humanoid_bone,
     )
 
+    import u2r_constraints_layer
+    constraint_plan = u2r_constraints_layer.prepare_blender_constraint_plan(
+        manifest, project_paths, src_armature, ped_armature, pb_bone_map_lower, pb_chain_specs, target_bones, eye_blink_mode, ped_format,
+        lambda bname: _resolve_universal_target_bone(bname, "", pb_bone_map_lower, src_parent_lookup=None, verified_bones=verified_bones),
+    )
+    con_weight_splits = constraint_plan.get("weight_splits") or {}
+    con_alloc_map = constraint_plan.get("allocated_map_lower") or {}
+
     # 4. Evaluate meshes, strip face alpha overlays, remap UVs/weights into GTA V space
     depsgraph_eval = bpy.context.evaluated_depsgraph_get()
     processed_objs: List[Any] = []
@@ -668,9 +677,9 @@ def run_in_blender_build(manifest_path: Path) -> None:
         }
         vgroup_names_by_idx = {vgrp.index: vgrp.name for vgrp in src_obj.vertex_groups}
         vgroup_target_names = {
-            vgrp.index: _resolve_universal_target_bone(
+            vgrp.index: (con_alloc_map.get(vgrp.name.strip().lower()) or _resolve_universal_target_bone(
                 vgrp.name, src_obj.name, pb_bone_map_lower,
-                src_parent_lookup=src_parent_lookup, verified_bones=verified_bones)
+                src_parent_lookup=src_parent_lookup, verified_bones=verified_bones))
             for vgrp in src_obj.vertex_groups
         }
 
@@ -694,19 +703,17 @@ def run_in_blender_build(manifest_path: Path) -> None:
         for new_idx, orig_idx in enumerate(kept_orig_indices):
             if is_skirt_mesh:
                 vert_weight = _compute_soft_skirt_weights(
-                    src_obj,
-                    orig_idx,
-                    new_mesh_verts[new_idx].co,
-                    vgroup_names_by_idx,
-                    vgroup_target_names,
+                    src_obj, orig_idx, new_mesh_verts[new_idx].co, vgroup_names_by_idx, vgroup_target_names, weight_splits=con_weight_splits,
                 )
             else:
                 vert_weight = {}
                 if orig_idx < src_vert_count:
                     for grp_elem in src_mesh_verts[orig_idx].groups:
                         if grp_elem.weight > 0.001 and grp_elem.group in vgroup_target_names:
-                            tgt_name = vgroup_target_names[grp_elem.group]
-                            vert_weight[tgt_name] = vert_weight.get(tgt_name, 0.0) + grp_elem.weight
+                            u2r_constraints_layer.accumulate_group_weight(
+                                vert_weight, vgroup_names_by_idx.get(grp_elem.group, "").strip().lower(),
+                                vgroup_target_names[grp_elem.group], grp_elem.weight, con_weight_splits,
+                            )
 
             total_weight = sum(vert_weight.values())
             if total_weight > 0.0:
@@ -976,8 +983,12 @@ def run_in_blender_build(manifest_path: Path) -> None:
         if blink_prof is not None:
             blink_profiles_to_merge.append(blink_prof)
 
+    custom_constraint_bones, constraint_records = u2r_constraints_layer.finalize_in_blender_build(
+        constraint_plan, ped_name, src_armature, ped_armature, processed_objs, pb_bone_map_lower, physbone_chain_records,
+        lambda bname: _resolve_universal_target_bone(bname, "", pb_bone_map_lower, verified_bones=verified_bones), target_bones, scale_factor, z_offset,
+    )
     if ped_format == "componentpeds" and not hand_skeleton_helper.bones_follow_yft_order(
-        ped_armature, list(custom_physbones or ()) + list(custom_blink_bones)
+        ped_armature, list(custom_physbones or ()) + list(custom_blink_bones) + list(custom_constraint_bones)
     ):
         # Street peds skin by bone index: a .ydd numbered differently from the .yft puts every custom weight on another bone
         raise RuntimeError("[Rigging] The .ydd bones are not in the order of the .yft skeleton: this street ped would skin the wrong bones.")
@@ -1287,7 +1298,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
     bpy.ops.wm.save_as_mainfile(filepath=str(assembled_blend))
 
     # 7. Export Sollumz Drawable Dictionary (.ydd)
-    all_custom_yft_bones = list(custom_physbones or ()) + list(custom_blink_bones)
+    all_custom_yft_bones = list(custom_physbones or ()) + list(custom_blink_bones) + list(custom_constraint_bones)
     custom_name_set = {item["name"] for item in all_custom_yft_bones}
     for arm_bone in ped_armature.data.bones:
         if arm_bone.name not in custom_name_set:
@@ -1481,6 +1492,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         mouth_profiles_to_merge,
         eye_blink_mode=eye_blink_mode,
         should_deploy=should_deploy_ini,
+        constraint_records=constraint_records,
     )
 
     # 9b. First-person viewpoint (GTAVView.ini, read by GTAVPhysBones.asi); a build without one clears the old entry

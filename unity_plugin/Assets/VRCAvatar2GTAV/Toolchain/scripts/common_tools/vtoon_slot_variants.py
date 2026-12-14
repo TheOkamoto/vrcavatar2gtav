@@ -24,6 +24,25 @@ def _flat_numbers(field_val: Any) -> List[float]:
     return []
 
 
+def _feature_toggle_state(slot_fields: Dict[str, Any], field_key: str, threshold: float = 0.5, idx_alpha: int = 3) -> int | None:
+    """Return 1/0 when a feature toggle field exists on `slot_fields`, or None if omitted."""
+    if field_key not in slot_fields:
+        return None
+    val = slot_fields.get(field_key)
+    if isinstance(val, (tuple, list)):
+        return 1 if (len(val) > idx_alpha and float(val[idx_alpha]) > 0.001) else 0
+    return 1 if float(val or 0.0) >= threshold else 0
+
+
+_TOGGLE_MISMATCH_PENALTIES = (
+    ("shadow_strength", 30.0, 0.01),
+    ("glitter_color", 25.0, 0.5),
+    ("use_matcap", 20.0, 0.5),
+    ("reflection_color", 10.0, 0.5),
+    ("double_sided", 5.0, 0.5),
+)
+
+
 def slot_settings_distance(slot_one: Dict[str, Any], slot_two: Dict[str, Any]) -> float:
     """Relative difference summed over the numeric slot fields (HDR colours count by ratio, not by raw size)."""
     total_dist = 0.0
@@ -34,6 +53,12 @@ def slot_settings_distance(slot_one: Dict[str, Any], slot_two: Dict[str, Any]) -
             continue
         for val_one, val_two in zip(nums_one, nums_two):
             total_dist += abs(val_one - val_two) / (1.0 + max(abs(val_one), abs(val_two)))
+    # Separate incompatible shader toggles when overflow merges two materials into one slot
+    for field_key, penalty, threshold in _TOGGLE_MISMATCH_PENALTIES:
+        state_one = _feature_toggle_state(slot_one, field_key, threshold)
+        state_two = _feature_toggle_state(slot_two, field_key, threshold)
+        if state_one is not None and state_two is not None and state_one != state_two:
+            total_dist += penalty
     return total_dist
 
 

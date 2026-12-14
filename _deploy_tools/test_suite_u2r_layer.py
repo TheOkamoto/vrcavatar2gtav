@@ -957,12 +957,14 @@ def _raises(call) -> bool:
 
 def run_u2r_checks(print_status_result) -> bool:
     import test_suite_u2r_cloth_layer
+    import test_suite_u2r_constraints_layer
     import test_suite_u2r_hotswap_layer
 
     return (
         _wrapped_string_checks(print_status_result)
         & test_suite_u2r_cloth_layer.run_cloth_checks(print_status_result)
         & test_suite_u2r_hotswap_layer.run_hotswap_checks(print_status_result)
+        & test_suite_u2r_constraints_layer.run_constraint_checks(print_status_result)
         & _binary_layout_checks(print_status_result)
         & _object_toggle_checks(print_status_result)
         & _hidden_physbone_checks(print_status_result)

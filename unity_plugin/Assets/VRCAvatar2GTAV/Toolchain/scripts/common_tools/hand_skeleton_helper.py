@@ -41,6 +41,12 @@ EXTRA_ARM_HELPER_BONES = (
     "IK_R_Hand",
 )
 
+# Vanilla GTA V thigh roll bones (present in streamed & componentpeds skeletons)
+EXTRA_THIGH_HELPER_BONES = (
+    "RB_L_ThighRoll",
+    "RB_R_ThighRoll",
+)
+
 # All 30 canonical GTA V finger bone names
 GTAV_FINGER_BONE_NAMES = tuple(
     f"SKEL_{side_tag}_Finger{finger_idx}{segment_idx}"
@@ -153,6 +159,15 @@ def resolve_finger_or_arm_bone(source_bone_name: str) -> Optional[str]:
         or "upperarm_roll" in lower_name
     ):
         return f"RB_{side_code}_ArmRoll"
+
+    if (
+        "thigh_twist" in lower_name
+        or "thigh_roll" in lower_name
+        or "upper_leg_twist" in lower_name
+        or "upperleg_twist" in lower_name
+        or "upperleg_const" in lower_name
+    ):
+        return f"RB_{side_code}_ThighRoll"
 
     if "costume_support2" in lower_name:
         return f"SKEL_{side_code}_Forearm"
@@ -310,6 +325,11 @@ def extract_avatar_arm_hand_targets(
         bone_world_targets[f"RB_{side_code}_ForeArmRoll"] = forearm_pos.lerp(hand_pos, 0.5)
         bone_world_targets[f"PH_{side_code}_Hand"] = hand_pos.copy()
         bone_world_targets[f"IK_{side_code}_Hand"] = hand_pos.copy()
+
+        thigh_pos = bone_world_targets.get(f"SKEL_{side_code}_Thigh")
+        calf_pos = bone_world_targets.get(f"SKEL_{side_code}_Calf")
+        if thigh_pos is not None and calf_pos is not None:
+            bone_world_targets[f"RB_{side_code}_ThighRoll"] = thigh_pos.lerp(calf_pos, 0.5)
 
     return bone_world_targets
 

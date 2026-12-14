@@ -165,10 +165,33 @@ def _slot_variant_checks(print_status_result) -> bool:
     skin_off = vtp.build_vtoon_slot_from_mat({"floats": {"_ShadowBorderRange": 0.0}, "colors": {"_ShadowBorderColor": (1.0, 0.46, 0.64, 1.0)}}, vtp.SLOT_SKIN)
     skin_default = vtp.build_vtoon_slot_from_mat({"floats": {}, "colors": {}}, vtp.SLOT_SKIN)
     variants_ok &= skin_off["shadow_border_range"] == 0.0 and skin_default["shadow_border_range"] == 0.08
+    # Overflow cloth with Glitter off must merge with plain cloth, not a Glitter-on variant
+    plain_cloth = vtp.build_vtoon_slot_from_mat({"floats": {}, "colors": {}}, vtp.SLOT_CLOTH)
+    glint_cloth = vtp.build_vtoon_slot_from_mat({"floats": {"_UseGlitter": 1.0}, "colors": {"_GlitterColor": (1.0, 1.0, 1.0, 1.0)}}, vtp.SLOT_CLOTH)
+    overflow_entries = [
+        {"slot_type": vtp.SLOT_CLOTH, "area": 0.50 - idx * 0.01, "fields": dict(plain_cloth, rim_border=0.1 * (idx + 1))}
+        for idx in range(7)
+    ] + [
+        {"slot_type": vtp.SLOT_CLOTH, "area": 0.20, "fields": glint_cloth},
+        {"slot_type": vtp.SLOT_CLOTH, "area": 0.10, "fields": dict(plain_cloth, rim_border=0.95)},
+    ]
+    overflow_slots = vtoon_slot_variants.assign_variant_slots(overflow_entries)
+    glint_slot_idx = overflow_slots[7]
+    variants_ok &= overflow_slots[8] != glint_slot_idx
+    # Authored low _ShadowStrength on skin (e.g. Mafuyu 0.103) stays low instead of being clamped up to 0.50;
+    # shadowless Glitter-on charms (_UseShadow=0) keep shadow_border_range 0 and never absorb shadowed Glitter cloth
+    mafuyu_skin = vtp.build_vtoon_slot_from_mat({"floats": {"_ShadowStrength": 0.103}, "colors": {}}, vtp.SLOT_SKIN)
+    unlit_glint = vtp.build_vtoon_slot_from_mat({"floats": {"_UseShadow": 0.0, "_UseGlitter": 1.0}, "colors": {"_GlitterColor": (1.0, 1.0, 1.0, 1.0)}}, vtp.SLOT_CLOTH)
+    lit_glint = vtp.build_vtoon_slot_from_mat({"floats": {"_UseShadow": 1.0, "_ShadowStrength": 1.0, "_UseGlitter": 1.0}, "colors": {"_GlitterColor": (1.0, 1.0, 1.0, 0.066)}}, vtp.SLOT_CLOTH)
+    unlit_mix = vtoon_slot_variants.assign_variant_slots(
+        [{"slot_type": vtp.SLOT_CLOTH, "area": 0.50 - idx * 0.01, "fields": dict(plain_cloth, rim_border=0.1 * (idx + 1))} for idx in range(7)]
+        + [{"slot_type": vtp.SLOT_CLOTH, "area": 0.20, "fields": unlit_glint}, {"slot_type": vtp.SLOT_CLOTH, "area": 0.10, "fields": lit_glint}]
+    )
+    variants_ok &= abs(mafuyu_skin["shadow_strength"] - 0.103) < 1e-4 and unlit_glint["shadow_border_range"] == 0.0 and unlit_mix[8] != unlit_mix[7]
     return print_status_result(
         "VToon per-material slots: same-type materials with different lilToon settings get free LUT slots 9..15, metal with own MatCap keeps it, skin border range 0 stays off",
         variants_ok,
-        f"picked={picked} crowded={crowded} tights_mc={tights_slot['matcap_color']} button_mc={button_slot['matcap_color']}",
+        f"picked={picked} crowded={crowded} overflow_glint={glint_slot_idx} plain_join={overflow_slots[8]} tights_mc={tights_slot['matcap_color']} button_mc={button_slot['matcap_color']}",
     )
 
 

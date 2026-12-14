@@ -1743,14 +1743,28 @@ def _test_multislot_proportional_progress() -> bool:
 
 
 def _test_story_npc_profile_ids() -> bool:
-    """Each story character gets its own VToon profile, shared by its gameplay and cutscene models."""
+    """Each story character gets its own VToon profile, even after partial registry resets."""
     import tempfile
     import npc_registry_helper
 
     with tempfile.TemporaryDirectory(prefix="u2r_npc_ids_") as root_dir:
         root = Path(root_dir)
         peds = ("ig_lamardavis", "cs_lamardavis", "ig_chef", "csb_chef", "ig_wade")
-        return [npc_registry_helper.reserve_vtoon_char_id(ped, root) for ped in peds] == [4, 4, 5, 5, 6]
+        seq_ok = [npc_registry_helper.reserve_vtoon_char_id(ped, root) for ped in peds] == [4, 4, 5, 5, 6]
+
+    with tempfile.TemporaryDirectory(prefix="u2r_npc_ini_guard_") as guard_dir:
+        guard_root = Path(guard_dir)
+        (guard_root / "GTAVVToon.ini").write_text(
+            "[Char_4]\nname = ig_lamardavis\n[Char_5]\nname = ig_davenorton\n",
+            encoding="utf-8",
+        )
+        pkg_ini = guard_root / "npcs" / "ig_chef" / "5_rpf_package" / "GTAVVToon.ini"
+        pkg_ini.parent.mkdir(parents=True, exist_ok=True)
+        pkg_ini.write_text("[Char_6]\nname = ig_chef\n", encoding="utf-8")
+        next_id = npc_registry_helper.reserve_vtoon_char_id("ig_maude", guard_root)
+        ini_guard_ok = next_id == 7
+
+    return seq_ok and ini_guard_ok
 
 
 def _test_streamed_npc_drops_cloth() -> bool:
@@ -1912,7 +1926,7 @@ def test_restore_and_multislot_regressions() -> bool:
     editor_dir = PROJECT_ROOT_DIR / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
     csharp_files = sorted(editor_dir.glob("*.cs")) if editor_dir.is_dir() else []
     csharp_ok = (not csharp_files) or (
-        len(csharp_files) == 17
+        len(csharp_files) == 18
         and all(len(csharp_path.read_text(encoding="utf-8").splitlines()) <= 1000 for csharp_path in csharp_files)
     )
 

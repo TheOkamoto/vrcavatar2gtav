@@ -609,6 +609,7 @@ namespace Vrc2Gtav.Editor
         public U2RColliderInfo[] collider_items = new U2RColliderInfo[0];   // VRCPhysBoneCollider shapes
         public U2RColliderLink[] collider_links = new U2RColliderLink[0];   // which PhysBone root collides with which of them
         public U2RClothInfo[] cloth_items = new U2RClothInfo[0];            // Unity Cloth components
+        public U2RConstraintInfo[] constraint_items = new U2RConstraintInfo[0];  // Unity/VRC Constraints
         public string error = string.Empty;
     }
 
@@ -732,6 +733,14 @@ namespace Vrc2Gtav.Editor
                     Debug.LogWarning("[Vrc2Gtav] PhysBone collider export skipped: " + colliderEx.Message);
                 }
                 info.cloth_items = U2RClothExport.Collect(clone);
+                try
+                {
+                    info.constraint_items = U2RConstraintExport.Collect(clone);
+                }
+                catch (Exception constraintEx)
+                {
+                    Debug.LogWarning("[Vrc2Gtav] Constraint export skipped: " + constraintEx.Message);
+                }
                 try  // last: it leaves the clone posed
                 {
                     info.pose_file = Vrc2GtavPoseExport.Export(clone, poseClips, Path.Combine(outDir, info.avatar + "_poses.u2rp"));
