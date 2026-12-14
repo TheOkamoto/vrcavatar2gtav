@@ -67,6 +67,31 @@
 
 </div>
 
+### サンプル画像
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="docs/images/example_manuka_lottie_gtav.jpg">
+        <img src="docs/images/example_manuka_lottie_gtav.jpg" width="400" alt="GTA V 内の Manuka Lottie スタイル（ゲーム内スクリーンショット）">
+      </a>
+      <br>
+      <sub><b>Manuka（Lottie スタイル）— ゲーム内 (`GTAVVToon.asi` + `GTAVPhysBones.asi`)</b></sub>
+    </td>
+    <td align="center">
+      <a href="docs/images/example_mafuyu_gtav.jpg">
+        <img src="docs/images/example_mafuyu_gtav.jpg" width="400" alt="GTA V 内の Mafuyu（ゲーム内スクリーンショット）">
+      </a>
+      <br>
+      <sub><b>Mafuyu — ゲーム内 (`GTAVVToon.asi` + `GTAVPhysBones.asi`)</b></sub>
+    </td>
+  </tr>
+</table>
+
+</div>
+
 ### 主な機能
 
 - **Unity Editor エクスポータープラグイン (`VRCAvatar2GTAV.unitypackage`)**: Unity メニュー `Tools > VRCAvatar2GTAV > Export Avatar to GTA V` から起動 ([`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`](unity_plugin/Assets/VRCAvatar2GTAV/Editor/))。**共有モード**および 4 番目の**主人公別個別設定モード (`PerProtagonistSlots`)**（`configs/active_multi_slots.json` + `--slots-json`、他の導入済み 2 人を残したまま 1 人だけ入れ替え可能）、ドラッグ＆ドロップ・シーン/アーカイブ選択、マテリアル単位の `_MainTex` 上書き、アトラス (`512`–`4096`)・法線 (`Auto`/`Off`/`256`–`1024`)・セカンダリ衣装解像度 (`Auto <3.7 GiB` / `512` / `1024` / `2048`) の RPF7 予測表示、**全スロット比例進行状況バー (`[PROGRESS pct=...]` による 0–82% ビルド + 82–100% 再梱包)**、**口の開き強度 (`0.70` 既定 + クイックリセットボタン)** とまばたき強度スライダー、顔 `.anim` 上書き (`--face-anim`)、GTA V ランタイム状態バッジ (`dinput8.dll`・`PhysBones.asi`・`VToon.asi`・`ScriptHookV.dll`・`OpenIV.asi` / RageOpenV)、**Auto / Windows Native / WSL** 実行モード切替、リサイズ可能な実行ログ、**バニラ復元ボタン**を提供します。

@@ -67,6 +67,31 @@ Beyond Blender **4.0.2**, **Sollumz v2.9.0**, and **`rage-cli` 0.28.1** automati
 
 </div>
 
+### Example Screenshots
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="docs/images/example_manuka_lottie_gtav.jpg">
+        <img src="docs/images/example_manuka_lottie_gtav.jpg" width="400" alt="Manuka Lottie Style in GTA V (in-game screenshot)">
+      </a>
+      <br>
+      <sub><b>Manuka (Lottie Style) — In-Game (`GTAVVToon.asi` + `GTAVPhysBones.asi`)</b></sub>
+    </td>
+    <td align="center">
+      <a href="docs/images/example_mafuyu_gtav.jpg">
+        <img src="docs/images/example_mafuyu_gtav.jpg" width="400" alt="Mafuyu in GTA V (in-game screenshot)">
+      </a>
+      <br>
+      <sub><b>Mafuyu — In-Game (`GTAVVToon.asi` + `GTAVPhysBones.asi`)</b></sub>
+    </td>
+  </tr>
+</table>
+
+</div>
+
 ### Key Features
 
 - **Unity Editor Exporter Plugin (`VRCAvatar2GTAV.unitypackage`)**: Open `Tools > VRCAvatar2GTAV > Export Avatar to GTA V` inside Unity ([`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`](unity_plugin/Assets/VRCAvatar2GTAV/Editor/)). Features **Shared Mode** and the 4th **Per-Protagonist Independent Mode (`PerProtagonistSlots`)** (`configs/active_multi_slots.json` + `--slots-json`) for configuring all slots independently or swapping a single protagonist without altering the other two modded characters, drag-and-drop scene/prefab/`.unitypackage`/`.zip` picking, per-material `_MainTex` overrides, atlas (`512`–`4096`), normal (`Auto`/`Off`/`256`–`1024`), and secondary outfit (`Auto <3.7 GiB` / `512` / `1024` / `2048`) RPF7 estimators, mouth opening (`0.70` default + quick reset button) and eye-blink sliders, `.anim` override (`--face-anim`), live GTA V runtime status pills (`dinput8.dll`, `PhysBones.asi`, `VToon.asi`, `ScriptHookV.dll`, `OpenIV.asi` / RageOpenV), **Auto / Windows Native / WSL** backend switching, proportional multi-slot progress tracking (`0–82%` per slot + `82–100%` repack via `[PROGRESS pct=...]`), resizable console logs, and **Restore Vanilla** buttons.

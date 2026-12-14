@@ -67,6 +67,31 @@ Além da automação completa via **Blender 4.0.2**, **Sollumz v2.9.0** e **`rag
 
 </div>
 
+### Fotos de Exemplo
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="docs/images/example_manuka_lottie_gtav.jpg">
+        <img src="docs/images/example_manuka_lottie_gtav.jpg" width="400" alt="Manuka estilo Lottie no GTA V (captura no jogo)">
+      </a>
+      <br>
+      <sub><b>Manuka (estilo Lottie) — No Jogo (`GTAVVToon.asi` + `GTAVPhysBones.asi`)</b></sub>
+    </td>
+    <td align="center">
+      <a href="docs/images/example_mafuyu_gtav.jpg">
+        <img src="docs/images/example_mafuyu_gtav.jpg" width="400" alt="Mafuyu no GTA V (captura no jogo)">
+      </a>
+      <br>
+      <sub><b>Mafuyu — No Jogo (`GTAVVToon.asi` + `GTAVPhysBones.asi`)</b></sub>
+    </td>
+  </tr>
+</table>
+
+</div>
+
 ### Principais Recursos
 
 - **Plugin Exportador no Unity Editor (`VRCAvatar2GTAV.unitypackage`)**: Abra `Tools > VRCAvatar2GTAV > Export Avatar to GTA V` direto no Unity ([`unity_plugin/Assets/VRCAvatar2GTAV/Editor/`](unity_plugin/Assets/VRCAvatar2GTAV/Editor/)). Suporta **Modo Compartilhado** e a 4ª opção **Avatar Independente por Protagonista (`PerProtagonistSlots`)** (`configs/active_multi_slots.json` + `--slots-json`) para configurar cada slot ou trocar apenas um protagonista mantendo os outros dois modificados intactos, arrastar e soltar GameObjects da cena, `.prefab`, `.unitypackage` ou `.zip`, sobrescrita de `_MainTex` por material, seletor de resolução do atlas (`512`–`4096`), normal (`Auto`/`Off`/`256`–`1024`) e roupas secundárias (`Auto <3.7 GiB` / `512` / `1024` / `2048`) com estimativa de RPF7 ao vivo, barra de progresso proporcional multi-slot (`0–82%` por slot + `82–100%` empacotamento via `[PROGRESS pct=...]`), slider de **Abertura da Boca (`0.70` padrão + botão de reset)** e força de piscar, `.anim` facial opcional (`--face-anim`), pílulas de status runtime do GTA V (`dinput8.dll`, `PhysBones.asi`, `VToon.asi`, `ScriptHookV.dll`, `OpenIV.asi` / RageOpenV), seletor **Auto / Windows Native / WSL**, console redimensionável e botões de **Restaurar Original (Restore Vanilla)**.
