@@ -120,7 +120,7 @@ namespace Vrc2Gtav.Editor
             args.Add("--mouth-open-strength");
             args.Add(Mathf.Clamp01(prof.MouthOpenStrength).ToString("0.00", CultureInfo.InvariantCulture));
             if (prof.IdleMouthChosen) args.Add(prof.DisableIdleMouthOpen ? "--disable-idle-mouth-open" : "--no-disable-idle-mouth-open");
-            if (prof.PhysbonesMarshmallow) args.Add("--physbones-marshmallow");
+            if (prof.PhysbonesMarshmallowOff) args.Add("--no-physbones-marshmallow"); else if (prof.PhysbonesMarshmallow) args.Add("--physbones-marshmallow");
             if (prof.ForceReextract) args.Add("--force-reextract");
             if (!string.IsNullOrWhiteSpace(prof.BlendshapesCfg)) { args.Add("--blendshapes-cfg"); args.Add(prof.BlendshapesCfg); }
             if (!string.IsNullOrWhiteSpace(prof.PhysbonesCfg)) { args.Add("--physbones-cfg"); args.Add(prof.PhysbonesCfg); }
@@ -233,7 +233,7 @@ namespace Vrc2Gtav.Editor
                 "\"blendshapes_cfg\": \"" + EscapeJson(NormalizeBackendPath(prof.BlendshapesCfg, useWsl)) + "\"",
                 "\"face_anim\": \"" + EscapeJson(NormalizeBackendPath(prof.FaceBlendshapesAnim, useWsl)) + "\"",
                 "\"physbones_cfg\": \"" + EscapeJson(NormalizeBackendPath(prof.PhysbonesCfg, useWsl)) + "\"",
-                "\"physbones_marshmallow\": " + (prof.PhysbonesMarshmallow ? "true" : "null"),
+                "\"physbones_marshmallow\": " + (prof.PhysbonesMarshmallowOff ? "false" : (prof.PhysbonesMarshmallow ? "true" : "null")),
                 "\"force_reextract\": " + (prof.ForceReextract ? "true" : "false")
             };
             if (prof.IdleMouthChosen)

@@ -926,7 +926,8 @@ def resolve_character_physbones(
         else parse_bool_flag(char_cfg.get("physbones_marshmallow", False), default=False)
     )
     # No explicit choice (flag unset, cfg missing or "auto"): enabled when the avatar scene carries an active Marshmallow PB
-    detect_marshmallow = override_marshmallow is None and str(char_cfg.get("physbones_marshmallow", "") or "").strip().lower() in ("", "auto")
+    raw_marshmallow = char_cfg.get("physbones_marshmallow")  # a plain False must not read as "unset"
+    detect_marshmallow = override_marshmallow is None and ("" if raw_marshmallow is None else str(raw_marshmallow)).strip().lower() in ("", "auto")
 
     effective_cfg = (
         str(override_cfg_path)
@@ -1354,16 +1355,22 @@ def nearest_ped_parent_bone(
     root_pos: Tuple[float, float, float],
     parent_name: str,
     candidate_worlds: Dict[str, Tuple[float, float, float]],
+    chain_positions: Sequence[Tuple[float, float, float]] = (),
 ) -> str:
     """The ped bone a chain root should hang from: the resolved parent, unless it is farther than 0.5 m from the root
-    and another ped bone is less than half as far (names do not always say which joint an accessory follows)."""
-    def dist_to(name: str) -> float:
+    and another ped bone is less than half as far (names do not always say which joint an accessory follows).
+    `chain_positions` are the other real bones of the chain: if one of them is within that distance of an explicit
+    parent the chain does reach it, so the avatar's hierarchy is trusted (as VRChat does) and the parent is kept. A
+    pocket cord whose root bone was left at the head but whose cord hangs at the thigh keeps the thigh. The pelvis is
+    also what an unmapped hierarchy falls back to, so for it only the root counts (long hair that reaches the waist
+    must still move to the head). A chain that sits away from its parent along its whole length is still moved."""
+    def dist_to(name: str, from_pos: Tuple[float, float, float] = root_pos) -> float:
         pos = candidate_worlds[name]
-        return sum((pos[axis] - root_pos[axis]) ** 2 for axis in range(3)) ** 0.5
+        return sum((pos[axis] - from_pos[axis]) ** 2 for axis in range(3)) ** 0.5
 
     if parent_name not in candidate_worlds:
         return parent_name
-    current = dist_to(parent_name)
+    current = min([dist_to(parent_name)] + [dist_to(parent_name, chain_pos) for chain_pos in chain_positions if parent_name != "SKEL_Pelvis"])
     if current <= FAR_PARENT_DISTANCE:
         return parent_name
     best = min(candidate_worlds, key=dist_to)
@@ -1405,6 +1412,7 @@ def build_dynamic_physbone_chains(
             continue
 
         cfg_entry = dict(chain_cfgs.get(chain_key, {}))
+        real_bone_count = len(mapped_mats)  # the tip synthesized below is not a real bone
         # Synthesize virtual tip matrix when Unity chain has only 1 bone (e.g. Butt.L/R, UN_Bag_Ring)
         while len(mapped_mats) < len(gtav_chain_bones):
             last_mat = mapped_mats[-1]
@@ -1462,7 +1470,8 @@ def build_dynamic_physbone_chains(
                     candidate_worlds[cand_name] = (float(cand_pos.x), float(cand_pos.y), float(cand_pos.z))
             root_pos = mapped_mats[0].translation
             nearest_parent = nearest_ped_parent_bone(
-                (float(root_pos.x), float(root_pos.y), float(root_pos.z)), root_parent_name, candidate_worlds
+                (float(root_pos.x), float(root_pos.y), float(root_pos.z)), root_parent_name, candidate_worlds,
+                tuple((float(bone_mat.translation.x), float(bone_mat.translation.y), float(bone_mat.translation.z)) for bone_mat in mapped_mats[1:real_bone_count]),
             )
             if nearest_parent != root_parent_name:
                 print(f"[PhysBones] {gtav_chain_name}: parent {root_parent_name} is far from the chain, using {nearest_parent}", flush=True)

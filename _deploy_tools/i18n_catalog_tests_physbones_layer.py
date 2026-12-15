@@ -869,9 +869,9 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "Origem prioritária dos PhysBones: auto, unity ou cfg",
     },
     "physbones.cli_marshmallow": {
-        "en": "Enable or disable optional Marshmallow PB breast overrides (default: off / standard VRCPhysBones)",
-        "ja": "任意の Marshmallow PB 胸プリセット上書きを有効/無効化（既定: オフ / 標準 VRCPhysBone）",
-        "pt": "Ativar ou desativar o opcional Marshmallow PB nos seios (padrão: desativado / VRCPhysBones padrão)",
+        "en": "Enable or disable optional Marshmallow PB breast overrides (default: automatic, follows the Marshmallow prefab in the Unity scene; --no-physbones-marshmallow forces it off)",
+        "ja": "任意の Marshmallow PB 胸プリセット上書きを有効/無効化（既定: 自動。Unity シーン内の Marshmallow プレハブに従う。--no-physbones-marshmallow で強制オフ）",
+        "pt": "Ativar ou desativar o opcional Marshmallow PB nos seios (padrão: automático, segue o prefab Marshmallow da cena do Unity; --no-physbones-marshmallow força desligado)",
     },
     "physbones.cli_save_cfg": {
         "en": "Save resolved PhysBone chains and mapping to this .cfg preset file",

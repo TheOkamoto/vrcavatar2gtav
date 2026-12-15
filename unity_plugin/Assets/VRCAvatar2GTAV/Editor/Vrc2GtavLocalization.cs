@@ -304,12 +304,10 @@ namespace Vrc2Gtav.Editor
                 "顔表情上書き (.anim)"
             },
             ["opt.pb_source"] = new[] { "PhysBones Priority", "Prioridade PhysBones", "PhysBones 取得元" },
-            ["opt.marshmallow"] = new[]
-            {
-                "Force Marshmallow PB (otherwise detected in the avatar)",
-                "Forçar Marshmallow PB (senão, detectado no avatar)",
-                "Marshmallow PB を強制（未チェック時はアバターから自動検出）"
-            },
+            ["opt.marshmallow"] = new[] { "Marshmallow PB (breasts)", "Marshmallow PB (peitos)", "Marshmallow PB（胸）" },
+            ["opt.marshmallow_auto"] = new[] { "Automatic (detected in the avatar)", "Automático (detectado no avatar)", "自動（アバターから検出）" },
+            ["opt.marshmallow_on"] = new[] { "Forced on", "Forçado ligado", "強制オン" },
+            ["opt.marshmallow_off"] = new[] { "Forced off (ignore the avatar's Marshmallow)", "Forçado desligado (ignora o Marshmallow do avatar)", "強制オフ（アバターの Marshmallow を無視）" },
             ["opt.force_reextract"] = new[]
             {
                 "Force Re-extract Vanilla Ped Files",

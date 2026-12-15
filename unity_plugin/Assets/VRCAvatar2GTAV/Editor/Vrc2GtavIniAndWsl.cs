@@ -398,6 +398,7 @@ namespace Vrc2Gtav.Editor
         public AnimationClip FaceAnimClip;
         public string PhysbonesCfg = string.Empty;
         public bool PhysbonesMarshmallow;
+        public bool PhysbonesMarshmallowOff;  // forced off even when the avatar carries a Marshmallow PhysBone (wins over the box above)
         public bool ForceReextract;
 
         public int AtlasResolutionIdx = 2;
@@ -451,6 +452,7 @@ namespace Vrc2Gtav.Editor
             FaceAnimClip = src.FaceAnimClip;
             PhysbonesCfg = src.PhysbonesCfg ?? string.Empty;
             PhysbonesMarshmallow = src.PhysbonesMarshmallow;
+            PhysbonesMarshmallowOff = src.PhysbonesMarshmallowOff;
             ForceReextract = src.ForceReextract;
             AtlasResolutionIdx = src.AtlasResolutionIdx;
             NormalResolutionIdx = src.NormalResolutionIdx;

@@ -1292,6 +1292,7 @@ def main() -> None:
                 mouth_open_strength=parsed_arguments.mouth_open_strength,
                 disable_idle_mouth_open=parsed_arguments.disable_idle_mouth_open,
                 face_anim=parsed_arguments.face_anim,
+                physbones_marshmallow=parsed_arguments.physbones_marshmallow,
             )
             print_section_header(project_i18n.translate("manager.cli_automated_done"))
             sys.exit(0)
@@ -1341,8 +1342,10 @@ def main() -> None:
             universal_argv.append("--no-import-body-blendshapes")
         if parsed_arguments.download_blender:
             universal_argv.append("--auto-download-blender")
-        if parsed_arguments.physbones_marshmallow:
+        if parsed_arguments.physbones_marshmallow is True:
             universal_argv.append("--physbones-marshmallow")
+        elif parsed_arguments.physbones_marshmallow is False:
+            universal_argv.append("--no-physbones-marshmallow")
         if parsed_arguments.blood_decals is True:
             universal_argv.append("--blood-decals")
         elif parsed_arguments.blood_decals is False:

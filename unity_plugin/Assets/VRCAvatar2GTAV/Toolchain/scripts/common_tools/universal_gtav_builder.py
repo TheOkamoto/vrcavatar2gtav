@@ -1755,7 +1755,7 @@ def _cli_main() -> int:
     parser.add_argument("--force-blink", action="store_true", default=None, help="Exception: keep the procedural blink on even when the avatar animator (FaceEmo) switches its blink off. By default the avatar decides, like VRChat")
     parser.add_argument("--mouth-open-strength", type=float, default=None, help="Lip sync jaw opening ceiling (default 0.70)")
     parser.add_argument("--disable-idle-mouth-open", action=argparse.BooleanOptionalAction, default=None, help="Disable ambient idle mouth opening while keeping speech, phone calls, and cutscenes working (default: on for protagonists)")
-    parser.add_argument("--physbones-marshmallow", action=argparse.BooleanOptionalAction, default=None, help="Port marshmallow-style breast PhysBones (default: from vrc2gtav.cfg)")
+    parser.add_argument("--physbones-marshmallow", action=argparse.BooleanOptionalAction, default=None, help="Port Marshmallow breast PhysBones (--no-physbones-marshmallow forces them off; auto-detected in the scene when omitted)")
     parser.add_argument("--import-face-blendshapes", action=argparse.BooleanOptionalAction, default=None, help="Apply the scene's face blendshape weights")
     parser.add_argument("--import-body-blendshapes", action=argparse.BooleanOptionalAction, default=None, help="Apply the scene's body/outfit blendshape weights (MA ShapeChanger, BlendshapeSync and the VRChat FX starting state included)")
     parser.add_argument("--blendshapes-source", choices=["auto", "unity", "cfg"], default=None, help="Where blendshape weights come from: the Unity scene, a .cfg preset, or auto")

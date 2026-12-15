@@ -1101,6 +1101,10 @@ def test_universal_npc_pipeline() -> bool:
         far_hips = {"SKEL_Pelvis": (0.0, 0.0, 0.0), "SKEL_L_Foot": (0.0, 0.0, -0.95), "SKEL_Spine2": (0.0, 0.0, 0.4)}
         parent_far = physbone_helper.nearest_ped_parent_bone((0.0, 0.05, -0.9), "SKEL_Pelvis", far_hips)
         parent_near = physbone_helper.nearest_ped_parent_bone((0.0, 0.2, -0.1), "SKEL_Pelvis", far_hips)
+        cord_hips = {"SKEL_R_Thigh": (-0.08, 0.0, -0.03), "SKEL_Head": (0.0, 0.0, 0.8)}  # root bone left at the head, the cord at the knee
+        cord_bones = ((-0.08, -0.09, 0.73), (-0.21, -0.03, -0.3), (-0.22, -0.03, -0.34))
+        parent_cord = physbone_helper.nearest_ped_parent_bone(cord_bones[0], "SKEL_R_Thigh", cord_hips, cord_bones[1:])
+        parent_cord_lone = physbone_helper.nearest_ped_parent_bone((-0.08, -0.09, 0.73), "SKEL_R_Thigh", cord_hips)
         import universal_gtav_rigging_layer
 
         stem_file = tmp_root / "vanilla_component.ytd"
@@ -1155,6 +1159,7 @@ def test_universal_npc_pipeline() -> bool:
                 and parent_lace == "SKEL_R_UpperArm"
                 and parent_far == "SKEL_L_Foot"
                 and parent_near == "SKEL_Pelvis"
+                and parent_cord == "SKEL_R_Thigh" and parent_cord_lone == "SKEL_Head" and physbone_helper.nearest_ped_parent_bone((0.0, 0.05, -0.9), "SKEL_Pelvis", far_hips, ((0.0, 0.05, -0.3),)) == "SKEL_L_Foot"
                 and stem_found == "uppr_diff_000_a_uni"
                 and stem_default == "lowr_diff_000_a_uni"
                 and _fake_shadow_is_skipped()

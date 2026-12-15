@@ -1907,11 +1907,22 @@ def _marshmallow_detection_checks() -> bool:
 
     by_name = {name_str: is_marshmallow_setup_prefab(Path(name_str)) for name_str in (
         "marshmallow_PB_Setup.prefab", "MARSHMALLOW_PB_SETUP.prefab", "marshmallow_PB.prefab", "Marshmallow_PB_Setup_copy.prefab", "Marshmallow Outfit.prefab")}
+    here = Path(__file__).resolve().parent
+    manager_src, avatar_src = (here / "run_mod_manager.py").read_text(encoding="utf-8"), (here / "build_universal_avatar.py").read_text(encoding="utf-8")
+    editor_dir = here.parent.parent / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
+    unity_src = (editor_dir / "Vrc2GtavCommandBuilder.cs").read_text(encoding="utf-8") if editor_dir.is_dir() else None
+    # "forced off" must travel Unity box -> run_mod_manager -> build_universal_avatar -> builder, not just reach the helper
+    off_travels = (
+        manager_src.count("--no-physbones-marshmallow") >= 2 and "BooleanOptionalAction" in avatar_src.split('"--physbones-marshmallow"')[1][:120]
+        and "physbones_marshmallow=args.physbones_marshmallow," in avatar_src
+        and 'physbones_marshmallow=getattr(args, "physbones_marshmallow", None),' in avatar_src and "physbones_marshmallow=parsed_arguments.physbones_marshmallow," in manager_src
+        and (unity_src is None or ('"--no-physbones-marshmallow"' in unity_src and '(prof.PhysbonesMarshmallowOff ? "false"' in unity_src))
+    )
     return print_status_result(
-        "Marshmallow PB is detected from the avatar scene (exact marshmallow_PB_Setup prefab) unless the flag or cfg chooses",
+        "Marshmallow PB is detected from the avatar scene (exact marshmallow_PB_Setup prefab) unless the flag or cfg chooses; forced off travels the whole chain",
         outcome == {"found": True, "absent": False, "forced_off": False, "cfg_off": False, "forced_on": True}
-        and list(by_name.values()) == [True, True, False, False, False],
-        f"{outcome} {by_name}",
+        and list(by_name.values()) == [True, True, False, False, False] and off_travels,
+        f"{outcome} {by_name} off_travels={off_travels}",
     )
 
 

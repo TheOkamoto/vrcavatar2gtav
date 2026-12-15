@@ -688,8 +688,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--physbones-marshmallow",
-        action="store_true",
-        help="Force the optional chest/breast Marshmallow PhysBones (auto-detected in the scene when omitted)",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Force the optional chest/breast Marshmallow PhysBones on (--no-physbones-marshmallow forces them off; auto-detected in the scene when omitted)",
     )
     parser.add_argument(
         "--blood-decals",
@@ -802,6 +803,7 @@ def main(argv_list: Optional[Sequence[str]] = None) -> int:
                 mouth_open_strength=getattr(args, "mouth_open_strength", None),
                 disable_idle_mouth_open=getattr(args, "disable_idle_mouth_open", None),
                 face_anim=getattr(args, "face_anim", None),
+                physbones_marshmallow=getattr(args, "physbones_marshmallow", None),
             )
             return 0
 
@@ -814,7 +816,7 @@ def main(argv_list: Optional[Sequence[str]] = None) -> int:
             import_face=args.import_face_blendshapes,
             import_body=args.import_body_blendshapes,
             face_anim=getattr(args, "face_anim", None),
-            physbones_marshmallow=True if args.physbones_marshmallow else None,
+            physbones_marshmallow=args.physbones_marshmallow,
             blood_decals=bool(getattr(args, "blood_decals", True)),
             physbone_colliders=bool(getattr(args, "physbone_colliders", True)),
             eye_blink=getattr(args, "eye_blink", None),
