@@ -51,7 +51,7 @@ Olhar com a câmera, armas, mira e corpo a corpo ficam travados até você fecha
 -----------------
 O ponteiro desliza como no menu radial do VRChat, e o destaque fica no setor até o ponteiro
 entrar claramente no seguinte.
-  - mouse_sensitivity     0.03 a 1.0     quanto o ponteiro anda por movimento do mouse (0.16)
+  - mouse_sensitivity     0.03 a 1.0     quanto o ponteiro anda por movimento do mouse (0.50)
   - mouse_smoothing_ms    0 a 300        tempo de deslize; 0 é o mouse cru (70)
   - hover_hysteresis_deg  0 a 20         graus extras antes de o destaque trocar de setor (6)
   - stick_sensitivity     0.02 a 0.5     o mesmo, para o analógico (0.075)
@@ -76,7 +76,7 @@ editar ou apagar).
     "wheel_slow_motion_enabled": true,  "wheel_slow_motion_toggle_keys": ["F8"],
     "wheel_slow_motion_scale": 0.18,    "wheel_green_tint_strength": 0.55,
     "wheel_sound_enabled": true,        "enable_base_layer": false,
-    "mouse_sensitivity": 0.16,  "mouse_smoothing_ms": 70,
+    "mouse_sensitivity": 0.50,  "mouse_smoothing_ms": 70,
     "hover_hysteresis_deg": 6,  "stick_sensitivity": 0.075
 
   A roda só responde enquanto a janela do GTA V está em foco.

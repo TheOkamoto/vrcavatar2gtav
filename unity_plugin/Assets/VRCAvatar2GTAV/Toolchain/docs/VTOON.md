@@ -20,7 +20,8 @@ Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_
 
 | lilToon feature | In GTA V | INI keys / files |
 | :--- | :--- | :--- |
-| Main color / texture, Emission | Baked into the diffuse atlas (static, no animation) | — |
+| Main color / texture, static Emission | Baked into the diffuse atlas (static) | — |
+| Animated Emission (blink, scroll / rotate; 1st and 2nd emission) | Left out of the atlas and drawn by the VToon pass from a strip of emission maps (up to 8 effects per character): `_EmissionBlink`, `_EmissionMap_ScrollRotate`, `_EmissionBlendMask` | `emis_png`, `emis_anim<n>` (`[Char_N]`), `vtoon_emission_anim.py` |
 | Main Color 2nd / 3rd | Baked into the atlas like lilToon: decals (clipped once, angle, Copy / Flip, first flipbook frame), MSDF, blend mask, Normal / Add / Screen / Multiply, alpha modes; UV0 layers only, the unlit share is baked as lit | `vtoon_main_layers.py` |
 | Alpha cutout / transparent | Cutout threshold, forward `ped_alpha` shader, hair depth writes like Unity, light taken over from the opaque neighbour, per-triangle split of garments with clear parts; a sheer veil (a see-through shirt, tights) stays opaque with what lies under it baked into its texels by its alpha (`blender_sheer_garment_layer.py`) | `cutoff`, `double_sided`, `[Global]` `hair_zwrite`, `hair_unity_alpha`, `alpha_light_transfer`, `alpha_boost` |
 | Shadow (1st / 2nd / 3rd) | Half-Lambert cel borders with blur, border colour and range | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
@@ -38,11 +39,13 @@ Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_
 | Normal Map 2nd | Tiled detail normal with `_Bump2ndMap` tiling, `_Bump2ndScale` and `_Bump2ndScaleMask` | `bump2nd_png` |
 | Fur | lilToon fins grown by a geometry shader in the G-buffer pass: `_FurVector` (+ `_FurVectorTex`), length, gravity, randomize, `_FurLayerNum`, noise with its tiling, `_FurMask`, `_FurLengthMask`, root width, fur AO and fur rim; cutout / two-pass shaders use their cutout pass. Opaque in the G-buffer (cut at half alpha), no touch | `fur_png` |
 | Glitter | lilToon Voronoi glitter over the material UV (rescaled to the atlas region): colour, tiling, particle size, contrast, sensitivity, post contrast, angle, light direction, random colour, main strength, lighting and shadow mask. A sparkle stops at twice a lit white surface, like the clipped HDR sparkle in Unity. The colour texture is applied per pixel, so a mask that keeps the glitter on part of a material (eye sparkle on a face texture) keeps it there. Not supported: shape texture, scale randomize, backface mask, animation speed, UV1 | `glitter_*` (`color`, `tiling`, `size`, `contrast`, `sensitivity`, `post_contrast`, `angle`, `light_direction`, `random_color`, `main_strength`, `enable_lighting`, `shadow_mask`) |
+| Gem | lilToon Gem approximated: reflection of the surroundings tinted by the gem colour, with facet glints, only on materials that have their own VToon slot. The refracted background is not reproduced (GTA V gives the VToon passes no copy of the screen) | `gem_env_contrast`, `gem_particle_loop`, `gem_chromatic`, `gem_particle_strength` |
+| Wetness (rain, sea, wading) | Avatars darken and shine like the game's own peds: rain wets every pixel, water wets what lies below the wet height above the feet; hair counts it only once | `[Global]` `rain_wetness` |
 | Outline | Screen-space outline in lilToon width (metres), thinner with distance; optional real inverted hull from the exporter | `outline_color`, `outline_width`, `[Global]` `outline*` |
 
 A face MatCap (eye or lip shine) stays a MatCap; only body skin turns an oily MatCap into sun specular.
 
-**Not supported yet:** Main 2nd/3rd layers on UV1–3 or MatCap UV, animated Emission (blink, 2nd emission), Dissolve, Parallax, Distance Fade, AudioLink, Gem, Refraction and shadow colour textures (`_ShadowColorTex`, …).
+**Not supported yet:** Main 2nd/3rd layers on UV1–3 or MatCap UV, Dissolve, Parallax, Distance Fade, AudioLink, Refraction (also the background a Gem refracts) and shadow colour textures (`_ShadowColorTex`, …).
 
 ## 3. Material slots
 
@@ -81,12 +84,13 @@ The file sits next to the ASI in the GTA V folder. The exporter rewrites the `[C
 | `outline_px` | `1.5` | Fixed width at 1080p, or the cap (×2) in distance mode |
 | `outline_scale` | `1.0` | Multiplies the lilToon width in distance mode |
 | `outline_depth` | `0.04` | Depth step that counts as an edge |
+| `rain_wetness` | `1.00` | `0` = rain never wets avatars, `1` = as wet as the game makes the ped (darker, shinier), up to `1.5` |
 | `debug_hud` | `0` | Shows the test-switch panel at start (`F11` toggles) |
 | `debug_mode` | `0` | Developer debug views |
 
 ### `[Char_N]`
 
-`name` (ped model), `lut_png` (material regions + feature masks), `matcap_png`, `shadow_png`, `bump2nd_png`, `fur_png` — paths relative to the game folder (`vtoon_profiles\…`). Missing maps are simply skipped.
+`name` (ped model), `lut_png` (material regions + feature masks), `matcap_png`, `shadow_png`, `bump2nd_png`, `fur_png`, `emis_png` — paths relative to the game folder (`vtoon_profiles\…`). Missing maps are simply skipped.
 
 ### `[Mat_N_S]`
 
@@ -95,5 +99,6 @@ One section per material slot `S` of character `N`, holding the keys of the tabl
 ## 5. Testing and debugging
 
 - **Autotest** — `scripts/vtoon_asi/vtoon_autotest_run.ps1` starts story mode with `GTAVVToon_autotest.ini` (shot list in [`vtoon_autotest_default.ini`](../scripts/vtoon_asi/vtoon_autotest_default.ini)), frames each protagonist (face and body at night, in the sun and at dusk) and copies the PNGs to `VRCAvatar2GTAV_Work/autotest_results/<timestamp>`.
+- **Animator autotest** — `scripts/vtoon_asi/u2r/u2r_animator_autotest_run.ps1` runs `GTAVAnimator_autotest.ini` (next to `GTAVVToon.asi`) and does not freeze the ped between shots, so emotes, dances and walking are captured live. Keys per `[ShotN]`: `model` (changes the player to any ped model), `npc` (spawns one or more ped models, comma-separated, 4 m in front of the player), `place = x, y, z, heading`, `move = walk | run | sprint | stop`, `follow = 1` (the camera follows the ped), `frame`, `azimuth`, `distance`, `wait_ms`, `hour`, `weather`, `wet_height` (metres) and `log_cb` (constant buffer dump). The PNGs and `status.txt` go to the `output_dir` folder under the game folder.
 - **Debug panel** — `debug_hud=1` or `F11` shows which VToon switches are active.
 - **Build** — [`build_vtoon_asi.py`](../scripts/vtoon_asi/build_vtoon_asi.py) compiles the ASI; the deploy step checks the SHA-256 of the copy in the game folder.

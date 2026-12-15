@@ -109,6 +109,8 @@ Cada build preserva o esqueleto humanoide canônico (`SKEL_ROOT`, `SKEL_Pelvis`,
 4. **Limite `uint16` de vértices (`split_oversized_material_geometries`):** subdivide malhas acima de `30000` vértices por chunk e define `lod_dist_high = 9998.0`.
 5. **Quadris, Saia & Acessórios ([`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) + [`universal_atlas_builder.py`](../scripts/common_tools/universal_atlas_builder.py)):** redistribui automaticamente pesos do quadril entre `SKEL_Pelvis`, `SKEL_L_Thigh` e `SKEL_R_Thigh` (`<= 4` influências/vértice), alinha adereços acoplados por ossos/raízes e mapeia cada material no atlas `.ytd` único.
 
+- **Modelo de LOD baixo**: malhas pesadas (a partir de 4 000 triângulos) também recebem um modelo `low` decimado (3% dos triângulos, de 1 500 a 12 000) com os mesmos slots de material, pesos de skin e camadas de UV do modelo alto, como os peds originais. Uma malha com shape keys recebe um aviso e fica sem modelo `low`. `VRC2GTAV_NO_LOD=1` pula tudo. Medido no jogo: a engine continua desenhando o modelo alto dos nossos peds até cerca de 70 m, então ainda não houve ganho de GPU.
+
 ### 3.3 Correntes sem ossos próprios, troca de cabelo, Unity Cloth e malhas com pose
 
 - **Correntes que ficam fora do limite de ossos:** uma mecha usa os ossos da mecha mantida mais parecida, mas só quando começa ao alcance dela (o comprimento dela, no mínimo 10 cm). Correntes, cintos e joias nunca pegam carona no cabelo; seguem o osso pai. Uma tira solta no braço que cai com a gravidade é alinhada ao braço, para apontar para baixo quando o braço abaixa.
@@ -120,6 +122,22 @@ Cada build preserva o esqueleto humanoide canônico (`SKEL_ROOT`, `SKEL_Pelvis`,
 
 Cloth e malhas com pose exigem a exportação pelo Unity com o runtime do animator e o bake NDMF; um avatar entregue em ZIP não tem nenhum dos dois.
 
+
+### 3.4 Opções de runtime do PhysBones (`GTAVPhysBones.ini` `[General]`)
+
+O exportador grava este arquivo ao lado do `GTAVPhysBones.asi`; uma chave que não existe usa o padrão.
+
+| Chave | Padrão | Significado |
+| :--- | :--- | :--- |
+| `enabled` | `1` | `0` desliga o plugin |
+| `target_ped_model` | `player_zero` (o exportador grava `all`) | Só aparece no log ao iniciar; cada cadeia vale para o ped do próprio `model` |
+| `velocity_scale` | `1.0` | Acima de `1.0` soma impulso extra do movimento do próprio ped; `1.0` ou menos não soma nada |
+| `max_delta_time` | `0.05` | Maior passo de física em segundos (um frame mais longo é cortado nele) |
+| `collisions` | `1` | `0` desliga o empurrão do VRCPhysBoneCollider |
+| `disable_idle_mouth_open` | `0` | `1` trava a abertura ociosa da mandíbula de todos os peds; fala e cutscenes continuam destravadas |
+| `far_sim_distance_mid` / `far_sim_distance_far` | `30` / `70` | Um ped a essa distância (em metros) da câmera simula a cada 2º / 4º frame e reaplica o último resultado (cerca de 75% menos simulações a 70 m ou mais). O jogador nunca é reduzido. `0` desliga um degrau; os dois em `0` simulam todo ped em todo frame |
+| `debug_gizmos` | `0` | Desenha colisores e cadeias em colisão (`F9` alterna) |
+| `debug_trace` | `0` | Grava o `GTAVPhysBonesTrace.csv`, uma linha por cadeia e por tick |
 
 ---
 
@@ -280,10 +298,10 @@ O exportador do Unity roda exatamente essas flags; abra a **Prévia do Comando G
 O arquivo [`scripts/common_tools/test_mod_suite.py`](../scripts/common_tools/test_mod_suite.py) valida tanto regras de código-fonte (UI C#, `.unitypackage` e espelhos `Toolchain/`, VToon LUT/watermark/INI, `--mips 1`, Restore Vanilla, nomes `.cfg` + compatibilidade BOOTH e multi-slot) quanto os arquivos compilados em `mods/`:
 
 ```bash
-# Modo completo (15 suítes; requer First-Run, build e deploy):
+# Modo completo (17 suítes; requer First-Run, build e deploy):
 python scripts/common_tools/test_mod_suite.py --lang pt
 
-# Modo apenas código-fonte (12 suítes; roda em clone limpo antes do First-Run):
+# Modo apenas código-fonte (14 suítes; roda em clone limpo antes do First-Run):
 python scripts/common_tools/test_mod_suite.py --source-only --lang pt
 ```
 

@@ -17,6 +17,7 @@ GTA V 内の VRChat Animator ランタイムは、**GTA V のウェポンホイ�
 | **スローモーションのオン/オフ（ホイール表示中）** | **`F8`** | 既定なし（`wheel_slow_motion_toggle_keys` で追加） |
 | **決定 / 確定** | **左クリック (`MOUSE1`)** または `ENTER` | **`R2`** *(PS)* / **`RT`** *(Xbox)* |
 | **戻る / 閉じる** | **右クリック (`MOUSE2`)**、`BACKSPACE`、または中央の `BACK`/`CLOSE` | **`○`** *(PS)* / **`B`** *(Xbox)* |
+| **即時に閉じる** | **`ESC`** または **`F7`** | コンボをもう一度、またはルートで **`○`/`B`** |
 | **設定リロード** | **`F10`** | — |
 
 ---
@@ -42,7 +43,7 @@ GTA V 内の VRChat Animator ランタイムは、**GTA V のウェポンホイ�
   "wheel_green_tint_strength": 0.55,
   "wheel_sound_enabled": true,
   "enable_base_layer": false,
-  "mouse_sensitivity": 0.16,
+  "mouse_sensitivity": 0.50,
   "mouse_smoothing_ms": 70,
   "hover_hysteresis_deg": 6,
   "stick_sensitivity": 0.075

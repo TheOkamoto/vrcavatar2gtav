@@ -20,7 +20,8 @@ Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEP
 
 | Feature do lilToon | No GTA V | Chaves do INI / arquivos |
 | :--- | :--- | :--- |
-| Cor e textura principal, Emission | Embutidas no atlas difuso (estático, sem animação) | — |
+| Cor e textura principal, Emission estática | Embutida no atlas difuso (estática) | — |
+| Emission animada (piscar, rolar / girar; 1ª e 2ª emission) | Fica fora do atlas e é desenhada pelo passe do VToon a partir de uma tira de mapas de emission (até 8 efeitos por personagem): `_EmissionBlink`, `_EmissionMap_ScrollRotate`, `_EmissionBlendMask` | `emis_png`, `emis_anim<n>` (`[Char_N]`), `vtoon_emission_anim.py` |
 | Main Color 2nd / 3rd | Embutidas no atlas como no lilToon: decais (recortados uma vez, ângulo, Copy / Flip, primeiro quadro do flipbook), MSDF, máscara de mistura, Normal / Add / Screen / Multiply, modos de alfa; só camadas em UV0, a parte sem iluminação vai como iluminada | `vtoon_main_layers.py` |
 | Recorte de alfa / transparente | Limiar de recorte, shader forward `ped_alpha`, cabelo grava profundidade como no Unity, luz herdada da parte opaca vizinha, divisão por triângulo de roupas com partes vazadas; um véu translúcido (camisa transparente, meia-calça) fica opaco, com o que está embaixo assado nos texels conforme o alfa (`blender_sheer_garment_layer.py`) | `cutoff`, `double_sided`, `[Global]` `hair_zwrite`, `hair_unity_alpha`, `alpha_light_transfer`, `alpha_boost` |
 | Sombra (1ª / 2ª / 3ª) | Bordas cel Half-Lambert com desfoque, cor e alcance da borda | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
@@ -36,13 +37,15 @@ Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEP
 | Máscaras de feature | `_MetallicGlossMap`, `_MatCap2ndBlendMask`, `_ReflectionColorTex`, `_SmoothnessTex` por pixel (metade direita do PNG de LUT) | `lut_png` |
 | Normal Map | O `_BumpMap` principal vai no material do `.ydd` | — |
 | Normal Map 2nd | Normal de detalhe repetida, com o tiling do `_Bump2ndMap`, `_Bump2ndScale` e `_Bump2ndScaleMask` | `bump2nd_png` |
-| Glitter | Glitter de Voronoi do lilToon sobre o UV do material (reescalado para a região do atlas): cor, tiling, tamanho da partícula, contraste, sensibilidade, pós-contraste, ângulo, direção da luz, cor aleatória, força da cor principal, iluminação e máscara de sombra. O brilho para em duas vezes uma superfície branca iluminada, como o brilho HDR cortado no Unity. A textura de cor é aplicada por pixel, então uma máscara que deixa o glitter só numa parte do material (brilho dos olhos numa textura de rosto) o mantém ali. Não suportado: textura de forma, escala aleatória, máscara de face traseira, velocidade da animação, UV1 | `glitter_*` (`color`, `tiling`, `size`, `contrast`, `sensitivity`, `post_contrast`, `angle`, `light_direction`, `random_color`, `main_strength`, `enable_lighting`, `shadow_mask`) |
 | Fur | Pelos do lilToon gerados por um geometry shader no passe de G-buffer: `_FurVector` (+ `_FurVectorTex`), comprimento, gravidade, aleatoriedade, `_FurLayerNum`, ruído com o seu tiling, `_FurMask`, `_FurLengthMask`, largura da raiz, AO e rim do pelo; shaders cutout / two-pass usam o passe cutout. Opaco no G-buffer (cortado na metade do alfa), sem toque | `fur_png` |
+| Glitter | Glitter de Voronoi do lilToon sobre o UV do material (reescalado para a região do atlas): cor, tiling, tamanho da partícula, contraste, sensibilidade, pós-contraste, ângulo, direção da luz, cor aleatória, força da cor principal, iluminação e máscara de sombra. O brilho para em duas vezes uma superfície branca iluminada, como o brilho HDR cortado no Unity. A textura de cor é aplicada por pixel, então uma máscara que deixa o glitter só numa parte do material (brilho dos olhos numa textura de rosto) o mantém ali. Não suportado: textura de forma, escala aleatória, máscara de face traseira, velocidade da animação, UV1 | `glitter_*` (`color`, `tiling`, `size`, `contrast`, `sensitivity`, `post_contrast`, `angle`, `light_direction`, `random_color`, `main_strength`, `enable_lighting`, `shadow_mask`) |
+| Gem | Gem do lilToon aproximada: reflexo do ambiente tingido pela cor da gema, com brilhos nas facetas, só em materiais que têm slot VToon próprio. O fundo refratado não é reproduzido (o GTA V não dá aos passes do VToon uma cópia da tela) | `gem_env_contrast`, `gem_particle_loop`, `gem_chromatic`, `gem_particle_strength` |
+| Molhado (chuva, mar, vau) | Os avatares escurecem e brilham como os peds do próprio jogo: a chuva molha todos os pixels, a água molha o que está abaixo da altura molhada acima dos pés; o cabelo conta isso só uma vez | `[Global]` `rain_wetness` |
 | Outline | Contorno em espaço de tela na largura do lilToon (metros), mais fino com a distância; casco invertido real opcional no exportador | `outline_color`, `outline_width`, `[Global]` `outline*` |
 
 Um MatCap de rosto (brilho de olho ou de lábio) continua sendo MatCap; só a pele do corpo transforma um MatCap oleoso em especular do sol.
 
-**Ainda não suportado:** camadas Main 2nd/3rd em UV1–3 ou UV de MatCap, Emission animado (piscar, 2nd emission), Dissolve, Parallax, Distance Fade, AudioLink, Gem, Refraction e texturas de cor de sombra (`_ShadowColorTex`, …).
+**Ainda não suportado:** camadas Main 2nd/3rd em UV1–3 ou UV de MatCap, Dissolve, Parallax, Distance Fade, AudioLink, Refraction (inclusive o fundo que a Gem refrata) e texturas de cor de sombra (`_ShadowColorTex`, …).
 
 ## 3. Slots de material
 
@@ -81,12 +84,13 @@ O arquivo fica ao lado do ASI na pasta do GTA V. O exportador reescreve as seç�
 | `outline_px` | `1.5` | Largura fixa em 1080p, ou o teto (×2) no modo distância |
 | `outline_scale` | `1.0` | Multiplica a largura do lilToon no modo distância |
 | `outline_depth` | `0.04` | Degrau de profundidade que conta como borda |
+| `rain_wetness` | `1.00` | `0` = a chuva nunca molha os avatares, `1` = tão molhado quanto o jogo deixa o ped (mais escuro e brilhante), até `1.5` |
 | `debug_hud` | `0` | Mostra o painel de chaves de teste ao iniciar (`F11` alterna) |
 | `debug_mode` | `0` | Visões de depuração para desenvolvimento |
 
 ### `[Char_N]`
 
-`name` (modelo do ped), `lut_png` (regiões dos materiais + máscaras de feature), `matcap_png`, `shadow_png`, `bump2nd_png`, `fur_png` — caminhos relativos à pasta do jogo (`vtoon_profiles\…`). Mapas ausentes são simplesmente ignorados.
+`name` (modelo do ped), `lut_png` (regiões dos materiais + máscaras de feature), `matcap_png`, `shadow_png`, `bump2nd_png`, `fur_png`, `emis_png` — caminhos relativos à pasta do jogo (`vtoon_profiles\…`). Mapas ausentes são simplesmente ignorados.
 
 ### `[Mat_N_S]`
 
@@ -95,5 +99,6 @@ Uma seção por slot de material `S` do personagem `N`, com as chaves da tabela 
 ## 5. Testes e depuração
 
 - **Autoteste** — `scripts/vtoon_asi/vtoon_autotest_run.ps1` inicia o modo história com `GTAVVToon_autotest.ini` (lista de fotos em [`vtoon_autotest_default.ini`](../scripts/vtoon_asi/vtoon_autotest_default.ini)), enquadra cada protagonista (rosto e corpo à noite, no sol e no fim de tarde) e copia os PNGs para `VRCAvatar2GTAV_Work/autotest_results/<timestamp>`.
+- **Autoteste do Animator** — `scripts/vtoon_asi/u2r/u2r_animator_autotest_run.ps1` roda o `GTAVAnimator_autotest.ini` (ao lado do `GTAVVToon.asi`) e não congela o ped entre as fotos, então emotes, danças e caminhadas são capturados ao vivo. Chaves por `[ShotN]`: `model` (troca o jogador por qualquer modelo de ped), `npc` (cria um ou mais modelos de ped, separados por vírgula, a 4 m à frente do jogador), `place = x, y, z, heading`, `move = walk | run | sprint | stop`, `follow = 1` (a câmera acompanha o ped), `frame`, `azimuth`, `distance`, `wait_ms`, `hour`, `weather`, `wet_height` (metros) e `log_cb` (despejo do constant buffer). Os PNGs e o `status.txt` vão para a pasta `output_dir` dentro da pasta do jogo.
 - **Painel de depuração** — `debug_hud=1` ou `F11` mostra quais chaves do VToon estão ativas.
 - **Build** — [`build_vtoon_asi.py`](../scripts/vtoon_asi/build_vtoon_asi.py) compila o ASI; a implantação confere o SHA-256 da cópia na pasta do jogo.

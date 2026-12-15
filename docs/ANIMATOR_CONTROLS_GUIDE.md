@@ -43,7 +43,7 @@ The first time GTA V launches with `GTAVVToon.asi`, **`GTAVAnimatorControls.json
   "wheel_green_tint_strength": 0.55,
   "wheel_sound_enabled": true,
   "enable_base_layer": false,
-  "mouse_sensitivity": 0.16,
+  "mouse_sensitivity": 0.50,
   "mouse_smoothing_ms": 70,
   "hover_hysteresis_deg": 6,
   "stick_sensitivity": 0.075

@@ -50,10 +50,9 @@ vrc2gtav/
 │   └── ...                                          # VToon, PhysBones, eye-blink, hair, MA, NPC, i18n, paths ミラー
 │
 ├── scripts/                                         # ソースコード本体 (Python/C++ + i18n)
-│   ├── common_tools/                                # 共通ヘルパー・マネージャー・ビルダー・VToon/Restore ヘルパー・検証スイート
+│   ├── common_tools/                                # 汎用ビルダー・マネージャー・VToon/Restore/NPC ヘルパー・i18n・検証スイート
 │   ├── physbones_asi/                               # リアルタイム VRChat PhysBones ASI (GTAVPhysBones.asi / .ini)
-│   ├── vtoon_asi/                                   # リアルタイム D3D11 lilToon シェーダー ASI (GTAVVToon.asi / .ini / vtoon_profiles)
-│   └── common_tools/                                # 汎用ビルダー・マネージャー・VToon/Restore/NPC ヘルパー・i18n・検証スイート
+│   └── vtoon_asi/                                   # リアルタイム D3D11 lilToon シェーダー ASI (GTAVVToon.asi / .ini / vtoon_profiles)
 │
 ├── player_zero/                                     # Michael (player_zero) 出力・ステージング (.gitignore)
 ├── player_one/                                      # Franklin (player_one) 出力・ステージング (.gitignore)
@@ -82,7 +81,7 @@ vrc2gtav/
 6. **デフォルトヘアー & 基本顔テクスチャの自動フォールバック (`texture_calibration_helper.py`):** `custom_hair` / `fbx_hair` や瞳・メイクパックが未指定でもベースアバター標準の髪と顔へ自動フォールバックします
 7. **Unity 抽出・MA `ShapeChanger`/`BlendshapeSync`・`.cfg`・`.anim` 保持 (`blendshape_helper.py`, `modular_avatar_helper.py`, `universal_gtav_rigging_layer.py`):** `blendshapes_source = auto | unity | cfg`、`--blendshapes-cfg`、`--face-anim` 等で制御し、各スロットプリセット (`configs/player_zero_michael_blendshapes.cfg`, `configs/player_one_franklin_blendshapes.cfg`, `configs/player_two_trevor_blendshapes.cfg`) または自動出力 `.cfg` を読み込みます。任意の BOOTH アバター出力時は **`.unity` シーン名**（CLI では `.zip`/`.unitypackage` 名）で `.cfg` を保存し、先頭に `# Generated`・`# Project`・`# Scene`・`# FBX` コメントを記載します。`--face-anim` が空または全ゼロ値の場合は Unity シーンや `.cfg` 側の顔ブレンドシェイプを保持します。[`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) では `MA ShapeChanger` (`Delete` > `m_threshold` 面削除と `Set` ウェイト `Toe_highheels=1.0`/`Shrink_Foot=0.03` の分離) と `BlendshapeSync` (`RemapCurve`) を基本リセット後に再適用してネストプレハブを維持し、`Body_base`/`Body` の手動 `Shrink_* > 0.5`（全頂点移動面）も RPF7 ポリゴン予算前にカリングします
 8. **汎用 Unity カスタムヘアー自動移植 (`unity_hair_helper.py` + `blender_hair_helper.py`):** `.prefab`・`PrefabVariant`・Modular Avatar (`MergeArmature`/`BoneProxy`)・`m_Materials` 上書き・`.fbx` + `.mat` を任意のプロフィール (`player_zero_michael`, `player_one_franklin`, `player_two_trevor`) や任意の BOOTH アバターで `--hair` (`auto | default | none | <パス>`) 等により指定でき、`preserve_alpha` で眼鏡レンズ透過を維持し、`_partition_component_by_z_bands` により下髪・頭頂帯を安定化しつつ `SKEL_Head` ウェイトと元ケモ耳を保持します
-9. **マルチ Ped 対応 VRChat PhysBones・下髪/リボン展開・優先度パッカー ([`physbone_helper.py`](../scripts/common_tools/physbone_helper.py) + [`scripts/physbones_asi/`](../scripts/physbones_asi/gtav_physbones.cpp)):** 標準 `79` チェーン・`182` カスタムボーン（Ped ごとに `<= 128` カスタム / `<= 255` 合計上限内・ELF 衝突 `0`）を `GTAVPhysBones.asi` で最大 **32 Ped 同時追跡 (`kMaxTrackedPeds = 32`)**・`model` / `modelHash` 分離・`Advanced` (`integrationType == 1`) 親基準 `stiffness` 付きで演算します（マイケル `30`/`62`、フランクリン `24`/`62`、トレバー `25`/`58` — **破棄 0**；`--physbones-marshmallow` で `81`/`186` 任意有効化）。`physbone_scene_extractor_layer.py` の `_unwrap_container_spokes` が下髪やリボンのコンテナー分岐を展開し、Unity 抽出時 (`prune_orphaned_physbone_chains`) と Blender 形状削除後 (`active_pb_vgrps_ci`) の二段階で孤立・無ウェイトチェーンを除外、`PHYSBONE_PRIORITY_TIERS` で**髪/耳 (`97–100`)・胸 (`94`)・スカート (`90`)**を尻尾 (`82`) や上着 (`68`)・装飾より最優先保持します
+9. **マルチ Ped 対応 VRChat PhysBones・自動インポーター・分岐展開・優先度パッカー ([`physbone_helper.py`](../scripts/common_tools/physbone_helper.py) + [`scripts/physbones_asi/`](../scripts/physbones_asi/gtav_physbones.cpp)):** 独自のアーティキュレート `PB_*` チェーン（Ped ごとに RAGE の `<= 128` カスタム / `<= 255` 合計 `.ydd` 上限内、ELF タグ衝突 `0`）を Blender アーマチュアと `.yft` スケルトンに注入し、`GTAVPhysBones.asi` と `GTAVPhysBones.ini` が最大 **32 Ped 同時追跡 (`kMaxTrackedPeds = 32`)** でゲーム内ライブ駆動します。`[Chain_*]` と `[Blink_*]` は `model = <ped_name>` / `modelHash` で振り分けるため、主人公とカスタム NPC が衝突せず、VRChat `Advanced` (`integrationType == 1`) の親基準 `stiffness` を `ComputeChainMatrices` で適用します（参照プリセット: `configs/player_zero_michael_physbones.cfg`、`configs/player_one_franklin_physbones.cfg`、`configs/player_two_trevor_physbones.cfg`）。任意の `Marshmallow PB` 胸オーバーライドは、アバターシーンに有効な Marshmallow プレハブがあれば自動で有効になります（`physbones_marshmallow = auto`）。`--physbones-marshmallow` で強制オン、`--no-physbones-marshmallow` で強制オフ。`physbone_scene_extractor_layer.py` の `_unwrap_container_spokes` は下髪やリボンのコンテナー分岐をきれいに展開し（`effective root transform`）、二段階の孤立チェーン除外（シーン/プレハブ抽出時の `prune_orphaned_physbone_chains` と、`ShapeChanger`/`Shrink_*` の顔面削除後に Blender で行う有効頂点の `active_pb_vgrps_ci` フィルター）で、ゆるい/ウェイトなしのドレス PhysBone を取り除きます。`PHYSBONE_PRIORITY_TIERS` は**髪/耳 (`97–100`)・胸 (`94`)・スカート (`90`)**を尻尾・翼 (`82`)、上着 (`68`)、小さなフリル/リボンより優先し、上限超過で外した小物は `parent_bone` に固定します。
 
 ### 2.2 3か国語ローカライズ (`en` / `ja` / `pt`)
 [`scripts/common_tools/vrc2gtav_i18n.py`](../scripts/common_tools/vrc2gtav_i18n.py) および [`Vrc2GtavLocalization.cs`](../unity_plugin/Assets/VRCAvatar2GTAV/Editor/Vrc2GtavLocalization.cs) により **英語 (`en`)**・**日本語 (`ja`)**・**ポルトガル語 (`pt`)** に完全対応（`--lang` → `VRC2GTAV_LANG` → `vrc2gtav.cfg` → OS ロケール）。Blender 手動実行時は `--` 以降へ引数を渡します (`blender -b -P <script.py> -- --lang ja`)。
@@ -101,6 +100,8 @@ vrc2gtav/
 4. **RAGE `uint16` 頂点上限分割 (`split_oversized_material_geometries`):** チャンクあたり `30000` 頂点超を自動分割し、`lod_dist_high = 9998.0` を設定します。
 5. **腰・スカート & 小物ウェイト最適化 ([`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) + [`universal_atlas_builder.py`](../scripts/common_tools/universal_atlas_builder.py)):** 腰ウェイトを `SKEL_Pelvis`・`SKEL_L_Thigh`・`SKEL_R_Thigh` に最適化し (`<= 4` 影響ボーン/頂点)、付属ルートボーンと単一外部アトラスを整合させます。
 
+- **低 LOD モデル**: 重いメッシュ（4 000 三角形以上）には、高モデルと同じマテリアルスロット・スキンウェイト・UV レイヤーを持つ間引き済みの `low` モデル（三角形の 3%、1 500〜12 000）も付きます（標準ペドと同じ構成）。シェイプキーを持つメッシュは警告のうえ `low` モデルなし。`VRC2GTAV_NO_LOD=1` で全体を無効化。ゲーム内計測では、エンジンはこのペドを約 70 m まで高モデルで描画するため、GPU の改善はまだ確認できていません。
+
 ### 3.3 ボーンを持たないチェーン、髪型の切り替え、Unity Cloth、ポーズ付きメッシュ
 
 - **ボーン数の上限で外れたチェーン：** 髪の房は、いちばん似ている残った房のボーンを借ります。ただし、その房が届く範囲（房の長さ、最低 10 cm）から始まる場合だけです。鎖・ベルト・アクセサリーは髪を借りず、親ボーンに追従します。腕にあり重力で垂れるストラップは腕に沿う向きにするので、腕を下ろすと下を向きます。
@@ -112,6 +113,22 @@ vrc2gtav/
 
 Cloth とポーズ付きメッシュには、アニメーターランタイムと NDMF ベイクを使った Unity エクスポートが必要です。ZIP で指定したアバターにはどちらもありません。
 
+
+### 3.4 PhysBones のランタイム設定（`GTAVPhysBones.ini` の `[General]`）
+
+エクスポーターが `GTAVPhysBones.asi` の隣にこのファイルを書き出します。書かれていないキーは既定値になります。
+
+| キー | 既定 | 意味 |
+| :--- | :--- | :--- |
+| `enabled` | `1` | `0` でプラグインを無効化 |
+| `target_ped_model` | `player_zero`（エクスポーターは `all` を書き込む） | 起動時のログに表示されるだけ。各チェーンは自身の `model` のペドに適用 |
+| `velocity_scale` | `1.0` | `1.0` を超えるとペド自身の動きによる追加インパルスが加わる（`1.0` 以下は加算なし） |
+| `max_delta_time` | `0.05` | 物理ステップの最大秒数（長いフレームはこの値に切り詰め） |
+| `collisions` | `1` | `0` で VRCPhysBoneCollider の押し出しを無効化 |
+| `disable_idle_mouth_open` | `0` | `1` で全ペドの待機中の口の開きを固定（セリフとカットシーンは固定しない） |
+| `far_sim_distance_mid` / `far_sim_distance_far` | `30` / `70` | カメラからこの距離（m）のペドは 2 / 4 フレームに 1 回だけシミュレーションし、前回の結果を再適用（70 m 以上でシミュレーション約 75% 減）。プレイヤーは対象外。`0` でその段階を無効化、両方 `0` なら全ペドを毎フレーム計算 |
+| `debug_gizmos` | `0` | コライダーと衝突中のチェーンを描画（`F9` で切り替え） |
+| `debug_trace` | `0` | `GTAVPhysBonesTrace.csv` を出力（チェーンとティックごとに 1 行） |
 
 ---
 
@@ -263,12 +280,17 @@ Unity エクスポーターも同じフラグで実行します。**生成され
 [`scripts/common_tools/test_mod_suite.py`](../scripts/common_tools/test_mod_suite.py) は Unity C# UI・`.unitypackage` & `Toolchain/` 同期・VToon LUT/ウォーターマーク・`--mips 1`・バニラ復元・`.cfg` 命名/汎用 BOOTH 互換・マルチスロットとビルド済み出力を検証します:
 
 ```bash
-# フルスイート (15項目: First-Run・ビルド・導入済み環境向け):
+# フルスイート (17項目: First-Run・ビルド・導入済み環境向け):
 python scripts/common_tools/test_mod_suite.py --lang ja
 
-# ソースのみ検証 (12項目: クローン直後・First-Run 前の環境でも実行可能):
+# ソースのみ検証 (14項目: クローン直後・First-Run 前の環境でも実行可能):
 python scripts/common_tools/test_mod_suite.py --source-only --lang ja
 ```
+
+- **リリースブロッカーと SemVer ポリシー ([`.github/workflows/ci-release.yml`](../.github/workflows/ci-release.yml))**:
+  - GTA V へのビルドまたは導入を妨げる不具合（AST/`symtable` で検出される未解決インポート/未定義グローバル、インストーラー保持の破損、導入/RPF 検証の失敗）は、コミット数に関係なく**ハードなリリースブロッカー**です。
+  - 3D/シェーダー/PhysBone の変更後にタグ付け・公開する前に、ローカルで **Blender + RAGE** の目視スクリーンショット検証をクリーンに実行します（スクリーンショットは `renders/`/アーティファクトにローカル保管し、**GitHub にコミット・プッシュしない**）。リギング/シェーダー/PhysBone の見た目の不具合もリリースブロッカーです。
+  - 標準の SemVer `.unitypackage` リリースは `unity-ui` で **3 コミットごと**に自動公開され、GTA V 導入ブロッカーの修正（`hotfix:` / `[release-blocker]` / `Release-Blocker: true`、または `workflow_dispatch` の `release_blocker`）は 3 コミット規則を飛ばして即時リリースされます。
 
 ---
 

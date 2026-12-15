@@ -20,7 +20,8 @@
 
 | lilToon 機能 | GTA V での扱い | INI キー / ファイル |
 | :--- | :--- | :--- |
-| メインカラー / テクスチャ、Emission | ディフューズアトラスに焼き込み（静的、アニメーションなし） | — |
+| メインカラー / テクスチャ、静的 Emission | ディフューズアトラスに焼き込み（静的） | — |
+| アニメーションする Emission（点滅・スクロール / 回転、Emission 1st / 2nd） | アトラスには焼かず、エミッションマップの帯から VToon パスが描画（キャラクターあたり最大 8 エフェクト）: `_EmissionBlink`、`_EmissionMap_ScrollRotate`、`_EmissionBlendMask` | `emis_png`, `emis_anim<n>`（`[Char_N]`）, `vtoon_emission_anim.py` |
 | メインカラー 2nd / 3rd | lilToon と同じくアトラスに焼き込み：デカール（1 回だけ表示、角度、コピー / 反転、フリップブックの最初のコマ）、MSDF、合成マスク、通常 / 加算 / スクリーン / 乗算、アルファモード。UV0 のレイヤーのみで、ライティング無効分もライティングありとして焼き込みます | `vtoon_main_layers.py` |
 | アルファカットアウト / 半透明 | カットアウトしきい値、フォワード `ped_alpha` シェーダー、Unity と同じ髪の深度書き込み、隣の不透明部分からのライト引き継ぎ、透明な部分を持つ衣装の三角形単位の分割。薄い透け生地(透けシャツ、タイツ)は不透明のまま、下にあるものをアルファに応じてテクセルに焼き込む(`blender_sheer_garment_layer.py`) | `cutoff`、`double_sided`、`[Global]` の `hair_zwrite`、`hair_unity_alpha`、`alpha_light_transfer`、`alpha_boost` |
 | 影（1影 / 2影 / 3影） | ぼかし、境界色、境界範囲付きの Half-Lambert セル境界 | `shadow_color`、`shadow_border`、`shadow_blur`、`shadow_2nd_*`、`shadow_3rd_*`、`shadow_border_color`、`shadow_border_range`、`shadow_strength`、`shadow_main_strength`、`shadow_receive`、`shadow_post_ao` |
@@ -37,12 +38,14 @@
 | ノーマルマップ | メインの `_BumpMap` は `.ydd` のマテリアルに入ります | — |
 | ノーマルマップ 2nd | `_Bump2ndMap` のタイリング、`_Bump2ndScale`、`_Bump2ndScaleMask` を使った繰り返しディテール法線 | `bump2nd_png` |
 | ラメ | マテリアル UV 上の lilToon のボロノイ式ラメ（アトラスの領域に合わせて再スケール）：色、タイリング、粒子サイズ、コントラスト、感度、ポストコントラスト、角度、ライト方向、ランダム色、メインカラーの強さ、ライティング、影マスク。Unity で HDR のきらめきがクリップされるのと同じように、明るく照らされた白い面の 2 倍で頭打ちになります。色テクスチャはピクセル単位で適用されるため、マテリアルの一部だけにラメを残すマスク（顔テクスチャ上の瞳のきらめき）はその位置に留まります。未対応：形状テクスチャ、スケールのランダム化、裏面マスク、アニメーション速度、UV1 | `glitter_*`（`color`、`tiling`、`size`、`contrast`、`sensitivity`、`post_contrast`、`angle`、`light_direction`、`random_color`、`main_strength`、`enable_lighting`、`shadow_mask`） |
+| 宝石 (Gem) | lilToon の Gem を近似: 宝石色で染めた周囲の反射とファセットの輝き。専用の VToon スロットを持つマテリアルのみ。屈折した背景は再現しません（GTA V は VToon のパスに画面のコピーを渡さないため） | `gem_env_contrast`, `gem_particle_loop`, `gem_chromatic`, `gem_particle_strength` |
+| 濡れ（雨・海・浅瀬） | アバターがゲーム標準のペドと同じように暗く、艶やかになります。雨はすべてのピクセルを濡らし、水は足元から濡れ高さまでを濡らします。髪は 1 回だけ反映 | `[Global]` `rain_wetness` |
 | ファー | G バッファパスのジオメトリシェーダーで lilToon のファーを生成：`_FurVector`（+ `_FurVectorTex`）、長さ、重力、ランダム化、`_FurLayerNum`、ノイズとそのタイリング、`_FurMask`、`_FurLengthMask`、根元の幅、ファーの AO とリム。カットアウト / 2 パスのシェーダーはカットアウトパスを使います。G バッファでは不透明（アルファ半分で切り抜き）、タッチは非対応 | `fur_png` |
 | 輪郭線 | lilToon の幅（メートル）で描く画面空間の輪郭線、距離に応じて細くなります。エクスポーターで実ジオメトリの裏面法（任意）も使えます | `outline_color`、`outline_width`、`[Global]` の `outline*` |
 
 顔の MatCap（目や唇のツヤ）は MatCap のままです。テカリのある MatCap を太陽のスペキュラーにするのは体の肌だけです。
 
-**未対応:** UV1〜3 または MatCap UV のメイン 2nd/3rd レイヤー、アニメーションする Emission（点滅、Emission 2nd）、ディゾルブ、視差、距離フェード、AudioLink、宝石、屈折、影色テクスチャ（`_ShadowColorTex` など）。
+**未対応:** UV1〜3 または MatCap UV のメイン 2nd/3rd レイヤー、ディゾルブ、視差、距離フェード、AudioLink、屈折（宝石が屈折させる背景を含む）、影色テクスチャ（`_ShadowColorTex` など）。
 
 ## 3. マテリアルスロット
 
@@ -81,12 +84,13 @@
 | `outline_px` | `1.5` | 1080p での固定幅、または距離モードでの上限（×2） |
 | `outline_scale` | `1.0` | 距離モードで lilToon の幅に掛ける倍率 |
 | `outline_depth` | `0.04` | 縁とみなす深度の段差 |
+| `rain_wetness` | `1.00` | `0` = 雨でアバターが濡れない、`1` = ゲームがペドを濡らす強さと同じ（暗く、艶やか）、最大 `1.5` |
 | `debug_hud` | `0` | 起動時にテストスイッチのパネルを表示（`F11` で切り替え） |
 | `debug_mode` | `0` | 開発用のデバッグ表示 |
 
 ### `[Char_N]`
 
-`name`（ペッドのモデル）、`lut_png`（マテリアルの領域 + 機能マスク）、`matcap_png`、`shadow_png`、`bump2nd_png`、`fur_png` — ゲームフォルダーからの相対パス（`vtoon_profiles\…`）。存在しないマップは単にスキップされます。
+`name`（ペッドのモデル）、`lut_png`（マテリアルの領域 + 機能マスク）、`matcap_png`、`shadow_png`、`bump2nd_png`、`fur_png`, `emis_png` — ゲームフォルダーからの相対パス（`vtoon_profiles\…`）。存在しないマップは単にスキップされます。
 
 ### `[Mat_N_S]`
 
@@ -95,5 +99,6 @@
 ## 5. テストとデバッグ
 
 - **自動テスト** — `scripts/vtoon_asi/vtoon_autotest_run.ps1` が `GTAVVToon_autotest.ini` でストーリーモードを起動し（撮影リストは [`vtoon_autotest_default.ini`](../scripts/vtoon_asi/vtoon_autotest_default.ini)）、各主人公の顔と体を夜・日中・夕方に撮影して、PNG を `VRCAvatar2GTAV_Work/autotest_results/<timestamp>` にコピーします。
+- **Animator 自動テスト** — `scripts/vtoon_asi/u2r/u2r_animator_autotest_run.ps1` が `GTAVAnimator_autotest.ini`（`GTAVVToon.asi` の隣）を実行します。撮影の合間にペドを固定しないため、エモート・ダンス・歩行をそのまま撮影できます。`[ShotN]` のキー: `model`（プレイヤーを任意のペドモデルに変更）、`npc`（1 つ以上のペドモデルをカンマ区切りでプレイヤーの前 4 m に出す）、`place = x, y, z, heading`、`move = walk | run | sprint | stop`、`follow = 1`（カメラがペドを追う）、`frame`、`azimuth`、`distance`、`wait_ms`、`hour`、`weather`、`wet_height`（メートル）、`log_cb`（定数バッファのダンプ）。PNG と `status.txt` はゲームフォルダ内の `output_dir` に出力されます。
 - **デバッグパネル** — `debug_hud=1` または `F11` で、有効な VToon スイッチを表示します。
 - **ビルド** — [`build_vtoon_asi.py`](../scripts/vtoon_asi/build_vtoon_asi.py) で ASI をコンパイルします。デプロイ時にゲームフォルダー内のコピーの SHA-256 を確認します。

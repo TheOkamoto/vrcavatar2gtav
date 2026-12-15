@@ -51,7 +51,7 @@ Camera look, weapons, aiming and melee are locked until you close it.
 -------------
 The pointer glides like the VRChat radial menu, and the highlight stays on a sector until
 the pointer is clearly inside the next one.
-  - mouse_sensitivity     0.03 to 1.0    how far the pointer goes per mouse movement (0.16)
+  - mouse_sensitivity     0.03 to 1.0    how far the pointer goes per mouse movement (0.50)
   - mouse_smoothing_ms    0 to 300       glide time; 0 is the raw mouse (70)
   - hover_hysteresis_deg  0 to 20        extra degrees before the highlight changes sector (6)
   - stick_sensitivity     0.02 to 0.5    the same, for the analog stick (0.075)
@@ -75,7 +75,7 @@ made by an older version keep their old gamepad combo until you edit or delete t
     "wheel_slow_motion_enabled": true,  "wheel_slow_motion_toggle_keys": ["F8"],
     "wheel_slow_motion_scale": 0.18,    "wheel_green_tint_strength": 0.55,
     "wheel_sound_enabled": true,        "enable_base_layer": false,
-    "mouse_sensitivity": 0.16,  "mouse_smoothing_ms": 70,
+    "mouse_sensitivity": 0.50,  "mouse_smoothing_ms": 70,
     "hover_hysteresis_deg": 6,  "stick_sensitivity": 0.075
 
   The wheel only reacts while the GTA V window has the focus.

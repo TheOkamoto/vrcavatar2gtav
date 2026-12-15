@@ -50,7 +50,7 @@ GTA V 内で最大8セクターのラジアルホイールとして表示する�
 -----------------
 ポインターは VRChat のラジアルメニューのように滑らかに動き、次のセクターの内側にはっきり
 入るまでハイライトはそのセクターに留まります。
-  - mouse_sensitivity     0.03〜1.0     マウス移動1回あたりのポインターの移動量（0.16）
+  - mouse_sensitivity     0.03〜1.0     マウス移動1回あたりのポインターの移動量（0.50）
   - mouse_smoothing_ms    0〜300        滑らかさの時間。0 で生のマウス（70）
   - hover_hysteresis_deg  0〜20         ハイライトが切り替わるまでの余分な角度（6）
   - stick_sensitivity     0.02〜0.5     アナログスティック用の同じ設定（0.075）
@@ -74,7 +74,7 @@ GTAVAnimatorControls.json は、GTAVVToon.asi 付きで初めてゲームを起�
     "wheel_slow_motion_enabled": true,  "wheel_slow_motion_toggle_keys": ["F8"],
     "wheel_slow_motion_scale": 0.18,    "wheel_green_tint_strength": 0.55,
     "wheel_sound_enabled": true,        "enable_base_layer": false,
-    "mouse_sensitivity": 0.16,  "mouse_smoothing_ms": 70,
+    "mouse_sensitivity": 0.50,  "mouse_smoothing_ms": 70,
     "hover_hysteresis_deg": 6,  "stick_sensitivity": 0.075
 
   ホイールは GTA V のウィンドウにフォーカスがあるときだけ反応します。

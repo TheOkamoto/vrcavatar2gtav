@@ -80,7 +80,7 @@ struct AnimatorControlBindings {
     float greenTintStrength = 0.55f;
     bool soundEnabled = true;
     bool enableBaseLayer = false;
-    float mouseSensitivity = 0.16f;
+    float mouseSensitivity = 0.50f;
     float stickSensitivity = 0.075f;
     // Slow motion while the wheel is open: on by default; the toggle key flips it while the wheel is open
     bool slowMotionEnabled = true;
@@ -374,7 +374,7 @@ private:
                 << "  \"wheel_green_tint_strength\": 0.55,\n"
                 << "  \"wheel_sound_enabled\": true,\n"
                 << "  \"enable_base_layer\": false,\n"
-                << "  \"mouse_sensitivity\": 0.16,\n"
+                << "  \"mouse_sensitivity\": 0.50,\n"
                 << "  \"mouse_smoothing_ms\": 70,\n"
                 << "  \"hover_hysteresis_deg\": 6,\n"
                 << "  \"stick_sensitivity\": 0.075\n"
@@ -437,7 +437,7 @@ private:
         bindings_.greenTintStrength = (std::max)(0.0f, (std::min)(1.0f, cfgRoot.Flt("wheel_green_tint_strength", 0.55f)));
         bindings_.soundEnabled = cfgRoot.Bool("wheel_sound_enabled", true);
         bindings_.enableBaseLayer = cfgRoot.Bool("enable_base_layer", false);
-        bindings_.mouseSensitivity = (std::max)(0.03f, (std::min)(1.0f, cfgRoot.Flt("mouse_sensitivity", 0.16f)));
+        bindings_.mouseSensitivity = (std::max)(0.03f, (std::min)(1.0f, cfgRoot.Flt("mouse_sensitivity", 0.50f)));
         bindings_.stickSensitivity = (std::max)(0.02f, (std::min)(0.5f, cfgRoot.Flt("stick_sensitivity", 0.075f)));
 
         VToonAnimatorRuntime::Instance().SetBaseLayerEnabled(bindings_.enableBaseLayer);

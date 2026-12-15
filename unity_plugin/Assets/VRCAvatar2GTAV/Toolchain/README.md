@@ -111,7 +111,7 @@ Beyond Blender **4.0.2**, **Sollumz v2.9.0**, and **`rage-cli` 0.28.1** automati
 - **Optional Natural Eye Blinking (`GTAVPhysBones.asi`)**: [`scripts/common_tools/eye_blink_helper.py`](scripts/common_tools/eye_blink_helper.py) drives smooth asymmetrical eyelid blinking (`2.6–6.0s` random intervals, curved-lash downward filter, eyebrow protection) across the four native `FACIAL_*_eyelidUpper*` bones (`0` PhysBone slots used), skipping avatars with custom closed-eye/winking expressions (`eye_blink = auto`, adjustable via `--eye-blink-strength` / `--no-eye-blink`).
   - **Who blinks follows the avatar, like VRChat**: when its animator (FaceEmo or the FX menu) animates the blink or switches it off on purpose, the animator decides and the procedural blink stays off; an avatar whose animator does not touch the blink uses the Avatar Descriptor's blink. `--force-blink` is the exception: it keeps the procedural blink on whatever the animator does.
 - **First-person viewpoint (`GTAVView.ini`)**: the Avatar Descriptor's `ViewPosition` is carried to the ped's head bone; in the game's first-person view the camera sits at the avatar's eyes (it follows the head live), with a raised near clip so the hair and face around the eyes are not drawn.
-- **Dedicated Error Handling, Trilingual i18n (`en`/`ja`/`pt`) & Automated Verification**: [`scripts/common_tools/error_handler_helper.py`](scripts/common_tools/error_handler_helper.py) writes timestamped `--verbose` logs under `logs/`; [`scripts/common_tools/test_mod_suite.py`](scripts/common_tools/test_mod_suite.py) runs **12** clean-clone source suites (`--source-only`) and **15** end-to-end validation suites. See also the [Unity Editor UI Guide (`docs/UNITY_UI_GUIDE.md`)](docs/UNITY_UI_GUIDE.md).
+- **Dedicated Error Handling, Trilingual i18n (`en`/`ja`/`pt`) & Automated Verification**: [`scripts/common_tools/error_handler_helper.py`](scripts/common_tools/error_handler_helper.py) writes timestamped `--verbose` logs under `logs/`; [`scripts/common_tools/test_mod_suite.py`](scripts/common_tools/test_mod_suite.py) runs **14** clean-clone source suites (`--source-only`) and **17** end-to-end validation suites. See also the [Unity Editor UI Guide (`docs/UNITY_UI_GUIDE.md`)](docs/UNITY_UI_GUIDE.md).
 
 ---
 
@@ -259,12 +259,12 @@ In a terminal, builds keep a progress bar on the last line, like `apt`. Piped ou
 | `python run_mod_manager.py --character franklin --avatar player_two_trevor` | Assign any configured profile (`player_zero_michael`, `player_one_franklin`, `player_two_trevor`) onto any protagonist (`--save-assignment`) |
 | `python run_mod_manager.py --character michael --hair "/path/Hair.prefab" --save-hair` | Port any `.prefab` / `PrefabVariant` / `.fbx` custom hair (`--hair default` / `none` / `--hair-mat` / `--hair-tex` / `--hair-scale` / `--hair-offset`) |
 | `python run_mod_manager.py --export-blendshapes` / `--blendshapes-source cfg` | Export `.cfg` blendshapes from `.unity` scenes or build from portable `.cfg` presets |
-| `python run_mod_manager.py --export-physbones` / `--physbones-source cfg` | Sync VRCPhysBones presets (`--physbones-marshmallow`, `--overwrite-physbones-from-unity`) |
+| `python run_mod_manager.py --export-physbones` / `--physbones-source cfg` | Sync VRCPhysBones presets (`--physbones-marshmallow` / `--no-physbones-marshmallow` (default: automatic, from the Unity scene), `--overwrite-physbones-from-unity`) |
 | `python run_mod_manager.py --character all --blood-decals --eye-blink` | Configure blood/wound decals (`--no-blood-decals`), natural eye blink (`--eye-blink-strength`, `--no-eye-blink`), and `--mouth-open-strength` (`0.70` default) |
 | `python run_mod_manager.py --npc ig_lamardavis --avatar-zip "/path/Avatar.zip"` | Build & deploy any GTA V NPC (`ig_*`, `cs_*`) or street ped (`a_f_*`, `a_m_*`) directly (`--all-npcs` / `--target-ped ... --deploy-npc`) |
 | `python run_mod_manager.py --deploy-only` | Repack and deploy already-built character, registered NPC folders, and ASI plugins to `mods/` |
-| `python scripts/common_tools/test_mod_suite.py --source-only` | Run all **12** clean-clone source/config/Unity/VToon/MA-Shape/Cross-Avatar/i18n/AST suites |
-| `python scripts/common_tools/test_mod_suite.py` | Run all **15** end-to-end validation suites (requires built & deployed assets) |
+| `python scripts/common_tools/test_mod_suite.py --source-only` | Run all **14** clean-clone source/config/Unity/VToon/MA-Shape/Cross-Avatar/i18n/AST suites |
+| `python scripts/common_tools/test_mod_suite.py` | Run all **17** end-to-end validation suites (requires built & deployed assets) |
 
 ## Troubleshooting & FAQ
 

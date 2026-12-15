@@ -109,6 +109,8 @@ Vanilla protagonist `.yft` skeletons contain dozens of helper/cloth bones that d
 4. **RAGE `uint16` vertex split (`split_oversized_material_geometries`):** meshes exceeding `30000` vertices per chunk are split to stay within RAGE index limits, and `lod_dist_high` is set to `9998.0`.
 5. **Hips, Skirt & Accessories ([`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) + [`universal_atlas_builder.py`](../scripts/common_tools/universal_atlas_builder.py)):** Balances waist/hip skirt and belt weights across `SKEL_Pelvis`, `SKEL_L_Thigh`, and `SKEL_R_Thigh` (`<= 4` influences/vertex), aligns bone-attached accessories, and maps each material onto the single external atlas.
 
+- **Low LOD model**: heavy meshes (4 000 triangles or more) also get a decimated `low` model (3% of the triangles, 1 500 to 12 000) with the same material slots, skin weights and UV layers as the high model, like the stock peds. A mesh with shape keys gets a warning and no `low` model. `VRC2GTAV_NO_LOD=1` skips it entirely. Measured in game: the engine keeps drawing the high model for our peds up to about 70 m, so no GPU gain has been seen yet.
+
 ### 3.3 Chains Without Bones, Hairstyle Swap, Unity Cloth and Posed Meshes
 
 - **Chains left out by the bone budget:** a hair strand rides the bones of the most similar kept strand, but only when it starts within that strand's reach (its length, at least 10 cm). Chains, belts and jewelry never ride hair; they follow their parent bone. A loose arm strap that falls under gravity is set to hang along the arm, so it points down when the arm does.
@@ -120,6 +122,22 @@ Vanilla protagonist `.yft` skeletons contain dozens of helper/cloth bones that d
 
 Cloth and posed meshes need the Unity export with the animator runtime and NDMF bake; an avatar given as a ZIP has neither.
 
+
+### 3.4 PhysBones runtime options (`GTAVPhysBones.ini` `[General]`)
+
+The exporter writes this file next to `GTAVPhysBones.asi`; a key that is left out uses the default.
+
+| Key | Default | Meaning |
+| :--- | :--- | :--- |
+| `enabled` | `1` | `0` turns the plugin off |
+| `target_ped_model` | `player_zero` (the exporter writes `all`) | Only shown in the log at start; each chain applies to the ped named by its own `model` |
+| `velocity_scale` | `1.0` | Above `1.0` adds extra impulse from the ped's own movement; `1.0` and below add none |
+| `max_delta_time` | `0.05` | Longest physics step in seconds (a longer frame is cut to it) |
+| `collisions` | `1` | `0` turns the VRCPhysBoneCollider push-out off |
+| `disable_idle_mouth_open` | `0` | `1` locks the ambient idle jaw opening of every ped; speech and cutscenes stay unlocked |
+| `far_sim_distance_mid` / `far_sim_distance_far` | `30` / `70` | A ped this many metres from the camera simulates every 2nd / 4th frame and re-applies its last result (about 75% fewer simulations at 70 m and beyond). The player is never throttled. `0` turns a step off; both `0` simulate every ped every frame |
+| `debug_gizmos` | `0` | Draws colliders and colliding chains (`F9` toggles) |
+| `debug_trace` | `0` | Writes `GTAVPhysBonesTrace.csv`, one row per chain and tick |
 
 ---
 
@@ -285,10 +303,10 @@ The Unity exporter runs these same flags; open its **Generated Command Preview**
 [`scripts/common_tools/test_mod_suite.py`](../scripts/common_tools/test_mod_suite.py) validates both source invariants (including Unity C# exporter bounds, `.unitypackage` build & Toolchain mirror parity, VToon watermark/INI/ALU checks, single-mip `.ytd`s, Restore-Vanilla, scene/`.zip` `.cfg` headers & Booth compatibility, and multi-slot pipeline) and compiled game outputs:
 
 ```bash
-# Full suite (15 checks; requires First-Run, build, and deploy):
+# Full suite (17 checks; requires First-Run, build, and deploy):
 python scripts/common_tools/test_mod_suite.py --lang en
 
-# Source-only suite (12 checks; runs on a fresh clone prior to First-Run):
+# Source-only suite (14 checks; runs on a fresh clone prior to First-Run):
 python scripts/common_tools/test_mod_suite.py --source-only --lang en
 ```
 

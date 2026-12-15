@@ -110,7 +110,7 @@ Além da automação completa via **Blender 4.0.2**, **Sollumz v2.9.0** e **`rag
 - **Decals de Sangue (`ped.sps` + `UVMap 1` 6 Zonas) & Piscar Natural dos Olhos**: [`scripts/common_tools/ped_damage_helper.py`](scripts/common_tools/ped_damage_helper.py) (`--blood-decals` padrão / `--no-blood-decals`) e [`scripts/common_tools/eye_blink_helper.py`](scripts/common_tools/eye_blink_helper.py) (`--eye-blink` `auto` / `--eye-blink-strength` / `--no-eye-blink`).
   - **Quem pisca segue o avatar, como no VRChat**: quando o animator dele (FaceEmo ou o menu FX) anima o piscar ou o desliga de propósito, o animator decide e o piscar procedural fica desligado; um avatar cujo animator não mexe no piscar usa o piscar do Avatar Descriptor. `--force-blink` é a exceção: mantém o piscar procedural ligado independentemente do animator.
 - **Ponto de vista em primeira pessoa (`GTAVView.ini`)**: o `ViewPosition` do Avatar Descriptor é levado para o osso da cabeça do ped; na primeira pessoa do jogo a câmera fica nos olhos do avatar (acompanha a cabeça ao vivo), com o *near clip* elevado para não desenhar o cabelo e o rosto ao redor dos olhos.
-- **Logs `--verbose`, Suporte Trilíngue (`en`/`ja`/`pt`) e Testes Automatizados**: [`scripts/common_tools/error_handler_helper.py`](scripts/common_tools/error_handler_helper.py) grava logs detalhados em `logs/`; [`scripts/common_tools/test_mod_suite.py`](scripts/common_tools/test_mod_suite.py) valida **12** suítes de código-fonte (`--source-only`) e **15** suítes completas pós-deploy.
+- **Logs `--verbose`, Suporte Trilíngue (`en`/`ja`/`pt`) e Testes Automatizados**: [`scripts/common_tools/error_handler_helper.py`](scripts/common_tools/error_handler_helper.py) grava logs detalhados em `logs/`; [`scripts/common_tools/test_mod_suite.py`](scripts/common_tools/test_mod_suite.py) valida **14** suítes de código-fonte (`--source-only`) e **17** suítes completas pós-deploy.
 
 ---
 
@@ -258,12 +258,12 @@ No terminal, o build mantém uma barra de progresso na última linha, como no `a
 | `python run_mod_manager.py --character franklin --avatar player_two_trevor` | Atribui qualquer perfil configurado (`player_zero_michael`, `player_one_franklin`, `player_two_trevor`) a qualquer protagonista (`--save-assignment`) |
 | `python run_mod_manager.py --character michael --hair "/caminho/Hair.prefab" --save-hair` | Porta cabelo customizado `.prefab` / `PrefabVariant` / `.fbx` (`--hair default` / `none` / `--hair-mat` / `--hair-tex` / `--hair-scale` / `--hair-offset`) |
 | `python run_mod_manager.py --export-blendshapes` / `--blendshapes-source cfg` | Exporta blendshapes das cenas `.unity` ou usa `.cfg` portáteis |
-| `python run_mod_manager.py --export-physbones` / `--physbones-source cfg` | Importa VRCPhysBones (`--physbones-marshmallow`, `--overwrite-physbones-from-unity`) |
+| `python run_mod_manager.py --export-physbones` / `--physbones-source cfg` | Importa VRCPhysBones (`--physbones-marshmallow` / `--no-physbones-marshmallow` (padrão: automático, pela cena do Unity), `--overwrite-physbones-from-unity`) |
 | `python run_mod_manager.py --character all --blood-decals --eye-blink` | Controla decals de sangue (`--no-blood-decals`), piscar natural (`--eye-blink-strength`, `--no-eye-blink`) e `--mouth-open-strength` (`0.70` padrão) |
 | `python run_mod_manager.py --npc ig_lamardavis --avatar-zip "/caminho/Avatar.zip"` | Converte e implanta qualquer NPC (`ig_*`, `cs_*`) ou pedestre (`a_f_*`, `a_m_*`) direto (`--all-npcs` / `--target-ped ... --deploy-npc`) |
 | `python run_mod_manager.py --deploy-only` | Reempacota e instala personagens, NPCs registrados e plugins ASI em `mods/` |
-| `python scripts/common_tools/test_mod_suite.py --source-only` | Executa todas as **12** suítes de código-fonte/Unity/VToon/MA-Shape/Cross-Avatar/i18n/AST (clone limpo) |
-| `python scripts/common_tools/test_mod_suite.py` | Executa todas as **15** suítes completas de ponta a ponta (requer build e deploy concluídos) |
+| `python scripts/common_tools/test_mod_suite.py --source-only` | Executa todas as **14** suítes de código-fonte/Unity/VToon/MA-Shape/Cross-Avatar/i18n/AST (clone limpo) |
+| `python scripts/common_tools/test_mod_suite.py` | Executa todas as **17** suítes completas de ponta a ponta (requer build e deploy concluídos) |
 
 ## Problemas Comuns e Perguntas Frequentes
 
