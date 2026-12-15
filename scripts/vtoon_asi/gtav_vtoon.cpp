@@ -271,12 +271,15 @@ void DispatchTrackedDraw(ID3D11DeviceContext* d3dCtx, FnInvokeOrig&& invokeOrig)
         curSrv0->Release();
     }
     if (resolvedCharId <= 0) {
+        gtav_vtoon::gGamePedDrawIndices.fetch_add(gtav_vtoon::gPendingDrawIndexCount, std::memory_order_relaxed);
         { gtav_vtoon::ScopedDrawHookBypass bypassGuard; engine.LogGamePedLiveIfRequested(d3dCtx, kind); }
         invokeOrig();
         SyncContextHooksAfterCall(d3dCtx);
         return;
     }
     engine.LogMilestoneOnce(1u << 10, "Resolved tracked Ped char_id=" + std::to_string(resolvedCharId) + (isImmediate ? " (imm)" : " (def)"));
+    gtav_vtoon::gPedDrawIndices.fetch_add(gtav_vtoon::gPendingDrawIndexCount, std::memory_order_relaxed);
+    gtav_vtoon::gPedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
     if (!ctxState->cbGlobal || !ctxState->cbDraw) engine.CreateContextConstantBuffers(&ctxState->cbGlobal, &ctxState->cbDraw);
 
     CapturedPedDrawState capState{};
@@ -442,31 +445,37 @@ template <typename FnOrig, typename FnCall> void RunPostFlushDraw(ID3D11DeviceCo
 
 template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawIndexed(ID3D11DeviceContext* d3dCtx, UINT indexCount, UINT startIndexLocation, INT baseVertexLocation) {
     auto origFn = gOrigPostFlushDrawIndexed[VariantIdx];
+    gtav_vtoon::gPendingDrawIndexCount = indexCount;
     RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, indexCount, startIndexLocation, baseVertexLocation); });
 }
 
 template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDraw(ID3D11DeviceContext* d3dCtx, UINT vertexCount, UINT startVertexLocation) {
     auto origFn = gOrigPostFlushDraw[VariantIdx];
+    gtav_vtoon::gPendingDrawIndexCount = vertexCount;
     RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, vertexCount, startVertexLocation); });
 }
 
 template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawIndexedInstanced(ID3D11DeviceContext* d3dCtx, UINT indexCountPerInstance, UINT instanceCount, UINT startIndexLocation, INT baseVertexLocation, UINT startInstanceLocation) {
     auto origFn = gOrigPostFlushDrawIndexedInstanced[VariantIdx];
+    gtav_vtoon::gPendingDrawIndexCount = indexCountPerInstance * instanceCount;
     RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation); });
 }
 
 template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawInstanced(ID3D11DeviceContext* d3dCtx, UINT vertexCountPerInstance, UINT instanceCount, UINT startVertexLocation, UINT startInstanceLocation) {
     auto origFn = gOrigPostFlushDrawInstanced[VariantIdx];
+    gtav_vtoon::gPendingDrawIndexCount = vertexCountPerInstance * instanceCount;
     RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation); });
 }
 
 template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawIndexedInstancedIndirect(ID3D11DeviceContext* d3dCtx, ID3D11Buffer* argsBuffer, UINT alignedByteOffset) {
     auto origFn = gOrigPostFlushDrawIndexedInstancedIndirect[VariantIdx];
+    gtav_vtoon::gPendingDrawIndexCount = 0u;
     RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, argsBuffer, alignedByteOffset); });
 }
 
 template <size_t VariantIdx> void STDMETHODCALLTYPE DetourPostFlushDrawInstancedIndirect(ID3D11DeviceContext* d3dCtx, ID3D11Buffer* argsBuffer, UINT alignedByteOffset) {
     auto origFn = gOrigPostFlushDrawInstancedIndirect[VariantIdx];
+    gtav_vtoon::gPendingDrawIndexCount = 0u;
     RunPostFlushDraw(d3dCtx, origFn, [&]() { origFn(d3dCtx, argsBuffer, alignedByteOffset); });
 }
 
@@ -519,31 +528,37 @@ void TryInstallPostFlushDetoursFromVTable(ID3D11DeviceContext* d3dCtx) {
 }
 
 void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* d3dCtx, UINT indexCount, UINT startIndexLocation, INT baseVertexLocation) {
+    gtav_vtoon::gPendingDrawIndexCount = indexCount;
     gtav_vtoon::OrigContextVTable origTable = gVTableRegistry.FindContext(*reinterpret_cast<void***>(d3dCtx));
     if (origTable.origDrawIndexed) DispatchTrackedDraw(d3dCtx, [&]() { origTable.origDrawIndexed(d3dCtx, indexCount, startIndexLocation, baseVertexLocation); });
 }
 
 void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* d3dCtx, UINT vertexCount, UINT startVertexLocation) {
+    gtav_vtoon::gPendingDrawIndexCount = vertexCount;
     gtav_vtoon::OrigContextVTable origTable = gVTableRegistry.FindContext(*reinterpret_cast<void***>(d3dCtx));
     if (origTable.origDraw) DispatchTrackedDraw(d3dCtx, [&]() { origTable.origDraw(d3dCtx, vertexCount, startVertexLocation); });
 }
 
 void STDMETHODCALLTYPE HookDrawInstanced(ID3D11DeviceContext* d3dCtx, UINT vertexCountPerInstance, UINT instanceCount, UINT startVertexLocation, UINT startInstanceLocation) {
+    gtav_vtoon::gPendingDrawIndexCount = vertexCountPerInstance * instanceCount;
     gtav_vtoon::OrigContextVTable origTable = gVTableRegistry.FindContext(*reinterpret_cast<void***>(d3dCtx));
     if (origTable.origDrawInstanced) DispatchTrackedDraw(d3dCtx, [&]() { origTable.origDrawInstanced(d3dCtx, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation); });
 }
 
 void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* d3dCtx, UINT indexCountPerInstance, UINT instanceCount, UINT startIndexLocation, INT baseVertexLocation, UINT startInstanceLocation) {
+    gtav_vtoon::gPendingDrawIndexCount = indexCountPerInstance * instanceCount;
     gtav_vtoon::OrigContextVTable origTable = gVTableRegistry.FindContext(*reinterpret_cast<void***>(d3dCtx));
     if (origTable.origDrawIndexedInstanced) DispatchTrackedDraw(d3dCtx, [&]() { origTable.origDrawIndexedInstanced(d3dCtx, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation); });
 }
 
 void STDMETHODCALLTYPE HookDrawIndexedInstancedIndirect(ID3D11DeviceContext* d3dCtx, ID3D11Buffer* argsBuffer, UINT alignedByteOffset) {
+    gtav_vtoon::gPendingDrawIndexCount = 0u;  // the count lives in a GPU buffer: do not reuse the previous draw's
     gtav_vtoon::OrigContextVTable origTable = gVTableRegistry.FindContext(*reinterpret_cast<void***>(d3dCtx));
     if (origTable.origDrawIndexedInstancedIndirect) DispatchTrackedDraw(d3dCtx, [&]() { origTable.origDrawIndexedInstancedIndirect(d3dCtx, argsBuffer, alignedByteOffset); });
 }
 
 void STDMETHODCALLTYPE HookDrawInstancedIndirect(ID3D11DeviceContext* d3dCtx, ID3D11Buffer* argsBuffer, UINT alignedByteOffset) {
+    gtav_vtoon::gPendingDrawIndexCount = 0u;  // the count lives in a GPU buffer: do not reuse the previous draw's
     gtav_vtoon::OrigContextVTable origTable = gVTableRegistry.FindContext(*reinterpret_cast<void***>(d3dCtx));
     if (origTable.origDrawInstancedIndirect) DispatchTrackedDraw(d3dCtx, [&]() { origTable.origDrawInstancedIndirect(d3dCtx, argsBuffer, alignedByteOffset); });
 }

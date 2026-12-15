@@ -212,11 +212,23 @@ struct PluginConfig {
     bool collisionsEnabled = true;  // `collisions = 0` in [General] switches the VRCPhysBoneCollider push-out off
     bool debugTrace = false;  // `debug_trace = 1` writes GTAVPhysBonesTrace.csv: one row per chain and tick
     bool disableIdleMouthDefault = false;
+    // Peds far from the rendered camera are simulated less often (their last result is re-applied every frame, relative
+    // to the live parent, so nothing freezes): every 2nd frame from `far_sim_distance_mid` metres, every 4th from
+    // `far_sim_distance_far`. 0 turns a step off; both 0 simulates every ped every frame.
+    float farSimDistanceMid = 30.0f;
+    float farSimDistanceFar = 70.0f;
     std::vector<PhysBoneChain> chains;
     std::vector<BlinkProfile> blinkProfiles;
     std::vector<MouthProfile> mouthProfiles;
     std::vector<ConstraintCfg> constraints;
 };
+
+/** How many frames between two simulations of a ped `distance` metres from the camera (1 = every frame). */
+inline int FarSimPeriodFrames(const PluginConfig& cfg, float distance) {
+    if (cfg.farSimDistanceFar > 0.0f && distance >= cfg.farSimDistanceFar) return 4;
+    if (cfg.farSimDistanceMid > 0.0f && distance >= cfg.farSimDistanceMid) return 2;
+    return 1;
+}
 
 /** Reference bone index + expected rest local position for RAGE skeleton fingerprinting. */
 struct ProbeRefBone {
@@ -279,6 +291,8 @@ struct SyncSnapshotList {
 
 /** Runtime tracking state for one active ped in the game world. */
 struct TrackedPedSlot {
+    float pendingSimDelta = 0.0f;  // frame time since the chains were last simulated (far peds skip frames)
+    bool lastSolvedValid = false;  // the cached result of the last simulation (see g_lastSolved) can be reused
     bool occupied = false;
     bool seenThisFrame = false;
     bool hasSkel = false;
@@ -489,6 +503,12 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 outCfg.debugTrace = (std::atoi(val.c_str()) != 0);
             } else if (key == "disable_idle_mouth_open") {
                 outCfg.disableIdleMouthDefault = (std::atoi(val.c_str()) != 0);
+            } else if (key == "far_sim_distance_mid") {
+                outCfg.farSimDistanceMid = static_cast<float>(std::atof(val.c_str()));
+                if (outCfg.farSimDistanceMid < 0.0f) outCfg.farSimDistanceMid = 0.0f;
+            } else if (key == "far_sim_distance_far") {
+                outCfg.farSimDistanceFar = static_cast<float>(std::atof(val.c_str()));
+                if (outCfg.farSimDistanceFar < 0.0f) outCfg.farSimDistanceFar = 0.0f;
             }
         } else if (activeChainIdx >= 0) {
             PhysBoneChain& chain_ref = outCfg.chains[activeChainIdx];

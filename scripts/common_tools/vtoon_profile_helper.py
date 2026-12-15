@@ -22,6 +22,7 @@ import vtoon_feature_mask_lut
 import vtoon_fur
 import vtoon_glitter
 import vtoon_matcap2nd
+import vtoon_gem
 import vtoon_reflection
 import vtoon_rimshade
 
@@ -505,6 +506,7 @@ def build_vtoon_slot_from_mat(
         **vtoon_rimshade.rim_shade_fields_from_mat(parsed_mat),
         **vtoon_backlight.backlight_fields_from_mat(parsed_mat),
         **vtoon_reflection.reflection_fields_from_mat(parsed_mat),
+        **vtoon_gem.gem_fields_from_mat(parsed_mat),
         **vtoon_matcap2nd.matcap2nd_fields_from_mat(parsed_mat),
         **vtoon_glitter.glitter_fields_from_mat(parsed_mat),
     }

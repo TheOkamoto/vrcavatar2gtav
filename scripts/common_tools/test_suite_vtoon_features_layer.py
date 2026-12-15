@@ -106,6 +106,7 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _neck_hold_checks(print_status_result)
     suite_passed &= _flat_light_checks(print_status_result)
     suite_passed &= _rain_wetness_checks(print_status_result)
+    suite_passed &= _gem_checks(print_status_result)
     return suite_passed
 
 
@@ -435,3 +436,38 @@ def _outline_texture_checks(print_status_result) -> bool:
         multiplied and untouched,
         f"textured={textured} plain={plain}",
     )
+
+
+def _gem_checks(print_status_result) -> bool:
+    """lilToon Gem materials reach the shader through gem_* keys (and only they do); the shader piece is wired after the reflection."""
+    import vtoon_gem
+    import vtoon_profile_helper as vtp
+
+    asi_dir = Path(__file__).resolve().parent.parent / "vtoon_asi"
+    gem_mat = {"shader_guid": "a8d94439709469942bc7dcc9156ba110", "floats": {"_GemEnvContrast": 4.5, "_GemParticleLoop": 8.0, "_GemChromaticAberration": 0.385},
+               "colors": {"_GemParticleColor": (4.0, 2.0, 1.0, 1.0)}}
+    fields = vtoon_gem.gem_fields_from_mat(gem_mat)
+    slot = vtp.build_vtoon_slot_from_mat(gem_mat)
+    plain = vtp.build_vtoon_slot_from_mat({"shader_guid": "", "floats": {}})
+    config = (asi_dir / "vtoon_config.hpp").read_text(encoding="utf-8")
+    shaders = (asi_dir / "vtoon_shaders_hlsl.hpp").read_text(encoding="utf-8")
+    gem_hlsl = (asi_dir / "vtoon_gem_hlsl.hpp").read_text(encoding="utf-8")
+    passed = fields == {"gem_env_contrast": 4.5, "gem_particle_loop": 8.0, "gem_chromatic": 0.385, "gem_particle_strength": 4.0 ** 2.2}  # the HDR colour goes to linear like the other pieces
+    passed &= slot.get("gem_env_contrast") == 4.5 and "gem_env_contrast" not in plain  # other materials keep the zeros: not a gem
+    passed &= vtoon_gem.gem_fields_from_mat({"shader_guid": "69f861c14129e724096c0955f8079012"}).get("gem_env_contrast") == 2.0  # ltsmulti_gem, defaults
+    passed &= vtoon_gem.gem_fields_from_mat({"shader_guid": "0e3ece1bd59542743bccadb21f68318e"}) == {}  # another transparent lilToon shader
+    for key, field in (("gem_env_contrast", "reflectionToon[3]"), ("gem_particle_loop", "reflectionApply[1]"), ("gem_chromatic", "reflectionApply[2]"), ("gem_particle_strength", "reflectionApply[3]")):
+        passed &= f'"{key}") curMatPtr->{field}' in config.replace('keyStr == "', '"').replace('"" ', '"')
+    passed &= shaders.index("ApplyLilReflection(outColor") < shaders.index("ApplyLilGem(outColor") and 'vtoon_gem_hlsl.hpp"' in shaders
+    passed &= "if (gemContrast < 0.999) return litColor;" in gem_hlsl and "min(gemColor, float3(4.0, 4.0, 4.0))" in gem_hlsl
+    import vtoon_slot_variants as variants
+
+    # a gem never takes a slot from a material that already has one: the 16 slots are full, the gem merges into its type, nothing else moves
+    cloth = [{"slot_type": 0, "area": 100.0 - variant_no, "fields": {"shadow_strength": 0.1 * variant_no}} for variant_no in range(9)]
+    small_alpha = {"slot_type": 5, "area": 3.0, "fields": {"shadow_strength": 0.7}}
+    plain_metal = {"slot_type": 7, "area": 2.0, "fields": {"shadow_strength": 0.9}}
+    gem_entry = {"slot_type": 7, "area": 1.0, "fields": dict(fields)}
+    without_gem = variants.assign_variant_slots(cloth + [small_alpha, plain_metal])
+    with_gem = variants.assign_variant_slots(cloth + [small_alpha, plain_metal, gem_entry])
+    passed &= with_gem[:-1] == without_gem  # every other material keeps its slot, so no avatar changes look because of a gem
+    return print_status_result("lilToon Gem: gem_* keys only for Gem shaders, packed in the reserved material fields, shaded after the reflection", passed, str(fields))

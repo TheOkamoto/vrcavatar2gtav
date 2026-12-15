@@ -196,6 +196,7 @@ inline const char* kVToonCoreEvalHlsl =
 #include "vtoon_rimshade_hlsl.hpp" // string piece: ApplyLilRimShade
 #include "vtoon_backlight_hlsl.hpp" // string piece: ApplyLilBacklight
 #include "vtoon_reflection_hlsl.hpp" // string piece: ApplyLilReflection
+#include "vtoon_gem_hlsl.hpp" // string piece: ApplyLilGem
 #include "vtoon_matcap2nd_hlsl.hpp" // string piece: ApplyLilMatCap2nd
 #include "vtoon_glitter_hlsl.hpp" // string piece: ApplyLilGlitter
 R"HLSL(
@@ -345,6 +346,8 @@ float3 EvaluateLilToonSurface(
     // lilToon Reflection specular (vtoon_reflection_hlsl.hpp); the generic VToon gloss below stands in for the environment part
     outColor = ApplyLilReflection(outColor, tintedAlbedo, worldNorm, viewVec, sunDir, lightColor, csmShadow,
                                   matSlot.reflectionColor, matSlot.reflectionParams, matSlot.reflectionToon, matSlot.reflectionApply);
+    // lilToon Gem (vtoon_gem_hlsl.hpp): replaces the toon shading of a gem material
+    outColor = ApplyLilGem(outColor, tintedAlbedo, worldNorm, viewVec, ambientColor, lightColor, matSlot.reflectionToon.w, matSlot.reflectionApply.yzw);
     float dotNV = saturate(dot(worldNorm, viewVec));
 
     // View-space Rim Light (subtle contour glow on oily skin, shadow-masked on hair)

@@ -37,6 +37,7 @@ constexpr uint64_t kNativeSetCamActive = 0x026FB97D0A425F84ULL;
 constexpr uint64_t kNativeRenderScriptCams = 0x07E5B515DB0636FCULL;
 constexpr uint64_t kNativeDestroyCam = 0x865908C81A2C22E9ULL;
 constexpr uint64_t kNativeGetGameplayCamRot = 0x837765A25378F0BBULL;
+constexpr uint64_t kNativeGetFinalRenderedCamCoord = 0xA200EB1EE790F448ULL;  // the camera the player actually sees (also in cutscenes)
 constexpr uint64_t kNativeGetGameplayCamFov = 0x80EC114669DAEFF4ULL;
 
 constexpr int kCamViewModeFirstPerson = 4;

@@ -455,6 +455,7 @@ void ScriptMain() {
                     slots[slot_idx].modelHash = candModels[cand_idx];
                     slots[slot_idx].seenThisFrame = true;
                     if (resetAllChains) {
+                        slots[slot_idx].lastSolvedValid = false;
                         for (auto& chain_ref : slots[slot_idx].chains) {
                             chain_ref.initialized = false;
                         }
@@ -513,6 +514,11 @@ void ScriptMain() {
         }
         static uint32_t frameNumber = 0u;
         constexpr uint32_t kReindexPeriodFrames = 30u;
+        // the last simulation of each slot, re-applied on the frames a far ped does not simulate
+        static SyncSnapshot lastSolved[kMaxTrackedPeds]{};
+        const bool farSimEnabled = g_cfg.farSimDistanceMid > 0.0f || g_cfg.farSimDistanceFar > 0.0f;
+        const Vec3 renderedCam = farSimEnabled ? ShvVec3(kNativeGetFinalRenderedCamCoord) : Vec3{};
+        static uint32_t farSimSolved = 0u, farSimReused = 0u;
         ++frameNumber;
         for (int slot_idx = 0; slot_idx < kMaxTrackedPeds; ++slot_idx) {
             TrackedPedSlot& slot = slots[slot_idx];
@@ -531,12 +537,14 @@ void ScriptMain() {
                         slot.pedHandle, slot.modelHash, slot.chains, slot.blinkProfiles, slot.refA, slot.refB)) {
                     LogBoneIndexChange(slot);
                     slot.hasSkel = false;
+                    slot.lastSolvedValid = false;
                     slot.skel = ResolvedSkeleton{};
                     slot.heavyScanCooldown = 0;
                     for (auto& chain_ref : slot.chains) chain_ref.initialized = false;
                 } else if (!IsResolvedSkeletonStillValid(
                                slot.pedHandle, slot.pedAddr, slot.skel, slot.refA, slot.refB)) {
                     slot.hasSkel = false;
+                    slot.lastSolvedValid = false;
                     slot.skel = ResolvedSkeleton{};
                     slot.heavyScanCooldown = 0;
                     for (auto& chain_ref : slot.chains) chain_ref.initialized = false;
@@ -589,6 +597,7 @@ void ScriptMain() {
             Mat34V entMtx{};
             if (!GetLiveEntityMatrix(reinterpret_cast<uint64_t>(slot.pedAddr), slot.skel, entMtx)) {
                 slot.hasSkel = false;
+                slot.lastSolvedValid = false;
                 slot.skel = ResolvedSkeleton{};
                 continue;
             }
@@ -597,7 +606,32 @@ void ScriptMain() {
 
             if (nextSyncList.slotCount < kMaxTrackedPeds) {
                 SyncSnapshot& outSnap = nextSyncList.slots[nextSyncList.slotCount];
-                UpdatePedChainsAndBuildSync(slot, entMtx, delta_time, outSnap);
+                slot.pendingSimDelta += delta_time;
+                int simPeriod = 1;
+                if (farSimEnabled && slot.pedHandle != playerPedHandle) {
+                    const float camDx = entMtx.col3[0] - renderedCam.coord_x;
+                    const float camDy = entMtx.col3[1] - renderedCam.coord_y;
+                    const float camDz = entMtx.col3[2] - renderedCam.coord_z;
+                    simPeriod = FarSimPeriodFrames(g_cfg, std::sqrt(camDx * camDx + camDy * camDy + camDz * camDz));
+                }
+                // slots are staggered so the far peds do not all simulate on the same frame
+                const bool simulateNow = simPeriod <= 1 || !slot.lastSolvedValid ||
+                    lastSolved[slot_idx].crSkeleton != reinterpret_cast<uint64_t>(slot.skel.crSkeleton) ||
+                    (frameNumber + static_cast<uint32_t>(slot_idx)) % static_cast<uint32_t>(simPeriod) == 0u;
+                if (simulateNow) {
+                    UpdatePedChainsAndBuildSync(slot, entMtx, slot.pendingSimDelta, outSnap);
+                    slot.pendingSimDelta = 0.0f;
+                    if (simPeriod > 1) {
+                        lastSolved[slot_idx] = outSnap;
+                        slot.lastSolvedValid = true;
+                        ++farSimSolved;
+                    } else {
+                        slot.lastSolvedValid = false;
+                    }
+                } else {
+                    outSnap = lastSolved[slot_idx];
+                    ++farSimReused;
+                }
                 EvaluatePedConstraintsAndSync(slot, outSnap);
                 const bool suppressIdleMouth = ShouldSuppressIdleMouth(g_cfg, slot.modelHash);
                 const bool allowJawOpen = suppressIdleMouth
@@ -613,6 +647,10 @@ void ScriptMain() {
         }
 
         if (!viewCamOnScreen) ReleaseViewCamera();
+        if (farSimEnabled && frameNumber % 1800u == 0u) {
+            WriteLog("[PERF] far peds: " + std::to_string(farSimSolved) + " simulations, " + std::to_string(farSimReused) + " reused results in the last 1800 frames");
+            farSimSolved = farSimReused = 0u;
+        }
         PublishSyncSnapshotList(nextSyncList);
     }
 }

@@ -54,8 +54,8 @@ struct alignas(16) VToonGpuMaterial {
     float backlightExtra[4];   // x=_BacklightMainStrength, y=_BacklightReceiveShadow, zw=reserved
     float reflectionColor[4];  // rgb = _ReflectionColor (linear HDR), w = its alpha (0 = no lilToon Reflection)
     float reflectionParams[4]; // x=_Smoothness, y=_Metallic, z=_Reflectance, w=_ReflectionBlendMode
-    float reflectionToon[4];   // x=_SpecularToon, y=_SpecularBorder, z=_SpecularBlur, w=reserved
-    float reflectionApply[4];  // x=_ApplySpecular, yzw=reserved
+    float reflectionToon[4];   // x=_SpecularToon, y=_SpecularBorder, z=_SpecularBlur, w=_GemEnvContrast (0 = not a lilToon Gem)
+    float reflectionApply[4];  // x=_ApplySpecular, y=_GemParticleLoop, z=_GemChromaticAberration, w=_GemParticleColor strength (vtoon_gem_hlsl.hpp)
     float matcap2ndColor[4];   // rgb = _MatCap2ndColor (linear), w = its alpha (0 = no MatCap 2nd)
     float matcap2ndParams[4];  // x=_MatCap2ndBlend, y=_MatCap2ndBlendMode, z=_MatCap2ndEnableLighting, w=_MatCap2ndShadowMask
     float matcap2ndExtra[4];   // x=_MatCap2ndMainStrength, y=grid tile (-1 = no texture), z=main MatCap grid tile (-1 = role quadrant), w=reserved
@@ -450,6 +450,10 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "reflection_specular_border") curMatPtr->reflectionToon[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "reflection_specular_blur") curMatPtr->reflectionToon[2] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "reflection_apply_specular") curMatPtr->reflectionApply[0] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "gem_env_contrast") curMatPtr->reflectionToon[3] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "gem_particle_loop") curMatPtr->reflectionApply[1] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "gem_chromatic") curMatPtr->reflectionApply[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "gem_particle_strength") curMatPtr->reflectionApply[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "matcap2nd_color") ParseVec4Field(valStr, curMatPtr->matcap2ndColor, 4);
             else if (keyStr == "matcap2nd_blend") curMatPtr->matcap2ndParams[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "matcap2nd_blend_mode") curMatPtr->matcap2ndParams[1] = std::strtof(valStr.c_str(), nullptr);

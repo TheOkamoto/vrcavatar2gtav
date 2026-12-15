@@ -189,6 +189,10 @@ private:
     static constexpr uint64_t kHideHudComponent = 0x6806C51AD12B83B8ull;
     static constexpr uint64_t kPoliceIgnore = 0x32C62AA929C2DA6Aull;
     static constexpr uint64_t kRequestCollision = 0x07503F7948F491A7ull;
+    static constexpr uint64_t kSetFocusPosAndVel = 0xBB7454BAFF08FE25ull;       // the map streams around this point instead of the player
+    static constexpr uint64_t kClearFocus = 0x31B73D1EA9F01DA2ull;
+    static constexpr uint64_t kNewLoadSceneStartSphere = 0xACCFB4ACF53551B0ull;
+    static constexpr uint64_t kNewLoadSceneStop = 0xC197616D221FF4A4ull;
     static constexpr uint64_t kSetEntityCoords = 0x239A3351AC1DA385ull;
     static constexpr uint64_t kSetEntityHeading = 0x8E2530AA8ADA980Eull;
     static constexpr uint64_t kGoStraightToCoord = 0xD76B57B44F1E6F8Bull;
@@ -519,8 +523,16 @@ private:
 
     void PlacePed(VToonNativeInvoker& natives, int pedHandle, const std::string& placeSpec) {
         float posX = 0.0f, posY = 0.0f, posZ = 0.0f, heading = 0.0f;
-        if (std::sscanf(placeSpec.c_str(), "%f,%f,%f,%f", &posX, &posY, &posZ, &heading) != 4) return;
+        if (std::sscanf(placeSpec.c_str(), "%f,%f,%f,%f", &posX, &posY, &posZ, &heading) != 4) {
+            natives.Call(kNewLoadSceneStop);  // an earlier shot may have moved the streaming focus away
+            natives.Call(kClearFocus);
+            return;
+        }
         natives.Call(kRequestCollision, posX, posY, posZ);
+        // An NPC placed far from the player: stream the scenery around the NPC, not around the player
+        natives.Call(kSetFocusPosAndVel, posX, posY, posZ, 0.0f, 0.0f, 0.0f);
+        natives.Call(kNewLoadSceneStop);
+        natives.Call(kNewLoadSceneStartSphere, posX, posY, posZ, 300.0f, 0);
         natives.Call(kSetEntityCoords, pedHandle, posX, posY, posZ, false, false, false);
         natives.Call(kSetEntityHeading, pedHandle, heading);
         baseHeadingDeg_ = heading;
@@ -605,6 +617,8 @@ private:
         if (camHandle_ != 0) natives.Call(kDestroyCam, camHandle_, false);
         camHandle_ = 0;
         natives.Call(kFreezePosition, pedHandle, false);
+        natives.Call(kNewLoadSceneStop);
+        natives.Call(kClearFocus);
         natives.Call(kDisplayHud, true);
         natives.Call(kDisplayRadar, true);
         natives.Call(kPauseClock, false);

@@ -551,6 +551,12 @@ inline uint64_t ComputeTextureResourceSignature(ID3D11Resource* baseRes) {
     return sigVal;
 }
 
+/** Index count of the draw call being dispatched (set by the draw hooks) and what the ped draws added up to (mesh LOD check). */
+inline thread_local uint32_t gPendingDrawIndexCount = 0u;
+inline std::atomic<uint64_t> gPedDrawIndices{0u};
+inline std::atomic<uint32_t> gPedDrawCalls{0u};
+inline std::atomic<uint64_t> gGamePedDrawIndices{0u};  // ped-shader draws the hook did not recognise as an avatar
+
 /** Per-frame and periodic diagnostic telemetry counters for VToon hooks. */
 struct VToonDiagTelemetry {
     std::atomic<uint32_t> loggedMilestones{0u};
@@ -621,6 +627,13 @@ struct VToonDiagTelemetry {
         const uint32_t gbufTotal = gbufCalls.load(std::memory_order_relaxed);
         if (gbufTotal == 0u) return;
         const uint32_t activeIdx = activeFrames.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (activeIdx % 120u == 0u) {
+            // average over the last 120 frames: a distant ped drawn with its low mesh shows far fewer triangles here
+            const uint64_t pedIdx = gPedDrawIndices.exchange(0u, std::memory_order_relaxed);
+            const uint32_t pedDraws = gPedDrawCalls.exchange(0u, std::memory_order_relaxed);
+            const uint64_t gameIdx = gGamePedDrawIndices.exchange(0u, std::memory_order_relaxed);
+            LogVToonMessage("VToon LOD: ped triangles per frame " + std::to_string(pedIdx / 360u) + " (" + std::to_string(pedDraws / 120u) + " draws per frame), game peds " + std::to_string(gameIdx / 360u));
+        }
         if (activeIdx == 60u) {
             const uint32_t minVal = minGbuf.exchange(9999u, std::memory_order_relaxed);
             const uint32_t maxVal = maxGbuf.exchange(0u, std::memory_order_relaxed);

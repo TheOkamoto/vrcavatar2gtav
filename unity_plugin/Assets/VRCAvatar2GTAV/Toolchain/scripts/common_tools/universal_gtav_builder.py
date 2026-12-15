@@ -117,7 +117,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
     import mathutils
 
     import blender_alpha_seam_layer
-    import blender_hair_helper
+    import blender_hair_helper, blender_ped_lod  # blender_ped_lod: the low model of every exported drawable
     import blendshape_helper
     import eye_blink_helper
     import hand_skeleton_helper
@@ -1430,7 +1430,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
             arm_slot.drawable_properties.lod_dist_low = 9998.0
             arm_slot.drawable_properties.lod_dist_vlow = 9998.0
 
-            convert_obj_to_model(mesh_slot)
+            blender_ped_lod.convert_with_low_lod(bpy, convert_obj_to_model, mesh_slot, f"{ped_name}/{slot_key}")
             mesh_slot.parent = arm_slot
             mod_arm = next((mod for mod in mesh_slot.modifiers if mod.type == "ARMATURE"), None)
             if mod_arm is None:
@@ -1450,7 +1450,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         ped_armature.drawable_properties.lod_dist_low = 9998.0
         ped_armature.drawable_properties.lod_dist_vlow = 9998.0
 
-        convert_obj_to_model(joined_mesh_obj)
+        blender_ped_lod.convert_with_low_lod(bpy, convert_obj_to_model, joined_mesh_obj, f"{ped_name}/{export_drawables[0]}")
         joined_mesh_obj.parent = ped_armature
         arm_mod = joined_mesh_obj.modifiers.new("Armature", "ARMATURE")
         arm_mod.object = ped_armature

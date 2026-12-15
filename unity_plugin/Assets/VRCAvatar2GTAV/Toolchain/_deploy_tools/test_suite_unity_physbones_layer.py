@@ -1867,6 +1867,8 @@ def test_unity_scene_and_fallbacks() -> bool:
         f"face={face_spec} skin={skin_spec}",
     )
     suite_passed &= _marshmallow_detection_checks()
+    suite_passed &= _far_physics_checks()
+    suite_passed &= _low_lod_checks()
     import test_suite_animator_manifest_layer, test_suite_scene_overrides_layer, test_suite_u2r_layer, test_suite_vtoon_features_layer
 
     suite_passed &= (
@@ -1911,3 +1913,52 @@ def _marshmallow_detection_checks() -> bool:
         and list(by_name.values()) == [True, True, False, False, False],
         f"{outcome} {by_name}",
     )
+
+
+def _far_physics_checks() -> bool:
+    """Far peds simulate every 2nd / 4th frame and re-apply the last result; near peds, the player and the camera rule stay as they were."""
+    asi_dir = Path(__file__).resolve().parent.parent / "physbones_asi"
+    config = (asi_dir / "gtav_physbones_config.hpp").read_text(encoding="utf-8")
+    loop = (asi_dir / "gtav_physbones.cpp").read_text(encoding="utf-8")
+    view = (asi_dir / "gtav_physbones_viewpoint.hpp").read_text(encoding="utf-8")
+    cache_at, constraints_at = loop.find("lastSolved[slot_idx] = outSnap;"), loop.find("EvaluatePedConstraintsAndSync(slot, outSnap)")
+    passed = "float farSimDistanceMid = 30.0f;" in config and "float farSimDistanceFar = 70.0f;" in config
+    passed &= '"far_sim_distance_mid"' in config and '"far_sim_distance_far"' in config
+    passed &= "return 4;" in config.split("FarSimPeriodFrames")[1][:300] and "return 2;" in config.split("FarSimPeriodFrames")[1][:300]
+    passed &= "0xA200EB1EE790F448ULL" in view and "ShvVec3(kNativeGetFinalRenderedCamCoord)" in loop  # the rendered camera, not the player (cutscenes)
+    passed &= "slot.pedHandle != playerPedHandle" in loop and "outSnap = lastSolved[slot_idx];" in loop
+    passed &= 0 < cache_at < constraints_at  # the cache holds the chains only: constraints, blinks and mouth are rebuilt every frame
+    passed &= "lastSolved[slot_idx].crSkeleton != reinterpret_cast<uint64_t>(slot.skel.crSkeleton)" in loop  # a new skeleton always simulates
+    return print_status_result("PhysBones: far peds simulate less often (every 2nd/4th frame), the player and near peds every frame", passed, "")
+
+
+def _low_lod_checks() -> bool:
+    """The low LOD model is wanted for heavy meshes only, bounded, skipped with shape keys, and wired into both export branches."""
+    import blender_ped_lod as lod_mod
+
+    class _Poly:
+        def __init__(self, corners: int) -> None:
+            self.vertices = list(range(corners))
+
+    class _Mesh:
+        def __init__(self, triangles: int, shape_keys: Any = None) -> None:
+            self.polygons = [_Poly(3) for _ in range(triangles)]
+            self.shape_keys = shape_keys
+
+    class _Obj:
+        def __init__(self, mesh: _Mesh) -> None:
+            self.data, self.name = mesh, "stub"
+
+    targets = [lod_mod.low_lod_target(tris) for tris in (100, 3999, 4000, 60000, 300860, 2000000)]
+    wanted = [0, 0, 1500, 1800, 9025, 12000]
+    shape_key_skip = lod_mod.attach_low_lod(None, _Obj(_Mesh(300000, shape_keys=object())), "stub") is None
+    small_skip = lod_mod.attach_low_lod(None, _Obj(_Mesh(500)), "stub") is None
+    quads = lod_mod.triangle_count(_Mesh(0)) == 0 and lod_mod.triangle_count(type("M", (), {"polygons": [_Poly(4), _Poly(3)]})()) == 3
+    # a failure while making the low model is a warning, never a stopped build
+    convert_calls: List[Any] = []
+    lod_mod.convert_with_low_lod(None, convert_calls.append, _Obj(_Mesh(300000)), "stub")
+    survives = len(convert_calls) == 1
+    builder = (Path(__file__).resolve().parent / "universal_gtav_builder.py").read_text(encoding="utf-8")
+    wired = builder.count("blender_ped_lod.convert_with_low_lod(") == 2 and "VRC2GTAV_NO_LOD" in (Path(__file__).resolve().parent / "blender_ped_lod.py").read_text(encoding="utf-8")
+    return print_status_result("Low LOD model: heavy meshes only (3% of triangles, 1500..12000), skipped with shape keys, wired into both export paths",
+                               targets == wanted and survives and shape_key_skip and small_skip and quads and wired, f"{targets} {wired}")
