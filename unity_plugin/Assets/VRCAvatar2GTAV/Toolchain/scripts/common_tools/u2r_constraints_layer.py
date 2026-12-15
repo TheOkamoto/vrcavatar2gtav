@@ -95,6 +95,7 @@ def _norm_constraint(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "is_vrc": bool(raw.get("is_vrc", False)),
         "target": target,
         "target_path": str(raw.get("target_path") or "").strip(),
+        "target_id": str(raw.get("target_id") or ""),
         "parent": _strip_ma_uuid(raw.get("parent") or ""),
         "enabled": bool(raw.get("enabled", True)),
         "active": bool(raw.get("active", True)),
@@ -468,6 +469,7 @@ def extract_unity_constraints(
         mods: Optional[Dict[Tuple[str, str], str]] = None,
         filter_nodes: Optional[Set[str]] = None,
         depth: int = 0,
+        scope: str = "",
     ) -> None:
         if depth > 4:
             return
@@ -522,6 +524,7 @@ def extract_unity_constraints(
                 {
                     **raw_con,
                     "target": tgt_name,
+                    "target_id": f"{scope}:{raw_con['target_ref'] if raw_con['target_ref'][0] != '0' else raw_con['obj_ref']}",
                     "parent": par_name,
                     "enabled": enabled,
                     "active": active,
@@ -533,7 +536,7 @@ def extract_unity_constraints(
             if norm is not None:
                 extracted.append(norm)
 
-        for inst_data in doc["pis"].values():
+        for inst_id, inst_data in doc["pis"].items():
             par_node_id, par_node_guid = inst_data["parent_tf"]
             if filter_nodes is not None and not par_node_guid and par_node_id not in filter_nodes:
                 continue
@@ -545,7 +548,7 @@ def extract_unity_constraints(
             pref_path = guid_map[src_guid]
             if pref_path.suffix.lower() != ".prefab" or not pref_path.is_file():
                 continue
-            _emit_doc_constraints(_get_doc(pref_path), mods=inst_data["mods"], filter_nodes=None, depth=depth + 1)
+            _emit_doc_constraints(_get_doc(pref_path), mods=inst_data["mods"], filter_nodes=None, depth=depth + 1, scope=f"{scope}/{inst_id}")
 
     _emit_doc_constraints(root_doc, filter_nodes=allowed_nodes)
     return extracted
@@ -560,6 +563,54 @@ def _is_native_roll_bone(gtav_bone_name: str) -> bool:
         "RB_L_ThighRoll",
         "RB_R_ThighRoll",
     )
+
+
+def _constraint_signature(item: Dict[str, Any]) -> Tuple[Any, ...]:
+    return (item.get("kind"), item.get("axes_mask"), item.get("global_weight"),
+            tuple((str(src.get("name")).lower(), src.get("weight")) for src in item.get("sources") or ()))
+
+
+def _collect_constraint(first: Dict[str, Dict[str, Any]], extra: Dict[str, List[Dict[str, Any]]], low: str,
+                        item: Dict[str, Any]) -> None:
+    """
+    The first constraint of a bone decides what happens to it (solver, weight redirect or nothing). The other
+    constraints of the same object (Position + Rotation) only ride on its solver: letting one take over when the
+    first is unusable moved the breast weights onto the pelvis (a skipped Position followed by a Rotation).
+    """
+    head = first.setdefault(low, item)
+    if head is item or "scale" in (head["kind"], item["kind"]):
+        return
+    if (item.get("target_path"), item.get("target_id")) != (head.get("target_path"), head.get("target_id")):
+        return
+    known = {_constraint_signature(other) for other in [head] + extra.get(low, [])}
+    if _constraint_signature(item) not in known:
+        extra.setdefault(low, []).append(item)
+
+
+def _parents_first(by_target: Dict[str, Dict[str, Any]], src_parents: Dict[str, str]) -> List[Tuple[str, Dict[str, Any]]]:
+    """A constrained parent is planned before its children, so their new bones hang from its new bone."""
+    def depth(name_low: str) -> int:
+        seen: Set[str] = set()
+        while name_low and name_low not in seen:
+            seen.add(name_low)
+            name_low = str(by_target.get(name_low, {}).get("parent") or src_parents.get(name_low, "")).strip().lower()
+        return len(seen & set(by_target))
+
+    return sorted(by_target.items(), key=lambda pair: depth(pair[0]))
+
+
+def _allocated_above(name: str, src_parents: Dict[str, str], allocated: Dict[str, str], pb_map: Dict[str, str],
+                     resolve: Callable[[str], str]) -> Optional[str]:
+    """The new constraint bone at `name` or above it, through plain bones that collapse into the same ped bone."""
+    anchor = resolve(name)
+    for _step in range(16):
+        low = str(name or "").strip().lower()
+        if low in allocated:
+            return allocated[low]
+        if not low or low in pb_map or resolve(name) != anchor:
+            break
+        name = src_parents.get(low, "")
+    return None
 
 
 def plan_constraints_for_rig(
@@ -605,6 +656,7 @@ def plan_constraints_for_rig(
         return bool(direct and direct != "SKEL_Pelvis")
 
     raw_by_target: Dict[str, Dict[str, Any]] = {}
+    extra_by_target: Dict[str, List[Dict[str, Any]]] = {}
     for item in constraints:
         if not item.get("enabled", True) or not item.get("active", True):
             continue
@@ -614,15 +666,19 @@ def plan_constraints_for_rig(
         if not active_srcs:
             continue
         tgt_low = str(item["target"]).strip().lower()
-        if tgt_low not in raw_by_target:
-            raw_by_target[tgt_low] = dict(item, sources=active_srcs)
-    for tgt_low, item in raw_by_target.items():
-        valid_srcs = [
+        _collect_constraint(raw_by_target, extra_by_target, tgt_low, dict(item, sources=active_srcs))
+    def _known_sources(item: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return [
             src for src in item["sources"]
             if _is_known_source_bone(src["name"]) or str(src["name"]).strip().lower() in raw_by_target
         ]
+
+    for tgt_low, item in raw_by_target.items():
+        valid_srcs = _known_sources(item)
         if valid_srcs:
             by_target_low[tgt_low] = dict(item, sources=valid_srcs)
+    for tgt_low, others in extra_by_target.items():
+        extra_by_target[tgt_low] = [dict(other, sources=_known_sources(other)) for other in others if _known_sources(other)]
 
     allocated_bones: List[Dict[str, Any]] = []
     allocated_map_lower: Dict[str, str] = {}
@@ -658,12 +714,16 @@ def plan_constraints_for_rig(
         allocated_map_lower[src_name.lower()] = cand
         return cand
 
-    for tgt_low, item in by_target_low.items():
+    for tgt_low, item in _parents_first(by_target_low, src_parent_lookup):
         if item["kind"] == "scale":
             continue
         pb_hit = pb_bone_map_lower.get(tgt_low)
+        # the game animates the ped's own skeleton: a solver on SKEL_Pelvis turned the hips by half the left thigh
+        if pb_hit and pb_hit.startswith(("SKEL_", "RB_")):  # the game animates both
+            continue
+        stack = [item] + extra_by_target.get(tgt_low, [])
         if pb_hit and pb_hit.lower() in target_lower:
-            runtime_candidates.append((pb_hit, tgt_low, item))
+            runtime_candidates.extend((pb_hit, tgt_low, entry) for entry in stack)
             continue
         direct_hit = resolve_bone_func(item["target"])
         if direct_hit and _is_native_roll_bone(direct_hit):
@@ -672,7 +732,7 @@ def plan_constraints_for_rig(
         if in_armature and _needs_dedicated_pivot(item) and spare_budget > 0:
             par_name = item.get("parent") or src_parent_lookup.get(tgt_low, "")
             par_gtav = (
-                allocated_map_lower.get(par_name.lower())
+                _allocated_above(par_name, src_parent_lookup, allocated_map_lower, pb_bone_map_lower, resolve_bone_func)
                 or pb_bone_map_lower.get(par_name.lower())
                 or resolve_bone_func(par_name)
                 or "SKEL_Pelvis"
@@ -681,7 +741,7 @@ def plan_constraints_for_rig(
                 par_gtav = "SKEL_Pelvis"
             created = _alloc_constraint_bone(item["target"], par_gtav)
             if created is not None:
-                runtime_candidates.append((created, tgt_low, item))
+                runtime_candidates.extend((created, tgt_low, entry) for entry in stack)
                 continue
         weight_redirect_queue.append((tgt_low, item))
 
@@ -885,25 +945,26 @@ def build_constraint_runtime_records(
             }
         )
 
-    by_name = {rec["name"]: rec for rec in records}
+    by_name: Dict[str, List[Dict[str, Any]]] = {}
+    for rec in records:  # the solver stacks the records of one bone, so they stay together
+        by_name.setdefault(rec["name"], []).append(rec)
     ordered: List[Dict[str, Any]] = []
     visited: Set[str] = set()
     active_stack: Set[str] = set()
 
-    def _visit(rec: Dict[str, Any]) -> None:
-        rname = rec["name"]
+    def _visit(rname: str) -> None:
         if rname in visited or rname in active_stack:
             return
         active_stack.add(rname)
-        for src in rec["sources"]:
-            if src["name"] in by_name and src["name"] in con_targets_set:
-                _visit(by_name[src["name"]])
+        for src_name in [src["name"] for rec in by_name[rname] for src in rec["sources"]]:
+            if src_name in by_name and src_name in con_targets_set:
+                _visit(src_name)
         active_stack.remove(rname)
         visited.add(rname)
-        ordered.append(rec)
+        ordered.extend(by_name[rname])
 
-    for rec in records:
-        _visit(rec)
+    for name in by_name:
+        _visit(name)
     return ordered
 
 
@@ -1003,6 +1064,16 @@ def accumulate_group_weight(
             vert_weight[tgt_bone] = vert_weight.get(tgt_bone, 0.0) + weight_part
 
 
+def _close_over_custom_parents(needed_custom: Set[str], allocated_bones: Sequence[Dict[str, Any]]) -> None:
+    """A used constraint bone needs every custom bone above it, or it is created under the wrong parent."""
+    custom_parents = {spec["name"].lower(): spec["parent"].lower() for spec in allocated_bones}
+    for name_low in list(needed_custom):
+        parent_low = custom_parents.get(name_low)
+        while parent_low in custom_parents and parent_low not in needed_custom:
+            needed_custom.add(parent_low)
+            parent_low = custom_parents[parent_low]
+
+
 def finalize_in_blender_build(
     constraint_plan: Dict[str, Any],
     ped_name: str,
@@ -1056,6 +1127,8 @@ def finalize_in_blender_build(
             mapped = allocated_map_lower.get(str(src["name"]).strip().lower())
             if mapped:
                 needed_custom.add(mapped.lower())
+
+    _close_over_custom_parents(needed_custom, constraint_plan.get("allocated_bones") or ())
 
     for spec in constraint_plan.get("allocated_bones") or ():
         cname = spec["name"]

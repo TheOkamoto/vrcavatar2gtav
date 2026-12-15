@@ -17,7 +17,8 @@ surfaces by millimetres, which makes it worse.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+import math
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 # A garment counts as skin-tight when this share of its surface lies this close to the body skin
 # and that close surface is at least a palm of skin (small jewellery near the skin does not count).
@@ -111,6 +112,86 @@ def find_skin_tight_garments(
             if near_area >= min_area:
                 tight_names.add(obj_item.name)
     return tight_names
+
+
+# A neck chain with this share of its vertices within reach of the skin is worn around the neck, not hanging.
+NECK_HUG_MAX_GAP_M = 0.012
+NECK_HUG_MIN_SHARE = 0.9
+# a choker goes around the neck; a ribbon tail or charm that lies on the skin on one spot does not (measured: 80 vs 7 deg)
+NECK_WRAP_MIN_DEG = 45.0
+
+
+def neck_hug(mesh_objects: Sequence[Any], is_skin_mesh: Callable[[Any], bool], group_names: Iterable[str],
+             *, neck_group: str = "SKEL_Neck_1", max_gap: float = NECK_HUG_MAX_GAP_M) -> Tuple[float, float]:
+    """
+    How the vertices mainly weighted to `group_names` sit on the neck: the share of them within `max_gap`
+    of a skin mesh, and the degrees they cover around the vertical axis through the neck skin.
+    """
+    wanted = {str(name).lower() for name in group_names}
+    skin_meshes = [obj_item for obj_item in mesh_objects if is_skin_mesh(obj_item)]
+
+    def weighted_ids(obj_item: Any, names: Set[str]) -> Set[int]:
+        indices = {vgrp.index for vgrp in obj_item.vertex_groups if vgrp.name.lower() in names}
+        if not indices:
+            return set()
+        return {vert.index for vert in obj_item.data.vertices
+                if sum(grp.weight for grp in vert.groups if grp.group in indices) > 0.5}
+
+    def weighted(obj_item: Any, names: Set[str]) -> List[Any]:
+        ids = sorted(weighted_ids(obj_item, names))
+        if not ids:
+            return []
+        coords, _polys = _bind_world_mesh(obj_item)
+        return [coords[vert_idx] for vert_idx in ids]
+
+    # a choker merged into the body mesh is measured like any other, and is not its own skin
+    skin_parts = []
+    for obj_item in skin_meshes:
+        coords, polys = _bind_world_mesh(obj_item)
+        own = weighted_ids(obj_item, wanted)
+        skin_parts.append((coords, [poly for poly in polys if not own.intersection(poly)]))
+    skin_tree = _merged_tree(skin_parts)
+    if skin_tree is None:
+        return 0.0, 0.0
+
+    points = [point for obj_item in mesh_objects for point in weighted(obj_item, wanted)]
+    neck = [point for obj_item in skin_meshes for point in weighted(obj_item, {neck_group.lower()})]
+    if not points or not neck:
+        return 0.0, 0.0
+    share = sum(skin_tree.find_nearest(point, max_gap)[0] is not None for point in points) / len(points)
+    mid_x, mid_y = sum(point[0] for point in neck) / len(neck), sum(point[1] for point in neck) / len(neck)
+    return share, _angle_coverage([math.degrees(math.atan2(point[0] - mid_x, point[1] - mid_y)) % 360.0 for point in points])
+
+
+def _angle_coverage(angles: Sequence[float]) -> float:
+    """Degrees of the circle spanned by `angles` (0..360): everything except the widest empty arc."""
+    ordered = sorted(angles)
+    if len(ordered) < 2:
+        return 0.0
+    gaps = [after - before for before, after in zip(ordered, ordered[1:])] + [ordered[0] + 360.0 - ordered[-1]]
+    return 360.0 - max(gaps)
+
+
+def hold_neck_hugging_chains(chain_records: Sequence[Dict[str, Any]], neck_tag: int, hug_of: Callable[[Sequence[str]], Tuple[float, float]]) -> List[str]:
+    """
+    Stiffen the PhysBone chains that are worn tight around the neck (chokers). The game's running
+    animation swings the neck far more than VRChat does, and a swinging choker came apart from the
+    rest of its band. Ribbons and pendants hang clear of the skin, or touch it on one spot only, and
+    keep their physics.
+    """
+    held = []
+    for record in chain_records:
+        if int(record.get("parent_bone_tag", 0)) != neck_tag:
+            continue
+        share, wrap = hug_of([bone["name"] for bone in record["bones"]])
+        print(f"[PhysBones] Neck chain '{record['name']}': {share:.0%} of its vertices rest on the skin, {wrap:.0f} deg around the neck", flush=True)
+        if share < NECK_HUG_MIN_SHARE or wrap < NECK_WRAP_MIN_DEG:
+            continue
+        record["config"] = dict(record.get("config") or {}, pull=1.0, stiffness=1.0, spring=0.0, gravity=0.0, max_angle_x=0.1, max_angle_z=0.1)
+        for bone in record["bones"]:
+            bone["max_angle"] = 0.1
+        held.append(record["name"])
+    return held
 
 
 # Layers closer than this (along the way out of the skin) are treated as coinciding.

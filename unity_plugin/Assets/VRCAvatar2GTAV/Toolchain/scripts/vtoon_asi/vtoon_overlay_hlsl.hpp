@@ -47,6 +47,7 @@ cbuffer VToonGlobalCB : register(b7) {
     VToonMaterialData activeMaterials[16];
     float4 outlineParams; // after the 16 materials (VToonMaterialData each); x = outline on, y = fixed/cap line px at 1080p, z = depth step ratio, w = lens px factor
     float4 emisAnim[33];  // vtoon_emission_anim.hpp
+    float4 lightParams;  // x = flat_light (1 = one light direction per view, as lilToon lights an avatar)
 };
 
 Texture2D gDeferredShadowTex  : register(t4);
@@ -193,7 +194,10 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
     }
 
     // Exact GTA V natural + interior/exterior ambient calculation from directional.asm
-    float ambFactor = max(0.0, evalNormZ + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
+    // lilToon lights an avatar with one light colour; only the cel steps follow the pixel normal. Taking the ambient
+    // from each normal modelled noses and mouths like clay.
+    float3 lightNormal = normalize(lerp(evalNormal, normalize(float3(viewVec.xy, length(viewVec.xy) * 0.5 + 1e-4)), saturate(lightParams.x)) + float3(0.0, 0.0, 1e-4));
+    float ambFactor = max(0.0, lightNormal.z + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
     float3 intAmb = gLightArtificialInt0.xyz * ambFactor + gLightArtificialInt1.xyz;
     float3 extAmb = gLightArtificialExt0.xyz * ambFactor + gLightArtificialExt1.xyz;
     float3 natBase = gLightNaturalAmbient0.xyz * ambFactor + gLightNaturalAmbient1.xyz;
@@ -203,9 +207,20 @@ float4 MainDeferredOverlay(DirOverlayInput inputData) : SV_Target0 {
         ? (((stencilVal & 8u) != 0u) || (globalScalars2.z > 0.5 && natTmp < 0.25))
         : (globalScalars2.z > 0.5);
     float3 dirAxis = float3(gLightArtificialInt1.w, gLightArtificialExt0.w, gLightArtificialExt1.w);
-    float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, evalNormal)) + natBase;
+    float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, lightNormal)) + natBase;
     float ssaoVal = hasShadowTex ? saturate(gDeferredShadowTex.SampleLevel(gShadowSamp, screenUv, 0).x) : 1.0;
     float ssaoMod = isHairSlot ? lerp(0.95, 1.0, ssaoVal) : lerp(0.78, 1.0, ssaoVal);
+    // the G-buffer natural occlusion carries the same per-normal hemisphere term; the screen space one carves faces
+    float hemiPixel = saturate((worldNormal.z * 0.5 + 0.5) * 0.65 + 0.35);
+    float hemiFlat = saturate((lightNormal.z * 0.5 + 0.5) * 0.65 + 0.35);
+    float natFlat = saturate(natTmp * hemiFlat / max(hemiPixel, 0.2));
+    bool isFaceOrSkinSlot = (matSlot.flagsMisc.x > 0.5 && matSlot.flagsMisc.x < 2.5);
+    if (isFaceOrSkinSlot) ssaoMod = lerp(ssaoMod, 1.0, saturate(lightParams.x));
+    natTmp = lerp(natTmp, natFlat, saturate(lightParams.x));
+    // the artificial (interior) occlusion too: MainPedGBuffer scales it by the normal's height plus 0.3
+    float artPixel = saturate(worldNormal.z * 0.5 + 0.5) + 0.3;
+    float artFlat = saturate(artTmp * (saturate(lightNormal.z * 0.5 + 0.5) + 0.3) / artPixel);
+    artTmp = lerp(artTmp, artFlat, saturate(lightParams.x));
     float naturalAo = natTmp * natTmp;
     float artAo = artTmp * artTmp;
     float3 artAmb = (isInterior ? intAmb : extAmb) * (artAo * ssaoMod);

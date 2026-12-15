@@ -72,6 +72,7 @@ def assign_variant_slots(region_entries: Sequence[Dict[str, Any]], reserved_indi
     owner_type: Dict[int, int] = {}
     owner_matcap: Dict[int, Any] = {}
     free_pool = [idx for idx in FREE_SLOT_INDICES if idx not in set(reserved_indices)]
+    # Exact area only: a shadow/glitter tie-break here hands the slot, and its look, to another garment
     for entry_idx in sorted(range(len(region_entries)), key=lambda idx: -float(region_entries[idx].get("area", 0.0))):
         entry = region_entries[entry_idx]
         type_id, entry_fields = int(entry["slot_type"]), entry.get("fields") or {}

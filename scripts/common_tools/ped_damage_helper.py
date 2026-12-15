@@ -375,6 +375,11 @@ def extract_armature_bone_positions(armature_obj: Any) -> Dict[str, Tuple[float,
             float(head_world[1]),
             float(head_world[2]),
         )
+    import hand_skeleton_helper
+
+    template_neck = hand_skeleton_helper.template_neck_world(armature_obj)
+    if template_neck is not None:
+        positions[hand_skeleton_helper.NECK_BONE_NAME] = template_neck
     return positions
 
 

@@ -51,7 +51,7 @@ namespace Vrc2Gtav.Editor
             var rows = new List<U2RConstraintInfo>();
             foreach (Component comp in clone.GetComponentsInChildren<Component>(true))
             {
-                if (comp == null) continue;
+                if (comp == null || !IsActiveWithin(comp.transform, clone.transform)) continue;
                 if (!SupportedTypes.TryGetValue(comp.GetType().Name, out KeyValuePair<string, bool> meta)) continue;
                 U2RConstraintInfo info = meta.Value
                     ? ReadVrcConstraint(comp, meta.Key, clone.transform)
@@ -59,6 +59,13 @@ namespace Vrc2Gtav.Editor
                 if (info != null && info.source_names.Length > 0) rows.Add(info);
             }
             return rows.ToArray();
+        }
+
+        private static bool IsActiveWithin(Transform node, Transform avatarRoot)
+        {
+            for (Transform cur = node; cur != null && cur != avatarRoot; cur = cur.parent)
+                if (!cur.gameObject.activeSelf) return false;
+            return true;
         }
 
         private static U2RConstraintInfo ReadUnityConstraint(Component comp, string kind, Transform avatarRoot)

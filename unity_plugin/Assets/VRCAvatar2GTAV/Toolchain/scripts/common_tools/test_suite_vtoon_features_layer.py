@@ -4,6 +4,20 @@ import tempfile
 from pathlib import Path
 
 
+def _flat_light_checks(print_status_result) -> bool:
+    import vtoon_profile_helper as vtp
+
+    asi_dir = Path(__file__).resolve().parent.parent / "vtoon_asi"
+    passed = vtp.DEFAULT_GLOBAL_CONFIG.get("flat_light") == "1.00"
+    passed &= '"flat_light"' in (asi_dir / "vtoon_config.hpp").read_text(encoding="utf-8")
+    for shader_name in ("vtoon_overlay_hlsl.hpp", "vtoon_shaders_hlsl.hpp"):  # opaque pass and ped_alpha pass
+        shader = (asi_dir / shader_name).read_text(encoding="utf-8")
+        passed &= "dot(dirAxis, lightNormal)" in shader and "lightNormal.z + gLightNaturalAmbient0.w" in shader
+    overlay = (asi_dir / "vtoon_overlay_hlsl.hpp").read_text(encoding="utf-8")  # G-buffer occlusion, natural and artificial
+    passed &= "natTmp = lerp(natTmp, natFlat" in overlay and "artTmp = lerp(artTmp, artFlat" in overlay
+    return print_status_result("VToon lighting: one light colour per view, faces are not modelled by the ambient", passed, "")
+
+
 def run_vtoon_feature_checks(print_status_result) -> bool:
     """Main Color 2nd / 3rd bake: decal clip, angle-free UV, colour-only layer, skipped UV modes."""
     import numpy
@@ -48,6 +62,8 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _glitter_checks(print_status_result)
     suite_passed &= _emission_anim_checks(print_status_result)
     suite_passed &= _outline_texture_checks(print_status_result)
+    suite_passed &= _neck_hold_checks(print_status_result)
+    suite_passed &= _flat_light_checks(print_status_result)
     return suite_passed
 
 
@@ -188,6 +204,19 @@ def _slot_variant_checks(print_status_result) -> bool:
         + [{"slot_type": vtp.SLOT_CLOTH, "area": 0.20, "fields": unlit_glint}, {"slot_type": vtp.SLOT_CLOTH, "area": 0.10, "fields": lit_glint}]
     )
     variants_ok &= abs(mafuyu_skin["shadow_strength"] - 0.103) < 1e-4 and unlit_glint["shadow_border_range"] == 0.0 and unlit_mix[8] != unlit_mix[7]
+    # The larger garment claims the type's own slot, even against a shadowed one a hair smaller (Airi's stockings)
+    near_tie = vtoon_slot_variants.assign_variant_slots(
+        [{"slot_type": vtp.SLOT_CLOTH, "area": 0.2001, "fields": dict(plain_cloth, shadow_strength=0.0)},
+         {"slot_type": vtp.SLOT_CLOTH, "area": 0.2, "fields": dict(plain_cloth, shadow_strength=1.0, rim_border=0.9)}]
+    )
+    variants_ok &= near_tie[0] == vtp.SLOT_CLOTH and near_tie[1] != vtp.SLOT_CLOTH
+    # MatCap follows the material enabled every surface role: enabled only where the original turns it enabled
+    for role in (vtp.SLOT_HAIR, vtp.SLOT_HAIR_ALPHA, vtp.SLOT_EYES, vtp.SLOT_NAILS, vtp.SLOT_METAL, vtp.SLOT_TRANSPARENT):
+        off, unstated, enabled = (
+            vtp.build_vtoon_slot_from_mat({"floats": floats, "colors": {}, "tex_guids": {}}, role)["use_matcap"]
+            for floats in ({"_UseMatCap": 0.0}, {}, {"_UseMatCap": 1.0})
+        )
+        variants_ok &= (off, unstated, enabled) == (0.0, 0.0, 1.0)
     return print_status_result(
         "VToon per-material slots: same-type materials with different lilToon settings get free LUT slots 9..15, metal with own MatCap keeps it, skin border range 0 stays off",
         variants_ok,
@@ -316,6 +345,25 @@ def _emission_anim_checks(print_status_result) -> bool:
         anim_ok,
         f"strip={strip_size} marker={inside[:2]} tinted={tinted[:3]} numbers={numbers[:6]}",
     )
+
+
+def _neck_hold_checks(print_status_result) -> bool:
+    """A choker resting on the neck stops swinging; a ribbon hanging clear and a hair chain keep their physics."""
+    import fitted_garment_helper
+
+    def _chain(name, tag):
+        return {"name": name, "parent_bone_tag": tag, "config": {"pull": 0.2, "max_angle_x": 45.0}, "bones": [{"name": name + "_0", "max_angle": 45.0}]}
+
+    choker, ribbon, hair = _chain("choker", 39317), _chain("ribbon", 39317), _chain("hair", 31086)
+    tail = _chain("tail", 39317)  # a ribbon tail lying on the skin on one side: touches it, does not go around
+    measured = {"ribbon": (0.4, 80.0), "tail": (1.0, 7.0)}
+    held = fitted_garment_helper.hold_neck_hugging_chains(
+        [choker, ribbon, hair, tail], 39317, lambda names: measured.get(names[0].split("_")[0], (0.99, 80.0)))
+    passed = held == ["choker"] and choker["config"]["pull"] == 1.0 and choker["bones"][0]["max_angle"] < 1.0
+    passed &= ribbon["config"]["pull"] == 0.2 and hair["bones"][0]["max_angle"] == 45.0 and tail["config"]["pull"] == 0.2
+    cover = fitted_garment_helper._angle_coverage  # a vertical pendant (one bearing) wraps nothing
+    passed &= cover([90.0, 90.0]) == 0.0 and cover([0.0, 90.0, 180.0, 270.0]) == 270.0 and cover([350.0, 10.0]) == 20.0
+    return print_status_result("PhysBones: a choker worn tight around the neck does not swing, hanging ribbons do", passed, f"held={held}")
 
 
 def _outline_texture_checks(print_status_result) -> bool:

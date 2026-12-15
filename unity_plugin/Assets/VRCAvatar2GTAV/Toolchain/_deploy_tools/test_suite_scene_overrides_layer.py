@@ -64,6 +64,9 @@ def run_scene_override_checks(print_status_result) -> bool:
     suite_passed &= _build_performance_equivalence_checks(print_status_result)
     suite_passed &= _face_corner_normal_checks(print_status_result)
     suite_passed &= _hanging_piece_checks(print_status_result)
+    suite_passed &= _neck_yft_checks(print_status_result)
+    suite_passed &= _neck_pivot_checks(print_status_result)
+    suite_passed &= _neck_choker_checks(print_status_result)
     suite_passed &= _mesh_asset_checks(print_status_result)
     return suite_passed & print_status_result(
         "Prefab instance m_RemovedGameObjects hide the deleted parts (mixed hair assets keep only the parts left in the scene)",
@@ -722,6 +725,168 @@ lower(33)
 at_idle = math.degrees(way("strap", "strap.1").angle(down))
 print(f"HANGING turned={','.join(turned)} bind={in_bind:.2f} idle={at_idle:.2f}")
 """
+
+
+# A toy fragment skeleton behind a stand-in PyMateria: the neck moves up, the head must stay where it was
+_NECK_YFT_PROBE = r"""
+import sys, types, tempfile
+from pathlib import Path
+from mathutils import Vector
+sys.path.insert(0, sys.argv[sys.argv.index("--") + 1])
+
+
+class Vec4:
+    def __init__(self, x, y, z, w):
+        self.x, self.y, self.z, self.w = x, y, z, w
+
+
+class Bone:
+    def __init__(self, name="", z=0.0, children=()):
+        self.name, self.id, self.children = name, 0, list(children)
+        self.default_translation = Vec4(0.0, 0.0, z, 0.0)
+        self.default_rotation = Vec4(0.0, 0.0, 0.0, 1.0)
+        self.default_scale = Vec4(1.0, 1.0, 1.0, 1.0)
+
+
+def fragment():
+    head = Bone("SKEL_Head", 0.11, [Bone("FACIAL_jaw", 0.02)])
+    root = Bone("root", 0.0, [Bone("SKEL_Spine3", 1.0, [Bone("SKEL_Neck_1", 0.25, [head])])])
+    skeleton = types.SimpleNamespace(root_bone=root, get_bones=lambda: [])
+    return types.SimpleNamespace(drawable=types.SimpleNamespace(skeleton=skeleton), shared_matrix_set=None)
+
+
+saved = {}
+
+
+class Fragment:
+    @staticmethod
+    def import_rsc(path):
+        return types.SimpleNamespace(result=saved.get(path) or fragment())
+
+    @staticmethod
+    def export_rsc(asset, path):
+        saved[path] = asset
+        Path(path).write_bytes(b"yft")
+
+
+gen8 = types.SimpleNamespace(Fragment=Fragment)
+gta5 = types.SimpleNamespace(Bone=Bone, gen8=gen8)
+sys.modules["pymateria"] = types.SimpleNamespace(Vector4f=Vec4, Quaternion=Vec4, gta5=gta5)
+sys.modules["pymateria.gta5"] = gta5
+sys.modules["pymateria.gta5.gen8"] = gen8
+
+import hand_skeleton_helper as helper
+
+helper.grow_shared_matrix_set = lambda *args: None
+helper.ensure_yft_shared_matrix_set_capacity = lambda *args: None
+with tempfile.TemporaryDirectory() as folder:
+    source, output = Path(folder) / "in.yft", Path(folder) / "out.yft"
+    source.write_bytes(b"yft")
+    helper.patch_yft_skeleton(source, output, {"SKEL_Neck_1": Vector((0.0, 0.0, 1.31))})
+    neck = saved[str(output.resolve())].drawable.skeleton.root_bone.children[0].children[0]
+    head = neck.children[0]
+    print(f"NECKYFT neck={neck.default_translation.z:.3f} head={head.default_translation.z:.3f} "
+          f"jaw={head.children[0].default_translation.z:.3f}")
+"""
+
+
+def _neck_yft_checks(print_status_result) -> bool:
+    """A bone that stays put under a moved parent gets a new relative translation in the .yft."""
+    blender_exe = _find_blender_exe()
+    passed, detail = True, "blender=skipped (not found)"
+    if blender_exe:
+        with tempfile.TemporaryDirectory(prefix="u2r_neck_") as probe_dir:
+            script = Path(probe_dir) / "neck_probe.py"
+            script.write_text(_NECK_YFT_PROBE, encoding="utf-8")
+            result = subprocess.run(
+                [blender_exe, "-b", "--factory-startup", "--python", str(script), "--", str(Path(__file__).resolve().parent)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False,
+            )
+        found = re.search(r"NECKYFT neck=([0-9.]+) head=([0-9.]+) jaw=([0-9.]+)", result.stdout)
+        passed = bool(found) and found.groups() == ("0.310", "0.050", "0.020")
+        detail = found.group(0) if found else (result.stdout + result.stderr)[-600:]
+    return print_status_result("Moving the neck pivot keeps the head where it was in the .yft skeleton", passed, detail)
+
+
+_CHOKER_PROBE = r"""
+import sys, math, bpy
+sys.path.insert(0, sys.argv[sys.argv.index("--") + 1])
+import fitted_garment_helper as fg
+
+
+def tube(radius, rows, turns=32):
+    verts = [(radius * math.cos(math.tau * i / turns), radius * math.sin(math.tau * i / turns), z) for z in rows for i in range(turns)]
+    faces = [(r * turns + i, r * turns + (i + 1) % turns, (r + 1) * turns + (i + 1) % turns, (r + 1) * turns + i)
+             for r in range(len(rows) - 1) for i in range(turns)]
+    return verts, faces
+
+
+neck_v, neck_f = tube(0.05, [1.40, 1.45, 1.50])
+ring_v, ring_f = tube(0.055, [1.44, 1.46])  # a choker modelled inside the Body mesh itself
+mesh = bpy.data.meshes.new("Body")
+mesh.from_pydata(neck_v + ring_v, [], neck_f + [tuple(i + len(neck_v) for i in f) for f in ring_f])
+body = bpy.data.objects.new("Body", mesh)
+bpy.context.collection.objects.link(body)
+body.vertex_groups.new(name="SKEL_Neck_1").add(list(range(len(neck_v))), 1.0, "REPLACE")
+body.vertex_groups.new(name="PB_Choker_0").add(list(range(len(neck_v), len(mesh.vertices))), 1.0, "REPLACE")
+share, wrap = fg.neck_hug([body], lambda obj: True, ["PB_Choker_0"])
+print(f"CHOKER share={share:.2f} wrap={wrap:.0f}")
+"""
+
+
+def _neck_choker_checks(print_status_result) -> bool:
+    """A choker merged into the body mesh is measured like a separate one."""
+    blender_exe = _find_blender_exe()
+    passed, detail = True, "blender=skipped (not found)"
+    if blender_exe:
+        with tempfile.TemporaryDirectory(prefix="u2r_choker_") as probe_dir:
+            script = Path(probe_dir) / "choker_probe.py"
+            script.write_text(_CHOKER_PROBE, encoding="utf-8")
+            result = subprocess.run(
+                [blender_exe, "-b", "--factory-startup", "--python", str(script), "--", str(Path(__file__).resolve().parent)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False,
+            )
+        found = re.search(r"CHOKER share=([0-9.]+) wrap=([0-9]+)", result.stdout)
+        passed = bool(found) and float(found.group(1)) >= 0.9 and float(found.group(2)) >= 300
+        detail = found.group(0) if found else (result.stdout + result.stderr)[-600:]
+    return print_status_result("A choker that is part of the body mesh is recognised as hugging the neck", passed, detail)
+
+
+def _neck_pivot_checks(print_status_result) -> bool:
+    """The neck move is taken only between chest and head; mesh heuristics keep measuring from the template."""
+    import collections
+    import types
+
+    import hand_skeleton_helper as neck_helper
+    import ped_damage_helper as neck_damage_helper
+
+    neck_point = collections.namedtuple("NeckPoint", "x y z")
+    identity = type("Identity", (), {"__matmul__": lambda self, point: point})()
+    neck_bones = type("NeckBones", (dict,), {"__iter__": lambda self: iter(self.values())})(
+        (name, types.SimpleNamespace(name=name, head_local=neck_point(0.0, 0.0, height)))
+        for name, height in (("SKEL_Spine3", 1.25), ("SKEL_Neck_1", 1.45), ("SKEL_Head", 1.58)))
+
+    def neck_case(height, side=0.0):
+        armature = type("NeckArmature", (dict,), {})()
+        armature.data = types.SimpleNamespace(bones=neck_bones)
+        armature.matrix_world = identity
+        targets = {} if height is None else {"SKEL_Neck_1": neck_point(side, 0.0, height)}
+        return armature, neck_helper.vet_neck_target(armature, targets), "SKEL_Neck_1" in targets
+
+    moved_armature, moved, kept = neck_case(1.53)
+    neck_pivot_ok = (
+        moved and kept
+        and neck_helper.template_neck_world(moved_armature) == (0.0, 0.0, 1.45)
+        and neck_damage_helper.extract_armature_bone_positions(moved_armature)["SKEL_Neck_1"] == (0.0, 0.0, 1.45)
+        and all(neck_case(bad)[1:] == (False, False) for bad in (1.575, 1.27, None))
+        and neck_helper.template_neck_world(neck_case(None)[0]) is None
+        and neck_case(1.53, side=0.05)[1:] == (False, False)
+    )
+    return print_status_result(
+        "Neck pivot follows the avatar only between chest and head; mesh heuristics keep the template neck",
+        neck_pivot_ok,
+        f"moved={moved} kept={kept}",
+    )
 
 
 def _hanging_piece_checks(print_status_result) -> bool:

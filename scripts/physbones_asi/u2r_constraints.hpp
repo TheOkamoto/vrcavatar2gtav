@@ -115,6 +115,11 @@ inline void EvaluatePedConstraintsAndSync(
     if (slot.constraints.empty() || !slot.hasSkel || slot.skel.numBones == 0u) return;
 
     int activeCount = 0;
+    // Records of one bone are contiguous (Position + Rotation on one object): each builds on the one before it
+    int stackedIndex = -1;
+    Vec3 stackedPos{};
+    Quat stackedRot{0.0f, 0.0f, 0.0f, 1.0f};
+    bool stackedWritePos = false;
     for (const ConstraintCfg& con : slot.constraints) {
         if (con.globalWeight <= 1e-4f) continue;
         if (con.skelIndex <= 0 || static_cast<uint32_t>(con.skelIndex) >= slot.skel.numBones) continue;
@@ -124,14 +129,16 @@ inline void EvaluatePedConstraintsAndSync(
         if (!ReadLiveBoneObjMat(slot, con.parentSkelIndex, parentObjMtx)) continue;
         const Quat parentObjRot = Mat34ToQuat(parentObjMtx);
 
-        Vec3 targetLocalPos = con.restLocalPos;
-        Quat targetLocalRot = QuatNorm(con.restLocalRot);
-        bool writePos = false;
+        const bool stacked = con.skelIndex == stackedIndex;
+        Vec3 targetLocalPos = stacked ? stackedPos : con.restLocalPos;
+        Quat targetLocalRot = stacked ? stackedRot : QuatNorm(con.restLocalRot);
+        bool writePos = stacked && stackedWritePos;
 
         Quat srcObjQuats[kMaxConstraintSources]{};
         Vec3 srcObjPos[kMaxConstraintSources]{};
         Quat srcDeltaQuats[kMaxConstraintSources]{};
         float srcWeights[kMaxConstraintSources]{};
+        const ConstraintSourceCfg* usedSrc[kMaxConstraintSources]{};  // skipped sources shift the positions
         size_t validSrcs = 0;
 
         for (size_t idx = 0; idx < con.sources.size() && idx < static_cast<size_t>(kMaxConstraintSources); ++idx) {
@@ -153,6 +160,7 @@ inline void EvaluatePedConstraintsAndSync(
                 srcDeltaQuats[validSrcs] = QuatNorm(QuatMul(srcObjQuats[validSrcs], QuatConj(QuatNorm(src.restObjRot))));
             }
             srcWeights[validSrcs] = src.weight;
+            usedSrc[validSrcs] = &src;
             validSrcs++;
         }
         if (validSrcs == 0) continue;
@@ -165,6 +173,12 @@ inline void EvaluatePedConstraintsAndSync(
         const int posMask = con.axesMask & 7;
         const int rotMask = (con.axesMask >> 3) & 7;
 
+        // ApplyRotAxesMask keeps the other axes of what is solved so far; on a stacked record the weight must not fade them
+        const auto applyRot = [&](const Quat& restRot, const Quat& rawRot) {
+            const Quat blended = QuatBlendFromRest(restRot, ApplyRotAxesMask(targetLocalRot, rawRot, rotMask), gWeight);
+            targetLocalRot = stacked ? ApplyRotAxesMask(targetLocalRot, blended, rotMask) : blended;
+        };
+
         if (con.kind == 0) {
             // RotationConstraint / VRCRotationConstraint
             const Quat blendedDelta = BlendWeightedQuats(srcDeltaQuats, srcWeights, validSrcs);
@@ -173,14 +187,13 @@ inline void EvaluatePedConstraintsAndSync(
                 ? QuatNorm(QuatMul(parentObjRot, QuatMul(blendedDelta, restLocalQ)))
                 : QuatNorm(QuatMul(blendedDelta, QuatNorm(con.restObjRot)));
             const Quat rawLocal = QuatNorm(QuatMul(QuatConj(parentObjRot), targetObjRot));
-            const Quat maskedLocal = ApplyRotAxesMask(restLocalQ, rawLocal, rotMask);
-            targetLocalRot = QuatBlendFromRest(restLocalQ, maskedLocal, gWeight);
+            applyRot(restLocalQ, rawLocal);
         } else if (con.kind == 1 || con.kind == 2) {
             // ParentConstraint (1) / PositionConstraint (2)
             Vec3 avgObjPos{0.0f, 0.0f, 0.0f};
             Quat tgtObjQuats[kMaxConstraintSources]{};
             for (size_t idx = 0; idx < validSrcs; ++idx) {
-                const ConstraintSourceCfg& src = con.sources[idx];
+                const ConstraintSourceCfg& src = *usedSrc[idx];
                 const Vec3 offsetInRestSrc = VecSub(con.restObjPos, src.restObjPos);
                 const Quat deltaQ = srcDeltaQuats[idx];
                 const Vec3 carriedPos = (con.kind == 1)
@@ -196,17 +209,16 @@ inline void EvaluatePedConstraintsAndSync(
                     VecSub(avgObjPos, {parentObjMtx.col3[0], parentObjMtx.col3[1], parentObjMtx.col3[2]}));
                 const Vec3 deltaPos = ClampVecLen(VecSub(fullLocalPos, con.restLocalPos), 0.35f);
                 targetLocalPos = {
-                    con.restLocalPos.coord_x + ((posMask & 1) ? deltaPos.coord_x * gWeight : 0.0f),
-                    con.restLocalPos.coord_y + ((posMask & 2) ? deltaPos.coord_y * gWeight : 0.0f),
-                    con.restLocalPos.coord_z + ((posMask & 4) ? deltaPos.coord_z * gWeight : 0.0f),
+                    (posMask & 1) ? con.restLocalPos.coord_x + deltaPos.coord_x * gWeight : targetLocalPos.coord_x,
+                    (posMask & 2) ? con.restLocalPos.coord_y + deltaPos.coord_y * gWeight : targetLocalPos.coord_y,
+                    (posMask & 4) ? con.restLocalPos.coord_z + deltaPos.coord_z * gWeight : targetLocalPos.coord_z,
                 };
                 writePos = true;
             }
             if (con.kind == 1 && rotMask != 0) {
                 const Quat avgObjRot = BlendWeightedQuats(tgtObjQuats, srcWeights, validSrcs);
                 const Quat rawLocalRot = QuatNorm(QuatMul(QuatConj(parentObjRot), avgObjRot));
-                const Quat maskedLocal = ApplyRotAxesMask(con.restLocalRot, rawLocalRot, rotMask);
-                targetLocalRot = QuatBlendFromRest(con.restLocalRot, maskedLocal, gWeight);
+                applyRot(con.restLocalRot, rawLocalRot);
             }
         } else if (con.kind == 3 || con.kind == 4) {
             // AimConstraint (3) / LookAtConstraint (4)
@@ -214,14 +226,13 @@ inline void EvaluatePedConstraintsAndSync(
             for (size_t idx = 0; idx < validSrcs; ++idx) {
                 aimTargetPos = VecAdd(aimTargetPos, VecScale(srcObjPos[idx], srcWeights[idx] / weightSum));
             }
-            const Vec3 pivotObjPos = TransformPoint(parentObjMtx, con.restLocalPos);
+            const Vec3 pivotObjPos = TransformPoint(parentObjMtx, targetLocalPos);
             const Vec3 toTargetObj = VecSub(aimTargetPos, pivotObjPos);
             if (VecLen(toTargetObj) > 1e-4f) {
                 const Quat aimDeltaObj = QuatFromTwoVectors(VecNorm(con.aimDirObj), VecNorm(toTargetObj));
                 const Quat targetObjRot = QuatNorm(QuatMul(aimDeltaObj, QuatNorm(con.restObjRot)));
                 const Quat rawLocal = QuatNorm(QuatMul(QuatConj(parentObjRot), targetObjRot));
-                const Quat maskedLocal = ApplyRotAxesMask(con.restLocalRot, rawLocal, rotMask);
-                targetLocalRot = QuatBlendFromRest(con.restLocalRot, maskedLocal, gWeight);
+                applyRot(con.restLocalRot, rawLocal);
             }
         }
 
@@ -229,6 +240,10 @@ inline void EvaluatePedConstraintsAndSync(
         const Mat34V objMat = MulMat34(parentObjMtx, locMat);
         if (!IsValidMat34(locMat) || !IsValidMat34(objMat)) continue;
 
+        stackedIndex = con.skelIndex;
+        stackedPos = targetLocalPos;
+        stackedRot = targetLocalRot;
+        stackedWritePos = writePos;
         const int writeIdx = con.skelIndex;
         SafeWriteSkeletonBatch(slot.skel, &writeIdx, &locMat, &objMat, &targetLocalRot, 1, writePos);
         if (outSnap.count < kMaxSyncNodes) {

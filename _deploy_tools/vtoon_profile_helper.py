@@ -235,6 +235,8 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
     matcap_blend_amt = max(0.0, float(floats.get("_MatCapBlend", 1.0)))
     matcap_alpha = _clamp_unit((colors.get("_MatCapColor") or (1.0, 1.0, 1.0, 0.5))[3])
     cloth_mode_valid = (slot_type != SLOT_CLOTH) or (matcap_blend_mode in (1, 2))
+    # MatCap follows the original material: a surface role never adds one the author left off (or never had)
+    matcap_on = floats.get("_UseMatCap", 0.0) >= 0.5 or floats.get("_MatcapEnable", 0.0) >= 0.5
     use_matcap_add = (
         floats.get("_UseMatCap", 0.0) >= 0.5
         and matcap_blend_mode != 3
@@ -266,7 +268,7 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
         has_gloss_cloth = bool(use_reflection or use_specular or metallic_val >= 0.35)
         has_oil = has_gloss_cloth or (use_matcap_add and matcap_alpha >= 0.12)
         spec_int = min(0.85, max(0.42, 0.40 + 0.42 * eff_smooth)) if has_gloss_cloth else (0.80 if slot_type == SLOT_TRANSPARENT else 0.0)
-        use_matcap_val = 1.0 if (use_matcap_add or slot_type == SLOT_TRANSPARENT) else 0.0
+        use_matcap_val = 1.0 if (use_matcap_add or (slot_type == SLOT_TRANSPARENT and matcap_on)) else 0.0
         if slot_type == SLOT_CLOTH and use_matcap_val > 0.5:
             matcap_weight = 1.0
         else:
@@ -274,7 +276,8 @@ def compute_material_gloss_metrics(parsed_mat: dict | None, slot_type: int) -> d
     else:
         has_oil = bool(use_reflection or use_specular or metallic_val >= 0.35 or use_matcap_add or slot_type in (SLOT_HAIR, SLOT_HAIR_ALPHA, SLOT_NAILS, SLOT_EYES, SLOT_METAL))
         spec_int = 0.75 if slot_type == SLOT_METAL else (0.65 if slot_type in (SLOT_HAIR, SLOT_HAIR_ALPHA, SLOT_NAILS, SLOT_EYES) else 0.0)
-        use_matcap_val = 1.0 if (use_matcap_add or slot_type in (SLOT_HAIR, SLOT_HAIR_ALPHA, SLOT_NAILS, SLOT_EYES, SLOT_METAL)) else 0.0
+        role_draws_matcap = slot_type in (SLOT_HAIR, SLOT_HAIR_ALPHA, SLOT_NAILS, SLOT_EYES, SLOT_METAL) and matcap_on
+        use_matcap_val = 1.0 if (use_matcap_add or role_draws_matcap) else 0.0
         matcap_weight = min(0.75, max(0.20, matcap_blend_amt * matcap_alpha)) if use_matcap_val > 0.5 else 0.0
 
     spec_tile_luma = int(round(pow(max(0.0, min(1.0, spec_int)), 0.5) * 255.0)) if (has_oil and spec_int > 0.01) else (int(round(pow(max(0.25, matcap_weight), 0.5) * 210.0)) if (slot_type in (SLOT_SKIN, SLOT_CLOTH) and use_matcap_add) else 0)
@@ -397,6 +400,7 @@ def build_vtoon_slot_from_mat(
 
     gloss_info = compute_material_gloss_metrics(parsed_mat, slot_type)
     rim_enabled_mat = floats.get("_UseRim", 0.0) >= 0.5
+    use_matcap_default = gloss_info["use_matcap"]
 
     # Calibrated lilToon defaults per surface role
     if slot_type in (SLOT_SKIN, SLOT_FACE):
@@ -410,13 +414,11 @@ def build_vtoon_slot_from_mat(
         light_min = max(floats.get("_LightMinLimit", 0.08), 0.20)
         light_max = min(floats.get("_LightMaxLimit", 1.0), 0.78)
         use_rim_default = 1.0 if (rim_enabled_mat and gloss_info["has_gloss"] and rim_raw_alpha >= 0.25) else (0.25 if slot_type == SLOT_SKIN else 0.0)
-        use_matcap_default = gloss_info["use_matcap"]
     elif slot_type == SLOT_EYES:
         shadow_strength = min(shadow_strength, 0.25)
         light_min = max(floats.get("_LightMinLimit", 0.25), 0.48)
         light_max = floats.get("_LightMaxLimit", 1.0)
         use_rim_default = 0.0
-        use_matcap_default = 1.0
     elif slot_type in (SLOT_HAIR, SLOT_HAIR_ALPHA):
         light_min = max(floats.get("_LightMinLimit", 0.10), 0.15)
         light_max = min(floats.get("_LightMaxLimit", 1.0), 0.94)
@@ -425,16 +427,13 @@ def build_vtoon_slot_from_mat(
             for channel_idx in range(3)
         )
         use_rim_default = 1.0 if floats.get("_UseRim", 1.0) >= 0.5 else 0.4
-        use_matcap_default = 1.0
     elif slot_type == SLOT_NAILS:
         light_min = max(floats.get("_LightMinLimit", 0.12), 0.18)
         light_max = min(floats.get("_LightMaxLimit", 1.0), 0.92)
         use_rim_default = 1.0
-        use_matcap_default = 1.0
     elif slot_type == SLOT_METAL:
         light_min = max(floats.get("_LightMinLimit", 0.12), 0.22)
         light_max = min(floats.get("_LightMaxLimit", 1.0), 0.92)
-        use_matcap_default = 1.0
         if material_has_own_matcap(parsed_mat):
             # The author's own MatCap colour and rim switch; the LUT carries this material's MatCap weight
             use_rim_default = 1.0 if rim_enabled_mat else 0.0
@@ -448,12 +447,10 @@ def build_vtoon_slot_from_mat(
         light_min = max(floats.get("_LightMinLimit", 0.30), 0.50)
         light_max = floats.get("_LightMaxLimit", 1.0)
         use_rim_default = 1.0 if floats.get("_UseRim", 0.0) >= 0.5 else 0.55
-        use_matcap_default = 1.0
     else:
         light_min = max(floats.get("_LightMinLimit", 0.06), 0.14)
         light_max = min(floats.get("_LightMaxLimit", 1.0), 0.92)
         use_rim_default = 1.0 if rim_enabled_mat else 0.0
-        use_matcap_default = gloss_info["use_matcap"]
 
     cull_mode = floats.get("_Cull", 2.0)
     double_sided = 1.0 if cull_mode < 0.5 else 0.0
@@ -756,6 +753,7 @@ DEFAULT_GLOBAL_CONFIG = {
     "min_world_lum": "0.25",
     "max_world_lum": "0.86",
     "sun_soft_cap": "0.96",
+    "flat_light": "1.00",
     "ambient_boost": "1.00",
     "shadow_scale": "0.85",
     "alpha_boost": "1.00",

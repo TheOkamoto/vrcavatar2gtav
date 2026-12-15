@@ -153,7 +153,12 @@ def release_and_reparent(
     parent_tags: Mapping[str, int],
 ) -> Set[str]:
     """Release unreachable riders, then reparent far discarded chains onto nearest ped bones."""
-    release_far_riders(bone_map, physbone_cfg.get("riders"), chain_specs, rest_place)
+    def _ped_place(bone_name: str) -> Optional[Tuple[float, float, float]]:
+        place = rest_place(bone_name)
+        return None if place is None else (place[0] * scale_factor, place[1] * scale_factor, place[2] * scale_factor + z_offset)
+
+    # both measured on the ped: MIN_REACH is metres of the character in game, not of the source avatar
+    release_far_riders(bone_map, physbone_cfg.get("riders"), chain_specs, _ped_place)
     src_parents = {
         bone_item.name.lower(): bone_item.parent.name for bone_item in src_armature.data.bones if bone_item.parent is not None
     }
@@ -162,10 +167,6 @@ def release_and_reparent(
         if bone_item.name in parent_tags:
             point = (ped_armature.matrix_world @ bone_item.matrix_local).translation
             ped_candidates[bone_item.name] = (float(point.x), float(point.y), float(point.z))
-
-    def _ped_place(bone_name: str) -> Optional[Tuple[float, float, float]]:
-        place = rest_place(bone_name)
-        return None if place is None else (place[0] * scale_factor, place[1] * scale_factor, place[2] * scale_factor + z_offset)
 
     return reparent_far_discarded(
         bone_map, physbone_cfg.get("riders"), physbone_cfg.get("hanging"), src_parents, _ped_place, ped_candidates

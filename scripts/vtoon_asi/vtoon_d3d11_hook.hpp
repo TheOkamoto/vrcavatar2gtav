@@ -867,6 +867,7 @@ private:
         globPtr->globalParams0[2] = runtimeConfig_.minWorldLum; globPtr->globalParams0[3] = runtimeConfig_.maxWorldLum;
         globPtr->globalParams1[0] = runtimeConfig_.sunSoftCap; globPtr->globalParams1[1] = runtimeConfig_.ambientBoost;
         globPtr->globalParams1[2] = runtimeConfig_.shadowScale; globPtr->globalParams1[3] = runtimeConfig_.alphaBoost;
+        globPtr->lightParams[0] = runtimeConfig_.flatLight;
         globPtr->charParams[0] = static_cast<float>(charId); globPtr->charParams[1] = hasDirectionalLight ? 1.0f : 0.0f;
         globPtr->charParams[2] = (charProf && charProf->lutSrv) ? (charProf->shadowSrv ? 2.0f : 1.0f) : 0.0f; // 2 = t21 shadow map bound
         globPtr->charParams[3] = (charProf && charProf->matcapSrv) ? (1.0f + static_cast<float>(charProf->matcapLayout)) : 0.0f;

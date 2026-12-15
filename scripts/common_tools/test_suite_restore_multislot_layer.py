@@ -1327,6 +1327,10 @@ def _test_single_tex_ytd_and_physbone_unwrap() -> bool:
     rig_ok = (rig_ok and verified == {"bone", "bone.002", "bow"}
               and disc_map == {"bone": "SKEL_Head", "bone.002": "SKEL_Head", "hair1": "SKEL_Head", "hair2": "SKEL_Head", "bow": "SKEL_Head"}
               and resolved_head == "SKEL_Head" and resolved_child == "SKEL_Head")
+    # Blender names a duplicate `Strap.001` where Unity says `Strap 1`: the verified placement must still be found
+    strap_hit = [rig_layer._resolve_universal_target_bone("Strap.001", "Strap", {"strap 1": "SKEL_Head"}, {"strap.001": "UpperLeg_R"}, names)
+                 for names in ({"strap 1"}, set())]
+    rig_ok = rig_ok and strap_hit[0] == "SKEL_Head" and strap_hit[1] != "SKEL_Head"
     import physbone_cfg_ini_layer
 
     with tempfile.TemporaryDirectory() as folder:  # a bone name with `%` survives the cfg
@@ -1742,6 +1746,24 @@ def _test_multislot_proportional_progress() -> bool:
     return math_ok and monotonic_ok and slots_labeled_ok and csharp_runner_ok and max_prio_ok
 
 
+def _test_rider_reach_uses_ped_scale() -> bool:
+    """A rider within the 10 cm floor on the source avatar, but beyond it on a taller ped, is released."""
+    from types import SimpleNamespace
+
+    import u2r_rider_reach
+
+    places = {"root": (0.0, 0.0, 0.0), "tip": (0.0, 0.0, 0.02), "charm": (0.0, 0.0, 0.09)}
+    armature = SimpleNamespace(data=SimpleNamespace(bones=[]), matrix_world=None)
+    results = []
+    for scale in (1.0, 2.0):
+        bone_map = {"charm": "PB_Root"}
+        u2r_rider_reach.release_and_reparent(
+            bone_map, {"riders": {"charm": "SKEL_Head|charm"}}, [("Key", "Name", ("root", "tip"), ("PB_Root", "PB_Tip"))],
+            places.get, armature, armature, scale, 0.0, {})
+        results.append(bone_map["charm"])
+    return results == ["PB_Root", "SKEL_Head"]
+
+
 def _test_story_npc_profile_ids() -> bool:
     """Each story character gets its own VToon profile, even after partial registry resets."""
     import tempfile
@@ -1764,7 +1786,20 @@ def _test_story_npc_profile_ids() -> bool:
         next_id = npc_registry_helper.reserve_vtoon_char_id("ig_maude", guard_root)
         ini_guard_ok = next_id == 7
 
-    return seq_ok and ini_guard_ok
+    with tempfile.TemporaryDirectory(prefix="u2r_npc_recycle_") as full_dir:
+        root = Path(full_dir)  # every id taken; c10 and c11 were uninstalled, the game INI still lists c11
+        npc_registry_helper.save_npc_registry({
+            "npcs": {f"ig_c{num}": {} for num in range(4, 32) if num not in (10, 11)},
+            "vtoon_char_ids": {f"c{num}": num for num in range(4, 32)},
+        }, root)
+        (root / "GTAVVToon.ini").write_text("[Char_11]\nname = ig_c11\n", encoding="utf-8")
+        old_pkg = root / "npcs" / "ig_c10" / "5_rpf_package" / "GTAVVToon.ini"
+        old_pkg.parent.mkdir(parents=True, exist_ok=True)
+        old_pkg.write_text("[Char_10]\nname = ig_c10\n", encoding="utf-8")
+        recycled = [npc_registry_helper.reserve_vtoon_char_id("ig_maude", root) for _unused in range(2)]
+        recycle_ok = recycled == [10, 10]
+
+    return seq_ok and ini_guard_ok and recycle_ok
 
 
 def _test_streamed_npc_drops_cloth() -> bool:
@@ -1902,7 +1937,7 @@ def _test_parallel_slot_runner() -> bool:
             serial_ok = serial_ok and (
                 parallel.resolve_job_count(three_slots) == 3 and parallel.resolve_job_count(big_slots) == 1
             )
-    npc_ok = _test_story_npc_profile_ids() and _test_streamed_npc_drops_cloth() and _test_dlc_only_npc_install_path()
+    npc_ok = _test_story_npc_profile_ids() and _test_streamed_npc_drops_cloth() and _test_dlc_only_npc_install_path() and _test_rider_reach_uses_ped_scale()
     return order_ok and lines_ok and failure_ok and board_ok and serial_ok and npc_ok and _test_dynamic_bone_refused()
 
 

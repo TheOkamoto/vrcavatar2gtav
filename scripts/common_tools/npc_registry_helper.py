@@ -481,8 +481,8 @@ def _story_character_key(ped_name: str) -> str:
 def _collect_external_vtoon_char_ids(
     registry: Dict[str, Any],
     project_root: Optional[Path] = None,
-) -> Dict[int, str]:
-    """Scan existing GTAVVToon.ini files and registry entries for occupied `[Char_<id>]` slots."""
+) -> Tuple[Dict[int, str], Dict[int, set]]:
+    """Occupied `[Char_<id>]` slots: (live claims: registry, project and game INIs; claims of packages in npcs\\)."""
     try:
         import vtoon_profile_helper
     except ImportError:
@@ -493,6 +493,7 @@ def _collect_external_vtoon_char_ids(
         resolved_root / "GTAVVToon.ini",
         resolved_root / "configs" / "GTAVVToon.ini",
     ]
+    package_inis: List[Path] = []
     npcs_dir = resolved_root / "npcs"
     if npcs_dir.is_dir():
         for npc_subdir in sorted(npcs_dir.iterdir()):
@@ -501,9 +502,9 @@ def _collect_external_vtoon_char_ids(
             pkg_ini = npc_subdir / "5_rpf_package" / "GTAVVToon.ini"
             tex_ini = npc_subdir / "3_textures_gtav" / "GTAVVToon.ini"
             if pkg_ini.is_file():
-                ini_candidates.append(pkg_ini)
+                package_inis.append(pkg_ini)
             elif tex_ini.is_file():
-                ini_candidates.append(tex_ini)
+                package_inis.append(tex_ini)
 
     is_active_workspace = False
     try:
@@ -527,26 +528,28 @@ def _collect_external_vtoon_char_ids(
         if FIRST_NPC_VTOON_ID <= cid <= LAST_NPC_VTOON_ID:
             occupied_owners.setdefault(cid, _story_character_key(npc_name))
 
-    seen_paths: set[str] = set()
-    for ini_path in ini_candidates:
+    def _claims(ini_path: Path) -> List[Tuple[int, str]]:
         if not ini_path.is_file():
-            continue
-        norm_key = str(ini_path).lower()
-        if norm_key in seen_paths:
-            continue
-        seen_paths.add(norm_key)
+            return []
         try:
             _, chars_map = vtoon_profile_helper._parse_existing_ini(ini_path)
         except Exception:
-            continue
+            return []
+        found: List[Tuple[int, str]] = []
         for cid, entry in chars_map.items():
             if FIRST_NPC_VTOON_ID <= int(cid) <= LAST_NPC_VTOON_ID:
                 meta = entry.get("meta") if isinstance(entry, dict) else {}
                 raw_name = str((meta or {}).get("name", "")).strip()
-                owner_key = _story_character_key(raw_name) if raw_name else f"char_{int(cid)}"
-                occupied_owners[int(cid)] = owner_key
+                found.append((int(cid), _story_character_key(raw_name) if raw_name else f"char_{int(cid)}"))
+        return found
 
-    return occupied_owners
+    for ini_path in ini_candidates:  # the game INI comes last and wins
+        occupied_owners.update(_claims(ini_path))
+    packaged: Dict[int, set] = {}
+    for ini_path in package_inis:
+        for cid, owner_key in _claims(ini_path):
+            packaged.setdefault(cid, set()).add(owner_key)
+    return occupied_owners, packaged
 
 
 def reserve_vtoon_char_id(ped_name: str, project_root: Optional[Path] = None) -> int:
@@ -559,25 +562,25 @@ def reserve_vtoon_char_id(ped_name: str, project_root: Optional[Path] = None) ->
     registry = load_npc_registry(project_root)
     reserved = registry.setdefault("vtoon_char_ids", {})
     wanted = _story_character_key(ped_name)
-    external_owners = _collect_external_vtoon_char_ids(registry, project_root)
+    live, packaged = _collect_external_vtoon_char_ids(registry, project_root)
+    installed = {_story_character_key(name) for name in registry.get("npcs") or {}}
     if wanted in reserved:
         existing_id = int(reserved[wanted])
-        ext_owner = external_owners.get(existing_id)
-        if ext_owner is None or ext_owner == wanted:
+        if existing_id in live:
+            kept = live[existing_id] == wanted
+        else:  # a package left in npcs\\ by a character the registry no longer knows does not hold an id
+            owners = packaged.get(existing_id, set())
+            kept = wanted in owners or not owners & (installed | set(reserved))
+        if kept:
             return existing_id
 
-    used_ids = {int(val) for val in reserved.values()} | set(external_owners.keys())
+    used_ids = {int(val) for val in reserved.values()} | set(live) | set(packaged)
     free = [slot for slot in range(FIRST_NPC_VTOON_ID, LAST_NPC_VTOON_ID + 1) if slot not in used_ids]
-    if not free:  # give back the ids of characters that are no longer installed
-        installed = {_story_character_key(name) for name in registry["npcs"]}
-        for stale in [
-            key
-            for key, cid in list(reserved.items())
-            if key not in installed and external_owners.get(int(cid)) in (None, key)
-        ]:
-            cid_val = int(reserved.pop(stale))
-            if cid_val not in external_owners:
-                free.append(cid_val)
+    if not free:  # give back the ids of characters that are no longer installed (their packages may remain)
+        for stale in [key for key, cid in reserved.items() if key not in installed and int(cid) not in live]:
+            reserved.pop(stale)
+        claimed = {int(val) for val in reserved.values()} | set(live)
+        free = [slot for slot in range(FIRST_NPC_VTOON_ID, LAST_NPC_VTOON_ID + 1) if slot not in claimed]
     if not free:
         raise ValueError(f"No free VToon profile for {ped_name}: restore one of the installed characters first")
     reserved[wanted] = min(free)

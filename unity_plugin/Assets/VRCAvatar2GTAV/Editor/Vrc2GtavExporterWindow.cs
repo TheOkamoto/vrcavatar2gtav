@@ -104,7 +104,8 @@ namespace Vrc2Gtav.Editor
                 EditorGUILayout.Space(6f);
                 Vrc2GtavOptionsUi.DrawAnimatorLayersSection(_options.Shared, _avatar, _langMode, _wrapMiniLabelStyle);
                 EditorGUILayout.Space(6f);
-                DrawOptionsSection(_options.Shared, T("sec.options"));
+                DrawOptionsSection(_options.Shared, T("sec.options"),
+                    Vrc2GtavCommandBuilder.BuildTargetPedCsv(_options).Contains("player_"));
             }
             else
             {
@@ -142,7 +143,8 @@ namespace Vrc2Gtav.Editor
                     EditorGUILayout.Space(6f);
                     DrawOptionsSection(
                         activeSlot.Profile,
-                        Vrc2GtavLocalization.Format(_langMode, "sec.options_for", shortPed));
+                        Vrc2GtavLocalization.Format(_langMode, "sec.options_for", shortPed),
+                        activeSlot.PedModel.StartsWith("player_", System.StringComparison.Ordinal));
                 }
                 EditorGUILayout.Space(6f);
                 Vrc2GtavOptionsUi.DrawGlobalBatchOptions(
@@ -290,26 +292,31 @@ namespace Vrc2Gtav.Editor
             EditorGUILayout.EndVertical();
         }
 
-        private void DrawOptionsSection(Vrc2GtavSlotProfile profile, string title)
+        private void DrawOptionsSection(Vrc2GtavSlotProfile profile, string title, bool protagonistTarget)
         {
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             EditorGUILayout.LabelField(title, EditorStyles.boldLabel);
             Vrc2GtavOptionsUi.DrawBlendshapeAndRigOptions(
                 profile, _options, _langMode, EditorGUIUtility.labelWidth, ref _showAdvanced, ref _showCliPreview,
-                _paths, _paths.BackendMode, _wrapMiniLabelStyle, () => DrawMouthOpenRow(profile), () => BuildCurrentExportSpec(false), OnBackendModeChanged);
+                _paths, _paths.BackendMode, _wrapMiniLabelStyle, () => DrawMouthOpenRow(profile, protagonistTarget), () => BuildCurrentExportSpec(false), OnBackendModeChanged);
             EditorGUILayout.EndVertical();
         }
 
-        private void DrawMouthOpenRow(Vrc2GtavSlotProfile profile)
+        private void DrawMouthOpenRow(Vrc2GtavSlotProfile profile, bool protagonistTarget)
         {
             EditorGUILayout.BeginHorizontal();
             float nextMouthOpen = EditorGUILayout.Slider(T("opt.mouth_open"), profile.MouthOpenStrength, 0f, 1f);
             profile.MouthOpenStrength = Mathf.Round(Mathf.Clamp01(nextMouthOpen) * 100f) / 100f;
             if (GUILayout.Button("0.70", GUILayout.Width(44f))) profile.MouthOpenStrength = 0.70f;
             EditorGUILayout.EndHorizontal();
-            profile.DisableIdleMouthOpen = EditorGUILayout.ToggleLeft(
-                new GUIContent(T("opt.disable_idle_mouth"), T("opt.disable_idle_mouth.tip")),
-                profile.DisableIdleMouthOpen);
+            bool shownLock = profile.IdleMouthChosen ? profile.DisableIdleMouthOpen : protagonistTarget;
+            bool nextLock = EditorGUILayout.ToggleLeft(
+                new GUIContent(T("opt.disable_idle_mouth"), T("opt.disable_idle_mouth.tip")), shownLock);
+            if (nextLock != shownLock)
+            {
+                profile.DisableIdleMouthOpen = nextLock;
+                profile.IdleMouthChosen = true;
+            }
         }
 
         private void DrawToolsSection(float baseLabelW)

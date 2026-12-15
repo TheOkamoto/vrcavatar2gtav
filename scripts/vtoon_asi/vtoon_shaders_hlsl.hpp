@@ -493,6 +493,7 @@ cbuffer VToonGlobalCB : register(b7) {
     VToonMaterialData activeMaterials[16];
     float4 outlineParams; // overlay only; declared to reach the member after it
     float4 emisAnim[33];  // vtoon_emission_anim.hpp
+    float4 lightParams;  // x = flat_light (1 = one light direction per view, as lilToon lights an avatar)
 };
 
 // vtoon_zwrite_pass.hpp: x = 0 every fragment, 1 = hair slots only (depth writes on), 2 = every slot except hair;
@@ -611,12 +612,15 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
 
     float evalNormZ = isHairSlot ? lerp(surfNormal.z, max(surfNormal.z, 0.20), 0.80) : surfNormal.z;
     float3 evalNormal = isHairSlot ? normalize(float3(surfNormal.xy, evalNormZ)) : surfNormal;
-    float ambFactor = max(0.0, evalNormZ + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
+    // lilToon lights an avatar with one light colour; only the cel steps follow the pixel normal. Taking the ambient
+    // from each normal modelled noses and mouths like clay.
+    float3 lightNormal = normalize(lerp(evalNormal, normalize(float3(viewVec.xy, length(viewVec.xy) * 0.5 + 1e-4)), saturate(lightParams.x)) + float3(0.0, 0.0, 1e-4));
+    float ambFactor = max(0.0, lightNormal.z + gLightNaturalAmbient0.w) * gLightNaturalAmbient1.w;
     float3 natBase = gLightNaturalAmbient0.xyz * ambFactor + gLightNaturalAmbient1.xyz;
     float3 intAmb = gLightArtificialInt0.xyz * ambFactor + gLightArtificialInt1.xyz;
     float3 extAmb = gLightArtificialExt0.xyz * ambFactor + gLightArtificialExt1.xyz;
     float natScale = saturate(globalScalars.z);
-    float ambientZ = saturate(surfNormal.z * 0.5 + 0.5);
+    float ambientZ = saturate(lightNormal.z * 0.5 + 0.5);
     float vertAo = max(inputData.vertColor0.r, 0.25);
     float hemiNat = (abs(gDynamicBakesAndWetness.x) + abs(gDynamicBakesAndWetness.y) > 0.001)
         ? saturate(ambientZ * gDynamicBakesAndWetness.y + gDynamicBakesAndWetness.x)
@@ -630,7 +634,7 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     float artRaw = saturate(vertAo * globalScalars.y * (ambientZ + 0.3) * max(artGate, 0.25));
     float artAo = artRaw * artRaw;
     float3 dirAxis = float3(gLightArtificialInt1.w, gLightArtificialExt0.w, gLightArtificialExt1.w);
-    float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, evalNormal)) + natBase;
+    float3 skyAmb = gDirectionalAmbientColour.xyz * saturate(dot(dirAxis, lightNormal)) + natBase;
     float fwdSsaoMod = isHairSlot ? 0.975 : 0.89;
     float3 artAmb = lerp(extAmb, intAmb, intWeight) * (artAo * fwdSsaoMod);
     float3 combinedAmbient = artAmb + skyAmb * (naturalAo * fwdSsaoMod);

@@ -59,6 +59,18 @@ public:
         AppendStatus("animator_autotest loaded, shots=" + std::to_string(shotList_.size()));
     }
 
+    /** Shot being run, top left, so a screenshot or a video frame says which character and step it shows. */
+    void DrawShotLabel(VToonNativeInvoker& natives) {
+        if (labelText_.empty()) return;
+        natives.Call(kSetTextFont, 0);
+        natives.Call(kSetTextScale, 0.0f, 0.45f);
+        natives.Call(kSetTextColour, 255, 235, 90, 255);
+        natives.Call(kSetTextOutline);
+        natives.Call(kBeginTextDisplay, "STRING");
+        natives.Call(kAddTextPlayerName, labelText_.c_str());
+        natives.Call(kEndTextDisplay, 0.012f, 0.012f, 0);
+    }
+
     bool IsActive() const { return testStage_ != kStageIdle && testStage_ != kStageDone; }
 
     bool Tick(VToonNativeInvoker& natives) {
@@ -70,6 +82,7 @@ public:
             natives.Call(kHideHudComponent, 10);
             natives.Call(kSetMaxWanted, 0);  // test spots include restricted areas: no police
             natives.Call(kPoliceIgnore, natives.CallInt(kPlayerId), true);
+            DrawShotLabel(natives);
         }
         switch (testStage_) {
             case kStageWaitWorld: TickWaitWorld(natives, nowMs); break;
@@ -112,6 +125,8 @@ private:
         float lookPitchDeg = 0.0f;       // first person: how far the spinning view tips up and down (sine of the heading)
         bool firstPerson = false;  // `view = first_person`: the game's own first-person camera instead of the framing camera
         float aimHeight = 0.0f;  // raises or lowers what the camera looks at (negative: feet)
+        int hour = -1;  // `hour`/`weather`: this shot's light, one run can cover day, dusk and night
+        std::string weather;
         std::string npcModel;  // one model, or a comma list for a row of peds side by side
         float rowSpacing = 1.1f;
         int rowFocus = -1;        // `focus = index`: which ped of the row the camera looks at (default: the middle one)
@@ -154,6 +169,14 @@ private:
     static constexpr uint64_t kSetWantedLevel = 0x39FF19C64EF7DA5Bull;
     static constexpr uint64_t kSetMaxWanted = 0xAA5F02DB48D704B9ull;
     static constexpr uint64_t kDisplayHud = 0xA6294919E56FF02Aull;
+    static constexpr uint64_t kSetTextFont = 0x66E0276CC5F6B9DAull;
+    static constexpr uint64_t kSetTextScale = 0x07C837F9A01C34C9ull;
+    static constexpr uint64_t kSetTextColour = 0xBE6B23FFA53FB442ull;
+    static constexpr uint64_t kSetTextOutline = 0x2513DFB0FB8400FEull;
+    static constexpr uint64_t kBeginTextDisplay = 0x25FBB336DF1804CBull;
+    static constexpr uint64_t kAddTextPlayerName = 0x6C188BE134E074AAull;
+    static constexpr uint64_t kEndTextDisplay = 0xCD015E5BB0D96A57ull;
+    std::string labelText_;  // member: the native keeps the pointer until the frame is drawn
     static constexpr uint64_t kDisplayRadar = 0xA0EBB943C300E693ull;
     static constexpr uint64_t kHideHudComponent = 0x6806C51AD12B83B8ull;
     static constexpr uint64_t kPoliceIgnore = 0x32C62AA929C2DA6Aull;
@@ -235,6 +258,8 @@ private:
         shotSpec.firstPerson = ReadText(iniPath, secName.c_str(), Wide("view"), Wide("")) == Wide("first_person");
         shotSpec.aimHeight = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("height"), Wide("0")).c_str(), nullptr);
         shotSpec.npcModel = Narrow(ReadText(iniPath, secName.c_str(), Wide("npc"), Wide("")));
+        shotSpec.hour = static_cast<int>(IniInt(iniPath, secName.c_str(), Wide("hour"), -1));
+        shotSpec.weather = Narrow(ReadText(iniPath, secName.c_str(), Wide("weather"), Wide("")));
         shotSpec.rowSpacing = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("spacing"), Wide("1.1")).c_str(), nullptr);
         shotSpec.rowFocus = static_cast<int>(std::wcstol(ReadText(iniPath, secName.c_str(), Wide("focus"), Wide("-1")).c_str(), nullptr, 10));
         shotSpec.hidePlayer = ReadText(iniPath, secName.c_str(), Wide("hide_player"), Wide("0")) == Wide("1");
@@ -246,7 +271,7 @@ private:
     // Pelvis, chest, head, then thigh/calf/foot and upper arm/forearm/hand of the left and the right side
     void LogPose(VToonNativeInvoker& natives, const std::string& shotName, uint64_t nowMs) {
         static const std::vector<int> kLogTags = {11816, 24818, 31086, 58271, 63931, 14201, 45509, 61163, 18905,
-                                                  51826, 36864, 52301, 40269, 28252, 57005};
+                                                  51826, 36864, 52301, 40269, 28252, 57005, 39317};  // last: SKEL_Neck_1
         const int ped = natives.CallInt(kPlayerPedId);
         std::vector<float> xyz;
         if (!VToonAnimatorDriver::Instance().PedBonePositions(natives, ped, kLogTags, xyz)) return;
@@ -297,6 +322,7 @@ private:
     void TickModel(VToonNativeInvoker& natives, uint64_t nowMs) {
         if (nowMs < waitUntilMs_) return;
         const AnimShotSpec& shotSpec = shotList_[shotCursor_];
+        labelText_ = std::to_string(shotCursor_ + 1) + "/" + std::to_string(shotList_.size()) + "  " + shotSpec.shotName;
         if (shotSpec.cutsceneName.empty()) actors_.StopCutscene(natives);
         if (!shotSpec.npcModel.empty() || !shotSpec.cutsceneName.empty()) {
             PrepareActor(natives, shotSpec, nowMs);
@@ -369,6 +395,8 @@ private:
     void TickFrame(VToonNativeInvoker& natives, uint64_t nowMs) {
         if (nowMs < waitUntilMs_) return;
         const AnimShotSpec& shotSpec = shotList_[shotCursor_];
+        natives.Call(kWeatherPersist, (shotSpec.weather.empty() ? weatherName_ : shotSpec.weather).c_str());
+        natives.Call(kSetClockTime, shotSpec.hour >= 0 ? shotSpec.hour : runHour_, 0, 0);
         if (!shotSpec.cutsceneName.empty()) {
             waitUntilMs_ = nowMs + (shotSpec.waitMs > 0 ? static_cast<uint64_t>(shotSpec.waitMs) : settleMs_);
             testStage_ = kStageSettle;

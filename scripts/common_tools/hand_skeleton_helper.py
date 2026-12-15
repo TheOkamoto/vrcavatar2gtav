@@ -81,6 +81,45 @@ VRC_LEG_BONE_CANDIDATES: Dict[str, Tuple[str, ...]] = {
     )
 }
 
+# A GTA ped turns the neck about a joint far below an anime avatar's own, carrying neck and head off the torso
+NECK_BONE_NAME = "SKEL_Neck_1"
+VRC_NECK_BONE_CANDIDATES: Dict[str, Tuple[str, ...]] = {NECK_BONE_NAME: ("Neck", "neck")}
+TEMPLATE_NECK_KEY = "u2r_template_neck"
+
+
+def vet_neck_target(ped_armature_obj, bone_world_targets: Dict[str, Any]) -> bool:
+    """
+    Keep the neck move only when the avatar's neck joint lies between chest and head, and remember on the armature
+    where the template had it: mesh heuristics (face normals, torso bounds, damage zones) keep measuring from there,
+    so the move changes the pivot and nothing else. Call before relocating; the same dict then patches the .yft.
+    """
+    target = bone_world_targets.get(NECK_BONE_NAME)
+    kept = "[Skeleton] Neck pivot kept at the template: no centred avatar neck joint between chest and head"
+    if target is None:
+        print(kept, flush=True)
+        return False
+    bones = ped_armature_obj.data.bones
+    matrix = ped_armature_obj.matrix_world
+    chest, neck, head = (bones.get(name) for name in ("SKEL_Spine3", NECK_BONE_NAME, "SKEL_Head"))
+    if chest is None or neck is None or head is None or not (
+            (matrix @ chest.head_local).z + 0.05 < target.z < (matrix @ head.head_local).z - 0.02
+            and abs(target.x - (matrix @ neck.head_local).x) < 0.02):
+        del bone_world_targets[NECK_BONE_NAME]
+        print(kept, flush=True)
+        return False
+    template = matrix @ neck.head_local
+    ped_armature_obj[TEMPLATE_NECK_KEY] = [float(template.x), float(template.y), float(template.z)]
+    print(f"[Skeleton] Neck pivot follows the avatar: {100 * (target.z - template.z):+.1f} cm", flush=True)
+    return True
+
+
+def template_neck_world(armature_obj) -> Optional[Tuple[float, float, float]]:
+    """World position the template skeleton had the neck at, or None when it was not moved."""
+    getter = getattr(armature_obj, "get", None)
+    stored = getter(TEMPLATE_NECK_KEY) if callable(getter) else None
+    return None if stored is None else (float(stored[0]), float(stored[1]), float(stored[2]))
+
+
 # Bones under these move along with their relocated parent
 LIMB_SUBTREE_ROOTS = ("SKEL_L_Clavicle", "SKEL_R_Clavicle", "SKEL_L_Thigh", "SKEL_R_Thigh")
 
@@ -267,7 +306,8 @@ def extract_avatar_arm_hand_targets(
     pose_by_key: Dict[str, Any] = {}
     for pose_bone in fbx_armature_obj.pose.bones:
         pose_by_key.setdefault(norm_key(pose_bone.name), pose_bone)
-    for gtav_bone_name, candidate_names in {**VRC_ARM_HAND_BONE_CANDIDATES, **VRC_LEG_BONE_CANDIDATES}.items():
+    for gtav_bone_name, candidate_names in {**VRC_ARM_HAND_BONE_CANDIDATES, **VRC_LEG_BONE_CANDIDATES,
+                                             **VRC_NECK_BONE_CANDIDATES}.items():
         matched_pose_bone = match_source_bone(
             fbx_armature_obj.pose.bones, candidate_names, pose_by_key, norm_key, humanoid_names or {}
         )
@@ -747,6 +787,7 @@ def patch_yft_skeleton(
     total_bones_count = 0
     identity_matrix = mathutils.Matrix.Identity(4)
     zero_delta = mathutils.Vector((0.0, 0.0, 0.0))
+    expected_positions: Dict[str, mathutils.Vector] = {}
 
     def walk_yft_bone(
         bone_node,
@@ -779,7 +820,9 @@ def patch_yft_skeleton(
 
         delta_world = new_world_pos - old_world_pos
         new_local_trans = new_parent_world.inverted() @ new_world_pos
-        if delta_world.length > 1e-6:
+        expected_positions[bone_node.name] = new_world_pos.copy()
+        # The stored translation is relative to the parent: a bone that stays put under a moved parent changes too
+        if (new_local_trans - old_local_trans).length > 1e-6:
             bone_node.default_translation = pymateria_root.Vector4f(
                 float(new_local_trans.x),
                 float(new_local_trans.y),
@@ -894,7 +937,9 @@ def patch_yft_skeleton(
         verify_fragment.drawable.skeleton.root_bone, identity_matrix
     )
 
-    combined_targets = dict(bone_world_targets)
+    # Every bone, not only the moved ones: the ASI and the skinning read the whole skeleton
+    combined_targets = dict(expected_positions)
+    combined_targets.update(bone_world_targets)
     combined_targets.update(expected_custom_positions)
 
     max_roundtrip_error = 0.0

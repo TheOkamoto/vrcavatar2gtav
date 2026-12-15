@@ -1482,8 +1482,11 @@ def apply_face_and_neck_split_normals(
     head_world = (armature_obj.matrix_world @ head_bone.head_local).copy()
     neck_bone = armature_obj.data.bones.get("SKEL_Neck_1")
     if neck_bone is not None:
+        import hand_skeleton_helper
+
         neck_world = (armature_obj.matrix_world @ neck_bone.head_local).copy()
-        neck_pos = (float(neck_world.x), float(neck_world.y), float(neck_world.z))
+        neck_pos = hand_skeleton_helper.template_neck_world(armature_obj) or (
+            float(neck_world.x), float(neck_world.y), float(neck_world.z))
     else:
         neck_pos = (float(head_world.x), float(head_world.y) + 0.025, float(head_world.z) - 0.11)
     head_pos = (float(head_world.x), float(head_world.y), float(head_world.z))

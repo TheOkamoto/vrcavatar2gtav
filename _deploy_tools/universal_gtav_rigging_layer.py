@@ -1383,7 +1383,9 @@ def _resolve_universal_target_bone(
     def _name_hit_belongs_here(bone_name: str, name_hit: str) -> bool:
         # The PhysBone map is keyed by Unity bone names, and unrelated parts reuse names (`Bone`, `Bone.001`).
         # A hit pointing to another limb than the bone's own hierarchy belongs to a different bone.
-        if name_hit.startswith("PB_") or not src_parent_lookup or (verified_bones and bone_name.strip().lower() in verified_bones):
+        low_bone = bone_name.strip().lower()
+        unity_form = re.sub(r"\.(\d{3})$", lambda hit: f" {int(hit.group(1))}", low_bone)  # Blender `.001` is Unity ` 1`
+        if name_hit.startswith("PB_") or not src_parent_lookup or (verified_bones and {low_bone, unity_form} & set(verified_bones)):
             return True
         # a "shoulder" bone hanging from the upper arm is not the shoulder: it has to follow the arm
         parent_hit = _structural_hit((src_parent_lookup or {}).get(bone_name.strip().lower(), ""))
@@ -1847,7 +1849,10 @@ def _resolve_torso_bounds(armature_obj) -> tuple:
         chest_z_min = float((mtx @ spine_bone.head_local).z) - 0.060
     neck_bone = bones.get("SKEL_Neck_1") or bones.get("SKEL_Head")
     if neck_bone is not None:
-        chest_z_max = float((mtx @ neck_bone.head_local).z) + 0.025
+        import hand_skeleton_helper
+
+        template_neck = hand_skeleton_helper.template_neck_world(armature_obj)
+        chest_z_max = (template_neck[2] if template_neck else float((mtx @ neck_bone.head_local).z)) + 0.025
     return medial_limit, chest_z_min, max(chest_z_min + 0.150, chest_z_max)
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import subprocess
 import tempfile
@@ -80,6 +81,77 @@ def run_constraint_checks(print_status_result) -> bool:
             and len(plan["runtime_candidates"]) == 1
         )
 
+        # A constraint on a bone that lands on the game's own skeleton never becomes a runtime solver
+        body_plan = con_layer.plan_constraints_for_rig(
+            extracted, src_parent_lookup=src_parents, pb_bone_map_lower={"hips_l": "SKEL_Pelvis"}, resolve_bone_func=resolve_func,
+            target_bones=set(target_bones), used_custom_bones=120, max_custom_bones=128,
+            compute_tag_func=presets.compute_gtav_bone_tag, vanilla_tags=presets.VANILLA_RESERVED_BONE_TAGS,
+        )
+        plan_ok = plan_ok and not any(str(rec[0]).startswith("SKEL_") for rec in body_plan["runtime_candidates"])
+
+        # A weighted constraint bone brings every custom bone above it, and nothing else
+        needed = {"pb_leaf"}
+        con_layer._close_over_custom_parents(needed, [{"name": name, "parent": parent} for name, parent in (
+            ("PB_Root", "SKEL_Head"), ("PB_Mid", "PB_Root"), ("PB_Leaf", "PB_Mid"), ("PB_Other", "PB_Root"))])
+        plan_ok = plan_ok and needed == {"pb_leaf", "pb_mid", "pb_root"}
+
+        # The game turns its roll bones itself: no runtime solver on them either
+        roll_plan = con_layer.plan_constraints_for_rig(
+            extracted, src_parent_lookup=src_parents, pb_bone_map_lower={"hips_l": "RB_L_ThighRoll"}, resolve_bone_func=resolve_func,
+            target_bones=set(target_bones) | {"RB_L_ThighRoll"}, used_custom_bones=120, max_custom_bones=128,
+            compute_tag_func=presets.compute_gtav_bone_tag, vanilla_tags=presets.VANILLA_RESERVED_BONE_TAGS,
+        )
+        plan_ok = plan_ok and not any(rec[0] == "RB_L_ThighRoll" for rec in roll_plan["runtime_candidates"])
+
+        # A child listed before its constrained parent still hangs from the bone made for that parent
+        nested = [dict(extracted[2], target=name, parent=parent) for name, parent in (("Aim_Child", "Aim_Root"), ("Aim_Root", "Head"))]
+        nest_plan = con_layer.plan_constraints_for_rig(
+            nested, src_parent_lookup=src_parents, pb_bone_map_lower={}, resolve_bone_func=resolve_func,
+            target_bones=set(target_bones), used_custom_bones=0, max_custom_bones=128,
+            compute_tag_func=presets.compute_gtav_bone_tag, vanilla_tags=presets.VANILLA_RESERVED_BONE_TAGS,
+        )
+        made = {spec["src_name"]: spec for spec in nest_plan["allocated_bones"]}
+        plan_ok = plan_ok and len(made) == 2 and made["Aim_Child"]["parent"] == made["Aim_Root"]["name"]
+
+        # Position + Rotation on one object both reach the ped, on one bone; a copy of either adds nothing
+        pair = [dict(extracted[2], target="Con_Bone", parent="Head", target_path="Head/Con_Bone", kind=kind, axes_mask=mask)
+                for kind, mask in (("position", 7), ("rotation", 56), ("rotation", 56))]
+        pair_plan = con_layer.plan_constraints_for_rig(
+            pair, src_parent_lookup=src_parents, pb_bone_map_lower={}, resolve_bone_func=resolve_func,
+            target_bones=set(target_bones), used_custom_bones=0, max_custom_bones=128,
+            compute_tag_func=presets.compute_gtav_bone_tag, vanilla_tags=presets.VANILLA_RESERVED_BONE_TAGS,
+        )
+        stacked = pair_plan["runtime_candidates"]
+        plan_ok = plan_ok and len(pair_plan["allocated_bones"]) == 1 and len({rec[0] for rec in stacked}) == 1
+        plan_ok = plan_ok and [rec[2]["kind"] for rec in stacked] == ["position", "rotation"]
+
+        # A first constraint with no usable source leaves the bone alone: the next one must not move its weights
+        lost = [dict(pair[0], sources=[{"name": "Nowhere", "weight": 1.0}]), dict(pair[1], axes_mask=63)]
+        lost_plan = con_layer.plan_constraints_for_rig(
+            lost, src_parent_lookup=src_parents, pb_bone_map_lower={}, resolve_bone_func=resolve_func,
+            target_bones=set(target_bones), used_custom_bones=0, max_custom_bones=128,
+            compute_tag_func=presets.compute_gtav_bone_tag, vanilla_tags=presets.VANILLA_RESERVED_BONE_TAGS,
+            armature_bones_lower={"con_bone", "head", "left leg"},
+        )
+        plan_ok = plan_ok and not lost_plan["runtime_candidates"] and "con_bone" not in lost_plan["weight_splits"]
+
+        # A plain bone between two constrained ones: the lower new bone still hangs from the upper new bone
+        chain_parents = dict(src_parents, **{"mid": "Aim_Root", "aim_root": "Head"})
+        chain = [dict(extracted[2], target=name, parent=parent) for name, parent in (("Aim_Child", "Mid"), ("Aim_Root", "Head"))]
+        chain_plan = con_layer.plan_constraints_for_rig(
+            chain, src_parent_lookup=chain_parents, pb_bone_map_lower={},
+            resolve_bone_func=lambda name: "SKEL_Head",
+            target_bones=set(target_bones), used_custom_bones=0, max_custom_bones=128,
+            compute_tag_func=presets.compute_gtav_bone_tag, vanilla_tags=presets.VANILLA_RESERVED_BONE_TAGS,
+        )
+        made = {spec["src_name"]: spec for spec in chain_plan["allocated_bones"]}
+        plan_ok = plan_ok and made["Aim_Child"]["parent"] == made["Aim_Root"]["name"]
+
+        # A story character's post-NDMF bake (collider_bake) must not feed the planner: its gimmick
+        # constraints moved breast, neck and twist weights (Airi Mini Stack went from 19 to 107 bones)
+        prepare_src = inspect.getsource(con_layer.prepare_blender_constraint_plan)
+        plan_ok = plan_ok and "collider_bake" not in prepare_src
+
         # 3. INI roundtrip & multi-ped merge scoping
         ini_path = tmp_dir / "GTAVPhysBones.ini"
         con_alpha = {
@@ -101,7 +173,7 @@ def run_constraint_checks(print_status_result) -> bool:
         # 4. C++ runtime harness compilation & execution
         binary = u2r_cloth_motion.build_harness(tmp_dir / "cpp_build", HARNESS, "u2r_constraints_harness") if os.name == "nt" else None
         cpp_ok = True if binary is None else subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout.split() == [
-            "loaded=1", "rot=1", "parent=1", "aim=1", "snap=3"
+            "loaded=1", "rot=1", "parent=1", "aim=1", "missing=1", "stacked=1", "snap=7"
         ]
 
     wired_ok = all(text in (repo / path).read_text(encoding="utf-8", errors="ignore") for path, text in (

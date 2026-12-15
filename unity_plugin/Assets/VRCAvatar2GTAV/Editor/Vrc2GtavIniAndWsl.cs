@@ -383,7 +383,9 @@ namespace Vrc2Gtav.Editor
         public float EyeBlinkStrength;
         public bool ForceBlink;
         public float MouthOpenStrength = 0.70f;
+        // Idle jaw lock: until the user ticks the box, the pipeline decides per ped (on for the protagonists only)
         public bool DisableIdleMouthOpen = true;
+        public bool IdleMouthChosen = false;
         public bool BloodDecals = true;
         public bool PhysBoneColliders = true;
         public bool OutlineHull;
@@ -437,6 +439,7 @@ namespace Vrc2Gtav.Editor
             ForceBlink = src.ForceBlink;
             MouthOpenStrength = src.MouthOpenStrength;
             DisableIdleMouthOpen = src.DisableIdleMouthOpen;
+            IdleMouthChosen = src.IdleMouthChosen;
             BloodDecals = src.BloodDecals;
             PhysBoneColliders = src.PhysBoneColliders;
             OutlineHull = src.OutlineHull;

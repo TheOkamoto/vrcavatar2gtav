@@ -27,7 +27,7 @@ int main() {
     const char* tmpPath = "tmp_constraints_test.ini";
     {
         std::ofstream out(tmpPath);
-        out << "[General]\nenabled = 1\ntarget_ped_model = test_ped\nconstraint_count = 3\n\n";
+        out << "[General]\nenabled = 1\ntarget_ped_model = test_ped\nconstraint_count = 7\n\n";
         out << "[Constraint_0]\nmodel = test_ped\nname = PB_ConRot\ntag = 40001\nparent_name = SKEL_Pelvis\nparent_tag = 56200\n";
         out << "kind = 0\nglobal_weight = 1.0\naxes_mask = 56\nsolve_local = 0\n";
         out << "rest_local_pos = 0.0, 0.1, 0.0\nrest_local_rot = 0, 0, 0, 1\n";
@@ -44,11 +44,24 @@ int main() {
         out << "kind = 3\nglobal_weight = 1.0\naxes_mask = 56\nsolve_local = 0\n";
         out << "rest_local_pos = 0.0, 0.0, 0.0\nrest_local_rot = 0, 0, 0, 1\n";
         out << "rest_obj_pos = 0.0, 0.0, 0.0\nrest_obj_rot = 0, 0, 0, 1\naim_dir_obj = 0, 1, 0\n";
-        out << "source_count = 1\nsrc_0_name = SrcA\nsrc_0_tag = 40002\nsrc_0_weight = 1.0\nsrc_0_rest_pos = 0.0, 1.0, 0.0\nsrc_0_rest_rot = 0,0,0,1\n";
+        out << "source_count = 1\nsrc_0_name = SrcA\nsrc_0_tag = 40002\nsrc_0_weight = 1.0\nsrc_0_rest_pos = 0.0, 1.0, 0.0\nsrc_0_rest_rot = 0,0,0,1\n\n";
+        // Parent whose first source is missing on the ped: the second one must keep its own rest pose
+        out << "[Constraint_3]\nmodel = test_ped\nname = PB_ConMissing\nparent_name = SKEL_Pelvis\nkind = 1\naxes_mask = 63\n";
+        out << "rest_local_pos = 0.0, 0.3, 0.0\nrest_local_rot = 0,0,0,1\nrest_obj_pos = 0.0, 0.3, 0.0\nrest_obj_rot = 0,0,0,1\n";
+        out << "source_count = 2\nsrc_0_weight = 0.5\nsrc_0_rest_pos = 0.5, 0, 0\nsrc_0_rest_rot = 0,0,0,1\n";
+        out << "src_1_weight = 0.5\nsrc_1_rest_pos = -0.1, 0, 0\nsrc_1_rest_rot = 0,0,0,1\n\n";
+        // Position, Rotation and a Y-only Rotation on one bone: the position and the Z turn must survive
+        for (int stackedIdx = 4; stackedIdx < 7; ++stackedIdx) {
+            out << "[Constraint_" << stackedIdx << "]\nmodel = test_ped\nname = PB_ConStack\nparent_name = SKEL_Pelvis\n";
+            out << (stackedIdx == 6 ? "global_weight = 0.5\n" : "");  // weighs its own axis only
+            out << "kind = " << (stackedIdx == 4 ? "2\naxes_mask = 7\n" : (stackedIdx == 5 ? "0\naxes_mask = 56\n" : "0\naxes_mask = 16\n"));
+            out << "rest_local_pos = 0.0, 0.4, 0.0\nrest_local_rot = 0,0,0,1\nrest_obj_pos = 0.0, 0.4, 0.0\nrest_obj_rot = 0,0,0,1\n";
+            out << "source_count = 1\nsrc_0_weight = 1.0\nsrc_0_rest_pos = 0.1, 0, 0\nsrc_0_rest_rot = 0,0,0,1\n\n";
+        }
     }
 
     PluginConfig cfg;
-    const bool loaded = LoadIniConfig(tmpPath, cfg) && cfg.constraints.size() == 3;
+    const bool loaded = LoadIniConfig(tmpPath, cfg) && cfg.constraints.size() == 7;
     std::printf("loaded=%d\n", loaded ? 1 : 0);
     std::remove(tmpPath);
     if (!loaded) return 1;
@@ -95,6 +108,17 @@ int main() {
     slot.constraints[2].skelIndex = 5;
     slot.constraints[2].sources[0].skelIndex = 1;
 
+    slot.constraints[3].parentSkelIndex = 0;
+    slot.constraints[3].skelIndex = 6;
+    slot.constraints[3].sources[0].skelIndex = -1;
+    slot.constraints[3].sources[1].skelIndex = 2;
+
+    for (int stackedIdx = 4; stackedIdx < 7; ++stackedIdx) {
+        slot.constraints[stackedIdx].parentSkelIndex = 0;
+        slot.constraints[stackedIdx].skelIndex = 7;
+        slot.constraints[stackedIdx].sources[0].skelIndex = 1;
+    }
+
     SyncSnapshot snap{};
     EvaluatePedConstraintsAndSync(slot, snap);
 
@@ -110,6 +134,11 @@ int main() {
     const Vec3 aimDirNow = VecNorm({objMats[5].col1[0], objMats[5].col1[1], objMats[5].col1[2]});
     const bool aimOk = NearVec(aimDirNow, VecNorm({0.1f, 0.1f, 0.0f}));
 
-    std::printf("rot=%d\nparent=%d\naim=%d\nsnap=%d\n", rotOk ? 1 : 0, parentOk ? 1 : 0, aimOk ? 1 : 0, snap.count);
-    return (rotOk && parentOk && aimOk && snap.count == 3) ? 0 : 2;
+    const bool missingOk = NearVec({locMats[6].col3[0], locMats[6].col3[1], locMats[6].col3[2]}, {0.0f, 0.3f, 0.0f});
+    const bool stackedOk = NearQuat(Mat34ToQuat(locMats[7]), qTurn) &&
+                           NearVec({locMats[7].col3[0], locMats[7].col3[1], locMats[7].col3[2]}, {0.0f, 0.5f, 0.0f});
+
+    std::printf("rot=%d\nparent=%d\naim=%d\nmissing=%d\nstacked=%d\nsnap=%d\n", rotOk ? 1 : 0, parentOk ? 1 : 0,
+                aimOk ? 1 : 0, missingOk ? 1 : 0, stackedOk ? 1 : 0, snap.count);
+    return (rotOk && parentOk && aimOk && missingOk && stackedOk && snap.count == 7) ? 0 : 2;
 }

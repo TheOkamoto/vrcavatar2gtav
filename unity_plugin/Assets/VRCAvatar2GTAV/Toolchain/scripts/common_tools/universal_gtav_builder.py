@@ -769,6 +769,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         src_armature, scale_factor, z_offset,
         humanoid_names=hand_skeleton_helper.load_unity_humanoid_names(source_fbx),
     )
+    hand_skeleton_helper.vet_neck_target(ped_armature, hand_targets)
     relocated_arms = hand_skeleton_helper.relocate_blender_armature_bones(
         ped_armature, hand_targets
     )
@@ -853,6 +854,11 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 bone_rec["joints"] = u2r_chain_joints.count_joints(source_bones_lower, upper, lower)
     for chain_rec in physbone_chain_records:
         chain_rec["model"] = ped_name
+    import fitted_garment_helper
+    neck_meshes = [obj for obj in processed_objs if getattr(obj, "type", None) == "MESH" and getattr(obj, "data", None) is not None]
+    fitted_garment_helper.hold_neck_hugging_chains(
+        physbone_chain_records, physbone_helper.PARENT_BONE_TAGS["SKEL_Neck_1"],
+        lambda names: fitted_garment_helper.neck_hug(neck_meshes, blendshape_helper.is_body_or_face_skin_mesh, names))
     import u2r_chain_variants
     swapped = u2r_chain_variants.attach_variant_lines(
         physbone_chain_records, pb_chain_specs, pb_cfg.get("chains", {}),
