@@ -754,6 +754,7 @@ DEFAULT_GLOBAL_CONFIG = {
     "max_world_lum": "0.86",
     "sun_soft_cap": "0.96",
     "flat_light": "1.00",
+    "rain_wetness": "1.00",
     "ambient_boost": "1.00",
     "shadow_scale": "0.85",
     "alpha_boost": "1.00",

@@ -18,6 +18,47 @@ def _flat_light_checks(print_status_result) -> bool:
     return print_status_result("VToon lighting: one light colour per view, faces are not modelled by the ambient", passed, "")
 
 
+def _rain_wetness_checks(print_status_result) -> bool:
+    import vtoon_profile_helper as vtp
+
+    asi_dir = Path(__file__).resolve().parent.parent / "vtoon_asi"
+    config = (asi_dir / "vtoon_config.hpp").read_text(encoding="utf-8")
+    hook = (asi_dir / "vtoon_d3d11_hook.hpp").read_text(encoding="utf-8")
+    shaders = (asi_dir / "vtoon_shaders_hlsl.hpp").read_text(encoding="utf-8")
+    wet = (asi_dir / "vtoon_wet_hlsl.hpp").read_text(encoding="utf-8")
+    transfer = (asi_dir / "vtoon_light_transfer_hlsl.hpp").read_text(encoding="utf-8")
+
+    def body_of(source: str, signature: str) -> str:
+        """Text from `signature` to the next top-level function, so the checks cannot match another pass by accident."""
+        start = source.find(signature)
+        if start < 0:
+            return ""
+        end = source.find("\nPedGbufOutput ", start + 1) if "PedGbufOutput" in signature else source.find("\nfloat4 MainForwardAlpha", start + 1)
+        return source[start:end if end > 0 else len(source)]
+
+    gbuffer_pass = body_of(shaders, "PedGbufOutput MainPedGBuffer(")
+    alpha_start = shaders.find("MainForwardAlpha(")
+    alpha_pass = shaders[alpha_start:] if alpha_start >= 0 else ""
+    passed = vtp.DEFAULT_GLOBAL_CONFIG.get("rain_wetness") == "1.00"
+    passed &= '"rain_wetness"' in config and "drawTint[0] = runtimeConfig_.rainWetness" in hook and "lightParams[1] = runtimeConfig_.rainWetness" in hook
+    passed &= shaders.count('#include "vtoon_wet_hlsl.hpp"') == 2  # opaque G-buffer pass and ped_alpha pass
+    passed &= bool(gbuffer_pass) and bool(alpha_pass)
+    # both ped passes: rain, water, darker richer albedo, more gloss
+    for ped_pass, wet_source in ((gbuffer_pass, "drawTint.x"), (alpha_pass, "lightParams.y")):
+        passed &= f"VToonRainWet(gDynamicBakesAndWetness.z, {wet_source})" in ped_pass
+        passed &= "VToonWaterWet(pedPadBefore[0]," in ped_pass and "VToonWetAlbedo(" in ped_pass and "VToonWetGloss(" in ped_pass
+    passed &= alpha_pass.find("float rainWet =") < alpha_pass.find("float specHairMask") and alpha_pass.find("float rainWet =") >= 0  # declared before use
+    passed &= "saturate(gameWet)" in wet and "float VToonWaterWet(" in wet and "kVToonPedOriginAboveFeet" in wet
+    # water: the G-buffer pass has no world position, so the height comes from the wvp matrix and the viewport (top + height); the alpha pass has worldPos
+    passed &= "VToonHeightFromScreen(worldViewProjMtx[3], worldViewProjMtx[2], inputData.svPosition.y - drawTint.y, drawTint.z)" in gbuffer_pass
+    passed &= "inputData.worldPos.z - worldMtx[3].z" in alpha_pass
+    passed &= 0 <= shaders.find("cbuffer rage_matrices : register(b1)") < shaders.find("PedGbufOutput MainPedGBuffer(")  # b1 is declared for the G-buffer pass
+    passed &= "RSGetViewports" in hook and "drawTint[1] = (viewportCount > 0u) ? viewport.TopLeftY" in hook and "drawTint[2] = (viewportCount > 0u) ? viewport.Height" in hook
+    # light transfer samples the neighbour albedo with the same wet look, else the darkening counts twice near opaque strands
+    passed &= "VToonWetAlbedo(saturate(diffuseTex.SampleLevel(diffuseSamp, tapUv, albedoLod)" in transfer and "rainWet, shadedHdr, xferConfidence" in alpha_pass
+    return print_status_result("VToon wet: rain and water (below the game's wet height) darken and shine both ped passes and the light transfer, ini rain_wetness scales it", passed, "")
+
+
 def run_vtoon_feature_checks(print_status_result) -> bool:
     """Main Color 2nd / 3rd bake: decal clip, angle-free UV, colour-only layer, skipped UV modes."""
     import numpy
@@ -64,6 +105,7 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _outline_texture_checks(print_status_result)
     suite_passed &= _neck_hold_checks(print_status_result)
     suite_passed &= _flat_light_checks(print_status_result)
+    suite_passed &= _rain_wetness_checks(print_status_result)
     return suite_passed
 
 

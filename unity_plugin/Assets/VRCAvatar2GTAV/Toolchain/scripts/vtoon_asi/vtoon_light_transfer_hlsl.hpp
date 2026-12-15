@@ -89,7 +89,7 @@ static const float kVToonXferReachFull = 0.04;
 static const float kVToonXferReachNone = 0.12;
 
 // Returns rgb = matched colour, a = confidence (0 when no usable opaque neighbour exists)
-float4 TransferDeferredLight(float2 pxPos, float pxDepth, float2 xferDerivs, float3 ownAlbedo, int slotIdx, float outputScale) {
+float4 TransferDeferredLight(float2 pxPos, float pxDepth, float2 xferDerivs, float3 ownAlbedo, int slotIdx, float outputScale, float wetAmount) {
     float albedoLod = xferDerivs.x;
     uint scrW, scrH;
 #ifdef VTOON_LIT_MSAA
@@ -147,7 +147,8 @@ float4 TransferDeferredLight(float2 pxPos, float pxDepth, float2 xferDerivs, flo
             if (!VToonXferProbe(frame, samplePos, tapUv, depthWeight)) {
                 continue;
             }
-            float3 tapBase = saturate(diffuseTex.SampleLevel(diffuseSamp, tapUv, albedoLod).rgb * matColorScale[0].x);
+            // the lit scene was shaded with the wet albedo, so the neighbour's albedo must be wet too or the darkening counts twice
+            float3 tapBase = VToonWetAlbedo(saturate(diffuseTex.SampleLevel(diffuseSamp, tapUv, albedoLod).rgb * matColorScale[0].x), wetAmount);
             float3 tapAlbedo = tapBase * tapBase;
             float3 tapLit = max(VTOON_LOAD_LIT(int2(samplePos)).rgb, float3(0.0, 0.0, 0.0)) / outputScale;
             float tapGain = dot(tapLit, kLum) / max(dot(tapAlbedo, kLum), 0.01);
@@ -205,8 +206,8 @@ float2 VToonXferDerivs(float2 uv, float3 worldPos) {
 
 // Replaces shadedHdr with the matched lighting where an opaque neighbour exists; returns the luminance gain
 float ApplyDeferredLightTransfer(float4 svPos, float2 xferDerivs, float3 albedo, int slotIdx, float outputScale,
-                                 inout float3 shadedHdr, out float outConfidence) {
-    float4 transfer = TransferDeferredLight(svPos.xy, svPos.z, xferDerivs, albedo, slotIdx, outputScale);
+                                 float wetAmount, inout float3 shadedHdr, out float outConfidence) {
+    float4 transfer = TransferDeferredLight(svPos.xy, svPos.z, xferDerivs, albedo, slotIdx, outputScale, wetAmount);
     outConfidence = transfer.a;
     if (transfer.a <= 0.0) {
         return 1.0;

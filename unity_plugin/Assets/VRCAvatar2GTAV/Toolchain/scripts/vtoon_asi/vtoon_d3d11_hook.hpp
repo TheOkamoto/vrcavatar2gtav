@@ -443,6 +443,15 @@ public:
         zwritePass_.Execute(d3dCtx, gameDepthState, runtimeConfig_.hairZWrite, runtimeConfig_.hairUnityAlpha, drawOrig);
     }
 
+    // A ped of the game itself (no VToon profile) is drawn untouched; a requested live snapshot of its constants still
+    // comes from here, to compare them with an avatar's
+    void LogGamePedLiveIfRequested(ID3D11DeviceContext* d3dCtx, GtaShaderKind kind) {
+        if (!d3dCtx || (kind != GtaShaderKind::PedGbufDefault && kind != GtaShaderKind::PedGbufStandard)) return;
+        if (!diagState_.wantDumpGbuf.load(std::memory_order_acquire) || d3dCtx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+        if (!diagState_.wantDumpGbuf.exchange(false, std::memory_order_acq_rel)) return;
+        liveDiagDumper_.LogPedGbufLive(d3dCtx, 0, miscGlobalsShift_.load(std::memory_order_acquire), 0u);
+    }
+
     void PreparePedDrawOverride(
         ID3D11DeviceContext* d3dCtx, GtaShaderKind kind, int charId, ID3D11RenderTargetView* const* origRtvs,
         UINT numOrigRtvs, ID3D11DepthStencilView* origDsv, ID3D11Buffer* ctxGlobalCb, ID3D11Buffer* ctxDrawCb, bool fwdSvPosAtV7,
@@ -849,7 +858,14 @@ private:
         drawPtr->drawCharInfo[1] = isCutout ? 0.38f : 0.001f;
         drawPtr->drawCharInfo[2] = runtimeConfig_.alphaBoost;
         drawPtr->drawCharInfo[3] = (miscGlobalsShift_.load(std::memory_order_acquire) != 0) ? 1.0f : 0.0f;
-        drawPtr->drawTint[0] = drawPtr->drawTint[1] = drawPtr->drawTint[2] = 1.0f;
+        drawPtr->drawTint[0] = runtimeConfig_.rainWetness;
+        {   // viewport top and height in pixels: the GBuffer pass turns the screen row into a height above the feet (water wetness)
+            D3D11_VIEWPORT viewport{};
+            UINT viewportCount = 1u;
+            d3dCtx->RSGetViewports(&viewportCount, &viewport);
+            drawPtr->drawTint[1] = (viewportCount > 0u) ? viewport.TopLeftY : 0.0f;
+            drawPtr->drawTint[2] = (viewportCount > 0u) ? viewport.Height : 0.0f;
+        }
         drawPtr->drawTint[3] = isCutout ? 1.0f : 0.0f;
         if (charProf && !charProf->slots.empty()) drawPtr->forwardSlot = charProf->slots[0];
         d3dCtx->Unmap(targetDrawCb, 0);
@@ -868,6 +884,7 @@ private:
         globPtr->globalParams1[0] = runtimeConfig_.sunSoftCap; globPtr->globalParams1[1] = runtimeConfig_.ambientBoost;
         globPtr->globalParams1[2] = runtimeConfig_.shadowScale; globPtr->globalParams1[3] = runtimeConfig_.alphaBoost;
         globPtr->lightParams[0] = runtimeConfig_.flatLight;
+        globPtr->lightParams[1] = runtimeConfig_.rainWetness;
         globPtr->charParams[0] = static_cast<float>(charId); globPtr->charParams[1] = hasDirectionalLight ? 1.0f : 0.0f;
         globPtr->charParams[2] = (charProf && charProf->lutSrv) ? (charProf->shadowSrv ? 2.0f : 1.0f) : 0.0f; // 2 = t21 shadow map bound
         globPtr->charParams[3] = (charProf && charProf->matcapSrv) ? (1.0f + static_cast<float>(charProf->matcapLayout)) : 0.0f;

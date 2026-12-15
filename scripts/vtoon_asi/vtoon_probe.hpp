@@ -351,6 +351,18 @@ private:
 };
 
 /** Throttled live constant-buffer & render-target snapshot logger for runtime diagnostics. */
+// The automated test asks for a live constant-buffer snapshot (the F10 reload is the other way to get one)
+inline std::atomic<bool>& LiveDumpRequested() {
+    static std::atomic<bool> requested{false};
+    return requested;
+}
+
+// Shot number (1-based) while a test wants every pixel shader constant buffer written to GTAVVToon_cbdump.txt; 0 = off
+inline std::atomic<int>& LiveDumpShot() {
+    static std::atomic<int> shotNumber{0};
+    return shotNumber;
+}
+
 class VToonLiveDiagDumper {
 public:
     bool Initialize(ID3D11Device* d3dDevice) {
@@ -390,6 +402,20 @@ public:
         return okRead;
     }
 
+    // Every pixel shader constant buffer the ped draw has bound (slots 0..13, 256 floats each), for dry / wet comparisons
+    void DumpAllPsConstantBuffers(ID3D11DeviceContext* d3dCtx, int shotNumber, int charId) {
+        FILE* dumpFile = std::fopen((GetModuleDirectoryA() + "\\GTAVVToon_cbdump.txt").c_str(), "a");
+        if (!dumpFile) return;
+        float values[256] = {};
+        for (UINT slot = 0u; slot <= 13u; ++slot) {
+            if (!ReadCbFloats(d3dCtx, slot, values, 256u)) continue;
+            std::fprintf(dumpFile, "shot=%d char=%d slot=%u:", shotNumber, charId, slot);
+            for (float value : values) std::fprintf(dumpFile, " %g", value);
+            std::fprintf(dumpFile, "\n");
+        }
+        std::fclose(dumpFile);
+    }
+
     void LogPedGbufLive(ID3D11DeviceContext* d3dCtx, int charId, int miscShift, UINT numRtvs) {
         float cbTwo[64] = {}, cbFive[20] = {}, cbThirteen[24] = {};
         bool okTwo = ReadCbFloats(d3dCtx, 2u, cbTwo, 64u);
@@ -403,6 +429,7 @@ public:
             " cb2[14]=" + (okTwo ? FmtVec4(&cbTwo[56]) : "none") +
             " cb5[3]=" + (okFive ? FmtVec4(&cbFive[12]) : "none") +
             " cb13[4]=" + (okThirteen ? FmtVec4(&cbThirteen[16]) : "none"));
+        if (const int dumpShot = LiveDumpShot().load(std::memory_order_acquire)) DumpAllPsConstantBuffers(d3dCtx, dumpShot, charId);
     }
 
     void LogOverlayLive(ID3D11DeviceContext* d3dCtx, int kindVal, int miscShift, bool depthOk, bool shdOk, bool specOk, bool stnOk) {
@@ -583,15 +610,17 @@ struct VToonDiagTelemetry {
 
     void OnEndFramePresent(int miscShift, UINT swapWidth, UINT swapHeight) {
         presTid.store(GetCurrentThreadId(), std::memory_order_relaxed);
-        const uint32_t gbufTotal = gbufCalls.load(std::memory_order_relaxed);
-        if (gbufTotal == 0u) return;
-        const uint32_t activeIdx = activeFrames.fetch_add(1u, std::memory_order_relaxed) + 1u;
-        // Only after an INI reload (F10): a live dump waits for the GPU to read constants back, on the render thread
-        if (forceLiveDump.exchange(false, std::memory_order_acq_rel)) {
+        // Only after an INI reload (F10) or an automated test request: a live dump waits for the GPU to read constants back, on the render thread.
+        // Asked for before the avatar check: a scene with only game peds still needs it (the flags stay set until a draw takes them).
+        const bool afterReload = forceLiveDump.exchange(false, std::memory_order_acq_rel);
+        if (LiveDumpRequested().exchange(false, std::memory_order_acq_rel) || afterReload) {
             wantDumpGbuf.store(true, std::memory_order_release);
             wantDumpOvl.store(true, std::memory_order_release);
             wantDumpFwd.store(true, std::memory_order_release);
         }
+        const uint32_t gbufTotal = gbufCalls.load(std::memory_order_relaxed);
+        if (gbufTotal == 0u) return;
+        const uint32_t activeIdx = activeFrames.fetch_add(1u, std::memory_order_relaxed) + 1u;
         if (activeIdx == 60u) {
             const uint32_t minVal = minGbuf.exchange(9999u, std::memory_order_relaxed);
             const uint32_t maxVal = maxGbuf.exchange(0u, std::memory_order_relaxed);

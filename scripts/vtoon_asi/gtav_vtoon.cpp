@@ -271,6 +271,7 @@ void DispatchTrackedDraw(ID3D11DeviceContext* d3dCtx, FnInvokeOrig&& invokeOrig)
         curSrv0->Release();
     }
     if (resolvedCharId <= 0) {
+        { gtav_vtoon::ScopedDrawHookBypass bypassGuard; engine.LogGamePedLiveIfRequested(d3dCtx, kind); }
         invokeOrig();
         SyncContextHooksAfterCall(d3dCtx);
         return;

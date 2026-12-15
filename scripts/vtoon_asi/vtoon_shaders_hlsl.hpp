@@ -38,6 +38,13 @@ cbuffer more_stuff : register(b5) {
     float4 gDynamicBakesAndWetness;
 };
 
+cbuffer rage_matrices : register(b1) {
+    row_major float4x4 worldMtx;
+    row_major float4x4 worldViewMtx;
+    row_major float4x4 worldViewProjMtx;
+    row_major float4x4 viewInverseMtx;
+};
+
 cbuffer ped_common_shared_locals : register(b13) {
     float4 pedPadBefore[4];
     float4 matColorScale[2];
@@ -69,6 +76,7 @@ R"HLSL(
 #endif
 )HLSL"
 VTOON_FUR_PS_HLSL // VToonFurPixel: lilToon fur noise / AO / rim on the fins of the fur geometry shader (t23)
+#include "vtoon_wet_hlsl.hpp" // VToonRainWet / VToonWetAlbedo / VToonWetGloss
 R"HLSL(
 
 struct PedGbufInput {
@@ -142,6 +150,13 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
     gbufSpecFres = clamp(pedSpecFresnel, 0.5, 0.99);
 #endif
 
+    // rain: the game's own wetness of this ped (cb5, written per draw), scaled by the ini key rain_wetness (drawTint.x)
+    float rainWet = VToonRainWet(gDynamicBakesAndWetness.z, drawTint.x);
+    // water: pixels below the game's wet height (b13) get the same look; height from the screen position (drawTint.y = viewport top, drawTint.z = viewport height)
+    float feetHeight = VToonHeightFromScreen(worldViewProjMtx[3], worldViewProjMtx[2], inputData.svPosition.y - drawTint.y, drawTint.z) + kVToonPedOriginAboveFeet;
+    rainWet = max(rainWet, VToonWaterWet(pedPadBefore[0], feetHeight, drawTint.x));
+    gbufSpecInt = VToonWetGloss(gbufSpecInt, rainWet);
+
     float extraNormalBits = 0.0;
     float3 encodedNormal = EncodeGtaWorldNormal(surfNormal, extraNormalBits);
 
@@ -155,7 +170,7 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
     float artAo = saturate(vertAo * globalScalars.y * (ambientZ + 0.3) * max(artGate, 0.25));
 
     PedGbufOutput outputData;
-    outputData.targetAlbedo = float4(saturate(texSample.rgb * matColorScale[0].x), saturate(effectiveAlpha));
+    outputData.targetAlbedo = float4(VToonWetAlbedo(saturate(texSample.rgb * matColorScale[0].x), rainWet), saturate(effectiveAlpha));
     outputData.targetNormal = float4(encodedNormal, extraNormalBits);
     // Zero targetSpec.xyz so native GTA V point.fxc/spot.fxc/deferred_ambient.fxc never add duplicate
     // Blinn-Phong specular or sky Fresnel reflections only on ped.sps; pack gbufSpecInt into float32 targetMask.x.
@@ -493,7 +508,7 @@ cbuffer VToonGlobalCB : register(b7) {
     VToonMaterialData activeMaterials[16];
     float4 outlineParams; // overlay only; declared to reach the member after it
     float4 emisAnim[33];  // vtoon_emission_anim.hpp
-    float4 lightParams;  // x = flat_light (1 = one light direction per view, as lilToon lights an avatar)
+    float4 lightParams;  // x = flat_light (1 = one light direction per view, as lilToon lights an avatar), y = rain_wetness
 };
 
 // vtoon_zwrite_pass.hpp: x = 0 every fragment, 1 = hair slots only (depth writes on), 2 = every slot except hair;
@@ -514,6 +529,7 @@ Texture2D vtoonShadowTex          : register(t21); // lilToon AO map rgb + shado
 SamplerState vtoonLinearSamp      : register(s13);
 )HLSL"
 #include "vtoon_emission_anim_hlsl.hpp" // VToonAnimEmission: blinking / scrolling emission (t24)
+#include "vtoon_wet_hlsl.hpp" // VToonRainWet / VToonWetAlbedo / VToonWetGloss
 R"HLSL(
 
 )HLSL"
@@ -651,11 +667,15 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
     float3 rayDir = -viewVec;
     float3 camRight = normalize(cross(rayDir, float3(0.0, 0.0, 1.0) + float3(1e-5, 0.0, 0.0)));
     float3 camUp = normalize(cross(camRight, rayDir));
+    // rain: the game's own wetness of this ped, scaled by the ini key rain_wetness
+    float rainWet = VToonRainWet(gDynamicBakesAndWetness.z, lightParams.y);
+    rainWet = max(rainWet, VToonWaterWet(pedPadBefore[0], inputData.worldPos.z - worldMtx[3].z + kVToonPedOriginAboveFeet, lightParams.y));
     float specHairMask = (pedSpecIntMult > 0.001)
         ? saturate(pedSpecTex.Sample(pedSpecSamp, inputData.texCoord0).r * clamp(pedSpecIntMult, 0.0, 1.0))
         : 0.0;
+    specHairMask = VToonWetGloss(specHairMask, rainWet);
 
-    float3 baseRgb = saturate(texSample.rgb * matColorScale[0].x);
+    float3 baseRgb = VToonWetAlbedo(saturate(texSample.rgb * matColorScale[0].x), rainWet);
     float3 linearAlbedo = baseRgb * baseRgb;
     float3 shadedHdr = EvaluateLilToonSurface(
         linearAlbedo,
@@ -717,7 +737,7 @@ float4 MainForwardAlpha(PedAlphaInput inputData) : SV_Target0 {
 #ifdef VTOON_LIGHT_TRANSFER
     if (!isGlassSlot) {
         lightMatchGain = ApplyDeferredLightTransfer(inputData.svPosition, xferDerivs, linearAlbedo, slotIdx,
-            max(globalScalars3.z, 0.001), shadedHdr, xferConfidence);
+            max(globalScalars3.z, 0.001), rainWet, shadedHdr, xferConfidence);
     }
 #endif
     float3 refIrradiance = combinedAmbient + sunCol * 0.25 + localLightPot * 0.65;

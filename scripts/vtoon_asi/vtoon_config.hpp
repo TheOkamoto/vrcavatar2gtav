@@ -74,13 +74,13 @@ struct alignas(16) VToonGpuGlobalCB {
     VToonGpuMaterial activeMaterials[kMaxVToonMaterialSlots];
     float outlineParams[4];    // x=outline on, y=max/fixed line px at 1080p, z=depth step ratio, w=lens px factor (vtoon_overlay_hlsl.hpp)
     float emisAnim[kVToonEmisAnimRows][4]; // animated emission: [0] x=seconds y=count, then 4 rows per effect
-    float lightParams[4];      // x=flat_light
+    float lightParams[4];      // x=flat_light, y=rain_wetness
 };
 
 /** Global VToon draw-call override constants passed in `b9` for GBuffer / ForwardAlpha. */
 struct alignas(16) VToonDrawCB {
     float drawCharInfo[4];     // x=encodedCharId, y=cutoff, z=alphaScale, w=doubleSided
-    float drawTint[4];         // rgb=colorTint, w=isCutout
+    float drawTint[4];         // x=rain_wetness, w=isCutout
     VToonGpuMaterial forwardSlot;
 };
 
@@ -116,6 +116,7 @@ struct VToonRuntimeConfig {
     float maxWorldLum = kMaxLumDefault;
     float sunSoftCap = 0.96f;
     float flatLight = 1.0f;    // 0 = the game's ambient per pixel normal, 1 = one light colour per view (lilToon)
+    float rainWetness = 1.0f;  // 0 = rain never wets avatars, 1 = as wet as the game makes the ped (darker, shinier)
     float ambientBoost = 1.00f;
     float shadowScale = 0.85f;
     float alphaBoost = 1.0f;
@@ -373,6 +374,7 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "max_world_lum") parsedCfg.maxWorldLum = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "sun_soft_cap") parsedCfg.sunSoftCap = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "flat_light") parsedCfg.flatLight = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "rain_wetness") parsedCfg.rainWetness = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "ambient_boost") parsedCfg.ambientBoost = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_scale") parsedCfg.shadowScale = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "alpha_boost") parsedCfg.alphaBoost = std::strtof(valStr.c_str(), nullptr);

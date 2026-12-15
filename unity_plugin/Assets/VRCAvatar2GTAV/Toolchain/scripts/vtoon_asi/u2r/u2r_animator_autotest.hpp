@@ -133,6 +133,8 @@ private:
         bool hidePlayer = false;  // `hide_player = 1`: keeps the player's own ped out of a wide row shot
         std::string cutsceneName;
         std::string saySpeech;
+        float wetHeight = -1.0f;  // `wet_height = metres`: the game soaks the ped up to that height (2 = all over); negative keeps it dry
+        int logCb = 0;  // `log_cb = 1`: every second of the shot a live snapshot of gDynamicBakesAndWetness and the ped's water state; 2: all constant buffers too
     };
 
     static constexpr uint64_t kPlayerId = 0x4F8644AF03D0E0D6ull;
@@ -154,6 +156,12 @@ private:
     static constexpr uint64_t kSetClockTime = 0x47C3B5848C3E45D8ull;
     static constexpr uint64_t kPauseClock = 0x4055E40BD2DBEC1Dull;
     static constexpr uint64_t kWeatherPersist = 0xED712CA327900C8Aull;
+    static constexpr uint64_t kSetPedWetnessHeight = 0x44CB6447D2571AA0ull;
+    static constexpr uint64_t kSetPedWetnessThisFrame = 0xB5485E4907B53019ull;
+    static constexpr uint64_t kClearPedWetness = 0x9C720776DAA43E7Eull;
+    static constexpr uint64_t kIsEntityInWater = 0xCFB0A0D8EDD145A3ull;
+    static constexpr uint64_t kGetEntitySubmergedLevel = 0xE81AFC1BC4CC41CEull;
+    static constexpr uint64_t kIsPedSwimming = 0x9DE327631295B4C2ull;
     static constexpr uint64_t kCreateCamParams = 0xB51194800B257161ull;
     static constexpr uint64_t kSetCamActive = 0x026FB97D0A425F84ull;
     static constexpr uint64_t kSetFollowPedCamViewMode = 0x5A4F9EDF1673F704ull;
@@ -265,6 +273,8 @@ private:
         shotSpec.hidePlayer = ReadText(iniPath, secName.c_str(), Wide("hide_player"), Wide("0")) == Wide("1");
         shotSpec.cutsceneName = Narrow(ReadText(iniPath, secName.c_str(), Wide("cutscene"), Wide("")));
         shotSpec.saySpeech = Narrow(ReadText(iniPath, secName.c_str(), Wide("say"), Wide("")));
+        shotSpec.wetHeight = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("wet_height"), Wide("-1")).c_str(), nullptr);
+        shotSpec.logCb = static_cast<int>(IniInt(iniPath, secName.c_str(), Wide("log_cb"), 0));
         return shotSpec;
     }
 
@@ -395,6 +405,7 @@ private:
     void TickFrame(VToonNativeInvoker& natives, uint64_t nowMs) {
         if (nowMs < waitUntilMs_) return;
         const AnimShotSpec& shotSpec = shotList_[shotCursor_];
+        LogVToonMessage("AutotestShot " + shotSpec.shotName + " wet_height=" + std::to_string(shotSpec.wetHeight));
         natives.Call(kWeatherPersist, (shotSpec.weather.empty() ? weatherName_ : shotSpec.weather).c_str());
         natives.Call(kSetClockTime, shotSpec.hour >= 0 ? shotSpec.hour : runHour_, 0, 0);
         if (!shotSpec.cutsceneName.empty()) {
@@ -406,6 +417,7 @@ private:
         const int pedHandle = isNpc ? actors_.NpcHandle() : natives.CallInt(kPlayerPedId);
         natives.Call(kSetInvincible, pedHandle, true);
         natives.Call(kFreezePosition, pedHandle, shotSpec.freezePed);
+        if (shotSpec.wetHeight < 0.0f) natives.Call(kClearPedWetness, pedHandle);
         if (shotSpec.resetPose) {
             natives.Call(kClearTasksNow, pedHandle);
         }
@@ -526,8 +538,30 @@ private:
                      fromPos.posY + std::cos(headRad) * 150.0f, fromPos.posZ, gait, -1, baseHeadingDeg_, 0.5f);
     }
 
+    // Soaks the shot's ped every frame (the game only keeps it for one) and asks for the constants the shader receives
+    void TickWetness(VToonNativeInvoker& natives, const AnimShotSpec& shotSpec, uint64_t nowMs) {
+        if (shotSpec.wetHeight >= 0.0f) {
+            const bool isNpc = !shotSpec.npcModel.empty() && actors_.NpcHandle() != 0;
+            const int pedHandle = isNpc ? actors_.NpcHandle() : natives.CallInt(kPlayerPedId);
+            natives.Call(kSetPedWetnessHeight, pedHandle, shotSpec.wetHeight);
+            natives.Call(kSetPedWetnessThisFrame, pedHandle);
+        }
+        if (shotSpec.logCb < 2) LiveDumpShot().store(0, std::memory_order_release);
+        if (shotSpec.logCb > 0 && nowMs - lastCbDumpMs_ >= 1000) {
+            lastCbDumpMs_ = nowMs;
+            const bool isNpc = !shotSpec.npcModel.empty() && actors_.NpcHandle() != 0;
+            const int pedHandle = isNpc ? actors_.NpcHandle() : natives.CallInt(kPlayerPedId);
+            LogVToonMessage("AutotestWet shot=" + shotSpec.shotName + " in_water=" + std::to_string(natives.CallInt(kIsEntityInWater, pedHandle)) +
+                            " submerged=" + std::to_string(natives.CallFloat(kGetEntitySubmergedLevel, pedHandle)) +
+                            " swimming=" + std::to_string(natives.CallInt(kIsPedSwimming, pedHandle)));
+            LiveDumpShot().store(shotSpec.logCb >= 2 ? static_cast<int>(shotCursor_) + 1 : 0, std::memory_order_release);
+            LiveDumpRequested().store(true, std::memory_order_release);
+        }
+    }
+
     void TickSettle(VToonNativeInvoker& natives, uint64_t nowMs) {
         const AnimShotSpec& lookShot = shotList_[shotCursor_];
+        TickWetness(natives, lookShot, nowMs);
         if (lookShot.firstPerson && lookShot.lookSpinDegPerSec != 0.0f && nowMs < waitUntilMs_) {
             // look around in circles: the heading sweeps on, the pitch tips up and down with it
             const float turnDeg = lookShot.lookSpinDegPerSec * static_cast<float>(nowMs - shotStartMs_) / 1000.0f;
@@ -562,6 +596,7 @@ private:
     }
 
     void TickFinish(VToonNativeInvoker& natives) {
+        LiveDumpShot().store(0, std::memory_order_release);
         VToonRadialMenu::Instance().AutotestCloseWheel(natives);
         actors_.StopCutscene(natives);
         actors_.RemoveNpc(natives);
@@ -583,6 +618,7 @@ private:
 
     std::wstring outDir_;
     std::string weatherName_;
+    uint64_t lastCbDumpMs_ = 0;
     std::string lastFile_;
     std::string lastNote_;
     std::vector<AnimShotSpec> shotList_;
