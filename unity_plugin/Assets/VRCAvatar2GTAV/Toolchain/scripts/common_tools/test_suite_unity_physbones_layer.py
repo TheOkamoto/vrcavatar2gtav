@@ -1882,6 +1882,8 @@ def test_unity_scene_and_fallbacks() -> bool:
 
 def _marshmallow_detection_checks() -> bool:
     """Marshmallow PB follows the scene when nothing is chosen; an explicit True/False or cfg value always wins."""
+    import contextlib
+    import io
     import tempfile
 
     import physbone_helper
@@ -1918,11 +1920,32 @@ def _marshmallow_detection_checks() -> bool:
         and 'physbones_marshmallow=getattr(args, "physbones_marshmallow", None),' in avatar_src and "physbones_marshmallow=parsed_arguments.physbones_marshmallow," in manager_src
         and (unity_src is None or ('"--no-physbones-marshmallow"' in unity_src and '(prof.PhysbonesMarshmallowOff ? "false"' in unity_src))
     )
+    # a cfg source is frozen: forcing Marshmallow off over a cfg exported with it is reported, never silently ignored; the manifest records what was applied
+    sample_cfg, warned = here.parent.parent / "configs" / "player_zero_michael_physbones.cfg", {}
+    carried: Dict[str, bool] = {}
+    if sample_cfg.is_file():
+        with tempfile.TemporaryDirectory() as cfg_dir:
+            on_cfg = Path(cfg_dir) / "with_marshmallow.cfg"
+            on_cfg.write_text(sample_cfg.read_text(encoding="utf-8").replace("marshmallow_pb = false", "marshmallow_pb = true"), encoding="utf-8")
+            for label, cfg_file, char_value, choice in (("forced_off", on_cfg, "", False), ("cfg_key_off", on_cfg, "false", None), ("automatic", on_cfg, "", None),
+                                                        ("forced_on", on_cfg, "", True), ("already_off", sample_cfg, "", False)):
+                with contextlib.redirect_stdout(io.StringIO()) as captured:
+                    resolved_cfg = physbone_helper.resolve_character_physbones({"avatar_id": "player_zero_michael", "physbones_marshmallow": char_value}, override_source="cfg", override_cfg_path=cfg_file, override_marshmallow=choice)
+                warned[label] = "its chains are used as they are" in captured.getvalue()
+                carried[label] = bool(resolved_cfg["marshmallow_pb"])
+    cfg_reports = not warned or (warned == {"forced_off": True, "cfg_key_off": True, "automatic": False, "forced_on": False, "already_off": False}
+                                 and carried == {"forced_off": True, "cfg_key_off": True, "automatic": True, "forced_on": True, "already_off": False})
+    import vrc2gtav_paths
+    pick = vrc2gtav_paths.character_marshmallow_choice
+    builder_src = (here / "universal_gtav_builder.py").read_text(encoding="utf-8")
+    cfg_key_works = (pick({"physbones_marshmallow": "true"}) is True and pick({"physbones_marshmallow": False}) is False and pick({"physbones_marshmallow": "auto"}) is None
+                     and pick({}) is None and pick({"physbones_marshmallow": "maybe"}) is None and pick({"physbones_marshmallow": "true"}, False) is False and "character_marshmallow_choice(char_cfg, parsed.physbones_marshmallow)" in builder_src)
+    manifest_applied = 'bool(pb_cfg.get("marshmallow_pb", physbones_marshmallow))' in avatar_src
     return print_status_result(
         "Marshmallow PB is detected from the avatar scene (exact marshmallow_PB_Setup prefab) unless the flag or cfg chooses; forced off travels the whole chain",
         outcome == {"found": True, "absent": False, "forced_off": False, "cfg_off": False, "forced_on": True}
-        and list(by_name.values()) == [True, True, False, False, False] and off_travels,
-        f"{outcome} {by_name} off_travels={off_travels}",
+        and list(by_name.values()) == [True, True, False, False, False] and off_travels and cfg_reports and manifest_applied and cfg_key_works,
+        f"{outcome} {by_name} off_travels={off_travels} cfg_warns={warned} manifest_applied={manifest_applied} cfg_key_works={cfg_key_works}",
     )
 
 

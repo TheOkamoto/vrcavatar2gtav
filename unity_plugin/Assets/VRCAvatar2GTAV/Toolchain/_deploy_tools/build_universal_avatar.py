@@ -483,7 +483,7 @@ def prepare_universal_avatar_job(
         "physbones_discarded_chains": len(pb_cfg.get("discarded_chains", ())),
         "physbones_orphaned_removed": len(pb_cfg.get("orphaned_physbones", ())),
         "physbones_priority_report": pb_cfg.get("priority_report", {}),
-        "physbones_marshmallow": bool(physbones_marshmallow),
+        "physbones_marshmallow": bool(pb_cfg.get("marshmallow_pb", physbones_marshmallow)),  # what was applied (automatic included)
         "blood_decals": bool(blood_decals),
         "physbone_colliders": bool(physbone_colliders),
         "blood_decals_shader": ped_damage_helper.resolve_ped_shader_filename(bool(blood_decals)),

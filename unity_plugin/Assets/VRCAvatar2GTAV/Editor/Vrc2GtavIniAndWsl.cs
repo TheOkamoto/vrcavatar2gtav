@@ -398,7 +398,7 @@ namespace Vrc2Gtav.Editor
         public AnimationClip FaceAnimClip;
         public string PhysbonesCfg = string.Empty;
         public bool PhysbonesMarshmallow;
-        public bool PhysbonesMarshmallowOff;  // forced off even when the avatar carries a Marshmallow PhysBone (wins over the box above)
+        public bool PhysbonesMarshmallowOff;  // forced off even when the avatar carries a Marshmallow PhysBone (wins over PhysbonesMarshmallow; neither set = automatic, follows the scene)
         public bool ForceReextract;
 
         public int AtlasResolutionIdx = 2;

@@ -988,6 +988,7 @@ def resolve_character_physbones(
     ]
     source_used = "builtin"
 
+    cfg_carries_marshmallow = False  # a cfg source keeps whatever chains it was exported with
     if use_unity and scene_exists:
         extracted = extract_unity_scene_physbones(
             effective_scene,
@@ -1061,6 +1062,10 @@ def resolve_character_physbones(
     if source_used != "unity" and cfg_exists:
         loaded_data = load_physbone_config(effective_cfg)
         source_used = "cfg"
+        cfg_carries_marshmallow = parse_bool_flag((loaded_data.get("metadata") or {}).get("marshmallow_pb"), default=False)
+        if not use_marshmallow and not detect_marshmallow and cfg_carries_marshmallow:
+            # the cfg keeps no trace of which chains came from the Marshmallow PB, so forcing it off cannot remove them
+            print(f"[PhysBones] {effective_cfg} was exported with marshmallow_pb=true; its chains are used as they are (export the cfg again without it to remove them)", flush=True)
     elif source_used != "unity" and tmpl_specs and tmpl_parents and tmpl_bmap:
         # Keep explicit fallback from builtin template when scene and cfg are both absent
         fallback_chains: Dict[str, Dict[str, object]] = {}
@@ -1143,7 +1148,7 @@ def resolve_character_physbones(
 
     chain_specs, parent_map, custom_bones, bone_mapping_lower = build_chain_specs_from_config(loaded_data)
     if loaded_data.get("metadata") is not None:
-        loaded_data["metadata"]["marshmallow_pb"] = "true" if use_marshmallow else "false"
+        loaded_data["metadata"]["marshmallow_pb"] = "true" if use_marshmallow or cfg_carries_marshmallow else "false"
         loaded_data["metadata"]["chain_count"] = len(chain_specs)
         loaded_data["metadata"]["custom_bones"] = len(custom_bones)
         loaded_data["metadata"]["orphaned_physbones_removed"] = len(orphaned_physbones)
@@ -1188,7 +1193,7 @@ def resolve_character_physbones(
     return {
         "source_used": source_used,
         "mode_requested": requested_source,
-        "marshmallow_pb": use_marshmallow,
+        "marshmallow_pb": use_marshmallow or cfg_carries_marshmallow,
         "chains": loaded_data.get("chains") or {},
         "metadata": loaded_data.get("metadata") or {},
         "bone_mapping": loaded_data.get("bone_mapping") or {},

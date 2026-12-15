@@ -1160,6 +1160,18 @@ def set_character_custom_hair(
     return section_name
 
 
+def character_marshmallow_choice(char_cfg: Dict[str, Any], cli_choice: Optional[bool] = None) -> Optional[bool]:
+    """Marshmallow PB choice for a build: the command line wins, then the character's `physbones_marshmallow` key
+    (true/false); `auto`, unset or anything unrecognised stays None, so the build follows the Unity scene."""
+    if cli_choice is not None:
+        return cli_choice
+    raw_value = char_cfg.get("physbones_marshmallow")  # a plain False must not read as "unset"
+    raw_text = "" if raw_value is None else str(raw_value).strip().lower()
+    if raw_text in ("1", "true", "yes", "on", "sim"):
+        return True
+    return False if raw_text in ("0", "false", "no", "off", "nao") else None
+
+
 def get_character_paths(
     character_section: str,
     as_windows_path: bool = False,

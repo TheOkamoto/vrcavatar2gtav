@@ -1918,6 +1918,7 @@ def _cli_main() -> int:
         import vrc2gtav_paths as project_paths_cfg
 
         char_cfg = project_paths_cfg.get_character_paths(parsed.target_character)
+        parsed.physbones_marshmallow = project_paths_cfg.character_marshmallow_choice(char_cfg, parsed.physbones_marshmallow)
         if not resolved_target_ped:
             resolved_target_ped = str(char_cfg.get("ped_name") or "").strip()
         if not resolved_source:
