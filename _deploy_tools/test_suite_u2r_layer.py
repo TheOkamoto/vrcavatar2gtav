@@ -955,6 +955,80 @@ def _raises(call) -> bool:
     return False
 
 
+def _literal_cfg_name_checks(print_status_result) -> bool:
+    """A preset keeps Unity bone names verbatim: `:` (Mixamo) and `%` must survive saving and loading."""
+    import physbone_helper
+
+    bone_map = {"mixamorig:Hips": "SKEL_Pelvis", "mixamorig:Spine": "SKEL_Spine0", "100%_Bone": "SKEL_Spine1"}
+    riders = {"mixamorig:Ear": "Head|mixamorig:Ear", "Bow 50%": "Head|Bow 50%"}
+    chain = {"root_bone": "Hair_50%", "chain_bones": ["PB_a", "PB_b"], "source_bones": ["Hair_50%", "mixamorig:Tip"]}
+    with tempfile.TemporaryDirectory() as temp_dir:
+        cfg_path = Path(temp_dir) / "names.cfg"
+        physbone_helper.save_physbone_config(cfg_path, {"hair": chain}, metadata={}, bone_mapping=bone_map, riders=riders)
+        loaded = physbone_helper.load_physbone_config(cfg_path)
+        old_path = Path(temp_dir) / "old.cfg"
+        old_path.write_text("[riders]\nbow = Head|Bow 50%%\n", encoding="utf-8")
+        old_riders = physbone_helper.load_physbone_config(old_path)["riders"]
+        colon_path = Path(temp_dir) / "colon.cfg"
+        colon_path.write_text("[chain.tail]\npull: 0.25\nroot_bone = mixamorig:Tail\n", encoding="utf-8")
+        colon_chain = physbone_helper.load_physbone_config(colon_path)["chains"]["tail"]
+        twice_path = Path(temp_dir) / "twice.cfg"
+        physbone_helper.save_physbone_config(twice_path, {"hair": chain}, riders={"Bow%%": "Head|Bow%%"})
+        twice_riders = physbone_helper.load_physbone_config(twice_path)["riders"]
+    passed = (
+        loaded["bone_mapping"] == bone_map
+        and loaded["riders"] == riders
+        and loaded["chains"]["hair"]["source_bones"] == chain["source_bones"]
+        and not loaded["metadata"]  # an empty metadata stays empty instead of naming another avatar
+        and old_riders == {"bow": "Head|Bow 50%"}
+        and colon_chain.get("pull") == 0.25 and colon_chain.get("root_bone") == "mixamorig:Tail"
+        and twice_riders == {"Bow%%": "Head|Bow%%"}
+    )
+    title = "PhysBone presets keep bone names with ':' and '%' and never borrow another avatar's metadata"
+    return print_status_result(title, passed, f"map={len(loaded['bone_mapping'])}")
+
+
+def _planner_scene_checks(print_status_result) -> bool:
+    """Exact instance name beats a partial one, the instance's m_Enabled wins, and empty material slots keep their place."""
+    import modular_avatar_helper
+
+    outfit_guid, skin_guid, lace_guid = "5c0e" * 8, "5c1a" * 8, "5c2b" * 8  # unique: the planner caches GUIDs per process
+    header = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
+    mesh = (
+        "--- !u!1 &1001\nGameObject:\n  m_Name: Dress\n  m_IsActive: 1\n"
+        "--- !u!4 &2001\nTransform:\n  m_GameObject: {fileID: 1001}\n  m_Father: {fileID: 0}\n"
+        "--- !u!137 &3001\nSkinnedMeshRenderer:\n  m_GameObject: {fileID: 1001}\n  m_Enabled: 0\n  m_Materials:\n"
+        f"  - {{fileID: 2100000, guid: {skin_guid}, type: 2}}\n  - {{fileID: 0}}\n"
+        f"  - {{fileID: 2100000, guid: {lace_guid}, type: 2}}\n  m_Mesh: {{fileID: 0}}\n"
+    )
+    scene = (
+        "--- !u!1 &10\nGameObject:\n  m_Name: Mira Backup\n  m_IsActive: 1\n"
+        "--- !u!4 &20\nTransform:\n  m_GameObject: {fileID: 10}\n  m_Father: {fileID: 0}\n"
+        "--- !u!1001 &5000\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n"
+        + "".join(
+            f"    - target: {{fileID: {target}, guid: {outfit_guid}, type: 3}}\n      propertyPath: {prop}\n"
+            f"      value: {value}\n      objectReference: {{fileID: 0}}\n"
+            for target, prop, value in ((1001, "m_Name", "Mira"), (3001, "m_Enabled", 1))
+        )
+        + f"  m_SourcePrefab: {{fileID: 100100000, guid: {outfit_guid}, type: 3}}\n"
+    )
+    with tempfile.TemporaryDirectory() as temp_dir:
+        assets = Path(temp_dir) / "Assets"
+        assets.mkdir()
+        files = {"Dress.prefab": (outfit_guid, header + mesh), "Room.unity": ("5c3d" * 8, header + scene)}
+        for name, guid in (("Skin.mat", skin_guid), ("Lace.mat", lace_guid)):
+            files[name] = (guid, header + f"--- !u!21 &2100000\nMaterial:\n  m_Name: {name[:-4]}\n  m_SavedProperties:\n    m_TexEnvs: []\n")
+        for name, (guid, text) in files.items():
+            (assets / name).write_text(text, encoding="utf-8")
+            (assets / f"{name}.meta").write_text(f"fileFormatVersion: 2\nguid: {guid}\n", encoding="utf-8")
+        plan = modular_avatar_helper.build_modular_avatar_bake_plan(
+            assets / "Room.unity", avatar_name="Mira", assets_root=assets, resolve_materials=True)
+    slots = [str(item.get("name", "")) for item in (plan.get("mesh_materials") or {}).get("Dress", [])]
+    passed = plan.get("avatar_name") == "Mira" and "Dress" in plan.get("active_meshes", []) and slots == ["Skin", "", "Lace"]
+    title = "Avatar planner: exact instance name, instance m_Enabled override and empty material slots kept in place"
+    return print_status_result(title, passed, f"avatar={plan.get('avatar_name')} meshes={plan.get('active_meshes')} slots={slots}")
+
+
 def _build_jobs_ui_checks(print_status_result) -> bool:
     """The Unity "slots built at once" option reaches the Python side through the one environment variable."""
     import u2r_parallel_build as parallel_build_source
@@ -1009,6 +1083,8 @@ def run_u2r_checks(print_status_result) -> bool:
         & _comma_bone_name_checks(print_status_result)
         & _loose_vertex_checks(print_status_result)
         & _build_jobs_ui_checks(print_status_result)
+        & _literal_cfg_name_checks(print_status_result)
+        & _planner_scene_checks(print_status_result)
         & _world_immobile_checks(print_status_result)
         & _hair_chain_checks(print_status_result)
         & _morph_position_key_checks(print_status_result)

@@ -74,7 +74,7 @@ def cfg_value(chain: Dict[str, Any]) -> str:
 def read_cfg_value(text: str) -> Tuple[List[Dict[str, Any]], List[str]]:
     if not str(text).strip():
         return [], []
-    data = json.loads(str(text))
+    data = json.loads(str(text).replace("%%", "%"))  # cfg_value doubles it
     return list(data.get("variants", [])), list(data.get("objects", []))
 
 

@@ -167,10 +167,14 @@ def build_modular_avatar_bake_plan(
                 target_prefab_instance = None
                 resolved_avatar_name = game_object_name
 
-    if target_transform is None:
+    # an exactly named PrefabInstance (95) still beats a Transform that only contains the name ("Mira Backup" vs "Mira")
+    if target_transform is None or (norm_target and best_score < 95):
         for prefab_instance_file_id, prefab_instance_info in prefab_instances.items():
             if prefab_instance_info.get("parent_tr", "0") != "0" and norm_target:
                 continue
+            renamed = sum(1 for mod in prefab_instance_info.get("mods", ()) if mod.get("property") == "m_Name")
+            if target_transform is not None and renamed != 1:
+                continue  # with renamed children the instance name may be a child's: keep the Transform match
             prefab_instance_name = str(prefab_instance_info.get("name", "") or "").strip()
             low_name = prefab_instance_name.lower()
             score = -1
@@ -182,6 +186,7 @@ def build_modular_avatar_bake_plan(
                 score = 20
             if score > best_score:
                 best_score = score
+                target_transform = None
                 target_prefab_instance = prefab_instance_file_id
                 resolved_avatar_name = prefab_instance_name
 
@@ -347,26 +352,25 @@ def build_modular_avatar_bake_plan(
         local_dicts: Dict[int, Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
         """Keep the renderer's slot order when some slots hold scene-embedded materials and others `.mat` assets."""
-        if not local_dicts:
-            return guid_dicts
-        guid_slots = [
-            slot_idx for slot_idx, slot_guid in enumerate(slot_guids) if slot_guid and not _is_builtin_unity_guid(slot_guid)
-        ]
-        if len(guid_slots) != len(guid_dicts):
-            return list(guid_dicts) + list(local_dicts.values())
-        by_slot = dict(zip(guid_slots, guid_dicts))
-        by_slot.update(local_dicts)
-        return [by_slot[slot_idx] for slot_idx in sorted(by_slot)]
+        merged = list(guid_dicts)
+        for slot_idx, local_dict in sorted(local_dicts.items()):
+            merged.extend({} for _ in range(slot_idx + 1 - len(merged)))
+            merged[slot_idx] = local_dict
+        while merged and not merged[-1]:
+            merged.pop()
+        return merged
 
     def _resolve_material_dicts(
         mat_guids: Sequence[str],
         anchor_file: Path,
         known_guids: Optional[Dict[str, Path]] = None,
     ) -> List[Dict[str, Any]]:
+        """One entry per renderer slot (`{}` where there is no `.mat`): the atlas pairs materials with submeshes by position."""
         mat_list: List[Dict[str, Any]] = []
         if not resolve_materials or unity_hair_helper is None:
             return mat_list
-        clean_mats = [str(mat_id).lower() for mat_id in mat_guids if mat_id and not _is_builtin_unity_guid(mat_id)]
+        slots = [str(mat_id).lower() if mat_id and not _is_builtin_unity_guid(mat_id) else "" for mat_id in mat_guids]
+        clean_mats = [mat_id for mat_id in slots if mat_id]
         if not clean_mats:
             return mat_list
         missing_mats = {
@@ -385,20 +389,24 @@ def build_modular_avatar_bake_plan(
             if missing_mats
             else {}
         )
-        for mat_guid in clean_mats:
-            mat_path = (
+        for mat_guid in slots:
+            mat_path = mat_guid and (
                 (known_guids.get(mat_guid) if known_guids else None)
                 or guid_map.get(mat_guid)
                 or fallback_map.get(mat_guid)
             )
+            mat_info: Dict[str, Any] = {}
             if mat_path and mat_path.is_file():
                 try:
                     mat_info = unity_hair_helper.parse_unity_material(mat_path, resolved_assets)
                     mat_info["mat_path"] = str(mat_path)
                     mat_info["mat_guid"] = mat_guid
-                    mat_list.append(mat_info)
                 except Exception as exc:
+                    mat_info = {}
                     active_logger.debug(f"Material parse skip {mat_path}: {exc}")
+            mat_list.append(mat_info)
+        while mat_list and not mat_list[-1]:
+            mat_list.pop()
         return mat_list
 
     def _resolve_attach_bone_from_transform(
@@ -611,9 +619,8 @@ def build_modular_avatar_bake_plan(
             comp_fid = str(rend_info.get("comp_fid", "") or "")
             is_act = (
                 _is_game_object_active_in_doc(doc_data, game_object_file_id, stop_transform=doc_stop_transform)
-                and bool(rend_info.get("enabled", True))
+                and bool(override_enabled_map.get(comp_fid, rend_info.get("enabled", True)))  # the instance override wins
                 and override_active_map.get(game_object_file_id, True)
-                and override_enabled_map.get(comp_fid, True)
             )
             toggle_item = toggle_matches.get(game_object_file_id)
             if hidden_only or not is_act:

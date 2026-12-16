@@ -662,7 +662,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 poly_elem.material_index = kept_slots_map.get(old_slot_idx, 0)
         elif unity_mats_list:
             new_obj.data.materials.clear()
-            tagged_mat = _get_tagged_unity_mat(unity_mats_list[0], src_obj.name)
+            first_spec = next((spec for spec in unity_mats_list if spec.get("mat_path") or spec.get("name")), {})  # skip empty slots
+            tagged_mat = _get_tagged_unity_mat(first_spec, src_obj.name)
             tagged_mat["vrc2gtav_src_skin"] = bool(tagged_mat.get("vrc2gtav_src_skin")) or src_is_skin_mesh
             tagged_mat["vrc2gtav_src_obj_name"] = src_obj_label
             new_obj.data.materials.append(tagged_mat)

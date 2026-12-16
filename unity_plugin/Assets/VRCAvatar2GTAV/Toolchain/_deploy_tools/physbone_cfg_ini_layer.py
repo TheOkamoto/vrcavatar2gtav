@@ -39,6 +39,23 @@ except ImportError:
         VRCHAT_PHYSBONE_SCRIPT_GUID,
     )
 
+def _read_literal(path: Path, encoding: str = "utf-8", errors: str = "strict") -> ConfigParser:
+    """Read a preset or runtime INI file, which carry Unity bone names verbatim.
+
+    `=` splits key and value (Mixamo names are `mixamorig:Hips`) and `%` is an ordinary character. A hand-written
+    `key: value` line (no `=` in it) keeps working.
+    """
+    with path.open("r", encoding=encoding, errors=errors) as handle:
+        lines = handle.read().split("\n")
+    for index, line in enumerate(lines):
+        if line[:1] not in ("", " ", "\t", "[", "#", ";") and "=" not in line:
+            lines[index] = line.replace(":", "=", 1)
+    parser = ConfigParser(interpolation=None, delimiters=("=",))
+    parser.optionxform = str
+    parser.read_string("\n".join(lines), source=str(path))
+    return parser
+
+
 def join_bone_names(names: Sequence[str]) -> str:
     """Comma-separated list of bone names; a comma inside a name ("F,Twin.L") is written as \\,."""
     return ", ".join(str(name).replace(",", "\\,") for name in names)
@@ -112,10 +129,7 @@ def load_physbone_config(cfg_path: Union[str, Path]) -> Dict[str, Any]:
     if not resolved_path.is_file():
         raise FileNotFoundError(f"PhysBone config not found: {resolved_path}")
 
-    parser = ConfigParser()
-    parser.optionxform = str
-    with resolved_path.open("r", encoding="utf-8-sig") as cfg_file:
-        parser.read_file(cfg_file)
+    parser = _read_literal(resolved_path, "utf-8-sig")
 
     metadata = dict(parser["metadata"]) if parser.has_section("metadata") else {}
     bone_mapping = dict(parser["bone_mapping"]) if parser.has_section("bone_mapping") else {}
@@ -184,7 +198,8 @@ def load_physbone_config(cfg_path: Union[str, Path]) -> Dict[str, Any]:
         "metadata": metadata,
         "bone_mapping": bone_mapping,
         "bone_mapping_ci": bone_mapping_lower,
-        "riders": dict(parser["riders"]) if parser.has_section("riders") else {},
+        # the writer doubles `%` in these values (presets older than the literal parser needed it)
+        "riders": {name: value.replace("%%", "%") for name, value in parser["riders"].items()} if parser.has_section("riders") else {},
         "hanging": dict(parser["hanging"]) if parser.has_section("hanging") else {},
         "chains": chains,
     }
@@ -258,23 +273,15 @@ def save_physbone_config(
         else ("# VRC2GTAV PhysBone Preset - Auto-generated/verified character PhysBones",)
     )
     lines.extend(["", "[metadata]"])
-    meta_dict = metadata or {
-        "avatar": "Shinano Eternal Reunion",
-        "character": "michael",
-        "slot": "player_zero",
-        "target_mesh": "Ears",
-        "parent_bone": "SKEL_Head",
-        "parent_bone_tag": SKEL_HEAD_TAG,
-    }
+    meta_dict = dict(metadata or {})  # no stand-in: another avatar's name and slot must never be written
     for meta_key, meta_val in meta_dict.items():
         lines.append(f"{meta_key} = {meta_val}")
 
     lines.extend(["", "[bone_mapping]"])
-    map_dict = bone_mapping or dict(PLAYER_ZERO_MICHAEL_BONE_MAP)
+    map_dict = dict(bone_mapping or {})
     for src_name, dst_name in map_dict.items():
         lines.append(f"{src_name} = {dst_name}")
     if riders:
-        # `%%`: the cfg is read with interpolation, and the value carries a source bone name
         lines.extend(["", "[riders]"] + [f"{src_name} = {value.replace('%', '%%')}" for src_name, value in riders.items()])
     if hanging:
         lines.extend(["", "[hanging]"] + [f"{src_name} = {value}" for src_name, value in hanging.items()])
@@ -448,10 +455,7 @@ def _load_ini_chain_records(ini_path: Path) -> List[Dict[str, object]]:
     """Parse existing [Chain_*] sections from GTAVPhysBones.ini into record dicts."""
     if not ini_path.is_file():
         return []
-    parser = ConfigParser(interpolation=None)  # the plugin reads the file literally
-    parser.optionxform = str
-    with ini_path.open("r", encoding="utf-8", errors="replace") as handle:
-        parser.read_file(handle)
+    parser = _read_literal(ini_path, errors="replace")
 
     records: List[Dict[str, object]] = []
     chain_secs = [sec_item for sec_item in parser.sections() if sec_item.startswith("Chain_")]
@@ -510,10 +514,7 @@ def _load_ini_blink_profiles(ini_path: Path) -> List[Dict[str, object]]:
     """Parse existing [Blink_*] sections from GTAVPhysBones.ini into profile dicts."""
     if not ini_path.is_file():
         return []
-    parser = ConfigParser()
-    parser.optionxform = str
-    with ini_path.open("r", encoding="utf-8", errors="replace") as handle:
-        parser.read_file(handle)
+    parser = _read_literal(ini_path, errors="replace")
 
     profiles: List[Dict[str, object]] = []
     blink_secs = [sec_item for sec_item in parser.sections() if sec_item.startswith("Blink_")]
@@ -562,10 +563,7 @@ def _load_ini_mouth_profiles(ini_path: Path) -> List[Dict[str, object]]:
     """Parse existing `[Mouth_*]` sections from GTAVPhysBones.ini into profile dicts."""
     if not ini_path.is_file():
         return []
-    parser = ConfigParser()
-    parser.optionxform = str
-    with ini_path.open("r", encoding="utf-8", errors="replace") as handle:
-        parser.read_file(handle)
+    parser = _read_literal(ini_path, errors="replace")
 
     mouth_profiles: List[Dict[str, object]] = []
     mouth_secs = [sec_item for sec_item in parser.sections() if sec_item.startswith("Mouth_")]
@@ -596,10 +594,7 @@ def _load_ini_constraint_records(ini_path: Path) -> List[Dict[str, object]]:
     """Parse existing `[Constraint_*]` sections from GTAVPhysBones.ini into constraint dicts."""
     if not ini_path.is_file():
         return []
-    parser = ConfigParser()
-    parser.optionxform = str
-    with ini_path.open("r", encoding="utf-8", errors="replace") as handle:
-        parser.read_file(handle)
+    parser = _read_literal(ini_path, errors="replace")
 
     constraints: List[Dict[str, object]] = []
     con_secs = [sec_item for sec_item in parser.sections() if sec_item.startswith("Constraint_")]
