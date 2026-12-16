@@ -79,6 +79,9 @@ def print_status_result(
         "tests.status_pass" if success_condition else "tests.status_fail"
     )
     detail_suffix = f" - {detail_message}" if detail_message else ""
+    import terminal_progress
+
+    terminal_progress.step()  # the suite bar moves when a check really finishes
     print(f"  {status_tag} {test_label}{detail_suffix}")
     return success_condition
 
@@ -943,6 +946,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "universal_atlas_builder.py", deploy_dir / "universal_atlas_builder.py"),
         (common_dir / "universal_gtav_builder.py", deploy_dir / "universal_gtav_builder.py"),
         (common_dir / "universal_gtav_cli.py", deploy_dir / "universal_gtav_cli.py"),
+        (common_dir / "terminal_progress.py", deploy_dir / "terminal_progress.py"),
         (common_dir / "setup_first_run.py", deploy_dir / "setup_first_run.py"),
         (common_dir / "setup_first_run.py", root_dir / "setup_first_run.py"),
         (common_dir / "hand_skeleton_helper.py", deploy_dir / "hand_skeleton_helper.py"),

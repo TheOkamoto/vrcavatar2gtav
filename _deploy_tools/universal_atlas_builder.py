@@ -41,6 +41,7 @@ try:
     import modular_avatar_helper
     import npc_registry_helper
     import ped_damage_helper
+    import terminal_progress
     import unity_hair_bake_layer as hair_bake_layer
     import unity_hair_helper
     import vrc2gtav_i18n as project_i18n
@@ -51,6 +52,7 @@ except ImportError:
     from common_tools import modular_avatar_helper
     from common_tools import npc_registry_helper
     from common_tools import ped_damage_helper
+    from common_tools import terminal_progress
     from common_tools import unity_hair_bake_layer as hair_bake_layer
     from common_tools import unity_hair_helper
     from common_tools import vrc2gtav_i18n as project_i18n
@@ -366,7 +368,7 @@ def _encode_aux_dds(
             encode_cmd = npc_registry_helper.build_safe_rage_cmd(
                 "textures", "encode", "-f", "bc1", "--mips", "1", "-o", str(dds_path), str(png_path),
             )
-            subprocess.run(encode_cmd, stdin=subprocess.DEVNULL, check=True)
+            terminal_progress.run_child(encode_cmd, stdin=subprocess.DEVNULL, check=True)
         except (FileNotFoundError, subprocess.CalledProcessError, OSError):
             pass
     if not (dds_path.is_file() and dds_path.stat().st_size > 128):
@@ -1646,7 +1648,7 @@ def build_atlas_ytd(ytd_path: Path, atlas_png_path: Path) -> None:
     build_cmd = npc_registry_helper.build_safe_rage_cmd(
         "textures", "build", "--mips", "1", "-o", str(ytd_path), str(atlas_png_path),
     )
-    subprocess.run(build_cmd, stdin=subprocess.DEVNULL, check=True)
+    terminal_progress.run_child(build_cmd, stdin=subprocess.DEVNULL, check=True)
     try:
         rage_cli_path = project_paths.get_rage_cli()
     except FileNotFoundError:

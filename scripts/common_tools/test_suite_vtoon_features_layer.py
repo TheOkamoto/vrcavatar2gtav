@@ -18,6 +18,169 @@ def _flat_light_checks(print_status_result) -> bool:
     return print_status_result("VToon lighting: one light colour per view, faces are not modelled by the ambient", passed, "")
 
 
+def _terminal_progress_checks(print_status_result) -> bool:
+    """The apt-style bar stays pinned from the first progress line to the end: under every line, under an in-place counter,
+    under a child process (run_child), as one solid bar, with a plain log copy; and it never appears without a terminal."""
+    import io
+    import os
+    import re
+    import subprocess
+    import sys
+    import time
+    import terminal_progress
+
+    class Screen(io.TextIOBase):
+        """A terminal reduced to rows, a cursor, CR/LF, ESC[2K and ESC[1A."""
+
+        def __init__(self) -> None:
+            self.rows, self.row, self.col = [""], 0, 0
+
+        def isatty(self) -> bool:
+            return True
+
+        def write(self, text: str) -> int:
+            index = 0
+            while index < len(text):
+                char = text[index]
+                if char == "\x1b":
+                    found = re.match(r"\x1b\[([0-9;]*)([A-Za-z])", text[index:])
+                    if found.group(2) == "K" and found.group(1) == "2":
+                        self.rows[self.row] = ""
+                    elif found.group(2) == "A":
+                        self.row = max(0, self.row - int(found.group(1) or 1))
+                    index += len(found.group(0))
+                    continue
+                if char == "\n":
+                    self.row, self.col = self.row + 1, 0
+                    if self.row >= len(self.rows):
+                        self.rows.append("")
+                elif char == "\r":
+                    self.col = 0
+                else:
+                    line = self.rows[self.row].ljust(self.col)
+                    self.rows[self.row] = line[: self.col] + char + line[self.col + 1:]
+                    self.col += 1
+                index += 1
+            return len(text)
+
+        def shown(self) -> list:
+            return [line.rstrip() for line in self.rows]
+
+    screen, copy = Screen(), io.StringIO()
+    bar = terminal_progress.ProgressBarStream(screen, lambda: "Progress", mirror=copy)
+    pinned = []  # after every write the bar is on the cursor line and nowhere else
+
+    def put(text: str) -> None:
+        bar.write(text)
+        heads = [pos for pos, line in enumerate(screen.shown()) if re.search(r"Progress: \[ *\d+%\]", line)]
+        pinned.append(heads == [screen.row])
+
+    put("[PROGRESS pct=1.0] start\n")
+    put("plain line\n")
+    put("[PROGRESS pct=30.0] stage\n")
+    for percent in (10, 40, 70):
+        put(f"\r  [PROGRESSO] copy {percent}.0%".ljust(50))
+    put("\r  [PROGRESSO] copy 100.0%".ljust(50) + "\n")
+    put("after the counter\n")
+    put("[PROGRESS pct=20.0] behind\n")  # the bar never goes back
+    never_back = int(bar._pct or 0) == 30
+    suite_bar, suite_stream = terminal_progress._active, terminal_progress._stream_children  # the suite runs under a bar too: put it back
+    terminal_progress._active, terminal_progress._stream_children = bar, True
+    try:
+        child = "import sys\nfor n in range(3): print('child', n, flush=True)\nprint('[PROGRESS pct=90.0] from child', flush=True)"
+        terminal_progress.run_child([sys.executable, "-c", child], stdin=subprocess.DEVNULL, check=True)
+    finally:
+        terminal_progress._active, terminal_progress._stream_children = suite_bar, suite_stream
+    put("[PROGRESS pct=99.5] last\n")
+    last_row = screen.shown()[screen.row]
+    solid = "\u2588" in last_row and "#" not in last_row and "[ 99%]" in last_row
+    bar.finish()
+    rows = screen.shown()
+    kept = all(any(want in row for row in rows) for want in ("start", "plain line", "copy 100.0%", "after the counter", "child 0", "child 2", "from child", "last"))
+    clean = (
+        not any(old in row for row in rows for old in ("copy 10.0%", "copy 40.0%", "copy 70.0%"))  # old counter states are replaced
+        and "pct=" not in "".join(rows)
+        and "\x1b" not in copy.getvalue()
+        and "copy 100.0%" in copy.getvalue()
+        and "from child" in copy.getvalue()
+        and not any(re.search(r"Progress: \[", row) for row in rows)  # finish removes the bar
+    )
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    state = (terminal_progress._active, terminal_progress._stream_children, terminal_progress._steps_done,
+             terminal_progress._steps_expected, terminal_progress._can_pin_line, sys.stdout, sys.stderr, os.environ.get("VRC2GTAV_LOG_FILE"),
+             terminal_progress._overall)
+    try:
+        # a pipe is not a terminal (the Unity window): no bar, same text, run_child is a plain subprocess.run
+        terminal_progress._active, sys.stdout = None, io.StringIO()
+        with terminal_progress.progress_bar(lambda: "Progress") as inactive:
+            print("[PROGRESS pct=5.0] x")
+        piped = sys.stdout.getvalue()
+        quiet = terminal_progress.run_child([sys.executable, "-c", "pass"], check=True).returncode == 0
+        no_terminal = inactive is None and piped == "[PROGRESS pct=5.0] x\n" and quiet
+        # only finished work moves the bar: two of four steps = 50 %, and waiting does not change it (a stuck step must show as stuck)
+        probe = terminal_progress.ProgressBarStream(io.StringIO(), lambda: "Progress")
+        terminal_progress._active = probe
+        terminal_progress.set_overall(0, 1)  # alone: inside the six-run suite the bar counts all six runs
+        terminal_progress.expect_steps(4)
+        terminal_progress.step()
+        terminal_progress.step()
+        honest = int(probe._pct or 0) == 50
+        time.sleep(0.6)
+        honest = honest and int(probe._pct or 0) == 50
+        # one bar for several runs (the six suite runs): run 2 of 4 starts at 25 % and ends at 50 %
+        terminal_progress.set_overall(1, 4)
+        overall_ok = [terminal_progress.overall_percent(share) for share in (0.0, 0.5, 1.0)] == [25.0, 37.5, 50.0]
+        # a failing child behaves like subprocess.run: CalledProcessError with the code, or the code when not checked
+        terminal_progress._active, terminal_progress._stream_children = probe, True
+        failing = [sys.executable, "-c", "import sys; sys.exit(3)"]
+        child_code = terminal_progress.run_child(failing).returncode
+        try:
+            terminal_progress.run_child(failing, check=True)
+            raised = False
+        except subprocess.CalledProcessError as error:
+            raised = error.returncode == 3
+        child_ok = child_code == 3 and raised
+        # a bad log path never stops the build; the screen is restored afterwards
+        terminal_progress._active, terminal_progress._can_pin_line = None, lambda _stream: True
+        sys.stdout, sys.stderr = Tty(), io.StringIO()
+        os.environ["VRC2GTAV_LOG_FILE"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no_such_dir", "log.txt")
+        screen_out = sys.stdout
+        with terminal_progress.progress_bar(lambda: "Progress") as pinned_bar:
+            print("[PROGRESS pct=10.0] inside")
+        log_ok = pinned_bar is not None and "inside" in screen_out.getvalue() and sys.stdout is screen_out  # and the screen is back to what it was
+    finally:
+        (terminal_progress._active, terminal_progress._stream_children, terminal_progress._steps_done,
+         terminal_progress._steps_expected, terminal_progress._can_pin_line, sys.stdout, sys.stderr, saved_log,
+         terminal_progress._overall) = state
+        if saved_log is None:
+            os.environ.pop("VRC2GTAV_LOG_FILE", None)
+        else:
+            os.environ["VRC2GTAV_LOG_FILE"] = saved_log
+    # finish() leaves nothing that would hide the next bar; a narrow terminal never wraps the bar line
+    again = terminal_progress.ProgressBarStream(io.StringIO(), lambda: "Progress")
+    again.write("[PROGRESS pct=10.0] a\n")
+    again.write("unfinished")
+    again.finish()
+    again.write("[PROGRESS pct=20.0] b\n")
+    came_back = again._drawn and again._mid_line is False
+    original_size = terminal_progress.shutil.get_terminal_size
+    terminal_progress.shutil.get_terminal_size = lambda *_args, **_kw: os.terminal_size((20, 24))
+    try:
+        narrow = re.sub(r"\x1b\[[0-9;]*m", "", again._frame() or "")
+    finally:
+        terminal_progress.shutil.get_terminal_size = original_size
+    fits = 0 < len(narrow) <= 19
+    passed = all(pinned) and len(pinned) >= 9 and solid and never_back and kept and clean and honest and overall_ok and no_terminal and child_ok and log_ok and came_back and fits
+    return print_status_result(
+        "Terminal progress bar: pinned from start to end (lines, in-place counter, child process), solid bar, plain log copy",
+        passed,
+        f"pinned={sum(pinned)}/{len(pinned)} solid={solid} back={never_back} kept={kept} clean={clean} honest={honest} overall={overall_ok} pipe={no_terminal} child={child_ok} log={log_ok} fin={came_back} narrow={fits}",
+    )
+
+
 def _radial_sensitivity_puppet_checks(print_status_result) -> bool:
     """The wheel offers the mouse sensitivity as a radial puppet on the root page, applies it live and saves only that number."""
     u2r_dir = Path(__file__).resolve().parent.parent / "vtoon_asi" / "u2r"
@@ -146,6 +309,7 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _flat_light_checks(print_status_result)
     suite_passed &= _rain_wetness_checks(print_status_result)
     suite_passed &= _radial_sensitivity_puppet_checks(print_status_result)
+    suite_passed &= _terminal_progress_checks(print_status_result)
     suite_passed &= _gem_checks(print_status_result)
     return suite_passed
 

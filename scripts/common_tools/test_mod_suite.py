@@ -1771,6 +1771,31 @@ def test_unresolved_mesh_materials_warning() -> bool:
     )
 
 
+def _run_layers(layers: list, mode: str) -> list:
+    """Run the suite layers one after the other under the pinned progress bar. The bar moves only when a check really
+    finishes (the total comes from the last run, kept in the temp folder): a stuck check leaves it where it is."""
+    import tempfile
+    import terminal_progress
+
+    steps_file = Path(tempfile.gettempdir()) / f"vrc2gtav_suite_steps_{mode}.txt"  # source-only and full runs have different sizes
+    try:
+        expected_steps = int(steps_file.read_text().strip())
+    except (OSError, ValueError):
+        expected_steps = 0
+    terminal_progress.expect_steps(expected_steps if expected_steps >= 1 else 404)
+    results = []
+    terminal_progress.feed(f"[PROGRESS pct={terminal_progress.overall_percent(0.0):.2f}]")  # the runs before this one are already counted
+    for position, (layer_title, layer_test) in enumerate(layers):
+        print(f"{position + 1}/{len(layers)} {layer_title}")
+        results.append((layer_title, layer_test()))
+    print(f"[PROGRESS pct={terminal_progress.overall_percent(1.0):.1f}] {len(layers)}/{len(layers)}")
+    try:
+        steps_file.write_text(str(terminal_progress.steps_done()))
+    except OSError:
+        pass
+    return results
+
+
 def run_source_only_validation_suite() -> bool:
     """Run source-only checks (syntax, templates, i18n, quality, mirrors, First-Run/MA)."""
     separator_banner = "=" * 70
@@ -1778,22 +1803,23 @@ def run_source_only_validation_suite() -> bool:
     print(f"      {i18n.translate('tests.source_banner')}")
     print(f"{separator_banner}")
 
-    test_results_summary = [
-        (i18n.translate("tests.suite_syntax"), test_python_syntax_compilation()),
-        (i18n.translate("tests.suite_templates"), test_source_templates_and_dummies()),
-        (i18n.translate("tests.suite_unity"), test_unity_scene_and_fallbacks()),
-        (i18n.translate("tests.suite_interchangeability"), test_avatar_interchangeability()),
-        (i18n.translate("tests.suite_custom_hair"), test_custom_unity_hair_support()),
-        (i18n.translate("tests.suite_first_run_ma"), test_first_run_modular_avatar_and_error_handling()),
-        ("MA ShapeChanger & Manual Shrink Suite", test_ma_shape_changer_and_manual_shrink()),
-        ("Embedded Scene Materials & Atlas Collection Suite", test_embedded_scene_materials_and_atlas_collection()),
-        ("Unresolved Mesh Materials Warning Suite", test_unresolved_mesh_materials_warning()),
-        (i18n.translate("tests.suite_npc"), test_universal_npc_pipeline()),
-        ("Restore-Vanilla & Multi-Slot Suite", test_restore_and_multislot_regressions()),
-        ("Booth Cross-Avatar & CFG Header Suite", test_cross_avatar_and_cfg_naming_regressions()),
-        (i18n.translate("tests.suite_i18n"), test_i18n_catalog_integrity()),
-        (i18n.translate("tests.suite_quality"), test_code_quality_and_mirror_sync()),
+    test_layers = [
+        (i18n.translate("tests.suite_syntax"), test_python_syntax_compilation),
+        (i18n.translate("tests.suite_templates"), test_source_templates_and_dummies),
+        (i18n.translate("tests.suite_unity"), test_unity_scene_and_fallbacks),
+        (i18n.translate("tests.suite_interchangeability"), test_avatar_interchangeability),
+        (i18n.translate("tests.suite_custom_hair"), test_custom_unity_hair_support),
+        (i18n.translate("tests.suite_first_run_ma"), test_first_run_modular_avatar_and_error_handling),
+        ("MA ShapeChanger & Manual Shrink Suite", test_ma_shape_changer_and_manual_shrink),
+        ("Embedded Scene Materials & Atlas Collection Suite", test_embedded_scene_materials_and_atlas_collection),
+        ("Unresolved Mesh Materials Warning Suite", test_unresolved_mesh_materials_warning),
+        (i18n.translate("tests.suite_npc"), test_universal_npc_pipeline),
+        ("Restore-Vanilla & Multi-Slot Suite", test_restore_and_multislot_regressions),
+        ("Booth Cross-Avatar & CFG Header Suite", test_cross_avatar_and_cfg_naming_regressions),
+        (i18n.translate("tests.suite_i18n"), test_i18n_catalog_integrity),
+        (i18n.translate("tests.suite_quality"), test_code_quality_and_mirror_sync),
     ]
+    test_results_summary = _run_layers(test_layers, "source")
     total_passed = sum(1 for _title, success_status in test_results_summary if success_status)
     total_tests = len(test_results_summary)
     print(i18n.translate("tests.source_result", passed=total_passed, total=total_tests))
@@ -1808,25 +1834,26 @@ def run_full_validation_suite() -> bool:
     print(f"      {i18n.translate('tests.full_banner')}")
     print(f"{separator_banner}")
 
-    test_results_summary = [
-        (i18n.translate("tests.suite_syntax"), test_python_syntax_compilation()),
-        (i18n.translate("tests.suite_paths"), test_path_resolution()),
-        (i18n.translate("tests.suite_dummies"), test_dummy_mesh_integrity()),
-        (i18n.translate("tests.suite_unity"), test_unity_scene_and_fallbacks()),
-        (i18n.translate("tests.suite_interchangeability"), test_avatar_interchangeability()),
-        (i18n.translate("tests.suite_custom_hair"), test_custom_unity_hair_support()),
-        (i18n.translate("tests.suite_first_run_ma"), test_first_run_modular_avatar_and_error_handling()),
-        ("MA ShapeChanger & Manual Shrink Suite", test_ma_shape_changer_and_manual_shrink()),
-        ("Embedded Scene Materials & Atlas Collection Suite", test_embedded_scene_materials_and_atlas_collection()),
-        ("Unresolved Mesh Materials Warning Suite", test_unresolved_mesh_materials_warning()),
-        (i18n.translate("tests.suite_npc"), test_universal_npc_pipeline()),
-        ("Restore-Vanilla & Multi-Slot Suite", test_restore_and_multislot_regressions()),
-        ("Booth Cross-Avatar & CFG Header Suite", test_cross_avatar_and_cfg_naming_regressions()),
-        (i18n.translate("tests.suite_models"), test_compiled_drawables_and_textures()),
-        (i18n.translate("tests.suite_rpf"), test_deployed_rpf_encryption_headers()),
-        (i18n.translate("tests.suite_i18n"), test_i18n_catalog_integrity()),
-        (i18n.translate("tests.suite_quality"), test_code_quality_and_mirror_sync()),
+    test_layers = [
+        (i18n.translate("tests.suite_syntax"), test_python_syntax_compilation),
+        (i18n.translate("tests.suite_paths"), test_path_resolution),
+        (i18n.translate("tests.suite_dummies"), test_dummy_mesh_integrity),
+        (i18n.translate("tests.suite_unity"), test_unity_scene_and_fallbacks),
+        (i18n.translate("tests.suite_interchangeability"), test_avatar_interchangeability),
+        (i18n.translate("tests.suite_custom_hair"), test_custom_unity_hair_support),
+        (i18n.translate("tests.suite_first_run_ma"), test_first_run_modular_avatar_and_error_handling),
+        ("MA ShapeChanger & Manual Shrink Suite", test_ma_shape_changer_and_manual_shrink),
+        ("Embedded Scene Materials & Atlas Collection Suite", test_embedded_scene_materials_and_atlas_collection),
+        ("Unresolved Mesh Materials Warning Suite", test_unresolved_mesh_materials_warning),
+        (i18n.translate("tests.suite_npc"), test_universal_npc_pipeline),
+        ("Restore-Vanilla & Multi-Slot Suite", test_restore_and_multislot_regressions),
+        ("Booth Cross-Avatar & CFG Header Suite", test_cross_avatar_and_cfg_naming_regressions),
+        (i18n.translate("tests.suite_models"), test_compiled_drawables_and_textures),
+        (i18n.translate("tests.suite_rpf"), test_deployed_rpf_encryption_headers),
+        (i18n.translate("tests.suite_i18n"), test_i18n_catalog_integrity),
+        (i18n.translate("tests.suite_quality"), test_code_quality_and_mirror_sync),
     ]
+    test_results_summary = _run_layers(test_layers, "full")
 
     print(f"\n{separator_banner}")
     print(i18n.translate("tests.summary_header"))
@@ -1868,10 +1895,22 @@ def main() -> int:
         i18n.set_active_language(parsed_args.lang)
     remember_suite_language()
 
-    if parsed_args.source_only:
-        test_suite_success = run_source_only_validation_suite()
-    else:
-        test_suite_success = run_full_validation_suite()
+    import terminal_progress
+
+    # VRC2GTAV_RUN_INDEX / VRC2GTAV_RUN_COUNT: this process is one of several runs (the six-run suite): one bar for all of them
+    try:
+        run_count = max(1, int(os.environ.get("VRC2GTAV_RUN_COUNT", "1")))
+        run_index = int(os.environ.get("VRC2GTAV_RUN_INDEX", "0"))
+    except ValueError:
+        run_count, run_index = 1, 0
+    terminal_progress.set_overall(run_index, run_count)
+    bar_label = lambda: i18n.translate("progress.bar_label") + (f" {run_index + 1}/{run_count}" if run_count > 1 else "")
+
+    with terminal_progress.progress_bar(bar_label, stream_children=False):
+        if parsed_args.source_only:
+            test_suite_success = run_source_only_validation_suite()
+        else:
+            test_suite_success = run_full_validation_suite()
     return 0 if test_suite_success else 1
 
 

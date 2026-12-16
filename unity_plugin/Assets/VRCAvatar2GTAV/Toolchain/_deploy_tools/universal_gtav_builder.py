@@ -1667,7 +1667,12 @@ def build_and_deploy_npc_from_source(
             manifest_arg,
         ],
     )
-    subprocess.run(blender_cmd, env=blender_env, stdin=subprocess.DEVNULL, check=True)
+    try:
+        import terminal_progress
+    except ImportError:
+        from common_tools import terminal_progress
+    # Blender's output scrolls above the pinned progress bar instead of scribbling over it
+    terminal_progress.run_child(blender_cmd, env=blender_env, stdin=subprocess.DEVNULL, check=True)
     # Blender may bake into the atlas (blender_sheer_garment_layer.bake_see_through); the .ytd is older then.
     atlas_png_path = Path(str(project_paths.to_host_path(manifest["atlas_png"]))) if manifest.get("atlas_png") else Path()
     atlas_ytd_path = Path(str(project_paths.to_host_path(manifest["ytd_file"]))) if manifest.get("ytd_file") else Path()
