@@ -1114,6 +1114,142 @@ def _build_jobs_ui_checks(print_status_result) -> bool:
     return print_status_result(title, jobs_ui_ok, "opt.build_jobs")
 
 
+def _slot_build_checks(print_status_result) -> bool:
+    """Exercise the real CLI, preparation and build order with fake archives and Blender."""
+    import contextlib
+    import io
+    import json
+    from unittest.mock import patch
+    from PIL import Image
+    import restore_vanilla_helper as batch
+    import universal_gtav_builder as builder
+    import universal_gtav_cli as cli
+    import vtoon_profile_helper as profiles
+
+    with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+        root = Path(folder)
+        source = root / "avatar.zip"
+        source.touch()
+        models = root / "npcs" / "player_zero" / "4_exported_models"
+        models.mkdir(parents=True)
+        (models / "player_zero.yft").touch()
+        character = {"ped_name": "player_zero", "target_yft": root / "old.yft"}
+        slots = [{"target_ped": "player_zero"}, {"target_ped": "player_one", "force_reextract": True}]
+        slots_file = root / "slots.json"
+        slots_file.write_text(json.dumps(slots), encoding="utf-8")
+        package = root / "player_zero"
+        runtime = package / "animator_runtime"
+        runtime.mkdir(parents=True)
+        previous = runtime / "animator_manifest.json"
+        previous.write_text("{}", encoding="utf-8")
+        location = {"ped_format": "streamed", "primary_component": "uppr", "export_drawables": []}
+        atlas_file = root / "atlas.png"
+        texture = root / "atlas.ytd"
+        texture.touch()
+        cache = root / "atlas_manifest.json"
+        atlas = dict(atlas_png=str(atlas_file), ytd_file=str(texture), normal_png="", spec_png="", manifest_path=str(cache))
+        cache.write_text(json.dumps(atlas), encoding="utf-8")
+        registry = {"npcs": {}}
+        events = []
+        staged = []
+
+        def extract(ped, location, force_reextract):
+            if force_reextract:
+                events.append(("force", ped))
+                staged.clear()
+            return dict(blender_dir=root / ped / "blender", package_dir=root / ped, textures_dir=root)
+
+        def apply_slot(ped, entry):
+            events.append(("apply", ped))
+            staged.append(ped)
+            return {"ped_name": ped}
+
+        @contextlib.contextmanager
+        def locked():
+            events.append("lock")
+            try:
+                yield
+            finally:
+                events.append("unlock")
+
+        def read_registry(project):
+            events.append("read")
+            return registry
+
+        def blender(*args, **kwargs):
+            events.append("blender")
+
+        build = builder.build_and_deploy_npc_from_source
+        options = dict(source_spec=str(source), target_ped="player_zero", deploy=False)
+        with (
+            patch.multiple("vrc2gtav_paths", get_project_root=lambda: root, get_character_paths=lambda name: character,
+                           get_blender_exe=lambda: "blender", build_blender_command=lambda *args: ([], {})),
+            patch("error_handler_helper.resolve_workspace_root", return_value=root),
+            patch("terminal_progress.run_child", side_effect=blender) as child,
+            patch("avatar_archive_helper.ingest_avatar_source", return_value=dict(unity_project_root=root, assets_root=root)),
+            patch("universal_gtav_rigging_layer._select_main_fbx", return_value=root / "Assets" / "body.fbx"),
+            patch("blendshape_helper.resolve_character_blendshapes", return_value={"mesh_weights": {}}),
+            patch("physbone_helper.resolve_character_physbones"),
+            patch.multiple("npc_registry_helper", discover_npc_location=lambda ped: location,
+                           ensure_npc_staging_extracted=extract, load_npc_registry=read_registry,
+                           save_npc_registry=lambda *args: None, apply_npc_slot_replacement=apply_slot),
+            patch("u2r_parallel_build.shared_files_lock", locked),
+            patch("universal_atlas_builder.build_universal_avatar_atlas", return_value=atlas) as compile_atlas,
+            patch("universal_atlas_builder.build_atlas_ytd"),
+            patch.object(batch, "repack_and_deploy_built_peds") as repack,
+            patch("vrc2gtav_i18n.set_active_language"),
+        ):
+            for flags in (["--target-character", "michael"], ["--slots-json", str(slots_file)]):
+                with patch.object(sys, "argv", ["build", "--source", str(source), "--atlas-only", *flags]):
+                    cli.main(builder)
+            atlas_only = (compile_atlas.call_count == 3 and all(not call.kwargs["sync_to_game"] for call in compile_atlas.call_args_list)
+                          and not child.called and not staged and not repack.called and not character["target_yft"].exists())
+
+            preserved = previous.is_file()
+            child.side_effect = RuntimeError("Blender failed")
+            loops = {"export": False, "layer_overrides": {"ndmf_bake": "loops.json"}}
+            for animator in ({"export": False}, loops):
+                try:
+                    build(**options, animator_options=animator)
+                    preserved = False
+                except RuntimeError as error:
+                    preserved &= str(error) == "Blender failed" and previous.is_file()
+            def write_loop(*args, **kwargs):
+                saved = json.loads((package / "blender" / "player_zero_build_manifest.json").read_text(encoding="utf-8"))
+                (Path(saved["animator_runtime"]["bundle_dir"]) / "u2r_morph.bin").write_bytes(b"loop")
+
+            child.side_effect = write_loop
+            result = build(**options, animator_options=loops)
+            preserved &= (Path(result["animator_runtime"]["bundle_dir"]) == runtime
+                          and (runtime / "u2r_morph.bin").is_file() and not previous.exists())
+            child.side_effect = blender
+            build(**options)
+            cleared = preserved and runtime.is_dir() and not any(runtime.iterdir())
+            skipped_read = events[-1] == "blender"
+
+            compile_atlas.reset_mock()
+            blank = Image.new("RGBA", (32, 32))
+            profiles.stamp_vtoon_watermark_block(blank, 17).save(atlas_file)
+            build(**options, skip_atlas=True, atlas_only=True, vtoon_char_id=17)
+            reused = not compile_atlas.called
+            build(**options, skip_atlas=True, atlas_only=True, vtoon_char_id=4)
+            watermark = reused and compile_atlas.call_count == 1 and compile_atlas.call_args.kwargs["vtoon_char_id"] == 4
+
+            events.clear()
+            batch.run_multi_slot_builds(slots, shared_defaults={"source": str(source)})
+            forced = (staged == ["player_zero", "player_one"] and events.index(("force", "player_one")) < events.index(("apply", "player_zero"))
+                      and repack.call_count == 1 and repack.call_args.args[0] == staged)
+            build(source_spec=str(source), target_ped="player_zero", repack_archives=False)
+            guarded = skipped_read and events[-5:] == ["blender", "lock", "read", ("apply", "player_zero"), "unlock"]
+
+    passed = print_status_result("Atlas-only CLI and JSON slots skip models and deployment", atlas_only)
+    passed &= print_status_result("Forced extraction precedes shared archive replacements", forced)
+    passed &= print_status_result("Only a completed build without a bundle clears the old Animator", cleared)
+    passed &= print_status_result("Atlas reuse requires the resolved VToon watermark", watermark)
+    passed &= print_status_result("Post-Blender registry lookup runs under the deployment lock", guarded)
+    return passed
+
+
 def run_u2r_checks(print_status_result) -> bool:
     import test_suite_u2r_cloth_layer
     import test_suite_u2r_constraints_layer
@@ -1145,6 +1281,7 @@ def run_u2r_checks(print_status_result) -> bool:
         & _hanging_chain_checks(print_status_result)
         & _overlay_hidden_checks(print_status_result)
         & _npc_loop_checks(print_status_result)
+        & _slot_build_checks(print_status_result)
         & _ndmf_dependency_checks(print_status_result)
         & _vtoon_id_range_checks(print_status_result)
         & _scene_picker_checks(print_status_result)

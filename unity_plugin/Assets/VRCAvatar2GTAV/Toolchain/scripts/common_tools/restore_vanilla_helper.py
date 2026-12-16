@@ -469,6 +469,7 @@ def run_multi_slot_builds(
     build_func: Optional[Callable[..., Dict[str, Any]]] = None,
     deploy: bool = True,
     repack_and_deploy: bool = True,
+    atlas_only: bool = False,
     secondary_atlas_size: int = 0,
 ) -> List[Dict[str, Any]]:
     """Build multiple `(target_ped -> source/avatar_name)` slots in parallel when safe, with one shared repack."""
@@ -499,6 +500,7 @@ def run_multi_slot_builds(
     accepts_animator_opts = "animator_options" in exec_params or any(
         param_obj.kind == inspect.Parameter.VAR_KEYWORD for param_obj in exec_params.values()
     )
+    deploy = deploy and not atlas_only
     will_deploy_multi = bool(deploy and repack_and_deploy)
     multi_build_share = 0.82 if will_deploy_multi else 0.98
     total_slots = max(1, len(parsed_slots))
@@ -548,6 +550,8 @@ def run_multi_slot_builds(
             ),
             "texture_overrides": slot_item.get("texture_overrides", merged_defaults.get("texture_overrides")),
         }
+        if atlas_only:
+            kwargs["atlas_only"] = True
         if accepts_slot_meta:
             kwargs["slot_index"] = slot_idx
             kwargs["slot_total"] = total_slots
@@ -577,6 +581,14 @@ def run_multi_slot_builds(
 
     # An injected build_func lives in this process only, so it always runs one slot at a time.
     jobs = u2r_parallel_build.resolve_job_count(slot_kwargs) if build_func is None else 1
+    # A later forced extraction can reset both base and DLC staging. Keep per-ped
+    # extraction/backups intact and apply the finished slots together in this case.
+    defer_replacement = deploy and "defer_replacement" in exec_params and any(
+        slot["force_reextract"] for slot in slot_kwargs[1:]
+    )
+    if defer_replacement:
+        for kwargs in slot_kwargs:
+            kwargs["defer_replacement"] = True
     if jobs > 1:
         manifests = u2r_parallel_build.run_slot_jobs(slot_kwargs, jobs=jobs, build_share=multi_build_share)
         for slot_idx, res_manifest in enumerate(manifests):
@@ -593,7 +605,16 @@ def run_multi_slot_builds(
             )
             finish_slot(slot_idx, executor(**kwargs))
 
-    if deploy and repack_and_deploy and built_peds:
+    if defer_replacement:
+        import npc_registry_helper
+
+        with u2r_parallel_build.shared_files_lock():
+            for manifest in results:
+                manifest["apply_summary"] = npc_registry_helper.apply_npc_slot_replacement(
+                    manifest["ped_name"], manifest
+                )
+
+    if will_deploy_multi and built_peds:
         explicit_sec_default = (shared_defaults or {}).get("secondary_atlas_size")
         if explicit_sec_default is not None:
             resolved_repack_sec = int(explicit_sec_default)

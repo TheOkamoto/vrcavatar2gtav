@@ -435,6 +435,15 @@ def _pick_default_face_anim(
     return None
 
 
+def _atlas_watermark_matches(atlas_path: str, expected_char: int) -> bool:
+    """A cached atlas and its VToon profile must use the same character slot."""
+    from PIL import Image
+    import vtoon_profile_helper
+
+    with Image.open(atlas_path) as atlas_image:
+        return vtoon_profile_helper.decode_vtoon_watermark_block(atlas_image) == expected_char
+
+
 def prepare_universal_npc_build(
     *,
     source_spec: str,
@@ -464,6 +473,7 @@ def prepare_universal_npc_build(
     texture_overrides: Optional[Dict[str, str]] = None,
     deploy: bool = True,
     skip_atlas: bool = False,
+    atlas_only: bool = False,
     animator_options: Optional[Dict[str, Any]] = None,
     slot_index: int = 0,
     slot_total: int = 1,
@@ -635,6 +645,7 @@ def prepare_universal_npc_build(
                 and (not atlas_texture_stem or Path(str(loaded_manifest["atlas_png"])).stem == atlas_texture_stem)
                 and loaded_manifest.get("ytd_file")
                 and Path(str(loaded_manifest["ytd_file"])).is_file()
+                and _atlas_watermark_matches(loaded_manifest["atlas_png"], resolved_vtoon_id)
             ):
                 loaded_manifest["manifest_path"] = str(existing_atlas_manifest_path)
                 atlas_manifest = loaded_manifest
@@ -821,22 +832,22 @@ def prepare_universal_npc_build(
     )
 
     animator_runtime_info: Dict[str, Any] = {}
-    anim_opts = animator_options if isinstance(animator_options, dict) else {}
+    loops_only = loops_only and not atlas_only
+    anim_opts = animator_options if not atlas_only and isinstance(animator_options, dict) else {}
     raw_anim_overrides = anim_opts.get("layer_overrides") if isinstance(anim_opts.get("layer_overrides"), dict) else {}
     has_manual_anim_override = any(str(val or "").strip() for val in raw_anim_overrides.values())
     should_export_animator = (bool(anim_opts.get("export")) or has_manual_anim_override) and not loops_only
+    # Keep the last completed bundle intact until Blender has finished its replacement.
+    anim_out_dir = package_dir / "animator_runtime"
+    if (loops_only or should_export_animator) and anim_out_dir.is_dir():
+        anim_out_dir = package_dir / "animator_runtime.pending"
+        if anim_out_dir.is_dir():
+            shutil.rmtree(anim_out_dir)
     if loops_only:
-        loops_dir = package_dir / "animator_runtime"
-        loops_dir.mkdir(parents=True, exist_ok=True)
-        for old_file in loops_dir.iterdir():  # a fuller bundle of an earlier build must not come along
-            if old_file.is_file():
-                old_file.unlink()
+        anim_out_dir.mkdir(parents=True, exist_ok=True)
         # the PhysBone colliders come from the same bake as the loops, so the path is kept for the builder
-        animator_runtime_info = {"bundle_dir": str(loops_dir), "loops_only": True,
+        animator_runtime_info = {"bundle_dir": str(anim_out_dir), "loops_only": True,
                                  "collider_bake": str(raw_anim_overrides.get("ndmf_bake", "") or "")}
-    if should_export_animator:
-        # A bundle of an earlier build must never be deployed when this build's export fails or is skipped below.
-        shutil.rmtree(package_dir / "animator_runtime", ignore_errors=True)
     if should_export_animator and selected_scene_or_prefab is not None and selected_scene_or_prefab.is_file():
         emit_slot_progress(
             0.38,
@@ -871,7 +882,6 @@ def prepare_universal_npc_build(
                 layer_overrides=host_overrides or None,
                 layer_enabled=raw_enabled or None,
             )
-            anim_out_dir = package_dir / "animator_runtime"
             anim_bundle = anim_pack_mod.package_animator_runtime_bundle(
                 full_anim_manifest,
                 anim_out_dir,
@@ -901,13 +911,13 @@ def prepare_universal_npc_build(
                     pack_kb=anim_bundle["clip_pack_bytes"] / 1024.0,
                     ycd_clips=anim_bundle["ycd_clip_count"],
                     icons=anim_bundle["icon_atlas_count"],
-                    output=anim_out_dir,
+                    output=package_dir / "animator_runtime",
                 ),
                 flush=True,
             )
         except Exception as anim_exc:
             print(f"[Animator] Skipped runtime bundle for '{effective_avatar_name}': {anim_exc}", flush=True)
-            shutil.rmtree(package_dir / "animator_runtime", ignore_errors=True)  # no half-written bundle either
+            shutil.rmtree(anim_out_dir, ignore_errors=True)  # no half-written bundle either
             animator_runtime_info = {}
 
     manifest_data: Dict[str, Any] = {

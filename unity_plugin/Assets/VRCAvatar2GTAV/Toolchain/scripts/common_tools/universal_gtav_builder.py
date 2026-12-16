@@ -1568,6 +1568,29 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 print(f"[Animator] Could not remove the stale links file: {stale_exc}", flush=True)
 
 
+def _finish_animator_bundle(manifest: Dict[str, Any]) -> None:
+    """Publish the completed runtime, including an explicit empty directory for a build without one."""
+    runtime_dir = Path(manifest["exported_models_dir"]) / "animator_runtime"
+    runtime = manifest["animator_runtime"]
+    if not runtime:
+        if runtime_dir.is_dir():
+            shutil.rmtree(runtime_dir)
+        runtime_dir.mkdir()
+    elif Path(runtime["bundle_dir"]) == runtime_dir.with_suffix(".pending"):
+        pending_dir = Path(runtime["bundle_dir"])
+        if not pending_dir.is_dir():
+            raise FileNotFoundError(pending_dir)
+        shutil.rmtree(runtime_dir)
+        pending_dir.rename(runtime_dir)
+        runtime["bundle_dir"] = str(runtime_dir)
+        for key, value in runtime.items():
+            if key.endswith("_path") and value:
+                runtime[key] = str(runtime_dir / Path(value).name)
+        manifest_path = Path(manifest["build_manifest_path"])
+        saved = {key: value for key, value in manifest.items() if key != "build_manifest_path"}
+        manifest_path.write_text(json.dumps(saved, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def build_and_deploy_npc_from_source(
     *,
     source_spec: str,
@@ -1575,6 +1598,7 @@ def build_and_deploy_npc_from_source(
     avatar_name: str = "",
     deploy: bool = True,
     repack_archives: bool = True,
+    defer_replacement: bool = False,
     force_reextract: bool = False,
     skip_atlas: bool = False,
     atlas_only: bool = False,
@@ -1614,7 +1638,7 @@ def build_and_deploy_npc_from_source(
         source_spec=source_spec,
         target_ped=target_ped,
         avatar_name=avatar_name,
-        force_reextract=force_reextract,
+        force_reextract=force_reextract and not atlas_only,
         blood_decals=blood_decals,
         physbone_colliders=physbone_colliders,
         outline_hull=outline_hull,
@@ -1636,8 +1660,9 @@ def build_and_deploy_npc_from_source(
         normal_size=normal_size,
         secondary_atlas_size=secondary_atlas_size,
         texture_overrides=texture_overrides,
-        deploy=deploy,
+        deploy=deploy and not atlas_only,
         skip_atlas=skip_atlas,
+        atlas_only=atlas_only,
         animator_options=animator_options,
         slot_index=slot_index,
         slot_total=slot_total,
@@ -1685,10 +1710,11 @@ def build_and_deploy_npc_from_source(
         print("[4/4] Atlas changed in Blender, rebuilding the .ytd...", flush=True)
         universal_atlas_builder.build_atlas_ytd(atlas_ytd_path, atlas_png_path)
 
-    reg_data = npc_registry_helper.load_npc_registry(project_paths.get_project_root())
-    npc_entry = reg_data["npcs"][manifest["ped_name"]]
-    if deploy:
+    _finish_animator_bundle(manifest)
+    if deploy and not defer_replacement:
         with u2r_parallel_build.shared_files_lock():
+            reg_data = npc_registry_helper.load_npc_registry(project_paths.get_project_root())
+            npc_entry = reg_data["npcs"][manifest["ped_name"]]
             apply_summary = npc_registry_helper.apply_npc_slot_replacement(
                 manifest["ped_name"], npc_entry
             )

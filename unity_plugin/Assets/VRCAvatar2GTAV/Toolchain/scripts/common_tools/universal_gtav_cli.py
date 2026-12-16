@@ -163,7 +163,7 @@ def main(builder) -> int:
             "layer_enabled": resolved_anim_enabled,
         }
 
-    should_deploy = not parsed.no_deploy
+    should_deploy = not parsed.no_deploy and not parsed.atlas_only
     should_repack = should_deploy and (not parsed.no_repack)
 
     if parsed.restore_all or parsed.restore_peds:
@@ -212,6 +212,7 @@ def main(builder) -> int:
         restore_vanilla_helper.run_multi_slot_builds(
             slots_path if slots_path.is_file() else parsed.slots_json,
             shared_defaults=shared_defaults,
+            atlas_only=parsed.atlas_only,
             deploy=should_deploy,
             repack_and_deploy=should_repack,
             secondary_atlas_size=resolved_secondary_atlas_size,
@@ -283,7 +284,7 @@ def main(builder) -> int:
             build_share=cli_build_share,
         )
         built_peds.append(str(result["ped_name"]))
-        if parsed.target_character:
+        if parsed.target_character and not parsed.atlas_only:
             import shutil as shutil_mod
             import error_handler_helper as err_helper_mod
             import vrc2gtav_paths as project_paths_cfg
