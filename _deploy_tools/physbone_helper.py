@@ -1382,6 +1382,53 @@ def nearest_ped_parent_bone(
     return best if dist_to(best) < current * 0.5 else parent_name
 
 
+def rigid_root_anchor(
+    chain_bones: Sequence[str],
+    root_pos: Tuple[float, float, float],
+    parent_name: str,
+    candidate_worlds: Dict[str, Tuple[float, float, float]],
+    vertex_counts: Optional[Dict[str, int]],
+) -> str:
+    """The ped bone for a chain root's own mesh when it sits far from the parent the rest of the chain hangs from.
+
+    One Unity chain can hold two things: a butterfly on the root (kept at the head by a constraint) and a pocket cord
+    further down, at the thigh. The chain keeps the thigh for the cord; the root's mesh, when it is most of the chain,
+    is bound to the bone it really sits on. "" when nothing has to move.
+    """
+    if not vertex_counts:
+        return ""
+    root_count = vertex_counts.get(chain_bones[0].lower(), 0)
+    if root_count <= sum(vertex_counts.get(name.lower(), 0) for name in chain_bones[1:]):
+        return ""
+    anchor = nearest_ped_parent_bone(root_pos, parent_name, candidate_worlds)
+    return "" if anchor == parent_name else anchor
+
+
+def bind_rigid_root_meshes(mesh_objs: Sequence[Any], chain_records: Sequence[Dict[str, object]]) -> int:
+    """Move each flagged chain root's weights onto the ped bone it sits on; returns the vertices moved."""
+    moved = 0
+    for record in chain_records:
+        anchor = str(record.get("rigid_root_bone") or "")
+        if not anchor:
+            continue
+        root_name = str(record["bones"][0]["name"])
+        for mesh_obj in mesh_objs:
+            source = mesh_obj.vertex_groups.get(root_name)
+            if source is None:
+                continue
+            weights = [(vert.index, elem.weight) for vert in mesh_obj.data.vertices for elem in vert.groups
+                       if elem.group == source.index and elem.weight > 0.0]
+            if not weights:
+                continue
+            target = mesh_obj.vertex_groups.get(anchor) or mesh_obj.vertex_groups.new(name=anchor)
+            for vert_index, weight in weights:
+                target.add([vert_index], weight, "ADD")
+                source.remove([vert_index])
+            moved += len(weights)
+        print(f"[PhysBones] {record['name']}: the root mesh follows {anchor}, the chain keeps its parent", flush=True)
+    return moved
+
+
 def build_dynamic_physbone_chains(
     ped_armature: Any,
     chain_specs: Sequence[Tuple[str, str, Tuple[str, ...], Tuple[str, ...]]],
@@ -1390,6 +1437,7 @@ def build_dynamic_physbone_chains(
     source_world_mat_func: Callable[[str], Optional[Any]],
     ped_world_matrices: Optional[Dict[str, Any]] = None,
     default_limit_rotation: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    bone_vertex_counts: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
     """
     Build articulated PB_* bone injection descriptors and runtime chain records
@@ -1461,6 +1509,7 @@ def build_dynamic_physbone_chains(
                 else mathutils.Matrix.Identity(4)
             )
 
+        rigid_anchor = ""
         if not root_parent_name.startswith("PB_"):
             # The avatar's own hierarchy can hang a chain from a joint far from where it sits (a constraint follows the
             # foot while the bone is parented to the hips): the chain then follows the wrong joint at runtime.
@@ -1478,6 +1527,10 @@ def build_dynamic_physbone_chains(
                 (float(root_pos.x), float(root_pos.y), float(root_pos.z)), root_parent_name, candidate_worlds,
                 tuple((float(bone_mat.translation.x), float(bone_mat.translation.y), float(bone_mat.translation.z)) for bone_mat in mapped_mats[1:real_bone_count]),
             )
+            if nearest_parent == root_parent_name:
+                rigid_anchor = rigid_root_anchor(
+                    gtav_chain_bones, (float(root_pos.x), float(root_pos.y), float(root_pos.z)), root_parent_name,
+                    candidate_worlds, bone_vertex_counts)
             if nearest_parent != root_parent_name:
                 print(f"[PhysBones] {gtav_chain_name}: parent {root_parent_name} is far from the chain, using {nearest_parent}", flush=True)
                 root_parent_name = nearest_parent
@@ -1547,6 +1600,7 @@ def build_dynamic_physbone_chains(
 
         chain_records_out.append(
             {
+                "rigid_root_bone": rigid_anchor,  # where the root's own mesh goes ("" = stays in the chain)
                 "name": gtav_chain_name,
                 "parent_bone_tag": (
                     compute_gtav_bone_tag(root_parent_name) if root_parent_name.startswith("PB_")

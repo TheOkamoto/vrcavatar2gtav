@@ -1029,6 +1029,55 @@ def _planner_scene_checks(print_status_result) -> bool:
     return print_status_result(title, passed, f"avatar={plan.get('avatar_name')} meshes={plan.get('active_meshes')} slots={slots}")
 
 
+def _chain_reach_checks(print_status_result) -> bool:
+    """A chain with its mesh on the root (butterfly) and a cord further down keeps its parent and frees the root mesh."""
+    import types
+
+    import physbone_helper
+
+    worlds = {"SKEL_R_Thigh": (-0.08, 0.0, -0.03), "SKEL_Head": (0.0, -0.01, 0.57)}
+    root, others = (-0.08, -0.09, 0.73), ((-0.21, -0.03, -0.30), (-0.22, -0.03, -0.34))
+    names = ("PB_Auto_Bone_0", "PB_Auto_Bone_1", "PB_Auto_Bone_2")
+    parent = physbone_helper.nearest_ped_parent_bone(root, "SKEL_R_Thigh", worlds, others)
+
+    def anchor_for(counts):
+        return physbone_helper.rigid_root_anchor(names, root, "SKEL_R_Thigh", worlds, counts)
+
+    butterfly = anchor_for({"pb_auto_bone_0": 734, "pb_auto_bone_1": 207})
+    cord = anchor_for({"pb_auto_bone_1": 207, "pb_auto_bone_2": 90})
+
+    class Group:
+        def __init__(self, mesh, index):
+            self.mesh, self.index = mesh, index
+
+        def add(self, verts, weight, _mode):
+            for vert in verts:
+                self.mesh.data.vertices[vert].groups.append(types.SimpleNamespace(group=self.index, weight=weight))
+
+        def remove(self, verts):
+            for vert in verts:
+                elems = self.mesh.data.vertices[vert].groups
+                elems[:] = [elem for elem in elems if elem.group != self.index]
+
+    class Groups(dict):
+        def new(self, name):
+            self[name] = Group(mesh, len(self))
+            return self[name]
+
+    mesh = types.SimpleNamespace(data=types.SimpleNamespace(vertices=[
+        types.SimpleNamespace(index=0, groups=[types.SimpleNamespace(group=0, weight=1.0)]),
+        types.SimpleNamespace(index=1, groups=[types.SimpleNamespace(group=1, weight=1.0)])]))
+    mesh.vertex_groups = Groups()
+    mesh.vertex_groups.new(names[0]), mesh.vertex_groups.new(names[1])
+    record = {"name": "PB_Auto_Bone", "rigid_root_bone": butterfly, "bones": [{"name": names[0]}]}
+    moved = physbone_helper.bind_rigid_root_meshes([mesh], [record])
+    head_index = mesh.vertex_groups["SKEL_Head"].index if "SKEL_Head" in mesh.vertex_groups else -1
+    bound = [[elem.group for elem in vert.groups] for vert in mesh.data.vertices]
+    passed = (parent, butterfly, cord, moved, bound) == ("SKEL_R_Thigh", "SKEL_Head", "", 1, [[head_index], [1]])
+    title = "PhysBone chain with two things on it: the root mesh goes to its own bone, the cord keeps the thigh"
+    return print_status_result(title, passed, f"parent={parent} butterfly={butterfly} cord={cord!r} moved={moved}")
+
+
 def _build_jobs_ui_checks(print_status_result) -> bool:
     """The Unity "slots built at once" option reaches the Python side through the one environment variable."""
     import u2r_parallel_build as parallel_build_source
@@ -1085,6 +1134,7 @@ def run_u2r_checks(print_status_result) -> bool:
         & _build_jobs_ui_checks(print_status_result)
         & _literal_cfg_name_checks(print_status_result)
         & _planner_scene_checks(print_status_result)
+        & _chain_reach_checks(print_status_result)
         & _world_immobile_checks(print_status_result)
         & _hair_chain_checks(print_status_result)
         & _morph_position_key_checks(print_status_result)

@@ -19,41 +19,85 @@ def _flat_light_checks(print_status_result) -> bool:
 
 
 def _terminal_progress_checks(print_status_result) -> bool:
-    """The apt-style bar stays pinned from the first progress line to the end: under every line, under an in-place counter,
-    under a child process (run_child), as one solid bar, with a plain log copy; and it never appears without a terminal."""
+    import os
+    from unittest.mock import patch
+
+    with patch("terminal_progress.shutil.get_terminal_size", return_value=os.terminal_size((80, 8))) as size:
+        result = _check_terminal_output(size)
+    return print_status_result(*result)
+
+
+def _check_terminal_output(size) -> tuple:
     import io
     import os
     import re
     import subprocess
     import sys
     import time
+    from unittest.mock import patch
     import terminal_progress
 
     class Screen(io.TextIOBase):
-        """A terminal reduced to rows, a cursor, CR/LF, ESC[2K and ESC[1A."""
+        """A fixed viewport with scrollback. Setting margins also homes the cursor."""
 
         def __init__(self) -> None:
-            self.rows, self.row, self.col = [""], 0, 0
+            self.rows, self.history = [], []
+            self.row = self.col = 0
+            self.resize(*size.return_value)
+
+        def resize(self, columns, lines):
+            size.return_value = os.terminal_size((columns, lines))
+            self.rows = (self.rows + [""] * lines)[:lines]
+            self.bottom = lines - 1
+            self.row = min(self.row, self.bottom)
 
         def isatty(self) -> bool:
             return True
+
+        def advance_row(self):
+            if self.row == self.bottom:
+                self.history.append(self.rows.pop(0))
+                self.rows.insert(self.bottom, "")
+            else:
+                self.row = min(self.row + 1, len(self.rows) - 1)
 
         def write(self, text: str) -> int:
             index = 0
             while index < len(text):
                 char = text[index]
+                if text.startswith("\x1b7", index):
+                    self.saved = self.row, self.col
+                    index += 2
+                    continue
+                if text.startswith("\x1b8", index):
+                    self.row, self.col = self.saved
+                    index += 2
+                    continue
+                if text.startswith("\x1bD", index):  # index, without a carriage return
+                    self.advance_row()
+                    index += 2
+                    continue
                 if char == "\x1b":
                     found = re.match(r"\x1b\[([0-9;]*)([A-Za-z])", text[index:])
                     if found.group(2) == "K" and found.group(1) == "2":
                         self.rows[self.row] = ""
                     elif found.group(2) == "A":
                         self.row = max(0, self.row - int(found.group(1) or 1))
+                    elif found.group(2) == "H":
+                        row, col = map(int, found.group(1).split(";"))
+                        self.row, self.col = min(row, len(self.rows)) - 1, col - 1
+                    elif found.group(2) == "r":
+                        self.row = self.col = 0
+                        self.bottom = len(self.rows) - 1
+                        if found.group(1):
+                            top, bottom = map(int, found.group(1).split(";"))
+                            assert top == 1 and top < bottom <= len(self.rows)
+                            self.bottom = bottom - 1
                     index += len(found.group(0))
                     continue
                 if char == "\n":
-                    self.row, self.col = self.row + 1, 0
-                    if self.row >= len(self.rows):
-                        self.rows.append("")
+                    self.col = 0
+                    self.advance_row()
                 elif char == "\r":
                     self.col = 0
                 else:
@@ -68,34 +112,48 @@ def _terminal_progress_checks(print_status_result) -> bool:
 
     screen, copy = Screen(), io.StringIO()
     bar = terminal_progress.ProgressBarStream(screen, lambda: "Progress", mirror=copy)
-    pinned = []  # after every write the bar is on the cursor line and nowhere else
+    pinned = []
 
     def put(text: str) -> None:
         bar.write(text)
         heads = [pos for pos, line in enumerate(screen.shown()) if re.search(r"Progress: \[ *\d+%\]", line)]
-        pinned.append(heads == [screen.row])
+        pinned.append(heads == [len(screen.rows) - 1] and screen.row <= screen.bottom == len(screen.rows) - 2)
 
     put("[PROGRESS pct=1.0] start\n")
+    early = screen.row == 1 and screen.rows[0] == "start"
+    screen.resize(80, 10)
+    bar.redraw()  # height only, identical frame
+    resized = screen.bottom == 8 and "Progress:" in screen.rows[-1] and not screen.rows[7]
+    screen.resize(80, 10)  # a move can reset the margins without changing the size
     put("plain line\n")
+    screen.resize(60, 7)
     put("[PROGRESS pct=30.0] stage\n")
+    resized &= len(screen.rows[-1]) < 60
     for percent in (10, 40, 70):
         put(f"\r  [PROGRESSO] copy {percent}.0%".ljust(50))
+        pinned.append(f"copy {percent}.0%" in screen.rows[-2])
+    screen.resize(60, 8)
+    bar.flush()
+    resized &= "copy 70.0%" in screen.rows[-2] and "Progress:" in screen.rows[-1]
     put("\r  [PROGRESSO] copy 100.0%".ljust(50) + "\n")
     put("after the counter\n")
     put("[PROGRESS pct=20.0] behind\n")  # the bar never goes back
     never_back = int(bar._pct or 0) == 30
     suite_bar, suite_stream = terminal_progress._active, terminal_progress._stream_children  # the suite runs under a bar too: put it back
     terminal_progress._active, terminal_progress._stream_children = bar, True
+    child_python = [sys.executable, "-X", "utf8", "-B", "-c"]
     try:
         child = "import sys\nfor n in range(3): print('child', n, flush=True)\nprint('[PROGRESS pct=90.0] from child', flush=True)"
-        terminal_progress.run_child([sys.executable, "-c", child], stdin=subprocess.DEVNULL, check=True)
+        terminal_progress.run_child([*child_python, child], stdin=subprocess.DEVNULL, check=True)
+        pinned.append("from child" in screen.rows[-3] and "[ 90%]" in screen.rows[-1])
     finally:
         terminal_progress._active, terminal_progress._stream_children = suite_bar, suite_stream
     put("[PROGRESS pct=99.5] last\n")
-    last_row = screen.shown()[screen.row]
+    last_row = screen.shown()[-1]
     solid = "\u2588" in last_row and "#" not in last_row and "[ 99%]" in last_row
     bar.finish()
-    rows = screen.shown()
+    rows = screen.history + screen.shown()
+    restored = screen.bottom == len(screen.rows) - 1 and screen.row > 0 and screen.rows[screen.row - 1] == "last" and screen.col == 0
     kept = all(any(want in row for row in rows) for want in ("start", "plain line", "copy 100.0%", "after the counter", "child 0", "child 2", "from child", "last"))
     clean = (
         not any(old in row for row in rows for old in ("copy 10.0%", "copy 40.0%", "copy 70.0%"))  # old counter states are replaced
@@ -118,8 +176,13 @@ def _terminal_progress_checks(print_status_result) -> bool:
         with terminal_progress.progress_bar(lambda: "Progress") as inactive:
             print("[PROGRESS pct=5.0] x")
         piped = sys.stdout.getvalue()
-        quiet = terminal_progress.run_child([sys.executable, "-c", "pass"], check=True).returncode == 0
+        quiet = terminal_progress.run_child([*child_python, "pass"], check=True).returncode == 0
         no_terminal = inactive is None and piped == "[PROGRESS pct=5.0] x\n" and quiet
+        sys.stdout = Tty()
+        with patch.dict(os.environ, {terminal_progress.DISABLE_ENV_VAR: "1"}):
+            with terminal_progress.progress_bar(lambda: "Progress") as disabled:
+                print("[PROGRESS pct=5.0] x")
+        no_terminal &= disabled is None and sys.stdout.getvalue() == piped
         # only finished work moves the bar: two of four steps = 50 %, and waiting does not change it (a stuck step must show as stuck)
         probe = terminal_progress.ProgressBarStream(io.StringIO(), lambda: "Progress")
         terminal_progress._active = probe
@@ -135,7 +198,7 @@ def _terminal_progress_checks(print_status_result) -> bool:
         overall_ok = [terminal_progress.overall_percent(share) for share in (0.0, 0.5, 1.0)] == [25.0, 37.5, 50.0]
         # a failing child behaves like subprocess.run: CalledProcessError with the code, or the code when not checked
         terminal_progress._active, terminal_progress._stream_children = probe, True
-        failing = [sys.executable, "-c", "import sys; sys.exit(3)"]
+        failing = [*child_python, "import sys; sys.exit(3)"]
         child_code = terminal_progress.run_child(failing).returncode
         try:
             terminal_progress.run_child(failing, check=True)
@@ -151,6 +214,21 @@ def _terminal_progress_checks(print_status_result) -> bool:
         with terminal_progress.progress_bar(lambda: "Progress") as pinned_bar:
             print("[PROGRESS pct=10.0] inside")
         log_ok = pinned_bar is not None and "inside" in screen_out.getvalue() and sys.stdout is screen_out  # and the screen is back to what it was
+        os.environ.pop("VRC2GTAV_LOG_FILE")
+        for error in (RuntimeError, KeyboardInterrupt):
+            sys.stdout = interrupted = Screen()
+            interrupted.row = interrupted.bottom
+            interrupted.rows[-2] = "previous"
+            try:
+                with terminal_progress.progress_bar(lambda: "Progress"):
+                    print("partial", end="", flush=True)
+                    terminal_progress.feed("[PROGRESS pct=1]")
+                    print(" line", end="", flush=True)
+                    restored &= interrupted.bottom == len(interrupted.rows) - 2
+                    raise error()
+            except error:
+                restored &= sys.stdout is interrupted and interrupted.bottom == len(interrupted.rows) - 1
+                restored &= interrupted.rows[-4:] == ["previous", "partial line", "", ""] and interrupted.row == interrupted.bottom - 1
     finally:
         (terminal_progress._active, terminal_progress._stream_children, terminal_progress._steps_done,
          terminal_progress._steps_expected, terminal_progress._can_pin_line, sys.stdout, sys.stderr, saved_log,
@@ -160,24 +238,23 @@ def _terminal_progress_checks(print_status_result) -> bool:
         else:
             os.environ["VRC2GTAV_LOG_FILE"] = saved_log
     # finish() leaves nothing that would hide the next bar; a narrow terminal never wraps the bar line
-    again = terminal_progress.ProgressBarStream(io.StringIO(), lambda: "Progress")
+    output = Screen()
+    again = terminal_progress.ProgressBarStream(output, lambda: "Progress")
     again.write("[PROGRESS pct=10.0] a\n")
     again.write("unfinished")
     again.finish()
     again.write("[PROGRESS pct=20.0] b\n")
-    came_back = again._drawn and again._mid_line is False
-    original_size = terminal_progress.shutil.get_terminal_size
-    terminal_progress.shutil.get_terminal_size = lambda *_args, **_kw: os.terminal_size((20, 24))
-    try:
-        narrow = re.sub(r"\x1b\[[0-9;]*m", "", again._frame() or "")
-    finally:
-        terminal_progress.shutil.get_terminal_size = original_size
+    came_back = output.rows[:3] == ["a", "unfinished", "b"] and "[ 20%]" in output.rows[-1]
+    output.resize(20, 7)
+    again.redraw()
+    narrow = output.rows[-1]
+    again.finish()
     fits = 0 < len(narrow) <= 19
-    passed = all(pinned) and len(pinned) >= 9 and solid and never_back and kept and clean and honest and overall_ok and no_terminal and child_ok and log_ok and came_back and fits
-    return print_status_result(
+    passed = all(pinned) and early and resized and restored and solid and never_back and kept and clean and honest and overall_ok and no_terminal and child_ok and log_ok and came_back and fits
+    return (
         "Terminal progress bar: pinned from start to end (lines, in-place counter, child process), solid bar, plain log copy",
         passed,
-        f"pinned={sum(pinned)}/{len(pinned)} solid={solid} back={never_back} kept={kept} clean={clean} honest={honest} overall={overall_ok} pipe={no_terminal} child={child_ok} log={log_ok} fin={came_back} narrow={fits}",
+        f"pinned={sum(pinned)}/{len(pinned)} early={early} resized={resized} restored={restored} solid={solid} back={never_back} kept={kept} clean={clean} honest={honest} overall={overall_ok} pipe={no_terminal} child={child_ok} log={log_ok} fin={came_back} narrow={fits}",
     )
 
 

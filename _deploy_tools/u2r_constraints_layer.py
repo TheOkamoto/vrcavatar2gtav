@@ -890,6 +890,10 @@ def build_constraint_runtime_records(
 
         src_entries: List[Dict[str, Any]] = []
         for src in item.get("sources") or ():
+            if len(src_entries) == 8:  # kMaxConstraintSources in the ASI
+                break
+            if float(src["weight"]) <= 1e-4:
+                continue
             src_gtav = _resolve_gtav(src["name"])
             if not src_gtav or src_gtav == gtav_name:
                 continue
@@ -918,8 +922,12 @@ def build_constraint_runtime_records(
 
         aim_raw = item.get("aim_axis", (0.0, 0.0, 1.0))
         aim_len = math.sqrt(aim_raw[0] ** 2 + aim_raw[1] ** 2 + aim_raw[2] ** 2) or 1.0
-        src0_pos = src_entries[0]["rest_obj_pos"]
-        diff_x, diff_y, diff_z = src0_pos[0] - obj_pos[0], src0_pos[1] - obj_pos[1], src0_pos[2] - obj_pos[2]
+        aim_pos = src_entries[0]["rest_obj_pos"]
+        if item["kind_id"] in (3, 4) and len(src_entries) > 1:
+            total = sum(entry["weight"] for entry in src_entries)
+            aim_pos = tuple(sum(entry["rest_obj_pos"][axis] * entry["weight"] for entry in src_entries) / total
+                            for axis in range(3))
+        diff_x, diff_y, diff_z = (aim_pos[axis] - obj_pos[axis] for axis in range(3))
         dlen = math.sqrt(diff_x * diff_x + diff_y * diff_y + diff_z * diff_z)
         aim_dir = (diff_x / dlen, diff_y / dlen, diff_z / dlen) if dlen > 1e-4 else (
             aim_raw[0] / aim_len, aim_raw[1] / aim_len, aim_raw[2] / aim_len
@@ -941,7 +949,7 @@ def build_constraint_runtime_records(
                 "rest_obj_pos": obj_pos,
                 "rest_obj_rot": obj_rot,
                 "aim_dir_obj": aim_dir,
-                "sources": src_entries[:8],
+                "sources": src_entries,
             }
         )
 

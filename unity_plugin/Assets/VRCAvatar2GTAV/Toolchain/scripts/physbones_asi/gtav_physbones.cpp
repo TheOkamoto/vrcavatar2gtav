@@ -450,9 +450,9 @@ void ScriptMain() {
         for (int cand_idx = 0; cand_idx < candCount; ++cand_idx) {
             matchedSlotIdx[cand_idx] = -1;
             for (int slot_idx = 0; slot_idx < kMaxTrackedPeds; ++slot_idx) {
-                if (slots[slot_idx].occupied && slots[slot_idx].pedAddr == candAddrs[cand_idx]) {
-                    slots[slot_idx].pedHandle = candHandles[cand_idx];
-                    slots[slot_idx].modelHash = candModels[cand_idx];
+                if (slots[slot_idx].occupied && slots[slot_idx].pedAddr == candAddrs[cand_idx] &&
+                    slots[slot_idx].pedHandle == candHandles[cand_idx] &&
+                    slots[slot_idx].modelHash == candModels[cand_idx]) {
                     slots[slot_idx].seenThisFrame = true;
                     if (resetAllChains) {
                         slots[slot_idx].lastSolvedValid = false;

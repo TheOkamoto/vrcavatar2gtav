@@ -29,7 +29,8 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 
 _PCT_TAG = re.compile(r"\[PROGRESS pct=([0-9]+(?:\.[0-9]+)?)\] ?")
 _ERASE_LINE = "\r\x1b[2K"
-_LINE_UP = "\x1b[1A"
+_SAVE, _RESTORE = "\x1b7", "\x1b8"
+_RESET_REGION = "\x1b[r"
 _HIGHLIGHT, _PLAIN = "\x1b[30;42m", "\x1b[0m"
 _BAR_DONE, _BAR_TRACK = "\x1b[32m", "\x1b[90m"
 _EIGHTHS = " ▏▎▍▌▋▊▉"  # 0/8 .. 7/8 of a cell, then the full block █
@@ -68,17 +69,17 @@ def render_bar(percent: float, width: int) -> str:
 
 
 class ProgressBarStream:
-    """Stand-in for stdout that redraws the bar under every line written through it."""
+    """Stand-in for stdout that reserves the terminal's last row for the bar."""
 
     def __init__(self, stream: Any, label: Callable[[], str], mirror: Any = None) -> None:
         self._stream = stream
         self._label = label
         self._mirror = mirror  # plain text copy of what is shown (VRC2GTAV_LOG_FILE)
         self._pct: Optional[float] = None
-        self._drawn = False
+        self._size: Optional[os.terminal_size] = None  # geometry of the active scroll region
         self._pending = ""
-        self._mid_line = False  # an unfinished line is on screen: the bar waits for its newline
-        self._counter_open = False  # an in-place counter sits on the line right above the bar
+        self._mid_line = False
+        self._counter: Optional[str] = None
         self._lock = threading.RLock()  # the atlas tiles print from pool threads
         self._buffer: list = []  # one operation = one write to the screen (no blinking between erase and redraw)
         self._last_frame = ""
@@ -92,13 +93,9 @@ class ProgressBarStream:
         return True
 
     def redraw(self) -> None:
-        """Bring the bar up to date in place; nothing is written when it looks the same (no blinking)."""
+        """Refresh the terminal geometry even when the percentage hasn't changed."""
         with self._lock:
-            frame = self._frame()
-            if frame is None or (self._drawn and frame == self._last_frame):
-                return
-            self._emit(("\r" if self._drawn else "") + frame)  # over the old bar: no erase step in between
-            self._last_frame, self._drawn = frame, True
+            self._draw()
             self._commit()
 
     def write(self, text: str) -> int:
@@ -111,17 +108,17 @@ class ProgressBarStream:
             line, self._pending = self._pending.split("\n", 1)
             line = line.rstrip("\r")
             if "\r" in line:  # the last state of an in-place counter: it replaces the counter line
-                self._show_counter(line.rsplit("\r", 1)[1].rstrip())
-                self._counter_open = False
+                self._show_counter(line.rsplit("\r", 1)[1].rstrip(), final=True)
                 continue
             original = line  # the log keeps the progress tag, like a piped run always did
             if self.update(line):
                 line = _PCT_TAG.sub("", line, count=1)
-            self._erase()
+            self._draw()
+            self._end_counter()
             self._emit(line + "\n")
             self._log(original + "\n")
-            self._mid_line = self._counter_open = False
-            self._draw()
+            self._mid_line = False
+            self._commit()
         if "\r" in self._pending:  # an in-place counter such as the archive copy: above the bar, which stays
             head, _, tail = self._pending.rpartition("\r")
             if tail.strip():
@@ -131,8 +128,9 @@ class ProgressBarStream:
 
     def flush(self) -> None:
         with self._lock:
+            self._draw(resize_only=not self._pending)
             if self._pending:
-                self._erase()
+                self._end_counter()
                 self._emit(self._pending)
                 self._log(self._pending)
                 self._pending, self._mid_line = "", True
@@ -141,21 +139,43 @@ class ProgressBarStream:
     def finish(self) -> None:
         """Remove the bar; the next progress line starts a new one from zero."""
         with self._lock:
-            self.flush()
-            self._erase()
-            self._pct = None
-            self._counter_open = self._mid_line = False
-            self._commit()
+            try:
+                self.flush()
+                self._end_counter()
+                if self._mid_line:
+                    self._emit("\n")
+            finally:
+                self._erase()
+                self._pct = None
+                self._mid_line = False
+                self._commit()
 
-    def _show_counter(self, text: str) -> None:
-        """Put/replace the counter line directly above the bar (the bar line is erased and drawn again below it)."""
-        self._erase()
-        if self._counter_open:
-            self._emit(_LINE_UP)
-        self._emit(_ERASE_LINE + _fit(text, max(1, shutil.get_terminal_size((80, 24)).columns - 1)) + "\n")
-        self._log(text + "\n")
-        self._counter_open, self._mid_line = True, False
+    def _show_counter(self, text: str, final: bool = False) -> None:
+        """Show live updates above the bar, keeping only the last value in the scrolling output."""
         self._draw()
+        self._counter = text
+        if final:
+            self._end_counter()
+        else:
+            self._paint_counter(text)
+        self._log(text + "\n")
+        self._mid_line = False
+        self._commit()
+
+    def _paint_counter(self, text: str, final: bool = False) -> None:
+        columns = (self._size or shutil.get_terminal_size((80, 24))).columns
+        line = _ERASE_LINE + _fit(text, columns - 1)
+        if self._size and not final:
+            self._emit(f"{_SAVE}\x1b[{self._size.lines - 1};1H{line}{_RESTORE}")
+        else:
+            self._emit(line + ("\n" if final else ""))
+
+    def _end_counter(self) -> None:
+        if self._counter is not None:
+            if self._size:
+                self._paint_counter("")
+            self._paint_counter(self._counter, final=True)
+            self._counter = None
 
     def _log(self, text: str) -> None:
         if self._mirror is not None:
@@ -165,16 +185,18 @@ class ProgressBarStream:
             except (OSError, ValueError):  # disk full / closed file: keep building, stop logging
                 self._mirror = None
 
-    def _erase(self) -> None:
-        if self._drawn:
-            self._emit(_ERASE_LINE)
-            self._drawn = False
+    def _erase(self, new_size: Optional[os.terminal_size] = None) -> None:
+        if self._size:
+            # CUP clamps off-screen rows to the bottom, which may now contain output.
+            if new_size is None or self._size.lines <= new_size.lines:
+                if self._counter is not None:
+                    self._paint_counter("")
+                self._emit(f"{_SAVE}\x1b[{self._size.lines};1H{_ERASE_LINE}{_RESTORE}")
+            self._emit(_SAVE + _RESET_REGION + _RESTORE)
+            self._size = None
 
-    def _frame(self) -> Optional[str]:
-        """The bar line for the current percentage, or None while there is nothing to draw."""
-        if self._pct is None or self._mid_line:
-            return None
-        columns = shutil.get_terminal_size((80, 24)).columns
+    def _frame(self, columns: int) -> str:
+        assert self._pct is not None
         head = _fit(f"{self._label()}: [{int(self._pct):3d}%]", max(1, columns - 1))
         # up to the end of the line, like apt; the last column stays free so the line never wraps
         width = columns - _columns_of(head) - 3
@@ -182,20 +204,38 @@ class ProgressBarStream:
             return f"{_HIGHLIGHT}{head}{_PLAIN}"
         return f"{_HIGHLIGHT}{head}{_PLAIN} {render_bar(self._pct, width)}"
 
-    def _draw(self) -> None:
-        frame = self._frame()
-        if frame is not None:
-            self._emit(frame)
-            self._last_frame, self._drawn = frame, True
-        self._commit()
+    def _draw(self, resize_only: bool = False) -> None:
+        if self._pct is None:
+            return
+        size = shutil.get_terminal_size((80, 24))
+        if size != self._size:
+            self._erase(size)
+            if size.lines < 3:  # DECSTBM needs at least two scrolling rows
+                return
+            # Index then move back up: make room at the bottom without losing the cursor column.
+            self._emit("\x1bD\x1b[1A")
+            self._size = size
+            self._last_frame = ""
+            if self._counter is not None:
+                self._paint_counter(self._counter)
+        elif resize_only:
+            return
+        # Moving/resizing a console can reset margins. DECSTBM homes the cursor.
+        frame = self._frame(size.columns)
+        self._emit(f"{_SAVE}\x1b[1;{size.lines - 1}r")
+        if frame != self._last_frame:
+            self._emit(f"\x1b[{size.lines};1H{_ERASE_LINE}{frame}")
+            self._last_frame = frame
+        self._emit(_RESTORE)
 
     def _emit(self, text: str) -> None:
         self._buffer.append(text)
 
     def _commit(self) -> None:
         if self._buffer:
-            self._stream.write("".join(self._buffer))
+            text = "".join(self._buffer)
             self._buffer.clear()
+            self._stream.write(text)
         self._stream.flush()
 
     def __getattr__(self, name: str) -> Any:

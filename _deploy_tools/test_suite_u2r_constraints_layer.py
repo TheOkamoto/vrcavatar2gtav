@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import hand_skeleton_helper
 import physbone_cfg_ini_layer as ini_layer
@@ -16,6 +17,48 @@ import u2r_constraints_layer as con_layer
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 HARNESS = SCRIPTS / "physbones_asi" / "u2r_constraints_harness.cpp"
+
+
+def _check_constraint_regressions(folder, print_status_result) -> bool:
+    runtime = (SCRIPTS / "physbones_asi" / "gtav_physbones.cpp").read_text(encoding="utf-8")
+    match = runtime.partition("if (slots[slot_idx].occupied &&")[2].partition(") {")[0]
+    identity_ok = all(f"slots[slot_idx].{field} == {array}[cand_idx]" in match for field, array in (
+        ("pedAddr", "candAddrs"), ("pedHandle", "candHandles"), ("modelHash", "candModels")))
+    passed = print_status_result("Tracked ped reuse requires matching address, handle and model", identity_ok, " ".join(match.split()))
+
+    # Identity parent and rotations. The ninth resolved source must not move the centroid.
+    class RestMatrix:
+        def __init__(self, position):
+            self.position = position
+
+        def inverted(self):
+            return self
+
+        def __matmul__(self, other):
+            return other
+
+        def to_translation(self):
+            return SimpleNamespace(**dict(zip("xyz", self.position)))
+
+        def to_quaternion(self):
+            return SimpleNamespace(normalized=lambda: SimpleNamespace(x=0, y=0, z=0, w=1))
+
+    positions = {"Root": (0, 0, 0), "Pivot": (2, 1, 0), "Left": (1, 2, 0), "Right": (9, 2, 0),
+                 "Mirror": (3, 0, 0), "Far": (100, 0, 0)}
+    rest = {name: SimpleNamespace(name=name, matrix_local=RestMatrix(pos), parent=None) for name, pos in positions.items()}
+    rest["Pivot"].parent = rest["Root"]
+    sources = [dict(name=name, weight=weight) for name, weight in (("Missing", 1), ("Right", 0.25), ("Left", 1))]
+    sources += [dict(name="Left", weight=0.125) for _ in range(6)] + [dict(name="Far", weight=1)]
+    candidates = [("Pivot", "pivot", dict(kind_id=kind, sources=sources, axes_mask=56, global_weight=1.0)) for kind in (3, 4)]
+    candidates.append(("Pivot", "pivot", dict(candidates[0][2], aim_axis=(0, 0, 2), sources=[
+        dict(name="Left", weight=1), dict(name="Mirror", weight=1)])))
+    records = con_layer.build_constraint_runtime_records(
+        candidates, "sample", SimpleNamespace(data=SimpleNamespace(bones=rest)), {}, {}, lambda name: name,
+        presets.compute_gtav_bone_tag, {})
+    directions = [record["aim_dir_obj"] for record in records]
+    passed &= print_status_result("Aim and LookAt use only retained sources at rest",
+                                  directions == [(0.0, 1.0, 0.0)] * 2 + [(0.0, 0.0, 1.0)], str(directions))
+    return passed
 
 
 def run_constraint_checks(print_status_result) -> bool:
@@ -30,6 +73,7 @@ def run_constraint_checks(print_status_result) -> bool:
     # 2. YAML extraction + Weight Redirection + Custom budget fallback + Child propagation
     with tempfile.TemporaryDirectory(prefix="u2r_con_") as tmp:
         tmp_dir = Path(tmp)
+        regressions_ok = _check_constraint_regressions(tmp_dir, print_status_result)
         prefab = tmp_dir / "Sample.prefab"
         prefab.write_text(
             "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n"
@@ -184,6 +228,6 @@ def run_constraint_checks(print_status_result) -> bool:
         ("unity_plugin/Assets/VRCAvatar2GTAV/Editor/U2RConstraintExport.cs", "VRCRotationConstraint"),
         ("unity_plugin/Assets/VRCAvatar2GTAV/Editor/Vrc2GtavCommandBuilder.cs", "U2RConstraintExport.Collect"),
     ))
-    passed = thigh_ok and extract_ok and plan_ok and ini_ok and cpp_ok and wired_ok
+    passed = regressions_ok and thigh_ok and extract_ok and plan_ok and ini_ok and cpp_ok and wired_ok
     detail = f"thigh={thigh_ok} extract={extract_ok} plan={plan_ok} ini={ini_ok} cpp={cpp_ok} wired={wired_ok}"
     return print_status_result("U2R constraints beyond arm twist", passed, detail)

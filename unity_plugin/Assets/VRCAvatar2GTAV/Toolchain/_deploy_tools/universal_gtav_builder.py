@@ -809,7 +809,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
 
     # Prune any PhysBone chain whose mapped GTAV bones deform 0 vertices on the active Blender meshes
     # (catches forgotten loose dress PhysBones or outfits removed via alpha/transparent mesh strips).
-    active_pb_vgroups_lower: set = set()
+    active_pb_vgroups_lower: Dict[str, int] = {}  # vertex group -> vertices it moves
     for proc_obj in processed_objs:
         proc_vgroup_names_by_idx = {vgrp_obj.index: vgrp_obj.name.lower() for vgrp_obj in proc_obj.vertex_groups}
         for vert_item in proc_obj.data.vertices:
@@ -817,7 +817,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 if grp_elem.weight > 0.001:
                     vgroup_name = proc_vgroup_names_by_idx.get(grp_elem.group, "")
                     if vgroup_name.startswith("pb_"):
-                        active_pb_vgroups_lower.add(vgroup_name)
+                        active_pb_vgroups_lower[vgroup_name] = active_pb_vgroups_lower.get(vgroup_name, 0) + 1
     kept_pb_specs = []
     skipped_unweighted_chains: List[str] = []
     for spec_item in pb_chain_specs:
@@ -845,7 +845,9 @@ def run_in_blender_build(manifest_path: Path) -> None:
         chain_cfgs=pb_cfg.get("chains", {}),
         source_world_mat_func=_resolve_pb_mat,
         ped_world_matrices=ped_world_mats,
+        bone_vertex_counts=active_pb_vgroups_lower,
     )
+    physbone_helper.bind_rigid_root_meshes(processed_objs, physbone_chain_records)
 
     for spec_item in pb_chain_specs:
         # how many Unity joints every game bone of the chain replaces (the runtime bends it accordingly)
