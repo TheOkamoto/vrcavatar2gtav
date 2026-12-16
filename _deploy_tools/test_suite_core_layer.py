@@ -942,6 +942,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "restore_vanilla_helper.py", deploy_dir / "restore_vanilla_helper.py"),
         (common_dir / "universal_atlas_builder.py", deploy_dir / "universal_atlas_builder.py"),
         (common_dir / "universal_gtav_builder.py", deploy_dir / "universal_gtav_builder.py"),
+        (common_dir / "universal_gtav_cli.py", deploy_dir / "universal_gtav_cli.py"),
         (common_dir / "setup_first_run.py", deploy_dir / "setup_first_run.py"),
         (common_dir / "setup_first_run.py", root_dir / "setup_first_run.py"),
         (common_dir / "hand_skeleton_helper.py", deploy_dir / "hand_skeleton_helper.py"),

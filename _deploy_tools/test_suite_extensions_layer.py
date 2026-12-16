@@ -193,31 +193,31 @@ def test_avatar_interchangeability() -> bool:
         else PROJECT_ROOT_DIR / "scripts"
     )
     required_cli_tokens = [
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--target-character"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--atlas-only"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--skip-atlas"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--target-character"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--atlas-only"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--skip-atlas"),
         (scripts_root / "common_tools" / "build_universal_avatar.py", "--target-character"),
         (scripts_root / "common_tools" / "apply_characters.py", "--avatar"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--save-assignment"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--export-physbones"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--physbones-source"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--physbones-source"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--physbones-source"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--physbones-marshmallow"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--physbones-marshmallow"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--physbones-marshmallow"),
         (scripts_root / "common_tools" / "build_universal_avatar.py", "--physbones-marshmallow"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--blood-decals"),
         (scripts_root / "common_tools" / "build_universal_avatar.py", "--blood-decals"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--blood-decals"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--blood-decals"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--eye-blink"),
         (scripts_root / "common_tools" / "build_universal_avatar.py", "--eye-blink"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--eye-blink"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--eye-blink"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--eye-blink-strength"),
         (scripts_root / "common_tools" / "build_universal_avatar.py", "--eye-blink-strength"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--eye-blink-strength"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--eye-blink-strength"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--mouth-open-strength"),
         (scripts_root / "common_tools" / "build_universal_avatar.py", "--mouth-open-strength"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--mouth-open-strength"),
-        (scripts_root / "common_tools" / "universal_gtav_builder.py", "--face-anim"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--mouth-open-strength"),
+        (scripts_root / "common_tools" / "universal_gtav_cli.py", "--face-anim"),
         (scripts_root / "common_tools" / "build_universal_avatar.py", "--face-anim"),
         (scripts_root / "common_tools" / "run_mod_manager.py", "--face-anim"),
     ]
@@ -1843,7 +1843,7 @@ def test_universal_npc_pipeline() -> bool:
             for name in ("run_mod_manager.py", "build_universal_avatar.py", "universal_gtav_rigging_layer.py", "restore_vanilla_helper.py")
         ]
         force_cli_ok = (
-            '"--force-blink"' in cli_sources[0] and '"--force-blink"' in cli_sources[1] and '"--force-blink"' in builder_source
+            '"--force-blink"' in cli_sources[0] and '"--force-blink"' in cli_sources[1] and '"--force-blink"' in (CURRENT_SCRIPT_DIR / "universal_gtav_cli.py").read_text(encoding="utf-8")
             and '"force_blink"' in cli_sources[2] and '"force_blink"' in cli_sources[3]
             and 'manifest.get("force_blink")' in builder_source
         )
@@ -1891,7 +1891,7 @@ def test_universal_npc_pipeline() -> bool:
             and '"--no-physbone-colliders"' in cmd_csharp
             and '"\\"physbone_colliders\\": "' in cmd_csharp
             and 'manifest.get("physbone_colliders", True)' in builder_source
-            and '"--no-physbone-colliders"' not in builder_source  # only the argparse flag, never hard wired
+            and '"--no-physbone-colliders"' not in builder_source + (CURRENT_SCRIPT_DIR / "universal_gtav_cli.py").read_text(encoding="utf-8")  # only the argparse flag, never hard wired
             and '"physbone_colliders": bool(slot_item.get("physbone_colliders"' in slots_source
             and '"physbone_colliders": bool(physbone_colliders)' in avatar_source
         )

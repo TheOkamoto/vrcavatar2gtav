@@ -1659,7 +1659,7 @@ def test_unity_scene_and_fallbacks() -> bool:
         )
         idle_mouth_cli_ok = all(
             "--disable-idle-mouth-open" in (CURRENT_SCRIPT_DIR / mod_name).read_text(encoding="utf-8")
-            for mod_name in ("run_mod_manager.py", "build_universal_avatar.py", "universal_gtav_builder.py")
+            for mod_name in ("run_mod_manager.py", "build_universal_avatar.py", "universal_gtav_cli.py")
         )
         idle_mouth_ui_ok = (
             csharp_loc_file.is_file()
@@ -1937,7 +1937,7 @@ def _marshmallow_detection_checks() -> bool:
                                  and carried == {"forced_off": True, "cfg_key_off": True, "automatic": True, "forced_on": True, "already_off": False})
     import vrc2gtav_paths
     pick = vrc2gtav_paths.character_marshmallow_choice
-    builder_src = (here / "universal_gtav_builder.py").read_text(encoding="utf-8")
+    builder_src = "".join((here / name).read_text(encoding="utf-8") for name in ("universal_gtav_builder.py", "universal_gtav_cli.py"))
     cfg_key_works = (pick({"physbones_marshmallow": "true"}) is True and pick({"physbones_marshmallow": False}) is False and pick({"physbones_marshmallow": "auto"}) is None
                      and pick({}) is None and pick({"physbones_marshmallow": "maybe"}) is None and pick({"physbones_marshmallow": "true"}, False) is False and "character_marshmallow_choice(char_cfg, parsed.physbones_marshmallow)" in builder_src)
     manifest_applied = 'bool(pb_cfg.get("marshmallow_pb", physbones_marshmallow))' in avatar_src
