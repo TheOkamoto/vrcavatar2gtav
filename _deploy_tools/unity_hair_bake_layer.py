@@ -231,25 +231,83 @@ def clear_guid_cache() -> None:
         pass
 
 
-def _load_disk_guid_cache(root_dir: Path, max_age_sec: float = 300.0) -> Optional[Dict[str, Path]]:
-    """Load persisted Assets GUID index from temp cache when fresh, complete, and matching mtime."""
+def _guid_cache_file(root_dir: Path) -> Path:
     import hashlib
     import tempfile
+
+    cache_hash = hashlib.sha1(str(root_dir.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"vrc2gtav_guid_cache_{cache_hash}.json"
+
+
+def _meta_subtree_digest(scan_dir: str, recurse: bool = True) -> bytes:
+    """Digest of every folder's date and every .meta file's name, size and date under `scan_dir` (index pruning)."""
+    import hashlib
+
+    digest = hashlib.blake2b(digest_size=16)
+    pending = [scan_dir]
+    while pending:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as listing:
+                entries = sorted(listing, key=lambda entry: entry.name)
+            digest.update(f"{current}|{os.stat(current).st_mtime_ns}\n".encode("utf-8", "surrogatepass"))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if recurse and entry.name.lower() not in SKIP_WALK_DIRS and not entry.name.startswith("."):
+                        pending.append(entry.path)
+                elif entry.name.endswith(".meta"):
+                    info = entry.stat()  # the folder listing already carries size and date: no extra system call
+                    digest.update(f"{entry.name}|{info.st_size}|{info.st_mtime_ns}\n".encode("utf-8", "surrogatepass"))
+            except OSError:
+                continue
+    return digest.digest()
+
+
+def _meta_tree_signature(root_dir: Path) -> str:
+    """Fingerprint of the .meta files under `root_dir`: changes when one is added, removed, renamed or rewritten.
+
+    Replaces the old five-minute timer: only folders directly inside Assets moved the old check, so a pack imported two
+    levels down was missed until the timer ran out. About 0.4 s for 36 thousand .meta files; "" when unreadable.
+    Not covered: a .meta rewritten with the same size and the same nanosecond date (the 24 hour limit bounds that).
+    """
+    import concurrent.futures
+    import hashlib
+
+    try:
+        root_text = str(root_dir.resolve())  # the same folder spelled two ways gives the same fingerprint
+        with os.scandir(root_text) as listing:
+            subdirs = sorted(
+                entry.path for entry in listing
+                if entry.is_dir() and entry.name.lower() not in SKIP_WALK_DIRS and not entry.name.startswith(".")
+            )
+    except OSError:
+        return ""
+    digest = hashlib.blake2b(digest_size=16)
+    digest.update(_meta_subtree_digest(root_text, recurse=False))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        for part in pool.map(_meta_subtree_digest, subdirs):
+            digest.update(part)
+    return digest.hexdigest()
+
+
+def _load_disk_guid_cache(
+    root_dir: Path, max_age_sec: float = 86400.0, signature: Optional[str] = None
+) -> Optional[Dict[str, Path]]:
+    """Load the persisted GUID index when it is complete, younger than a day and its .meta fingerprint still matches."""
     import time
 
-    root_key = str(root_dir.resolve())
-    cache_hash = hashlib.sha1(root_key.encode("utf-8", errors="ignore")).hexdigest()[:16]
-    cache_file = Path(tempfile.gettempdir()) / f"vrc2gtav_guid_cache_{cache_hash}.json"
+    cache_file = _guid_cache_file(root_dir)
     if not cache_file.is_file():
         return None
     try:
-        cur_mtime_ns = root_dir.stat().st_mtime_ns
-        payload = json.loads(cache_file.read_text(encoding="utf-8"))
-        if payload.get("root") != root_key:
+        payload = json.loads(cache_file.read_text(encoding="utf-8", errors="surrogatepass"))
+        if payload.get("root") != str(root_dir.resolve()) or payload.get("truncated", False):
             return None
-        if payload.get("truncated", False):
-            return None
-        if int(payload.get("root_mtime_ns", -1)) != int(cur_mtime_ns):
+        current = signature if signature is not None else _meta_tree_signature(root_dir)
+        if not current or payload.get("signature") != current:  # caches saved by older versions have none: rescan once
             return None
         saved_timestamp = float(payload.get("saved_at", 0.0))
         if saved_timestamp <= 0.0 or (time.time() - saved_timestamp) > max_age_sec:
@@ -263,27 +321,34 @@ def _save_disk_guid_cache(
     root_dir: Path,
     guid_map: Dict[str, Path],
     truncated: bool = False,
+    signature: Optional[str] = None,
 ) -> None:
-    """Persist complete scanned Assets GUID index in temp storage with mtime validation."""
-    import hashlib
-    import tempfile
+    """Persist the complete GUID index; `signature` is the one taken BEFORE the scan, so a change during it is caught."""
     import time
 
     if truncated:
         return
-    root_key = str(root_dir.resolve())
-    cache_hash = hashlib.sha1(root_key.encode("utf-8", errors="ignore")).hexdigest()[:16]
-    cache_file = Path(tempfile.gettempdir()) / f"vrc2gtav_guid_cache_{cache_hash}.json"
     try:
-        root_mtime_ns = root_dir.stat().st_mtime_ns
+        current = signature if signature is not None else _meta_tree_signature(root_dir)
+        if not current:
+            return
         payload = {
-            "root": root_key,
-            "root_mtime_ns": int(root_mtime_ns),
+            "root": str(root_dir.resolve()),
+            "signature": current,
             "saved_at": time.time(),
             "truncated": bool(truncated),
             "entries": {guid_key: str(asset_path) for guid_key, asset_path in guid_map.items()},
         }
-        cache_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        cache_file = _guid_cache_file(root_dir)
+        partial_file = cache_file.with_name(f"{cache_file.name}.{os.getpid()}.{threading.get_ident()}.tmp")  # a reader never sees half a file
+        try:
+            partial_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8", errors="surrogatepass")  # odd names on WSL
+            os.replace(partial_file, cache_file)
+        finally:
+            try:
+                partial_file.unlink()
+            except OSError:
+                pass
     except Exception:
         pass
 
@@ -345,8 +410,9 @@ def _index_meta_tree(root_dir: Path, max_files: int = 80000, use_disk_cache: boo
     if cached_guid_map is not None:
         return cached_guid_map
 
+    tree_signature = _meta_tree_signature(root_dir) if use_disk_cache else ""
     if use_disk_cache:
-        disk_cached = _load_disk_guid_cache(root_dir)
+        disk_cached = _load_disk_guid_cache(root_dir, signature=tree_signature)
         if disk_cached is not None:
             with _GUID_CACHE_LOCK:
                 _GUID_CACHE_BY_ROOT[cache_key] = disk_cached
@@ -370,7 +436,9 @@ def _index_meta_tree(root_dir: Path, max_files: int = 80000, use_disk_cache: boo
 
     was_truncated = False
     if len(top_subdirs) > 2:
-        per_branch_cap = max(2000, max_files // max(1, len(top_subdirs) // 2))
+        # one branch may take up to a quarter of the budget: with 290 folders in Assets the share was 2000, and a pack with
+        # 3866 .meta files (#LookVook) was cut short, which also kept the whole index from being saved to disk
+        per_branch_cap = max(2000, max_files // max(1, len(top_subdirs) // 2), max_files // 4)
         with concurrent.futures.ThreadPoolExecutor(max_workers=16) as walk_executor:
             for branch_metas in walk_executor.map(
                 lambda sub_path: _collect_meta_files_under_dir(sub_path, per_branch_cap),
@@ -402,7 +470,7 @@ def _index_meta_tree(root_dir: Path, max_files: int = 80000, use_disk_cache: boo
         _GUID_CACHE_BY_ROOT[cache_key] = guid_map
         _GUID_CACHE_COMPLETE_BY_ROOT[cache_key] = not was_truncated
     if use_disk_cache and guid_map and not was_truncated:
-        _save_disk_guid_cache(root_dir, guid_map, truncated=was_truncated)
+        _save_disk_guid_cache(root_dir, guid_map, truncated=was_truncated, signature=tree_signature)
     return guid_map
 
 

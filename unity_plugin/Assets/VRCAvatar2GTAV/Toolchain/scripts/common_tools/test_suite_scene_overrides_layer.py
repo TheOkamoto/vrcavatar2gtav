@@ -207,6 +207,7 @@ def _stripped_fbx_bone_checks(print_status_result, scene_path_text: str) -> bool
     suite_passed &= _hair_budget_checks(print_status_result)
     suite_passed &= _hair_default_state_checks(print_status_result)
     suite_passed &= _guid_search_resume_checks(print_status_result)
+    suite_passed &= _guid_disk_cache_checks(print_status_result)
     suite_passed &= _hashed_renderer_material_checks(print_status_result)
     suite_passed &= _mesh_copy_checks(print_status_result)
     suite_passed &= _scene_parent_checks(print_status_result)
@@ -323,6 +324,111 @@ def _guid_search_resume_checks(print_status_result) -> bool:
         i18n.translate("tests.guid_search_resumes"),
         list(first) == ["1" * 32] and list(second) == ["2" * 32],
         f"first={len(first)} second={len(second)}",
+    )
+
+
+def _guid_disk_cache_checks(print_status_result) -> bool:
+    """The saved GUID index is reused untouched, and dropped as soon as any .meta below Assets changes (no timer)."""
+    import json
+    import unity_hair_bake_layer as hair_layer
+
+    def meta(folder: Path, name: str, guid: str) -> Path:
+        path = folder / f"{name}.meta"
+        path.write_text(f"fileFormatVersion: 2\nguid: {guid}\n", encoding="utf-8")
+        return path
+
+    with tempfile.TemporaryDirectory(prefix="vrc2gtav_guiddisk_") as asset_text:
+        assets = Path(asset_text) / "Assets"
+        deep = assets / "Pack" / "Textures" / "Skin"
+        deep.mkdir(parents=True)
+        for extra in ("A", "B", "C"):
+            (assets / extra).mkdir()
+        deep_meta = meta(deep, "face.png", "a" * 32)
+        meta(assets / "A", "one.fbx", "b" * 32)
+        cache_file = hair_layer._guid_cache_file(assets)
+        reads: list = []
+        real_reader = hair_layer._read_meta_guid_pair
+        hair_layer._read_meta_guid_pair = lambda path: (reads.append(path), real_reader(path))[1]
+
+        def index() -> dict:
+            hair_layer._GUID_CACHE_BY_ROOT.pop(str(assets.resolve()), None)  # a new process: only the disk copy remains
+            reads.clear()
+            return hair_layer._index_meta_tree(assets, use_disk_cache=True)
+
+        try:
+            cold = index()
+            warm = index()
+            reused = len(reads) == 0 and warm == cold and len(cold) == 2  # nothing was read again
+            # a pack imported deep down (the old check only looked at the folders directly inside Assets)
+            meta(deep, "hair.png", "c" * 32)
+            after_new = index()
+            sees_new = "c" * 32 in after_new and len(reads) >= 3
+            index()
+            # a .meta overwritten in place keeps its folder's date, but not its own: a GUID swapped by a re-import is seen
+            deep_meta.write_text(f"fileFormatVersion: 2\nguid: {'d' * 32}\n", encoding="utf-8")
+            os.utime(deep_meta, ns=(deep_meta.stat().st_atime_ns, deep_meta.stat().st_mtime_ns + 5_000_000_000))
+            after_edit = index()
+            sees_edit = "d" * 32 in after_edit and "a" * 32 not in after_edit
+            # removing a .meta is seen; a change inside a skipped folder (lilToon) is not a reason to rebuild
+            deep_meta.unlink()
+            sees_removal = "d" * 32 not in index()
+            (assets / "liltoon").mkdir()
+            index()
+            meta(assets / "liltoon", "shader.shader", "e" * 32)
+            index()
+            ignores_skipped = len(reads) == 0
+            # the same folder written another way finds the same saved index; a half-written or corrupt file is rebuilt
+            other_spelling = assets / ".." / "Assets"
+            hair_layer._GUID_CACHE_BY_ROOT.pop(str(assets.resolve()), None)
+            reads.clear()
+            same_folder = len(hair_layer._index_meta_tree(other_spelling, use_disk_cache=True)) == 2 and len(reads) == 0
+            cache_file.write_text('{"root": ', encoding="utf-8")
+            index()
+            rebuilds_corrupt = len(reads) > 0 and json.loads(cache_file.read_text(encoding="utf-8"))["signature"] != ""
+            # a cache saved by an older version (root date, no fingerprint) is not trusted
+            payload = json.loads(cache_file.read_text(encoding="utf-8"))
+            payload.pop("signature", None)
+            payload["root_mtime_ns"] = assets.stat().st_mtime_ns
+            cache_file.write_text(json.dumps(payload), encoding="utf-8")
+            index()
+            drops_old = len(reads) > 0
+            # an old copy (more than a day) is dropped even when nothing changed
+            payload = json.loads(cache_file.read_text(encoding="utf-8"))
+            payload["saved_at"] = payload["saved_at"] - 90000.0
+            cache_file.write_text(json.dumps(payload), encoding="utf-8")
+            index()
+            drops_aged = len(reads) > 0
+            # a big pack among many folders (Assets with 290 folders, one pack with 3866 .meta files) is indexed whole and saved
+            big_assets = Path(asset_text) / "Big" / "Assets"
+            for number in range(100):
+                (big_assets / f"f{number:03d}").mkdir(parents=True)
+                meta(big_assets / f"f{number:03d}", "x.png", f"{number + 1:032x}")
+            for number in range(2100):
+                meta(big_assets / "f000", f"t{number}.png", f"{10_000 + number:032x}")
+            big_file = hair_layer._guid_cache_file(big_assets)
+            try:
+                hair_layer._GUID_CACHE_BY_ROOT.pop(str(big_assets.resolve()), None)
+                big_map = hair_layer._index_meta_tree(big_assets, use_disk_cache=True)
+                big_whole = len(big_map) == 2200 and f"{12_099:032x}" in big_map and big_file.is_file()
+            finally:
+                hair_layer._GUID_CACHE_BY_ROOT.pop(str(big_assets.resolve()), None)
+                hair_layer._GUID_CACHE_COMPLETE_BY_ROOT.pop(str(big_assets.resolve()), None)
+                try:
+                    big_file.unlink()
+                except OSError:
+                    pass
+        finally:
+            hair_layer._read_meta_guid_pair = real_reader
+            hair_layer._GUID_CACHE_BY_ROOT.pop(str(assets.resolve()), None)
+            hair_layer._GUID_CACHE_COMPLETE_BY_ROOT.pop(str(assets.resolve()), None)
+            try:
+                cache_file.unlink()
+            except OSError:
+                pass
+    return print_status_result(
+        "GUID index on disk: reused while no .meta changed, rebuilt after any change below Assets (fingerprint instead of a 5 minute timer)",
+        reused and sees_new and sees_edit and sees_removal and ignores_skipped and same_folder and rebuilds_corrupt and drops_old and drops_aged and big_whole,
+        f"reused={reused} new={sees_new} edit={sees_edit} removed={sees_removal} skipped={ignores_skipped} spelling={same_folder} corrupt={rebuilds_corrupt} old_format={drops_old} aged={drops_aged} big_pack={big_whole}",
     )
 
 
