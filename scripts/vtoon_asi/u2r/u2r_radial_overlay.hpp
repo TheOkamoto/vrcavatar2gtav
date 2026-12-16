@@ -326,7 +326,30 @@ private:
             return RGB(chan(snapData.accent[0]), chan(snapData.accent[1]), chan(snapData.accent[2]));
         };
         const int halfDim = kTexDim / 2;
-        drawLabelBox(titleFont, snapData.centerTitle, halfDim, halfDim - 24, 224, 48, tone(0.45f), false);
+        // A centre title wider than the dial breaks onto a second line, like the VRChat menu, instead of ending in "...":
+        // the block grows upward so the subtitle below keeps its place; more than two lines still end in "..."
+        {
+            static constexpr int kTitleWidth = 224;  // the same width measures and draws: text between two widths would be cut
+            const std::wstring titleWide = Utf8ToWide(snapData.centerTitle);
+            int titleLines = 1;
+            int lineHeight = 48;
+            if (!titleWide.empty()) {
+                SelectObject(memDc, titleFont);
+                RECT oneLine{0, 0, kTitleWidth, 0};
+                const std::wstring sampleWide = Utf8ToWide("Ag");
+                DrawTextW(memDc, sampleWide.c_str(), -1, &oneLine, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                RECT wrapped{0, 0, kTitleWidth, 0};
+                DrawTextW(memDc, titleWide.c_str(), -1, &wrapped, DT_CALCRECT | DT_WORDBREAK | DT_CENTER | DT_NOPREFIX);
+                lineHeight = (std::max)(1, static_cast<int>(oneLine.bottom));
+                titleLines = (std::max)(1, static_cast<int>((wrapped.bottom + lineHeight / 2) / lineHeight));
+            }
+            if (titleLines == 2) {
+                const int blockHeight = lineHeight * 2;
+                drawLabelBox(titleFont, snapData.centerTitle, halfDim, halfDim - 2 - blockHeight / 2, kTitleWidth, blockHeight, tone(0.45f), true);
+            } else {
+                drawLabelBox(titleFont, snapData.centerTitle, halfDim, halfDim - 24, kTitleWidth, 48, tone(0.45f), false);
+            }
+        }
         drawLabelBox(subFont, snapData.centerSubtitle, halfDim, halfDim + 26, 204, 44,
                      snapData.hoveredSector < 0 ? tone(0.0f) : RGB(232, 242, 235), false);
 

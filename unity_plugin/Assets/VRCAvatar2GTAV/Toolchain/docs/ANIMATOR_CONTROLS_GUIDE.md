@@ -52,7 +52,7 @@ The first time GTA V launches with `GTAVVToon.asi`, **`GTAVAnimatorControls.json
 
 **Colours:** the wheel and the screen tint follow the character, like the Weapon Wheel: Michael blue, Franklin green, Trevor orange (`wheel_color_follows_character`; `false` keeps the green for everyone, `wheel_green_tint_strength` still sets how strong the tint is).
 
-**Slow motion and mouse feel:** `wheel_slow_motion_enabled` turns the slow motion on or off while the wheel is open (`wheel_slow_motion_toggle_keys`, `F8` by default, flips it on the spot with the wheel open). `mouse_smoothing_ms` (`0`-`300`, default `70`) makes the pointer glide like VRChat's radial menu (`0` = raw mouse) and `hover_hysteresis_deg` (`0`-`20`, default `6`) keeps the highlight from flickering at a sector edge.
+**Slow motion and mouse feel:** `wheel_slow_motion_enabled` turns the slow motion on or off while the wheel is open (`wheel_slow_motion_toggle_keys`, `F8` by default, flips it on the spot with the wheel open). `mouse_smoothing_ms` (`0`-`300`, default `70`) makes the pointer glide like VRChat's radial menu (`0` = raw mouse) and `hover_hysteresis_deg` (`0`-`20`, default `6`) keeps the highlight from flickering at a sector edge. `mouse_sensitivity` (`0.03`-`1.0`, default `0.50`) can also be set inside the game: the first page of the wheel has a **Mouse sensitivity** dial (shown when a sector is free, the wheel holds 8); turn it, confirm, and the value is saved into this file.
 
 ### Supported Key & Button Names
 - **Keyboard & Mouse:** `"A"`–`"Z"`, `"0"`–`"9"`, `"F1"`–`"F12"`, `"MOUSE1"`–`"MOUSE5"` (`"XBUTTON1"`, `"XBUTTON2"`), `"ESC"`, `"ENTER"`, `"BACKSPACE"`, `"TAB"`, `"SPACE"`, `"SHIFT"`, `"CTRL"`, `"ALT"`, or any Windows Virtual-Key code (`1`–`255`).

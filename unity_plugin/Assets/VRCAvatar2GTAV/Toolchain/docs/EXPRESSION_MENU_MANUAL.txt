@@ -51,7 +51,9 @@ Camera look, weapons, aiming and melee are locked until you close it.
 -------------
 The pointer glides like the VRChat radial menu, and the highlight stays on a sector until
 the pointer is clearly inside the next one.
-  - mouse_sensitivity     0.03 to 1.0    how far the pointer goes per mouse movement (0.50)
+  - mouse_sensitivity     0.03 to 1.0    how far the pointer goes per mouse movement (0.50); also a dial
+                                         in the wheel: "Mouse sensitivity" on the first page (needs a free
+                                         sector, the wheel holds 8). Turn it, confirm, and it is saved here.
   - mouse_smoothing_ms    0 to 300       glide time; 0 is the raw mouse (70)
   - hover_hysteresis_deg  0 to 20        extra degrees before the highlight changes sector (6)
   - stick_sensitivity     0.02 to 0.5    the same, for the analog stick (0.075)

@@ -23,6 +23,7 @@
 
 #include "u2r_animator_json.hpp"
 #include "u2r_animator_runtime.hpp"
+#include "u2r_radial_settings.hpp"
 #include "../vtoon_native_call.hpp"
 
 namespace gtav_vtoon {
@@ -150,9 +151,17 @@ public:
         PublishSnapshot();
     }
 
+    // Turns the radial puppet that is open to `puppetValue` (0..1) as the pointer would, for tests without a mouse
+    void AutotestSetPuppetValue(float puppetValue) {
+        if (wheelMode_ != RadialWheelMode::RadialPuppetMode) return;
+        puppetVal_ = (std::max)(0.0f, (std::min)(1.0f, puppetValue));
+        ApplyRadialPuppetValue();
+        PublishSnapshot();
+    }
+
     void AutotestCloseWheel(VToonNativeInvoker& natives) {
+        CloseWheel(natives);  // while still in test mode: a scripted test never rewrites the user's controls file
         autotestOverride_ = false;
-        CloseWheel(natives);
         pageStack_.clear();
         lastMenuKey_.clear();
     }
@@ -162,7 +171,8 @@ public:
         return "wheel=open mode=" + std::to_string(static_cast<int>(wheelMode_)) +
             " page=" + currentPage_.pageTitle +
             " sector=" + std::to_string(hoveredSector_) +
-            " depth=" + std::to_string(pageStack_.size());
+            " depth=" + std::to_string(pageStack_.size()) +
+            " slow=" + (slowMotionLive_ ? "ON" : "OFF") + " scaleApplied=" + (appliedTimeScale_ ? "1" : "0");
     }
 
     // Main per-frame ScriptHookV tick: polls controls, drives wheel & slow-mo, renders labels
@@ -497,6 +507,10 @@ private:
             if (shownName.empty()) shownName = "Expressions";
             currentPage_.pageTitle = isMorePage ? shownName + " (More)" : shownName;
         }
+        // Built-in setting after the avatar's own controls, root page only and only when a sector is free
+        if (pageStack_.size() <= 1u && !currentPage_.controls.empty() && currentPage_.controls.size() < 8u) {
+            currentPage_.controls.push_back(MakeMouseSensitivityControl());
+        }
     }
 
     void OpenWheel(VToonNativeInvoker& natives, bool viaHold) {
@@ -530,6 +544,7 @@ private:
             !activePuppet_.paramName.empty()) {
             VToonAnimatorRuntime::Instance().SetParameter(activePuppet_.paramName, 0.0f);
         }
+        if (wheelMode_ == RadialWheelMode::RadialPuppetMode) SaveMouseSensitivityIfActive();
         wheelMode_ = RadialWheelMode::ClosedMode;
         openedViaHold_ = false;
         hoveredSector_ = -1;
@@ -672,7 +687,9 @@ private:
         if (ctrlRef.typeId == 203) {
             activePuppet_ = ctrlRef;
             if (!ctrlRef.paramName.empty()) animInst.SetParameter(ctrlRef.paramName, ctrlRef.paramValue);
-            puppetVal_ = !ctrlRef.subParams.empty() ? animInst.GetParamFloat(ctrlRef.subParams[0], 0.0f) : 0.0f;
+            puppetVal_ = IsMouseSensitivityControl(ctrlRef) ? bindings_.mouseSensitivity
+                : (!ctrlRef.subParams.empty() ? animInst.GetParamFloat(ctrlRef.subParams[0], 0.0f) : 0.0f);
+            if (IsMouseSensitivityControl(ctrlRef)) MouseSensitivityDialPointer(puppetVal_, cursorX_, cursorY_);
             wheelMode_ = RadialWheelMode::RadialPuppetMode;
             PlayUiSound(natives, "SELECT");
             return;
@@ -696,9 +713,7 @@ private:
                 while (degVal < 0.0f) degVal += 360.0f;
                 while (degVal >= 360.0f) degVal -= 360.0f;
                 puppetVal_ = (std::max)(0.0f, (std::min)(1.0f, degVal / 360.0f));
-                if (!activePuppet_.subParams.empty()) {
-                    animInst.SetParameter(activePuppet_.subParams[0], puppetVal_);
-                }
+                ApplyRadialPuppetValue();
             }
         } else if (wheelMode_ == RadialWheelMode::TwoAxisPuppetMode) {
             if (activePuppet_.subParams.size() >= 1u) animInst.SetParameter(activePuppet_.subParams[0], cursorX_);
@@ -711,7 +726,25 @@ private:
         }
     }
 
+    // The dial value goes to the avatar parameter, or to the wheel's own setting for the built-in mouse sensitivity
+    void ApplyRadialPuppetValue() {
+        if (IsMouseSensitivityControl(activePuppet_)) {
+            puppetVal_ = ClampMouseSensitivity(puppetVal_);
+            bindings_.mouseSensitivity = puppetVal_;
+        } else if (!activePuppet_.subParams.empty()) {
+            VToonAnimatorRuntime::Instance().SetParameter(activePuppet_.subParams[0], puppetVal_);
+        }
+    }
+
+    void SaveMouseSensitivityIfActive() const {
+        // A scripted test turns the dial without a person: it must not rewrite the user's file
+        if (IsMouseSensitivityControl(activePuppet_) && !gameRootDir_.empty() && !autotestOverride_) {
+            SaveMouseSensitivityToJson(gameRootDir_ + "GTAVAnimatorControls.json", bindings_.mouseSensitivity);
+        }
+    }
+
     void ExitPuppetMode(VToonNativeInvoker& natives) {
+        SaveMouseSensitivityIfActive();
         if (!activePuppet_.paramName.empty()) {
             VToonAnimatorRuntime::Instance().SetParameter(activePuppet_.paramName, 0.0f);
         }

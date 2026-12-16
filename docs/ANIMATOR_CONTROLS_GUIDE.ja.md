@@ -52,7 +52,7 @@ GTA V 内の VRChat Animator ランタイムは、**GTA V のウェポンホイ�
 
 **色:** ホイールと画面の色調は、ウェポンホイールと同じようにキャラクターに合わせて変わります（マイケルは青、フランクリンは緑、トレバーはオレンジ）。`wheel_color_follows_character` を `false` にすると全員が緑のままです（色調の強さは `wheel_green_tint_strength`）。
 
-**スローモーションとマウスの操作感:** `wheel_slow_motion_enabled` はホイールを開いている間のスローモーションのオン/オフです（`wheel_slow_motion_toggle_keys`、既定 `F8` で、ホイールを開いたままその場で切り替えられます）。`mouse_smoothing_ms`（`0`〜`300`、既定 `70`）はVRChatのラジアルメニューのようにポインターを滑らかに動かし（`0` = 生のマウス）、`hover_hysteresis_deg`（`0`〜`20`、既定 `6`）はセクターの境界でハイライトがちらつくのを防ぎます。
+**スローモーションとマウスの操作感:** `wheel_slow_motion_enabled` はホイールを開いている間のスローモーションのオン/オフです（`wheel_slow_motion_toggle_keys`、既定 `F8` で、ホイールを開いたままその場で切り替えられます）。`mouse_smoothing_ms`（`0`〜`300`、既定 `70`）はVRChatのラジアルメニューのようにポインターを滑らかに動かし（`0` = 生のマウス）、`hover_hysteresis_deg`（`0`〜`20`、既定 `6`）はセクターの境界でハイライトがちらつくのを防ぎます。`mouse_sensitivity`（`0.03`〜`1.0`、既定 `0.50`）はゲーム内でも設定できます。ホイールの最初のページにダイヤル **Mouse sensitivity** があり（空きセクターがあるときに表示。ホイールは8個まで）、回して決定すると、この値がこのファイルに保存されます。
 
 ### 使用可能なキー・ボタン名
 - **キーボード・マウス:** `"A"`–`"Z"`、`"0"`–`"9"`、`"F1"`–`"F12"`、`"MOUSE1"`–`"MOUSE5"`（`"XBUTTON1"`/`"XBUTTON2"`）、`"ESC"`、`"ENTER"`、`"BACKSPACE"`、`"TAB"`、`"SPACE"`、`"SHIFT"`、`"CTRL"`、`"ALT"`、または Windows 仮想キーコード（`1`–`255`）。

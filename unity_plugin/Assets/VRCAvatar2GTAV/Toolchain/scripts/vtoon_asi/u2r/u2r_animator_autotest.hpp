@@ -72,6 +72,8 @@ public:
     }
 
     bool IsActive() const { return testStage_ != kStageIdle && testStage_ != kStageDone; }
+    // `allow_input = 1` in a shot: the wheel keeps reading the real keyboard (a test injects the keys), so the real key paths can be tested
+    bool WantsUserInput() const { return IsActive() && shotCursor_ < shotList_.size() && shotList_[shotCursor_].allowInput; }
 
     bool Tick(VToonNativeInvoker& natives) {
         if (!IsActive() || !natives.IsBound()) return false;
@@ -114,6 +116,7 @@ private:
         bool openWheel = false;
         bool closeWheel = false;
         int selectSector = -2;
+        float puppetValue = -1.0f;  // `puppet_value = 0..1`: turns the radial puppet opened by select_sector / select_path to that value
         std::string selectPath;
         std::string moveGait;
         int baseLayer = -1;    // `base_layer = 0|1`: turns the avatar's VRChat locomotion layer off or on
@@ -130,6 +133,7 @@ private:
         std::string npcModel;  // one model, or a comma list for a row of peds side by side
         float rowSpacing = 1.1f;
         int rowFocus = -1;        // `focus = index`: which ped of the row the camera looks at (default: the middle one)
+        bool allowInput = false;
         bool hidePlayer = false;  // `hide_player = 1`: keeps the player's own ped out of a wide row shot
         std::string cutsceneName;
         std::string saySpeech;
@@ -260,6 +264,7 @@ private:
         shotSpec.closeWheel = IniInt(iniPath, secName.c_str(), Wide("close_wheel"), 0) != 0;
         shotSpec.selectSector = IniInt(iniPath, secName.c_str(), Wide("select_sector"), -2);
         shotSpec.selectPath = Narrow(ReadText(iniPath, secName.c_str(), Wide("select_path"), Wide("")));
+        shotSpec.puppetValue = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("puppet_value"), Wide("-1")).c_str(), nullptr);
         shotSpec.moveGait = Narrow(ReadText(iniPath, secName.c_str(), Wide("move"), Wide("")));
         shotSpec.baseLayer = static_cast<int>(IniInt(iniPath, secName.c_str(), Wide("base_layer"), -1));
         shotSpec.logPose = IniInt(iniPath, secName.c_str(), Wide("log_pose"), 0) != 0;
@@ -275,6 +280,7 @@ private:
         shotSpec.weather = Narrow(ReadText(iniPath, secName.c_str(), Wide("weather"), Wide("")));
         shotSpec.rowSpacing = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("spacing"), Wide("1.1")).c_str(), nullptr);
         shotSpec.rowFocus = static_cast<int>(std::wcstol(ReadText(iniPath, secName.c_str(), Wide("focus"), Wide("-1")).c_str(), nullptr, 10));
+        shotSpec.allowInput = ReadText(iniPath, secName.c_str(), Wide("allow_input"), Wide("0")) == Wide("1");
         shotSpec.hidePlayer = ReadText(iniPath, secName.c_str(), Wide("hide_player"), Wide("0")) == Wide("1");
         shotSpec.cutsceneName = Narrow(ReadText(iniPath, secName.c_str(), Wide("cutscene"), Wide("")));
         shotSpec.saySpeech = Narrow(ReadText(iniPath, secName.c_str(), Wide("say"), Wide("")));
@@ -506,6 +512,7 @@ private:
         if (shotSpec.selectSector >= -1 && shotSpec.selectSector < 8) {
             VToonRadialMenu::Instance().AutotestSelectSector(natives, shotSpec.selectSector);
         }
+        if (shotSpec.puppetValue >= 0.0f) VToonRadialMenu::Instance().AutotestSetPuppetValue(shotSpec.puppetValue);
         if (shotSpec.closeWheel) VToonRadialMenu::Instance().AutotestCloseWheel(natives);
         if (!shotSpec.saySpeech.empty()) {
             natives.Call(kPlayPedAmbientSpeechNative, pedHandle, shotSpec.saySpeech.c_str(), "SPEECH_PARAMS_FORCE", 0);

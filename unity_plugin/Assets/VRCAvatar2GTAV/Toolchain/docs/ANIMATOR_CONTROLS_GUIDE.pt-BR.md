@@ -77,7 +77,7 @@ Abra `GTAVAnimatorControls.json` na pasta do GTA V. Estrutura padrão:
 | `wheel_green_tint_strength` | `0.0` a `1.0` | Intensidade do efeito verde estilo Roda de Armas (`0.0` desliga o filtro verde). |
 | `wheel_sound_enabled` | `true` / `false` | Ativa os sons nativos do menu do GTA V ao navegar/confirmar. |
 | `enable_base_layer` | `true` / `false` | Ativa a camada `Base` (locomoção do VRChat). Padrão `false`; mesmo ativada, cede automaticamente ao GTA ao mirar, entrar em veículo, ragdoll, combate, escalar ou nadar. |
-| `mouse_sensitivity` | `0.03` a `1.0` | Sensibilidade do mouse ao mover o cursor dentro da roda. |
+| `mouse_sensitivity` | `0.03` a `1.0` | Sensibilidade do mouse ao mover o cursor dentro da roda (padrão `0.50`). Também dá para ajustar pelo item **Mouse sensitivity** (dial) na primeira página da roda, quando há setor livre: gire, confirme, e o valor é gravado neste arquivo. |
 | `mouse_smoothing_ms` | `0` a `300` | Suavidade do mouse, como na roda do VRChat: o cursor desliza em vez de pular (`0` = mouse cru; padrão `70`). |
 | `hover_hysteresis_deg` | `0` a `20` | Graus extras além da borda do setor antes de trocar de setor, para o destaque não ficar tremendo (padrão `6`). |
 | `stick_sensitivity` | `0.02` a `0.5` | Sensibilidade do analógico no controle. |

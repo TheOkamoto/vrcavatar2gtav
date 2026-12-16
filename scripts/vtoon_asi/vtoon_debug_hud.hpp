@@ -124,7 +124,7 @@ private:
             // VRChat's Expression Menu does not slow the avatar: only GTA's own world follows the wheel's slow motion
             animRuntime.Tick(natives_, deltaSec);
             animDriver.Tick(natives_, deltaSec, wheelTimeScale);
-            radialMenu.Tick(natives_, !animTestActive);
+            radialMenu.Tick(natives_, !animTestActive || animAutoTest.WantsUserInput());
             U2RParticleRuntime::Instance().Tick(natives_, deltaSec);
             perfMeter.End(deltaSec);
             if (autoTest.Tick(natives_, hudInfo) && !autoTest.ShowHud()) { // automated shots without the panel

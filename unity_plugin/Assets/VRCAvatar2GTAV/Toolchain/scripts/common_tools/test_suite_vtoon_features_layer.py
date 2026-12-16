@@ -18,6 +18,41 @@ def _flat_light_checks(print_status_result) -> bool:
     return print_status_result("VToon lighting: one light colour per view, faces are not modelled by the ambient", passed, "")
 
 
+def _radial_sensitivity_puppet_checks(print_status_result) -> bool:
+    """The wheel offers the mouse sensitivity as a radial puppet on the root page, applies it live and saves only that number."""
+    u2r_dir = Path(__file__).resolve().parent.parent / "vtoon_asi" / "u2r"
+    settings = (u2r_dir / "u2r_radial_settings.hpp").read_text(encoding="utf-8")
+    menu = (u2r_dir / "u2r_radial_menu.hpp").read_text(encoding="utf-8")
+    autotest = (u2r_dir / "u2r_animator_autotest.hpp").read_text(encoding="utf-8")
+    passed = 'kRadialMouseSensitivityParam = "__vtoon_mouse_sensitivity"' in settings and "ctrl.typeId = 203;" in settings
+    passed &= "kRadialMouseSensitivityMin = 0.03f" in settings and "kRadialMouseSensitivityMax = 1.0f" in settings  # same clamp as the mouse_sensitivity key
+    passed &= 'keyText = "\\"mouse_sensitivity\\""' in settings and "MoveFileExA(" in settings and "MOVEFILE_REPLACE_EXISTING" in settings
+    passed &= '#include "u2r_radial_settings.hpp"' in menu
+    # root page only, and only with a free sector (the wheel holds 8)
+    passed &= "if (pageStack_.size() <= 1u && !currentPage_.controls.empty() && currentPage_.controls.size() < 8u) {" in menu and "push_back(MakeMouseSensitivityControl());" in menu
+    passed &= "puppetVal_ = IsMouseSensitivityControl(ctrlRef) ? bindings_.mouseSensitivity" in menu  # the dial starts at the current value
+    passed &= "bindings_.mouseSensitivity = puppetVal_;" in menu and "void ApplyRadialPuppetValue()" in menu
+    passed &= menu.count("SaveMouseSensitivityIfActive();") == 2  # leaving the puppet and closing the wheel with it open
+    passed &= menu.count("ApplyRadialPuppetValue();") >= 2  # pointer and autotest
+    passed &= '"puppet_value"' in autotest and "AutotestSetPuppetValue(shotSpec.puppetValue)" in autotest
+    passed &= len([line for line in menu.splitlines() if line.strip() and not line.lstrip().startswith("//")]) <= 1000
+    # review fixes: blanks incl. line breaks after the colon, the key is only a quoted name followed by a colon, no stray .tmp,
+    # the dial opens at the current value, no entry without avatar controls, a scripted test never rewrites the user's JSON
+    passed &= "inline bool IsJsonBlank(char chr)" in settings and "text[afterKey] == ':'" in settings and "DeleteFileA(tmpPath.c_str())" in settings
+    passed &= "MouseSensitivityDialPointer(puppetVal_, cursorX_, cursorY_)" in menu and "!currentPage_.controls.empty() && currentPage_.controls.size() < 8u" in menu
+    passed &= "!gameRootDir_.empty() && !autotestOverride_" in menu
+    passed &= "CloseWheel(natives);  // while still in test mode" in menu
+    # a long centre title (the puppet name, the avatar name) breaks onto a second line like VRChat; one width both measures and draws
+    overlay = (u2r_dir / "u2r_radial_overlay.hpp").read_text(encoding="utf-8")
+    passed &= "kTitleWidth = 224" in overlay and "RECT wrapped{0, 0, kTitleWidth, 0};" in overlay and "if (titleLines == 2) {" in overlay
+    # F8 flips the slow motion with the wheel open and undoes the time scale it applied; a test shot can keep the real keyboard (`allow_input`)
+    passed &= "slowMotionLive_ = !slowMotionLive_;" in menu and "natives.Call(kNativeSetTimeScale, 1.0f);" in menu
+    passed &= '" slow=" + (slowMotionLive_ ? "ON" : "OFF") + " scaleApplied="' in menu
+    hud = (u2r_dir.parent / "vtoon_debug_hud.hpp").read_text(encoding="utf-8")
+    passed &= "radialMenu.Tick(natives_, !animTestActive || animAutoTest.WantsUserInput());" in hud and '"allow_input"' in autotest
+    return print_status_result("Radial menu: mouse sensitivity puppet on the root page (free sector only), live, saved into GTAVAnimatorControls.json", passed, "")
+
+
 def _rain_wetness_checks(print_status_result) -> bool:
     import vtoon_profile_helper as vtp
 
@@ -110,6 +145,7 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _neck_hold_checks(print_status_result)
     suite_passed &= _flat_light_checks(print_status_result)
     suite_passed &= _rain_wetness_checks(print_status_result)
+    suite_passed &= _radial_sensitivity_puppet_checks(print_status_result)
     suite_passed &= _gem_checks(print_status_result)
     return suite_passed
 
