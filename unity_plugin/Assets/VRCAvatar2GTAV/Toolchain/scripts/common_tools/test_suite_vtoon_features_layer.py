@@ -49,6 +49,10 @@ def _rain_wetness_checks(print_status_result) -> bool:
         passed &= "VToonWaterWet(pedPadBefore[0]," in ped_pass and "VToonWetAlbedo(" in ped_pass and "VToonWetGloss(" in ped_pass
     passed &= alpha_pass.find("float rainWet =") < alpha_pass.find("float specHairMask") and alpha_pass.find("float rainWet =") >= 0  # declared before use
     passed &= "saturate(gameWet)" in wet and "float VToonWaterWet(" in wet and "kVToonPedOriginAboveFeet" in wet
+    # after the water: the flag and the first height are gone, the second height and the amount keep the drying curve (measured on the beach)
+    passed &= "float stillDamp = 1.0 - smoothstep(gameWater.y - 0.04, gameWater.y + 0.04, heightAboveFeet);" in wet
+    passed &= "(flag * below + (1.0 - flag) * stillDamp) * amount" in wet and "float amount = saturate(gameWater.w);" in wet
+    passed &= "!shotSpec.keepWet" in (asi_dir / "u2r" / "u2r_animator_autotest.hpp").read_text(encoding="utf-8")
     # water: the G-buffer pass has no world position, so the height comes from the wvp matrix and the viewport (top + height); the alpha pass has worldPos
     passed &= "VToonHeightFromScreen(worldViewProjMtx[3], worldViewProjMtx[2], inputData.svPosition.y - drawTint.y, drawTint.z)" in gbuffer_pass
     passed &= "inputData.worldPos.z - worldMtx[3].z" in alpha_pass
@@ -56,7 +60,7 @@ def _rain_wetness_checks(print_status_result) -> bool:
     passed &= "RSGetViewports" in hook and "drawTint[1] = (viewportCount > 0u) ? viewport.TopLeftY" in hook and "drawTint[2] = (viewportCount > 0u) ? viewport.Height" in hook
     # light transfer samples the neighbour albedo with the same wet look, else the darkening counts twice near opaque strands
     passed &= "VToonWetAlbedo(saturate(diffuseTex.SampleLevel(diffuseSamp, tapUv, albedoLod)" in transfer and "rainWet, shadedHdr, xferConfidence" in alpha_pass
-    return print_status_result("VToon wet: rain and water (below the game's wet height) darken and shine both ped passes and the light transfer, ini rain_wetness scales it", passed, "")
+    return print_status_result("VToon wet: rain and water (below the game's wet height, then drying by the game's amount) darken and shine both ped passes and the light transfer, ini rain_wetness scales it", passed, "")
 
 
 def run_vtoon_feature_checks(print_status_result) -> bool:

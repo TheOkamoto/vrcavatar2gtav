@@ -39,7 +39,7 @@
 | ノーマルマップ 2nd | `_Bump2ndMap` のタイリング、`_Bump2ndScale`、`_Bump2ndScaleMask` を使った繰り返しディテール法線 | `bump2nd_png` |
 | ラメ | マテリアル UV 上の lilToon のボロノイ式ラメ（アトラスの領域に合わせて再スケール）：色、タイリング、粒子サイズ、コントラスト、感度、ポストコントラスト、角度、ライト方向、ランダム色、メインカラーの強さ、ライティング、影マスク。Unity で HDR のきらめきがクリップされるのと同じように、明るく照らされた白い面の 2 倍で頭打ちになります。色テクスチャはピクセル単位で適用されるため、マテリアルの一部だけにラメを残すマスク（顔テクスチャ上の瞳のきらめき）はその位置に留まります。未対応：形状テクスチャ、スケールのランダム化、裏面マスク、アニメーション速度、UV1 | `glitter_*`（`color`、`tiling`、`size`、`contrast`、`sensitivity`、`post_contrast`、`angle`、`light_direction`、`random_color`、`main_strength`、`enable_lighting`、`shadow_mask`） |
 | 宝石 (Gem) | lilToon の Gem を近似: 宝石色で染めた周囲の反射とファセットの輝き。専用の VToon スロットを持つマテリアルのみ。屈折した背景は再現しません（GTA V は VToon のパスに画面のコピーを渡さないため） | `gem_env_contrast`, `gem_particle_loop`, `gem_chromatic`, `gem_particle_strength` |
-| 濡れ（雨・海・浅瀬） | アバターがゲーム標準のペドと同じように暗く、艶やかになります。雨はすべてのピクセルを濡らし、水は足元から濡れ高さまでを濡らします。髪は 1 回だけ反映 | `[Global]` `rain_wetness` |
+| 濡れ（雨・海・浅瀬） | アバターがゲーム標準のペドと同じように暗く、艶やかになります。雨はすべてのピクセルを濡らし、水は足元から濡れ高さまでを濡らし、水から上がると最も深く濡れた高さより下がゲーム自身の量に従って徐々に乾きます（深く泳いだ後でおよそ 1 分）。髪は 1 回だけ反映 | `[Global]` `rain_wetness` |
 | ファー | G バッファパスのジオメトリシェーダーで lilToon のファーを生成：`_FurVector`（+ `_FurVectorTex`）、長さ、重力、ランダム化、`_FurLayerNum`、ノイズとそのタイリング、`_FurMask`、`_FurLengthMask`、根元の幅、ファーの AO とリム。カットアウト / 2 パスのシェーダーはカットアウトパスを使います。G バッファでは不透明（アルファ半分で切り抜き）、タッチは非対応 | `fur_png` |
 | 輪郭線 | lilToon の幅（メートル）で描く画面空間の輪郭線、距離に応じて細くなります。エクスポーターで実ジオメトリの裏面法（任意）も使えます | `outline_color`、`outline_width`、`[Global]` の `outline*` |
 

@@ -7,6 +7,9 @@
  * shine with it, the VToon passes ignored it. Measured in game with the autotest (`log_cb`, `wet_height`).
  * Water (sea, wading, SET_PED_WETNESS_HEIGHT): the game writes pedPadBefore[0] = (height, height, flag, amount) in
  * ped_common_shared_locals (b13) while a ped is in water; the pixels below `height` metres count as wet.
+ * Once the ped leaves the water the game drops the flag and the first height (-2 = none), keeps the second height (the
+ * deepest it was wet, -0.1 after wading, 0.9 after swimming) and lets `amount` fall about 1.2 % per second; that is the
+ * drying curve, so the pixels below the second height stay wet by `amount` (measured in game on the beach).
  * Input: ini key rain_wetness (0 = nothing gets wet, 1 = as wet as the game says). No per-avatar values.
  */
 R"HLSL(
@@ -41,8 +44,10 @@ float VToonHeightFromScreen(float4 clipOrigin, float4 clipUpRow, float pixelY, f
 }
 
 float VToonWaterWet(float4 gameWater, float heightAboveFeet, float strength) {
-    float inWater = step(0.5, gameWater.z) * saturate(gameWater.w);
+    float flag = step(0.5, gameWater.z);
+    float amount = saturate(gameWater.w);
     float below = 1.0 - smoothstep(gameWater.x - 0.04, gameWater.x + 0.04, heightAboveFeet);
-    return inWater * below * clamp(strength, 0.0, 1.5);
+    float stillDamp = 1.0 - smoothstep(gameWater.y - 0.04, gameWater.y + 0.04, heightAboveFeet);
+    return (flag * below + (1.0 - flag) * stillDamp) * amount * clamp(strength, 0.0, 1.5);
 }
 )HLSL"

@@ -428,6 +428,7 @@ public:
             " cb2[13]=" + (okTwo ? FmtVec4(&cbTwo[52]) : "none") +
             " cb2[14]=" + (okTwo ? FmtVec4(&cbTwo[56]) : "none") +
             " cb5[3]=" + (okFive ? FmtVec4(&cbFive[12]) : "none") +
+            " cb13[0]=" + (okThirteen ? FmtVec4(&cbThirteen[0]) : "none") +
             " cb13[4]=" + (okThirteen ? FmtVec4(&cbThirteen[16]) : "none"));
         if (const int dumpShot = LiveDumpShot().load(std::memory_order_acquire)) DumpAllPsConstantBuffers(d3dCtx, dumpShot, charId);
     }

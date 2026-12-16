@@ -134,6 +134,7 @@ private:
         std::string cutsceneName;
         std::string saySpeech;
         float wetHeight = -1.0f;  // `wet_height = metres`: the game soaks the ped up to that height (2 = all over); negative keeps it dry
+        bool keepWet = false;  // `keep_wet = 1`: do not clear the ped's wetness when this shot starts (drying after the water)
         int logCb = 0;  // `log_cb = 1`: every second of the shot a live snapshot of gDynamicBakesAndWetness and the ped's water state; 2: all constant buffers too
     };
 
@@ -279,6 +280,7 @@ private:
         shotSpec.saySpeech = Narrow(ReadText(iniPath, secName.c_str(), Wide("say"), Wide("")));
         shotSpec.wetHeight = std::wcstof(ReadText(iniPath, secName.c_str(), Wide("wet_height"), Wide("-1")).c_str(), nullptr);
         shotSpec.logCb = static_cast<int>(IniInt(iniPath, secName.c_str(), Wide("log_cb"), 0));
+        shotSpec.keepWet = IniInt(iniPath, secName.c_str(), Wide("keep_wet"), 0) != 0;
         return shotSpec;
     }
 
@@ -421,7 +423,7 @@ private:
         const int pedHandle = isNpc ? actors_.NpcHandle() : natives.CallInt(kPlayerPedId);
         natives.Call(kSetInvincible, pedHandle, true);
         natives.Call(kFreezePosition, pedHandle, shotSpec.freezePed);
-        if (shotSpec.wetHeight < 0.0f) natives.Call(kClearPedWetness, pedHandle);
+        if (shotSpec.wetHeight < 0.0f && !shotSpec.keepWet) natives.Call(kClearPedWetness, pedHandle);
         if (shotSpec.resetPose) {
             natives.Call(kClearTasksNow, pedHandle);
         }
