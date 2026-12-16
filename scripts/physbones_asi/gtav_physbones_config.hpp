@@ -311,6 +311,7 @@ struct TrackedPedSlot {
     int jawParentSkelIndex = -1;
     bool jawWasOpen = false;
     bool jawLoggedActive = false;
+    ULONGLONG jawMoodMs = 0;  // when the closed-mouth mood was last set (0: the game's own)
     uint8_t* lastLoggedCrSkeleton = nullptr;
     uint32_t lastLoggedNumBones = 0;
     bool loggedFailure = false;

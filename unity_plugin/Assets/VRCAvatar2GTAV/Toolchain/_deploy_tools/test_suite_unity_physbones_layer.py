@@ -1652,6 +1652,16 @@ def test_unity_scene_and_fallbacks() -> bool:
             and "outSnap.writeDefault[outSnap.count] = 0;" in idle_mouth_hpp.read_text(encoding="utf-8")
             and "struct MouthProfile" in pb_cfg_hpp.read_text(encoding="utf-8")
             and "ApplyIdleMouthSuppression(" in pb_cpp.read_text(encoding="utf-8")
+            # The game turns the jaw again after the lock wrote it: the idle face must be one that never does, and go
+            # back to the game's own when the lock lets go (speech, cutscene, phone) or the option is off
+            and "0xFFC24B988B938B38ULL" in idle_mouth_hpp.read_text(encoding="utf-8")
+            and "0x726256CC1EEB182FULL" in idle_mouth_hpp.read_text(encoding="utf-8")
+            and "SetIdleFacialMood(slot.pedHandle, kClosedMouthMood);" in idle_mouth_hpp.read_text(encoding="utf-8")
+            and idle_mouth_hpp.read_text(encoding="utf-8").count("ReleaseIdleFacialMood(slot);") >= 3
+            and 'kClosedMouthMood = "mood_happy_1"' in idle_mouth_hpp.read_text(encoding="utf-8")
+            # A dropped or reused slot must give the mood back first
+            and "TrackedPedSlot{}" not in pb_cpp.read_text(encoding="utf-8")
+            and "ResetTrackedSlot(" in pb_cpp.read_text(encoding="utf-8")
         )
         suite_passed &= print_status_result(
             "Idle mouth suppression (protagonist default, INI [Mouth_*], CLI, Unity UI & C++ speech/cutscene gate)",

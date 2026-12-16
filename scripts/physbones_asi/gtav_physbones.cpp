@@ -402,7 +402,7 @@ void ScriptMain() {
                 g_mouthDiagModels.clear();
                 g_constraintLoggedModels.clear();
                 for (auto& slot : slots) {
-                    slot = TrackedPedSlot{};
+                    ResetTrackedSlot(slot);  // the new ini may have the mouth lock off
                 }
                 std::ostringstream relOss;
                 relOss << "[INIT] Hot-reloaded ini=" << iniPath
@@ -437,7 +437,7 @@ void ScriptMain() {
             ReleaseViewCamera();
             ClearSyncSnapshot();
             for (auto& slot : slots) {
-                slot = TrackedPedSlot{};
+                ResetTrackedSlot(slot);
             }
             continue;
         }
@@ -486,7 +486,7 @@ void ScriptMain() {
             if (targetIdx < 0) continue;
 
             TrackedPedSlot& slot = slots[targetIdx];
-            slot = TrackedPedSlot{};
+            ResetTrackedSlot(slot);
             slot.occupied = true;
             slot.seenThisFrame = true;
             slot.pedHandle = candHandles[cand_idx];
@@ -500,7 +500,7 @@ void ScriptMain() {
 
         for (int slot_idx = 0; slot_idx < kMaxTrackedPeds; ++slot_idx) {
             if (slots[slot_idx].occupied && !slots[slot_idx].seenThisFrame) {
-                slots[slot_idx] = TrackedPedSlot{};
+                ResetTrackedSlot(slots[slot_idx]);
             }
         }
 

@@ -48,6 +48,39 @@ inline bool CallMouthNative1(uint64_t nativeHash, int entityHandle) {
     return resultPtr && (static_cast<int>(resultPtr[0]) != 0);
 }
 
+constexpr uint64_t kNativeSetFacialIdleAnim = 0xFFC24B988B938B38ULL;    // (ped, animName, animDict)
+constexpr uint64_t kNativeClearFacialIdleAnim = 0x726256CC1EEB182FULL;  // (ped)
+/** Measured on the three protagonists: this mood never turns the jaw, most others turn it 0.5-2.5 degrees. */
+constexpr const char* kClosedMouthMood = "mood_happy_1";
+
+/**
+ * The game turns the jaw again after the pose hook on part of the frames (its idle facial mood), over the locked rest
+ * pose. While the lock holds, that mood is replaced by one that leaves the mouth shut; nullptr gives the game's back.
+ */
+inline void SetIdleFacialMood(int pedHandle, const char* mood) {
+    if (!g_shv.nativeInit || !g_shv.nativePush64 || !g_shv.nativeCall || pedHandle <= 0 || !CallDoesEntityExist(pedHandle)) return;
+    g_shv.nativeInit(mood ? kNativeSetFacialIdleAnim : kNativeClearFacialIdleAnim);
+    g_shv.nativePush64(PackArg(pedHandle));
+    if (mood) {
+        g_shv.nativePush64(reinterpret_cast<uint64_t>(mood));
+        g_shv.nativePush64(0ULL);  // no dictionary: the mood of the ped's own facial set
+    }
+    g_shv.nativeCall();
+}
+
+/** Give the ped the game's own idle face back (speech, cutscene, phone, or the option turned off). */
+inline void ReleaseIdleFacialMood(TrackedPedSlot& slot) {
+    if (slot.jawMoodMs == 0) return;
+    slot.jawMoodMs = 0;
+    SetIdleFacialMood(slot.pedHandle, nullptr);
+}
+
+/** Forget a tracked ped. Every slot reset goes through here, so no ped is left wearing the closed-mouth mood. */
+inline void ResetTrackedSlot(TrackedPedSlot& slot) {
+    ReleaseIdleFacialMood(slot);
+    slot = TrackedPedSlot{};
+}
+
 /** Return true if a ped model hash has idle jaw suppression enabled via `[Mouth_*]` or `[General]`. */
 inline bool ShouldSuppressIdleMouth(const PluginConfig& cfg, uint32_t pedModelHash) {
     for (const MouthProfile& mouthProf : cfg.mouthProfiles) {
@@ -182,6 +215,7 @@ inline void ApplyIdleMouthSuppression(
         WriteLog(diagOss.str());
     }
     if (!suppressIdleMouth || slot.jawSkelIndex < 0 || slot.jawParentSkelIndex < 0) {
+        ReleaseIdleFacialMood(slot);
         slot.jawWasOpen = false;
         return;
     }
@@ -190,6 +224,7 @@ inline void ApplyIdleMouthSuppression(
         return;
     }
     if (allowJawOpen) {
+        ReleaseIdleFacialMood(slot);
         if (!slot.jawWasOpen) {
             slot.jawWasOpen = true;
             if (slot.jawLoggedActive) {
@@ -209,6 +244,13 @@ inline void ApplyIdleMouthSuppression(
                 << std::hex << slot.modelHash << std::dec;
             WriteLog(oss.str());
         }
+    }
+
+    // Again every second: the game puts its own mood back after tasks
+    const ULONGLONG moodNow = GetTickCount64();
+    if (moodNow - slot.jawMoodMs >= 1000u) {
+        slot.jawMoodMs = moodNow;
+        SetIdleFacialMood(slot.pedHandle, kClosedMouthMood);
     }
 
     Mat34V restLoc{};

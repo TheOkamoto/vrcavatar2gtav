@@ -85,6 +85,7 @@ public:
             natives.Call(kSetMaxWanted, 0);  // test spots include restricted areas: no police
             natives.Call(kPoliceIgnore, natives.CallInt(kPlayerId), true);
             DrawShotLabel(natives);
+            BlockPhoneCalls(natives);
         }
         switch (testStage_) {
             case kStageWaitWorld: TickWaitWorld(natives, nowMs); break;
@@ -100,6 +101,18 @@ public:
     }
 
 private:
+    // A story call would talk over the shot (and counts as speech for the mouth lock). The run closes the game unsaved.
+    void BlockPhoneCalls(VToonNativeInvoker& natives) {
+        if (!phoneBlocked_) {
+            phoneBlocked_ = true;
+            natives.Call(kTerminateScripts, "cellphone_controller");
+        }
+        if (natives.CallInt(kPhoneCallOngoing) == 0) return;
+        natives.Call(kStopConversation, false);
+        natives.Call(kDestroyPhone);
+    }
+
+    bool phoneBlocked_ = false;
     enum TestStage { kStageIdle, kStageWaitWorld, kStageSetup, kStageModel, kStageFrame, kStageSettle, kStageCapture, kStageFinish, kStageDone };
 
     struct AnimShotSpec {
@@ -142,6 +155,10 @@ private:
         int logCb = 0;  // `log_cb = 1`: every second of the shot a live snapshot of gDynamicBakesAndWetness and the ped's water state; 2: all constant buffers too
     };
 
+    static constexpr uint64_t kTerminateScripts = 0x9DC711BC69C548DFull;
+    static constexpr uint64_t kStopConversation = 0xD79DEEFB53455EBAull;
+    static constexpr uint64_t kPhoneCallOngoing = 0x7497D2CE2C30D24Cull;
+    static constexpr uint64_t kDestroyPhone = 0x3BC861DF703E5097ull;
     static constexpr uint64_t kPlayerId = 0x4F8644AF03D0E0D6ull;
     static constexpr uint64_t kPlayerPedId = 0xD80958FC74E988A6ull;
     static constexpr uint64_t kSetPlayerModel = 0x00A1CADD00108836ull;
