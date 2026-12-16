@@ -1194,17 +1194,26 @@ def _collect_marshmallow_pb_overrides(
         preset_refs: Dict[str, Tuple[str, str]] = {}
         pbpreset_refs: Dict[str, Tuple[str, str]] = {}
         explicit_mods: Dict[str, Any] = {}
-        root_active = True
-        root_tag = "Untagged"
+        rotation_mods: Dict[str, str] = {}
+        # only the prefab's root object switches the whole setup; a child turned off or tagged does not
+        root_object_id = next((node["go"][0] for node in pref_doc["tfs"].values()
+                        if node.get("go") and (node.get("father") or ("0",))[0] == "0"), None)
+        root_active = bool(pref_doc["gos"].get(root_object_id, {}).get("active", True))
+        root_tag = str(pref_doc["gos"].get(root_object_id, {}).get("tag", "") or "Untagged")
 
         for mod_item in prefab_instance_info.get("mods", []):
             prop_path = mod_item.get("path", "")
             val_str = mod_item.get("value", "")
             obj_ref = mod_item.get("objref")
-            if prop_path == "m_IsActive":
-                root_active = val_str != "0"
-            elif prop_path == "m_TagString":
-                root_tag = val_str
+            if prop_path in ("m_IsActive", "m_TagString"):
+                if root_object_id is not None and (mod_item.get("target") or ("",))[0] != root_object_id:
+                    continue
+                if prop_path == "m_IsActive":
+                    root_active = val_str != "0"
+                else:
+                    root_tag = val_str
+            elif prop_path.startswith("_PhysBone_Limit_Rotation."):
+                rotation_mods[prop_path.rsplit(".", 1)[1]] = val_str
             elif prop_path in (
                 "_index",
                 "_marshmallowPBEnabled",
@@ -1308,6 +1317,7 @@ def _collect_marshmallow_pb_overrides(
             "_PhysBone_Limit_Rotation",
             (-10.0, 0.0, 0.0),
         )
+        lim_rot = tuple(float(rotation_mods.get(axis) or lim_rot[axis_index]) for axis_index, axis in enumerate("xyz"))
         shared_params = {
             "version": 1,
             "integration_type": 0,

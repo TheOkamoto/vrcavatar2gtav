@@ -1851,6 +1851,7 @@ def test_unity_scene_and_fallbacks() -> bool:
     )
     suite_passed &= _marshmallow_detection_checks()
     suite_passed &= _far_physics_checks()
+    suite_passed &= _marshmallow_override_checks()
     suite_passed &= _low_lod_checks()
     import test_suite_animator_manifest_layer, test_suite_scene_overrides_layer, test_suite_u2r_layer, test_suite_vtoon_features_layer
 
@@ -1929,6 +1930,35 @@ def _marshmallow_detection_checks() -> bool:
         outcome == {"found": True, "absent": False, "forced_off": False, "cfg_off": False, "forced_on": True}
         and list(by_name.values()) == [True, True, False, False, False] and off_travels and cfg_reports and manifest_applied and cfg_key_works,
         f"{outcome} {by_name} off_travels={off_travels} cfg_warns={warned} manifest_applied={manifest_applied} cfg_key_works={cfg_key_works}",
+    )
+
+
+def _marshmallow_override_checks() -> bool:
+    """Only the setup's root object turns it off, and an edited Limit Rotation is used."""
+    import tempfile
+
+    import physbone_unity_fbx_layer as fbx_layer
+
+    with tempfile.TemporaryDirectory() as folder:
+        setup = Path(folder) / "marshmallow_PB_Setup.prefab"
+        setup.write_text("%YAML 1.1\n", encoding="utf-8")
+        prefab = {"gos": {"1": {"name": "Setup", "active": True}, "2": {"name": "Gizmo", "active": True}},
+                  "tfs": {"3": {"go": ("1", ""), "father": ("0", "")}, "4": {"go": ("2", ""), "father": ("3", "")}},
+                  "marsh": {"5": {"_PhysBone_Limit_Rotation": "{x: -10, y: 2, z: 0}"}}}
+
+        def collect(mods):
+            scene = {"pis": {"9": {"parent_tf": ("0", ""), "source_prefab": ("100100000", "g"), "mods": [
+                {"target": (target, "g"), "path": path, "value": value} for target, path, value in mods]}}}
+            return fbx_layer._collect_marshmallow_pb_overrides(scene, {"9"}, {"g": setup}, {setup: prefab})
+
+        child_off = collect([("2", "m_IsActive", "0"), ("2", "m_TagString", "EditorOnly")])
+        root_off = collect([("1", "m_IsActive", "0")])
+        edited = collect([("5", "_PhysBone_Limit_Rotation.x", "-25")])
+    rotation = edited[0]["limit_rotation"] if edited else ()
+    return print_status_result(
+        "Marshmallow PB: only its root object switches it off, and an edited Limit Rotation is used",
+        len(child_off) == 2 and not root_off and tuple(rotation) == (-25.0, 2.0, 0.0),
+        f"child_off={len(child_off)} root_off={len(root_off)} rotation={rotation}",
     )
 
 
