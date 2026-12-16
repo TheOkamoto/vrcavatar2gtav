@@ -23,6 +23,7 @@ import u2r_unity_yaml
 try:
     from physbone_presets_layer import (
         _FBX_WEIGHTED_BONES_CACHE,
+        PARENT_BONE_TAGS, SKEL_PELVIS_TAG, compute_gtav_bone_tag,
     SKEL_HEAD_TAG,
     SKEL_SPINE2_TAG,
     NEKO_MIMI_CHAIN_SPECS,
@@ -33,6 +34,7 @@ try:
 except ImportError:
     from common_tools.physbone_presets_layer import (
         _FBX_WEIGHTED_BONES_CACHE,
+        PARENT_BONE_TAGS, SKEL_PELVIS_TAG, compute_gtav_bone_tag,
     SKEL_HEAD_TAG,
     SKEL_SPINE2_TAG,
     NEKO_MIMI_CHAIN_SPECS,
@@ -465,7 +467,7 @@ def prune_orphaned_physbone_chains(
     kept_chains: Dict[str, Dict[str, Any]] = {}
     orphaned_records: List[Dict[str, Any]] = []
     orphan_src_fallbacks: Dict[str, str] = {}
-    removed_gtav_bones: Set[str] = set()
+    removed_parents: Dict[str, str] = {}
 
     for chain_key, cfg_data in chains_map.items():
         src_bones = [
@@ -489,7 +491,7 @@ def prune_orphaned_physbone_chains(
             if any(bone_name.lower() in disabled_lower for bone_name in src_bones)
             else "no_active_mesh_weights"
         )
-        removed_gtav_bones.update(gtav_bones)
+        removed_parents.update(dict.fromkeys(gtav_bones, parent_bone))
         for bone_name in src_bones:
             orphan_src_fallbacks[bone_name.lower()] = parent_bone
         orphaned_records.append(
@@ -502,10 +504,24 @@ def prune_orphaned_physbone_chains(
             }
         )
 
+    # Every bone of a pruned chain leads back to its host, which may itself be pruned.
+    for chain_key, cfg_data in kept_chains.items():
+        parent = cfg_data.get("parent_bone")
+        if parent not in removed_parents:
+            continue
+        seen: Set[str] = set()
+        while parent in removed_parents:
+            if parent in seen:
+                raise ValueError(f"Cyclic PhysBone parent at {parent}")
+            seen.add(parent)
+            parent = removed_parents[parent]
+        tag = compute_gtav_bone_tag(parent) if parent.startswith("PB_") else PARENT_BONE_TAGS.get(parent, SKEL_PELVIS_TAG)
+        kept_chains[chain_key] = dict(cfg_data, parent_bone=parent, parent_bone_tag=tag)
+
     cleaned_bmap: Dict[str, str] = {}
     for source_key, dst_v in (bone_mapping or {}).items():
         src_low = str(source_key).strip().lower()
-        if str(dst_v).strip() in removed_gtav_bones or src_low in orphan_src_fallbacks:
+        if str(dst_v).strip() in removed_parents or src_low in orphan_src_fallbacks:
             continue
         cleaned_bmap[source_key] = dst_v
 
@@ -724,6 +740,15 @@ def _index_unity_asset_guids(
                             sub_res = Path(dir_entry.path).resolve()
                             if sub_res not in seen_dirs:
                                 scan_state["queue"].append((sub_res, 0))
+                    elif dir_entry.name.lower().endswith(".prefab.meta"):
+                        # A scene and its source prefab can both be directly under Assets.
+                        asset_path = Path(dir_entry.path).with_suffix("")
+                        guid = _read_unity_meta_guid(asset_path)
+                        if guid and asset_path.is_file():
+                            cached_map[guid] = asset_path
+                            if guid in remaining:
+                                guid_map[guid] = asset_path
+                                remaining.remove(guid)
             except OSError:
                 pass
         finished_all = _scan_meta_dir(scan_state["queue"], max_depth=6, max_dirs=10000)

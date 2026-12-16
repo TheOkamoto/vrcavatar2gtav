@@ -111,15 +111,15 @@ def extract_unity_scene_physbones(
     if verbose:
         print(f"[PhysBones] Scanning Unity scene {resolved_unity.name} ({avatar_name or 'auto'})...", flush=True)
 
-    def _with_nested_bones(document: Dict[str, Any]) -> Dict[str, Any]:
+    def _with_nested_bones(document: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Path]]:
         sources = {(item.get("source_prefab") or ("", ""))[1] for item in document["pis"].values()} - {""}
         found = _index_unity_asset_guids(
             unity_assets_root, sources, seed_files=[resolved_unity] + list(fbx_paths) + list(fallback_prefab_paths),
             character_hints=list(character_hints),
         ) if sources else {}
-        return resolve_stripped_objects(document, found)
+        return resolve_stripped_objects(document, found), found
 
-    scene_doc = _with_nested_bones(_stream_parse_unity_physbone_doc(resolved_unity))
+    scene_doc, scene_sources = _with_nested_bones(_stream_parse_unity_physbone_doc(resolved_unity))
     doc_cache: Dict[Path, Dict[str, Any]] = {resolved_unity: scene_doc}
 
     # Find target avatar root Transform
@@ -145,7 +145,35 @@ def extract_unity_scene_physbones(
                 if game_object_name == selected_name:
                     root_transform_id = transform_id
                     break
-    if root_transform_id is None and top_roots:
+    # An instance at scene level need not have a named Transform in the scene at all.
+    root_instance_id = None
+    missing_selected_prefab = False
+    if root_transform_id is None and (selected_name or not any(name for _, name in top_roots)):
+        for instance_id, instance in scene_doc["pis"].items():
+            if (instance.get("parent_tf") or ("0",))[0] != "0":
+                continue
+            guid = (instance.get("source_prefab") or ("", ""))[1]
+            source = scene_sources.get(guid)
+            if not source or not source.is_file():
+                if selected_name and any(mod.get("path") == "m_Name" and mod.get("value") == selected_name
+                                         for mod in instance["mods"]):
+                    missing_selected_prefab = True
+                continue
+            if source.suffix.lower() != ".prefab":
+                continue
+            prefab = _stream_parse_unity_physbone_doc(source)
+            root_object_id = next((transform_node["go"][0] for transform_node in prefab["tfs"].values()
+                            if transform_node.get("go") and (transform_node.get("father") or ("0",))[0] == "0"), None)
+            if not root_object_id:
+                continue
+            name = prefab["gos"].get(root_object_id, {}).get("name", "")
+            for mod in instance["mods"]:
+                if mod.get("path") == "m_Name" and mod.get("target") in ((root_object_id, guid), (root_object_id, "")):
+                    name = mod.get("value", "")
+            if name and (name == selected_name or not selected_name):
+                root_instance_id, selected_name = instance_id, name
+                break
+    if root_transform_id is None and root_instance_id is None and top_roots and not missing_selected_prefab:
         # Prefer first root matching hints
         hint_lows = [str(hint_item).strip().lower() for hint_item in character_hints if str(hint_item).strip()]
         for transform_id, game_object_name in top_roots:
@@ -156,14 +184,14 @@ def extract_unity_scene_physbones(
         if root_transform_id is None:
             root_transform_id, selected_name = top_roots[0]
 
-    if root_transform_id is None:
+    if root_transform_id is None and root_instance_id is None:
         return {
             "loaded": False,
             "chains": [],
             "marshmallow_breasts": [],
             "orphaned_physbones": [],
             "excluded_meshes": [],
-            "warnings": ["Avatar root transform not found"],
+            "warnings": [f"Missing source prefab for {selected_name}" if missing_selected_prefab else "Avatar root transform not found"],
         }
 
     children_tfs: Dict[str, List[str]] = {}
@@ -183,7 +211,11 @@ def extract_unity_scene_physbones(
 
     visited_tfs: Set[str] = set()
     visited_pis: Set[str] = set()
-    bfs_queue = collections_module.deque([root_transform_id])
+    if root_instance_id is not None:
+        visited_pis.add(root_instance_id)
+        bfs_queue = collections_module.deque(transforms_by_prefab_instance.get(root_instance_id, ()))
+    else:
+        bfs_queue = collections_module.deque([root_transform_id])
     while bfs_queue:
         cur_transform = bfs_queue.popleft()
         if cur_transform in visited_tfs:
@@ -239,7 +271,7 @@ def extract_unity_scene_physbones(
 
     def _get_doc(doc_path: Path) -> Dict[str, Any]:
         if doc_path not in doc_cache:
-            doc_cache[doc_path] = _with_nested_bones(_stream_parse_unity_physbone_doc(doc_path))
+            doc_cache[doc_path], _ = _with_nested_bones(_stream_parse_unity_physbone_doc(doc_path))
         return doc_cache[doc_path]
 
     # Index any extra mesh FBX GUIDs declared inside visited child .prefab documents
@@ -446,7 +478,7 @@ def extract_unity_scene_physbones(
         prefab_instance_data = scene_doc["pis"][prefab_instance_id]
         ptf_ref = prefab_instance_data.get("parent_tf")
         ptf_id = ptf_ref[0] if ptf_ref else "0"
-        if ptf_id not in visited_tfs:
+        if prefab_instance_id != root_instance_id and ptf_id not in visited_tfs:
             continue
         prefab_instance_parent_active = _is_scene_transform_active(ptf_id)
         stripped_prefab_ref = prefab_instance_data.get("source_prefab")
@@ -839,7 +871,7 @@ def extract_unity_scene_physbones(
         prefab_instance_data = scene_doc["pis"][prefab_instance_id]
         ptf_ref = prefab_instance_data.get("parent_tf")
         ptf_id = ptf_ref[0] if ptf_ref else "0"
-        if ptf_id not in visited_tfs or not _is_scene_transform_active(ptf_id):
+        if prefab_instance_id != root_instance_id and (ptf_id not in visited_tfs or not _is_scene_transform_active(ptf_id)):
             continue
         stripped_prefab_ref = prefab_instance_data.get("source_prefab")
         if not stripped_prefab_ref or not stripped_prefab_ref[1]:
@@ -892,7 +924,7 @@ def extract_unity_scene_physbones(
         prefab_game_object_to_transform = {
             transform_dict["go"][0]: tid for tid, transform_dict in pref_doc["tfs"].items() if transform_dict.get("go")
         }
-        prefab_instance_ancestors = [_resolve_transform_name(scene_doc, ptf_id)] + _scene_ancestor_names(ptf_id)
+        prefab_instance_ancestors = [] if ptf_id == "0" else [_resolve_transform_name(scene_doc, ptf_id)] + _scene_ancestor_names(ptf_id)
 
         def _is_prefab_transform_chain_active(start_tid: str) -> bool:
             cur_point = start_tid
@@ -918,6 +950,16 @@ def extract_unity_scene_physbones(
                 cur_point = point_entry.get("father", ("0",))[0]
             return True
 
+        def _override_transform(ref: Tuple[str, str]) -> Tuple[str, str]:
+            # A local scene reference can be a stripped alias for this instance's source bone.
+            tid, guid = ref
+            if not guid and tid != "0":
+                transform_node = scene_doc["tfs"].get(tid, {})
+                if (transform_node.get("pi") or ("0",))[0] == prefab_instance_id and transform_node.get("src"):
+                    return transform_node["src"]
+            return ref
+
+        prefab_guid = stripped_prefab_ref[1]
         for pb_id, pb_raw in pref_doc["pbs"].items():
             if pb_id in prefab_removed_comp_file_ids:
                 game_object_ref_removed = pb_raw.get("go")
@@ -926,10 +968,26 @@ def extract_unity_scene_physbones(
                 continue
             eff_pb = dict(pb_raw)
             eff_enabled = eff_pb.get("enabled", True)
+            root_ref = eff_pb.get("root_tf")
+            root_in_scene = False
+            ignored = {slot_index: (ref[0], prefab_guid) for slot_index, ref in enumerate(eff_pb.get("ignored", ())) if ref}
+            ignore_size = None
             for mod_item in mods_by_target.get(pb_id, []):
                 mod_path = mod_item.get("path", "")
                 if mod_path == "m_Enabled":
                     eff_enabled = mod_item.get("value") != "0"
+                elif mod_path == "rootTransform" or mod_path.startswith("ignoreTransforms.Array."):
+                    if mod_item["target"][1] not in ("", prefab_guid):
+                        continue
+                    if mod_path == "ignoreTransforms.Array.size":
+                        ignore_size = int(mod_item["value"])
+                    elif mod_item.get("objref"):
+                        ref = _override_transform(mod_item["objref"])
+                        if mod_path == "rootTransform":
+                            root_ref = ref
+                            root_in_scene = ref[0] != "0" and not ref[1]
+                        elif match := regex_module.fullmatch(r"ignoreTransforms\.Array\.data\[(\d+)\]", mod_path):
+                            ignored[int(match[1])] = ref
                 elif mod_path in (
                     "pull", "spring", "stiffness", "gravity", "immobile",
                     "limitType", "maxAngleX", "maxAngleZ",
@@ -953,19 +1011,19 @@ def extract_unity_scene_physbones(
                 continue
 
             comp_pref_name = _resolve_transform_name(pref_doc, pref_tid)
-            root_ref = eff_pb.get("root_tf")
+            root_doc = scene_doc if root_in_scene else pref_doc
             if root_ref and root_ref[0] != "0":
-                if root_ref[0] in {pref_doc["tfs"][transform_id_key].get("go", ("0",))[0] for transform_id_key in ()} or (
-                    root_ref[0] in pref_doc["tfs"] and pref_doc["tfs"][root_ref[0]].get("go", ("0",))[0] in prefab_removed_game_object_file_ids
-                ):
-                    _record_orphan(_resolve_transform_name(pref_doc, root_ref[0]) or comp_pref_name or pb_id, "removed_prefab_override")
-                    continue
-                if (root_ref[1] and root_ref[1] != stripped_prefab_ref[1]) or root_ref[0] not in pref_doc["tfs"]:
+                if root_ref[1] not in ("", prefab_guid) or root_ref[0] not in root_doc["tfs"]:
                     _record_orphan(comp_pref_name or pb_id, "dangling_root_transform")
                     continue
                 resolved_root_transform_id = root_ref[0]
-                chain_root_name = _resolve_transform_name(pref_doc, resolved_root_transform_id) or comp_pref_name
-                if not _is_prefab_transform_chain_active(resolved_root_transform_id):
+                chain_root_name = _resolve_transform_name(root_doc, resolved_root_transform_id) or comp_pref_name
+                if not root_in_scene and pref_doc["tfs"][root_ref[0]].get("go", ("0",))[0] in prefab_removed_game_object_file_ids:
+                    _record_orphan(chain_root_name or pb_id, "removed_prefab_override")
+                    continue
+                active = (resolved_root_transform_id in visited_tfs and _is_scene_transform_active(resolved_root_transform_id)
+                          if root_in_scene else _is_prefab_transform_chain_active(resolved_root_transform_id))
+                if not active:
                     _record_orphan(chain_root_name or pb_id, "inactive_root_transform")
                     continue
             else:
@@ -973,28 +1031,32 @@ def extract_unity_scene_physbones(
                 chain_root_name = comp_pref_name
             if not chain_root_name or chain_root_name.strip().lower() in humanoid_structural_roots_lower - {"head"}:
                 continue
-            ignored_ids = {ref[0] for ref in eff_pb.get("ignored", []) if ref and ref[0] != "0"}
+            root_guid = "" if root_in_scene else prefab_guid
+            ignored_ids = {tid for slot_index, (tid, guid) in ignored.items()
+                           if guid == root_guid and tid != "0" and (ignore_size is None or slot_index < ignore_size)}
             if resolved_root_transform_id in ignored_ids:
                 continue
             if chain_root_name.strip().lower() == "head":
-                ignored_ids |= _other_physbone_roots(pref_doc, prefab_game_object_to_transform, resolved_root_transform_id)
+                transform_of = game_object_to_transform if root_in_scene else prefab_game_object_to_transform
+                ignored_ids |= _other_physbone_roots(root_doc, transform_of, resolved_root_transform_id)
             spokes, all_desc = _collect_linear_spokes(
                 resolved_root_transform_id,
-                pref_children,
-                lambda tid_arg, prefab_doc_ref=pref_doc: _resolve_transform_name(prefab_doc_ref, tid_arg),
+                children_tfs if root_in_scene else pref_children,
+                lambda tid_arg: _resolve_transform_name(root_doc, tid_arg),
                 ignored_ids,
                 allowed_bones_lower=allowed_bones_lower,
             )
             anc_names: List[str] = []
             cur_anc = resolved_root_transform_id
             for _step in range(16):
-                cur_anc = pref_doc["tfs"].get(cur_anc, {}).get("father", ("0",))[0]
+                cur_anc = root_doc["tfs"].get(cur_anc, {}).get("father", ("0",))[0]
                 if not cur_anc or cur_anc == "0":
                     break
-                aname = _resolve_transform_name(pref_doc, cur_anc)
+                aname = _resolve_transform_name(root_doc, cur_anc)
                 if aname:
                     anc_names.append(aname)
-            anc_names.extend(prefab_instance_ancestors)
+            if not root_in_scene:
+                anc_names.extend(prefab_instance_ancestors)
             pref_parent_diag, _pref_ptag_diag = resolve_parent_bone_from_unity_chain(anc_names)
             if allowed_bones_lower is not None and not any(
                 bone_str.strip().lower() in allowed_bones_lower for bone_str in all_desc

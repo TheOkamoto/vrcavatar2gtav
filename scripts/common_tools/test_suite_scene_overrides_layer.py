@@ -204,6 +204,8 @@ def _stripped_fbx_bone_checks(print_status_result, scene_path_text: str) -> bool
     suite_passed &= _implicit_instance_id_checks(print_status_result)
     suite_passed &= _mesh_filter_name_checks(print_status_result)
     suite_passed &= _nested_hair_bone_checks(print_status_result)
+    suite_passed &= _physbone_resolution_checks(print_status_result)
+    suite_passed &= _physbone_instance_checks(print_status_result)
     suite_passed &= _hair_budget_checks(print_status_result)
     suite_passed &= _hair_default_state_checks(print_status_result)
     suite_passed &= _guid_search_resume_checks(print_status_result)
@@ -254,6 +256,99 @@ def _nested_hair_bone_checks(print_status_result) -> bool:
     )
 
 
+def _physbone_resolution_checks(print_status_result) -> bool:
+    import physbone_helper as physbone_mod
+
+    with tempfile.TemporaryDirectory() as folder:
+        scene, bad, cfg = (Path(folder) / name for name in ("Empty.unity", "Bad.unity", "slot.cfg"))
+        scene.write_text("--- !u!1 &1\nGameObject:\n  m_Name: Empty\n--- !u!4 &2\nTransform:\n  m_GameObject: {fileID: 1}\n", encoding="utf-8")
+        bad.write_text("%YAML 1.1\n", encoding="utf-8")
+        cfg.write_text("[chain.previous]\n", encoding="utf-8")
+        options = dict(override_source="unity", unity_assets_root=folder, save_cfg_path=cfg, precomputed_ma_plan={"loaded": True})
+        fell_back = physbone_mod.resolve_character_physbones({}, override_unity_scene=bad, **options)["source_used"] != "unity"
+        cfg.write_text("[chain.previous]\n", encoding="utf-8")
+        physbone_mod.resolve_character_physbones({}, override_unity_scene=scene, save_empty_cfg=False, **options)
+        preserved = cfg.read_text(encoding="utf-8") == "[chain.previous]\n"
+        result = physbone_mod.resolve_character_physbones({"physbones_cfg": str(cfg)}, override_unity_scene=scene, **options)
+        saved = physbone_mod.load_physbone_config(cfg)
+        passed = print_status_result(
+            "Empty Unity builds replace stale physics; a failed extraction falls back and an empty preset export keeps the file",
+            fell_back and preserved and result["source_used"] == "unity" and result["saved_cfg_path"] == str(cfg)
+            and not saved["chains"] and saved["metadata"].get("chain_count") == "0",
+            f"fell_back={fell_back} preserved={preserved} chains={len(saved['chains'])}",
+        )
+
+    def chain(name, parent):
+        return {"chain_bones": [name, name + "_tip"], "source_bones": [name], "parent_bone": parent}
+
+    chains = {"base": chain("PB_Base", "SKEL_Head"), "host": chain("PB_Host", "PB_Base_tip"),
+              "mid": chain("PB_Mid", "PB_Host_tip"), "child": chain("PB_Child", "PB_Mid")}
+    parents = []
+    for weights in ({"pb_child"}, {"pb_child", "pb_base"}):
+        child = physbone_mod.prune_orphaned_physbone_chains(chains, weights)["chains"]["child"]
+        parents.append((child["parent_bone"], child.get("parent_bone_tag")))
+    return passed & print_status_result(
+        "Pruned hosts reconnect a weighted child to its nearest surviving parent and tag",
+        parents == [("SKEL_Head", physbone_mod.PARENT_BONE_TAGS["SKEL_Head"]), ("PB_Base_tip", physbone_mod.compute_gtav_bone_tag("PB_Base_tip"))],
+        str(parents),
+    )
+
+
+def _physbone_instance_checks(print_status_result) -> bool:
+    import physbone_helper as physbone_mod
+
+    guid = "acbdf123" * 4
+
+    def node(tid, name, father=0):
+        return (f"--- !u!1 &{tid+100}\nGameObject:\n  m_Name: {name}\n--- !u!4 &{tid}\nTransform:\n"
+                f"  m_GameObject: {{fileID: {tid+100}}}\n  m_Father: {{fileID: {father}}}\n")
+
+    def mod(target, path, value="", ref="0"):
+        return (f"    - target: {{fileID: {target}, guid: {guid}, type: 3}}\n      propertyPath: {path}\n"
+                f"      value: {value}\n      objectReference: {{fileID: {ref}}}\n")
+
+    def instance(slot_index, parent, mods):
+        return (f"--- !u!1001 &{slot_index}\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: {parent}}}\n"
+                f"    m_Modifications:\n{mods}  m_SourcePrefab: {{fileID: 100100000, guid: {guid}, type: 3}}\n")
+
+    with tempfile.TemporaryDirectory() as folder:
+        assets = Path(folder)
+        (assets / "Avatar.prefab.meta").write_text(f"guid: {guid}\n", encoding="utf-8")
+        (assets / "Avatar.prefab").write_text(
+            node(1, "Original") + node(2, "Tail", 1) + node(3, "Tip", 2) + node(4, "Bow", 1)
+            + node(5, "Left", 4) + node(6, "Right", 4)
+            + "--- !u!114 &20\nMonoBehaviour:\n  m_GameObject: {fileID: 101}\n"
+            + f"  m_Script: {{fileID: {physbone_mod.VRCHAT_PHYSBONE_CLASS_FILE_ID}, guid: {physbone_mod.VRCHAT_PHYSBONE_SCRIPT_GUID}, type: 3}}\n"
+            + "  rootTransform: {fileID: 2}\n  ignoreTransforms:\n  - {fileID: 5}\n  - {fileID: 3}\n", encoding="utf-8")
+        scene = assets / "Scene.unity"
+        scene.write_text(
+            node(10, "Other") + node(4, "Scarf", 10) + node(5, "End", 4) + node(6, "Skip", 4)
+            + instance(21, 0, mod(101, "m_Name", "Selected") + mod(20, "pull", "0.7"))
+            + instance(22, 10, mod(20, "rootTransform", ref=f"4, guid: {guid}, type: 3")
+                       + mod(20, "ignoreTransforms.Array.data[0]", ref="70"))
+            + "--- !u!4 &70 stripped\nTransform:\n" + f"  m_CorrespondingSourceObject: {{fileID: 6, guid: {guid}, type: 3}}\n"
+            + "  m_PrefabInstance: {fileID: 22}\n"
+            + instance(23, 10, mod(20, "rootTransform", ref="4") + mod(20, "ignoreTransforms.Array.size", "1")
+                       + mod(20, "ignoreTransforms.Array.data[0]", ref="6"))
+            + instance(24, 10, mod(20, "ignoreTransforms.Array.size", "0")), encoding="utf-8")
+
+        def extract(name):
+            return physbone_mod.extract_unity_scene_physbones(scene, avatar_name=name, unity_assets_root=assets,
+                                                    precomputed_ma_plan={"loaded": True}, prune_orphaned=False)
+
+        other = [chain["spoke_bones"] for chain in extract("Other")["chains"]]
+        selected = extract("Selected")
+        top = [(chain["spoke_bones"], chain["pull"]) for chain in selected["chains"]]
+    passed = print_status_result(
+        "Exact top-level prefab selection isolates its chains and applies its overrides",
+        selected["root_name"] == "Selected" and top == [(["Tail"], 0.7)], str(top),
+    )
+    return passed & print_status_result(
+        "PhysBone root and ignore overrides distinguish prefab, stripped and scene references across instances",
+        other == [["Bow", "Left"], ["Scarf", "End"], ["Tail", "Tip"]], str(other),
+    )
+
+
 def _hair_budget_checks(print_status_result) -> bool:
     """63 custom bones: hair without bones of its own rides a kept strand, never the rigid head."""
     import physbone_helper
@@ -272,6 +367,13 @@ def _hair_budget_checks(print_status_result) -> bool:
         i18n.translate("tests.hair_budget_overflow"),
         not any(rigid(packed, name) for name in hair) and rigid(packed, "Earring") and len(packed["custom_bones"]) <= 4,
         f"rigid={[name for name in hair if rigid(packed, name)]} bones={len(packed['custom_bones'])}",
+    )
+    ribbons = [chain("Ribbon_0"), chain("Ribbon_3"), chain("Ribbon_1", "SKEL_Neck_1"), chain("Ribbon_2", "SKEL_Pelvis")]
+    for ribbon in ribbons[2:]:
+        ribbon["spoke_bones"].pop()
+    keys = list(physbone_helper.pack_physbone_chains_to_gtav_budget(ribbons)["chains"])
+    suite_passed &= print_status_result(
+        "Chain names advance past an occupied numeric fallback", keys == ["ribbon_0", "ribbon_3", "ribbon", "ribbon_4"], str(keys),
     )
     short = {"root_bone": "Hair_Tip", "spoke_bones": ["Hair_Tip"], "parent_bone": "SKEL_Head"}
     lone = physbone_helper.pack_physbone_chains_to_gtav_budget([short, chain("Hair_Tip_Long")], max_custom_bones=2)

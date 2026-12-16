@@ -702,8 +702,10 @@ def pack_physbone_chains_to_gtav_budget(
 
         entry_rec["gtav_bones"] = candidate_bones
         chain_key = group_stem.lower()
+        key_suffix = grp_idx
         while chain_key in chains_out:
-            chain_key = f"{group_stem.lower()}_{grp_idx}"
+            chain_key = f"{group_stem.lower()}_{key_suffix}"
+            key_suffix += 1
 
         chains_out[chain_key] = {
             "source_key": chain_key,
@@ -894,6 +896,7 @@ def resolve_character_physbones(
     prune_orphaned: Optional[bool] = None,
     precomputed_ma_plan: Optional[Dict[str, Any]] = None,
     verbose: bool = False,
+    save_empty_cfg: bool = True,
 ) -> Dict[str, Any]:
     """
     Resolve active character PhysBones from `physbones_source` (`auto | unity | cfg`).
@@ -1004,12 +1007,15 @@ def resolve_character_physbones(
             precomputed_ma_plan=precomputed_ma_plan,
             verbose=verbose,
         )
+        if not extracted.get("loaded"):
+            reason = ", ".join(extracted.get("warnings") or ["unknown error"])
+            print(f"[PhysBones] extraction failed for {effective_scene}: {reason}; using the fallback configuration", flush=True)
         if detect_marshmallow:
             use_marshmallow = bool(extracted.get("marshmallow_breasts"))
         orphaned_physbones = list(extracted.get("orphaned_physbones") or ())
         if extracted.get("excluded_meshes"):
             excluded_meshes_used = list(extracted["excluded_meshes"])
-        if extracted.get("loaded") and extracted.get("chains"):
+        if extracted.get("loaded"):
             packed = pack_physbone_chains_to_gtav_budget(
                 extracted["chains"],
                 gtav_prefix=prefix_tok,
@@ -1178,7 +1184,8 @@ def resolve_character_physbones(
             )
     effective_headers = tuple(base_headers) if base_headers is not None else None
     saved_path_str = ""
-    if save_cfg_path and loaded_data.get("chains"):
+    # A resolved empty build must replace a previous avatar's cfg. Preset exports opt out.
+    if save_cfg_path and "chains" in loaded_data and (loaded_data["chains"] or save_empty_cfg):
         written = save_physbone_config(
             save_cfg_path,
             loaded_data["chains"],
@@ -1292,6 +1299,7 @@ def export_character_physbones_to_cfg(
         override_avatar_name=avatar_name_override,
         override_marshmallow=override_marshmallow,
         save_cfg_path=target_path_obj,
+        save_empty_cfg=False,
         header_comments=export_headers,
     )
     return Path(resolved["saved_cfg_path"]) if resolved["saved_cfg_path"] else None
