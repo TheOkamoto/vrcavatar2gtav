@@ -17,6 +17,26 @@ namespace Vrc2Gtav.Editor
         public ExecutionCommandSpec Command;
     }
 
+    /// <summary>How many avatar slots a multi-slot build may build at once (user choice, kept in EditorPrefs).</summary>
+    internal static class Vrc2GtavBuildJobs
+    {
+        public const string PrefKey = "VRC2GTAV_BuildJobs";
+        public const string EnvName = "VRC2GTAV_BUILD_JOBS";  // read by u2r_parallel_build.py; unset = automatic
+        public const int GigabytesPerSlot = 5;                // measured peak of one large avatar: 4.9 to 5.4 GB
+        public static readonly int[] Choices = { 0, 1, 2, 3, 4, 6, 8 };  // 0 = automatic
+
+        public static int Get()
+        {
+            int stored = EditorPrefs.GetInt(PrefKey, 0);
+            return Array.IndexOf(Choices, stored) >= 0 ? stored : 0;
+        }
+
+        public static void Set(int jobs)
+        {
+            EditorPrefs.SetInt(PrefKey, Array.IndexOf(Choices, jobs) >= 0 ? jobs : 0);
+        }
+    }
+
     internal sealed class Vrc2GtavProcessRunner : IDisposable
     {
         private const int MaxLogLines = 3500;
@@ -156,10 +176,16 @@ namespace Vrc2Gtav.Editor
             startInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
             startInfo.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             startInfo.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            int buildJobs = Vrc2GtavBuildJobs.Get();
+            // Automatic must really be automatic: a copy of the variable inherited from the system or the shell would override the menu.
+            if (buildJobs > 0) startInfo.EnvironmentVariables[Vrc2GtavBuildJobs.EnvName] = buildJobs.ToString(CultureInfo.InvariantCulture);
+            else startInfo.EnvironmentVariables.Remove(Vrc2GtavBuildJobs.EnvName);
             if (next.Command.UsesWsl)
             {
                 string existingWslEnv = startInfo.EnvironmentVariables["WSLENV"] ?? string.Empty;
-                const string wslAdditions = "PYTHONUTF8/u:PYTHONIOENCODING/u:PYTHONUNBUFFERED/u";
+                // A Windows python.exe started through wsl.exe still builds slots in parallel, so it needs the choice too.
+                string wslAdditions = "PYTHONUTF8/u:PYTHONIOENCODING/u:PYTHONUNBUFFERED/u"
+                    + (buildJobs > 0 ? ":" + Vrc2GtavBuildJobs.EnvName : string.Empty);
                 startInfo.EnvironmentVariables["WSLENV"] = string.IsNullOrEmpty(existingWslEnv)
                     ? wslAdditions
                     : existingWslEnv + ":" + wslAdditions;
@@ -465,8 +491,34 @@ namespace Vrc2Gtav.Editor
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             EditorGUILayout.LabelField(T("sec.global"), EditorStyles.boldLabel);
             globalOpts.DeployToMods = EditorGUILayout.ToggleLeft(T("opt.deploy"), globalOpts.DeployToMods);
+            DrawBuildJobsOption(langMode, Vrc2GtavConfigDiscovery.DetermineShouldUseWsl(paths, currentMode));
             DrawBackendAndCliPreview(langMode, paths, currentMode, ref showCliPreview, buildPreviewSpec, onBackendModeChanged);
             EditorGUILayout.EndVertical();
+        }
+
+        private static void DrawBuildJobsOption(UiLanguageMode langMode, bool usesWsl)
+        {
+            string T(string k) => Vrc2GtavLocalization.Get(langMode, k);
+            int[] choices = Vrc2GtavBuildJobs.Choices;
+            int selected = Mathf.Max(0, Array.IndexOf(choices, Vrc2GtavBuildJobs.Get()));
+            var labels = new string[choices.Length];
+            for (int i = 0; i < choices.Length; i++)
+            {
+                labels[i] = choices[i] == 0
+                    ? T("opt.build_jobs_auto")
+                    : string.Format(T("opt.build_jobs_n"), choices[i], choices[i] * Vrc2GtavBuildJobs.GigabytesPerSlot);
+            }
+            int next = EditorGUILayout.Popup(T("opt.build_jobs"), selected, labels);
+            if (next != selected) Vrc2GtavBuildJobs.Set(choices[next]);
+            int chosen = choices[next];
+            if (chosen == 0) EditorGUILayout.HelpBox(T("opt.build_jobs_info"), MessageType.Info);
+            if (usesWsl && chosen != 1) EditorGUILayout.HelpBox(T("opt.build_jobs_wsl"), MessageType.Info);
+            if (chosen == 0) return;
+            if (chosen >= 3)
+            {
+                EditorGUILayout.HelpBox(string.Format(T("opt.build_jobs_warn"), chosen, chosen * Vrc2GtavBuildJobs.GigabytesPerSlot), MessageType.Warning);
+            }
+            if (chosen >= 5) EditorGUILayout.HelpBox(T("opt.build_jobs_warn_high"), MessageType.Warning);
         }
 
         private static void DrawBackendAndCliPreview(

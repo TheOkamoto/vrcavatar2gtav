@@ -955,6 +955,42 @@ def _raises(call) -> bool:
     return False
 
 
+def _build_jobs_ui_checks(print_status_result) -> bool:
+    """The Unity "slots built at once" option reaches the Python side through the one environment variable."""
+    import u2r_parallel_build as parallel_build_source
+    editor_dir = COMMON_TOOLS_DIR.parent.parent / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
+    title = "Unity option: slots built at once (automatic or 1-8) with a RAM risk warning, in en/pt/ja, passed on as VRC2GTAV_BUILD_JOBS"
+    if not editor_dir.is_dir():
+        return print_status_result(title, True, "no Unity plugin in this layout")
+    runner_csharp = (editor_dir / "Vrc2GtavProcessRunner.cs").read_text(encoding="utf-8")
+    local_csharp = (editor_dir / "Vrc2GtavLocalization.cs").read_text(encoding="utf-8")
+    # The multi-slot panel draws the option right above its command preview (the single-avatar panel has its own preview)
+    global_panel = runner_csharp[runner_csharp.index("void DrawGlobalBatchOptions("):runner_csharp.index("void DrawBuildJobsOption(")]
+    jobs_ui_ok = (
+        parallel_build_source.JOBS_ENV_VAR == "VRC2GTAV_BUILD_JOBS"
+        and 'EnvName = "VRC2GTAV_BUILD_JOBS"' in runner_csharp
+        and "EnvironmentVariables[Vrc2GtavBuildJobs.EnvName]" in runner_csharp
+        and global_panel.index("DrawBuildJobsOption(langMode") < global_panel.index("DrawBackendAndCliPreview(langMode")
+        and "chosen >= 3" in runner_csharp and "chosen >= 5" in runner_csharp
+        and "Choices = { 0, 1, 2, 3, 4, 6, 8 }" in runner_csharp
+        and 'PrefKey = "VRC2GTAV_BuildJobs"' in runner_csharp
+        and "if (buildJobs > 0) startInfo.EnvironmentVariables[Vrc2GtavBuildJobs.EnvName]" in runner_csharp
+        and "else startInfo.EnvironmentVariables.Remove(Vrc2GtavBuildJobs.EnvName)" in runner_csharp  # Automatic is automatic
+        and "wslAdditions" in runner_csharp and "Vrc2GtavBuildJobs.EnvName : string.Empty" in runner_csharp
+        and runner_csharp.index('T("opt.build_jobs_wsl")') < runner_csharp.index("if (chosen == 0) return;")  # WSL note in Automatic too
+    )
+    for jobs_key in ("opt.build_jobs", "opt.build_jobs_auto", "opt.build_jobs_n", "opt.build_jobs_info", "opt.build_jobs_warn",
+                     "opt.build_jobs_warn_high", "opt.build_jobs_wsl"):
+        key_pos = local_csharp.find('["' + jobs_key + '"] = new[]')
+        block = local_csharp[key_pos:local_csharp.find("\n            },", key_pos)] if key_pos >= 0 else ""
+        jobs_ui_ok = jobs_ui_ok and block.count('",') + block.count('"\n') >= 2 and block.count('"') >= 6
+    for placeholder_key in ("opt.build_jobs_n", "opt.build_jobs_warn"):
+        key_pos = local_csharp.find('["' + placeholder_key + '"] = new[]')
+        block = local_csharp[key_pos:local_csharp.find("\n            },", key_pos)]
+        jobs_ui_ok = jobs_ui_ok and block.count("{0}") == 3 and block.count("{1}") == 3
+    return print_status_result(title, jobs_ui_ok, "opt.build_jobs")
+
+
 def run_u2r_checks(print_status_result) -> bool:
     import test_suite_u2r_cloth_layer
     import test_suite_u2r_constraints_layer
@@ -972,6 +1008,7 @@ def run_u2r_checks(print_status_result) -> bool:
         & _boneless_skin_checks(print_status_result)
         & _comma_bone_name_checks(print_status_result)
         & _loose_vertex_checks(print_status_result)
+        & _build_jobs_ui_checks(print_status_result)
         & _world_immobile_checks(print_status_result)
         & _hair_chain_checks(print_status_result)
         & _morph_position_key_checks(print_status_result)

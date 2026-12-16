@@ -314,6 +314,48 @@ namespace Vrc2Gtav.Editor
                 "Forçar Re-extração dos Arquivos Originais",
                 "バニラ Ped データを強制再展開"
             },
+            ["opt.build_jobs"] = new[]
+            {
+                "Slots built at once",
+                "Slots construídos ao mesmo tempo",
+                "同時に構築するスロット数"
+            },
+            ["opt.build_jobs_auto"] = new[]
+            {
+                "Automatic (recommended)",
+                "Automático (recomendado)",
+                "自動（推奨）"
+            },
+            ["opt.build_jobs_n"] = new[]
+            {
+                "{0} at a time (about {1} GB of RAM)",
+                "{0} ao mesmo tempo (cerca de {1} GB de RAM)",
+                "{0} 並列（RAM 約 {1} GB）"
+            },
+            ["opt.build_jobs_info"] = new[]
+            {
+                "Automatic builds up to 3 slots at once, chosen from your CPU cores and free RAM, and goes back to one at a time when overlapping is not safe.",
+                "O automático constrói até 3 slots ao mesmo tempo, conforme os núcleos da CPU e a RAM livre, e volta para um de cada vez quando sobrepor não é seguro.",
+                "自動は CPU コア数と空き RAM から最大 3 スロットを同時に構築し、重ねるのが安全でない場合は 1 つずつに戻します。"
+            },
+            ["opt.build_jobs_warn"] = new[]
+            {
+                "Each slot can peak at about 5 GB of RAM (a large avatar measured 4.9 to 5.4 GB). {0} at once may need about {1} GB. If the RAM runs out, Windows uses the page file (the build gets much slower) and a slot can fail. Choose this only if you have the RAM or a large page file.",
+                "Cada slot pode chegar a cerca de 5 GB de RAM no pico (um avatar grande mediu de 4,9 a 5,4 GB). {0} ao mesmo tempo podem precisar de cerca de {1} GB. Se a RAM acabar, o Windows usa o arquivo de paginação (o build fica bem mais lento) e um slot pode falhar. Escolha só se tiver a RAM ou um arquivo de paginação grande.",
+                "1 スロットはピーク時に約 5 GB の RAM を使うことがあります（大きなアバターで 4.9〜5.4 GB を計測）。{0} 並列では約 {1} GB 必要になる場合があります。RAM が足りないと Windows はページファイルを使い（ビルドがかなり遅くなります）、スロットが失敗することもあります。RAM が十分、またはページファイルが大きい場合のみ選んでください。"
+            },
+            ["opt.build_jobs_warn_high"] = new[]
+            {
+                "More than 4 at once rarely helps (the disk and the Blender CPU time become the limit) and raises the risk of running out of memory.",
+                "Mais de 4 ao mesmo tempo raramente ajuda (o disco e o tempo de CPU do Blender viram o limite) e aumenta o risco de faltar memória.",
+                "5 並列以上はほとんど効果がなく（ディスクと Blender の CPU 時間が限界になります）、メモリ不足の危険が高まります。"
+            },
+            ["opt.build_jobs_wsl"] = new[]
+            {
+                "This applies to the Windows backend only; the WSL backend builds one slot at a time.",
+                "Vale só para o backend Windows; o backend WSL constrói um slot de cada vez.",
+                "Windows バックエンドのみ有効です。WSL バックエンドは 1 スロットずつ構築します。"
+            },
             ["opt.backend_mode"] = new[]
             {
                 "Execution Backend",

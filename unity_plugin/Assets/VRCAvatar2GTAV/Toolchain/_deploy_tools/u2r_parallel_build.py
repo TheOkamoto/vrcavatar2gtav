@@ -25,6 +25,7 @@ JOBS_ENV_VAR = "VRC2GTAV_BUILD_JOBS"  # 1 = one slot after another; 0 or unset =
 MAX_AUTO_JOBS = 3
 RAM_GIB_PER_JOB = 3.0  # measured: three 2K/4K avatars together took about 4 GB
 RAM_GIB_PER_8K_JOB = 9.0  # measured: one avatar with an 8192 atlas peaked at 8.8 GB
+RAM_GIB_PEAK_PER_JOB = 5.0  # measured: one large avatar (600 blendshapes, 2048 atlas) peaked at 4.9 to 5.4 GB; used only for the warning
 LOCK_FILE_NAME = "u2r_shared_files.lock"
 _PROGRESS_LINE = re.compile(r"^\[PROGRESS pct=([0-9.]+)\]\s*(.*)$")
 
@@ -77,6 +78,27 @@ def _available_ram_gib() -> float:
     return status.avail_phys / float(1 << 30)
 
 
+def warn_if_ram_short(jobs: int, say: Optional[Any] = None) -> bool:
+    """A number the user chose is always honoured; say so when the free RAM is below its peak need. True when it warned."""
+    needed = jobs * RAM_GIB_PEAK_PER_JOB
+    try:
+        free = _available_ram_gib()
+    except Exception:  # no Windows memory API: nothing to compare with
+        return False
+    if free >= needed:
+        return False
+    message = (
+        f"[Parallel] WARNING: {jobs} slots at once may need about {needed:.0f} GB of RAM at the peak and only {free:.1f} GB is free. "
+        f"Windows will use the page file (the build gets much slower) and a slot can fail. "
+        f"Choose fewer in the Unity window or set {JOBS_ENV_VAR}=1 to avoid it."
+    )
+    if say is not None:
+        say(message)  # a caller's own logger: it may not take print's keyword arguments
+    else:
+        print(message, flush=True)
+    return True
+
+
 def resolve_job_count(slot_kwargs: List[Dict[str, Any]]) -> int:
     """How many slots to build at once. 1 whenever overlapping them could lose work."""
     slot_count = len(slot_kwargs)
@@ -92,7 +114,10 @@ def resolve_job_count(slot_kwargs: List[Dict[str, Any]]) -> int:
     except ValueError:
         requested = 0
     if requested > 0:
-        return min(requested, slot_count)
+        jobs = min(requested, slot_count)
+        if jobs > 1:
+            warn_if_ram_short(jobs)
+        return jobs
     by_cpu = (os.cpu_count() or 4) // 4
     big_atlas = any(int(kwargs.get("atlas_size") or 0) >= 8192 for kwargs in slot_kwargs)
     by_ram = int(_available_ram_gib() // (RAM_GIB_PER_8K_JOB if big_atlas else RAM_GIB_PER_JOB))

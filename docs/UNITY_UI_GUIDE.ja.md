@@ -49,7 +49,7 @@
 ### 導入先の主人公スロット (`GTA V Protagonist Destinations`)
 - **`Michael De Santa (`player_zero`)`**、**`Franklin Clinton (`player_one`)`**、**`Trevor Philips (`player_two`)`** から置換対象を選択します。
 - **1 人だけの安全入れ替え:** 1 人のみにチェックを入れて 4 番目のタブオプションをオフのまま実行すると、**他の導入済み主人公 Mod を維持したまま対象 1 人だけを入れ替えられます**。
-- **`Per-Protagonist Tabs (Batch export 2-3 different avatars at once)`:** Michael・Franklin・Trevor それぞれに独立した設定タブ（`[OK]` 設定済み / `[!]` 未設定）と **`Copy From...`** を表示します。実行時に `configs/active_multi_slots.json` を生成し、[`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) `--slots-json` で連続ビルド＋1 回の RPF7 再パックを行います。
+- **`Per-Protagonist Tabs (Batch export 2-3 different avatars at once)`:** Michael・Franklin・Trevor それぞれに独立した設定タブ（`[OK]` 設定済み / `[!]` 未設定）と **`Copy From...`** を表示します。実行時に `configs/active_multi_slots.json` を生成し、[`universal_gtav_builder.py`](../scripts/common_tools/universal_gtav_builder.py) `--slots-json` で一括ビルド＋1 回の RPF7 再パックを行います。
 
 ### メインストーリーのキャラクター（NPC）
 - 主人公の下にある **`メインストーリーのキャラクター`** を開き、置き換えたいキャラクターにチェックを入れます（ラマー、アマンダ、トレイシー、ジミー、レスター、デイヴ・ノートンなど、リストは 24 人）。チェックしたキャラクターごとにアバターを選ぶタブが追加され、ゲーム用（`ig_*`）とカットシーン用（`cs_*`）の両方のモデルが置き換わります。
@@ -75,6 +75,7 @@
 
 ### エクスポート詳細設定 (`Export Options`)
 - **`Deploy built RPFs to GTA V mods/ folder`:** RPF 再パックおよび `.asi` / `.ini` プロファイル配置まで自動で実施します。
+- **`同時に構築するスロット数`:** 複数スロットのビルドで同時に作るアバタースロット数です。`自動（推奨）` は CPU コア数と空き RAM から最大 3 スロットを同時に構築し、重ねるのが安全でない場合は 1 つずつに戻します。1・2・3・4・6・8 から選べます。**リスク:** 1 スロットはピーク時に約 5 GB の RAM を使うことがあり（大きなアバターで 4.9〜5.4 GB を計測）、4 並列では約 20 GB 必要になる場合があります。RAM が足りないと Windows はページファイルを使い（ビルドがかなり遅くなります）、スロットが失敗することもあります。ウィンドウは 3 以上で警告し、空き RAM が必要量を下回るとビルドも警告を出力します。Windows バックエンドのみ有効です（WSL は 1 スロットずつ）。上級者向け: 同じ指定は環境変数 `VRC2GTAV_BUILD_JOBS` でも可能です。
 - **`Import Face Blendshapes from Unity` / `Import Body / Outfit Blendshapes from Unity`:** シーンや `.prefab` の表情・目・`Shrink_*`・Modular Avatar `ShapeChanger` ウェイトをそのまま保持します。
 - **`Natural Eye Blinking (GTA V Eyelids)` & `Blink Strength (0 = Auto)`:** 左右分割型 (`blink_left` + `blink_right`) を含むまばたき用ブレンドシェイプを検出し `GTAVPhysBones.asi` へ関連付けます。
 - **`強制まばたき（アバターのアニメーターが止めていても有効のまま）`:** 例外指定で、既定ではオフです。通常はVRChatと同様にアバターに従います（アニメーター ― FaceEmo や FX メニュー ― がまばたきを動かす／止める場合はそれが優先され、なければ Avatar Descriptor のまばたきを使います）。アニメーターがまばたきを止めていても、まばたきさせたいときにオンにします。自然なまばたきがオンのときだけ使えます。

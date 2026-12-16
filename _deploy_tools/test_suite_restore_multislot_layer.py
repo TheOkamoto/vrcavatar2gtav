@@ -1937,6 +1937,42 @@ def _test_parallel_slot_runner() -> bool:
             serial_ok = serial_ok and (
                 parallel.resolve_job_count(three_slots) == 3 and parallel.resolve_job_count(big_slots) == 1
             )
+    if os.name == "nt":  # a number the user chose is honoured, with a warning when the free RAM is below its peak need
+        said: list = []
+        with unittest.mock.patch.dict(os.environ, {parallel.JOBS_ENV_VAR: "4"}), \
+                unittest.mock.patch.object(parallel, "_available_ram_gib", return_value=8.0), \
+                unittest.mock.patch("builtins.print", side_effect=lambda *args, **kwargs: said.append(" ".join(str(item) for item in args))):
+            four_slots = [{"target_ped": f"player_{name}", "atlas_size": 2048} for name in ("zero", "one", "two", "three")]
+            chosen_jobs = parallel.resolve_job_count(four_slots)
+        warned_ok = chosen_jobs == 4 and any("WARNING" in line and "20 GB" in line and "8.0 GB" in line for line in said)
+        said.clear()
+        with unittest.mock.patch.dict(os.environ, {parallel.JOBS_ENV_VAR: "4"}), \
+                unittest.mock.patch.object(parallel, "_available_ram_gib", return_value=40.0), \
+                unittest.mock.patch("builtins.print", side_effect=lambda *args, **kwargs: said.append(" ".join(str(item) for item in args))):
+            quiet_jobs = parallel.resolve_job_count(four_slots)
+            one_jobs = 0
+        said.clear()
+        with unittest.mock.patch.dict(os.environ, {parallel.JOBS_ENV_VAR: "1"}), \
+                unittest.mock.patch.object(parallel, "_available_ram_gib", return_value=0.5), \
+                unittest.mock.patch("builtins.print", side_effect=lambda *args, **kwargs: said.append(" ".join(str(item) for item in args))):
+            one_jobs = parallel.resolve_job_count(four_slots)  # one at a time needs no warning, however little RAM is free
+        one_quiet = not said
+        edge_said: list = []
+        with unittest.mock.patch.object(parallel, "_available_ram_gib", return_value=10.0):  # free RAM exactly at the need: no warning
+            edge_ok = parallel.warn_if_ram_short(2, say=edge_said.append) is False and not edge_said
+        with unittest.mock.patch.object(parallel, "_available_ram_gib", return_value=4.0):  # a caller's own logger takes no print keywords
+            edge_ok = edge_ok and parallel.warn_if_ram_short(2, say=edge_said.append) is True and len(edge_said) == 1 and "WARNING" in edge_said[0]
+        with unittest.mock.patch.object(parallel, "_available_ram_gib", side_effect=OSError("no memory api")):
+            edge_ok = edge_ok and parallel.warn_if_ram_short(4, say=edge_said.append) is False
+        with unittest.mock.patch.dict(os.environ, {parallel.JOBS_ENV_VAR: "abc"}), \
+                unittest.mock.patch("os.cpu_count", return_value=16), \
+                unittest.mock.patch.object(parallel, "_available_ram_gib", return_value=40.0):
+            bad_value_jobs = parallel.resolve_job_count(four_slots)  # a broken value means automatic, never a crash
+        with unittest.mock.patch.dict(os.environ, {parallel.JOBS_ENV_VAR: "8"}), \
+                unittest.mock.patch.object(parallel, "_available_ram_gib", return_value=100.0):
+            clamped_jobs = parallel.resolve_job_count(four_slots)  # asking for more than there are slots
+        serial_ok = (serial_ok and warned_ok and quiet_jobs == 4 and not said and one_jobs == 1 and one_quiet and edge_ok
+                     and 1 <= bad_value_jobs <= parallel.MAX_AUTO_JOBS and clamped_jobs == 4)
     npc_ok = _test_story_npc_profile_ids() and _test_streamed_npc_drops_cloth() and _test_dlc_only_npc_install_path() and _test_rider_reach_uses_ped_scale()
     return order_ok and lines_ok and failure_ok and board_ok and serial_ok and npc_ok and _test_dynamic_bone_refused()
 
