@@ -209,12 +209,18 @@ void RunShots() {
         ped = result ? static_cast<uint32_t>(*result) : 0;
         if (!ped) { Log("Shot %d skipped: no ped", index); continue; }
         Log("Shot %d: place %.2f %.2f %.2f heading %.0f frame=%s", index, shot.x, shot.y, shot.z, shot.heading, shot.face ? "face" : "body");
+        Call(Native::FreezePosition, ped, false);  // a ped frozen by the previous shot would hang in the air at the new place
         Call(Native::SetClockTime, hour, 0, 0);
         Call(Native::SetEntityCoords, ped, shot.x, shot.y, shot.z, false, false, false, true);  // the game adds the ped's standing height itself: the ini z is the ground
         Call(Native::SetEntityHeading, ped, shot.heading);
         Call(Native::CollisionAtCoord, shot.x, shot.y, shot.z);
         Call(Native::SetInvincible, ped, true);
-        shv.scriptWait(2500);  // let the area stream in and the ped land on the ground before freezing it
+        // Ask for the destination's collision every frame while the ped lands: after a far teleport the ground is not there yet and
+        // the ped would hover. Freezing happens only after this.
+        for (ULONGLONG until = GetTickCount64() + 5000; GetTickCount64() < until;) {
+            Call(Native::CollisionAtCoord, shot.x, shot.y, shot.z);
+            shv.scriptWait(0);
+        }
         float rootX = shot.x, rootY = shot.y, rootZ = shot.z;
         if (auto where = Call(Native::GetEntityCoords, ped, true)) {
             const uint32_t bitsX = static_cast<uint32_t>(where[0]), bitsY = static_cast<uint32_t>(where[1]), bitsZ = static_cast<uint32_t>(where[2]);
