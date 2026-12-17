@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.environ["VRC2GTAV_GEN9_SITE"])
 
-import numpy as np  # noqa: E402
+import numpy  # noqa: E402
 import pymateria.gta5.gen8 as gen8  # noqa: E402
 import pymateria.gta5.gen9 as gen9  # noqa: E402
 from szio.gta5 import AssetFormat, AssetTarget, AssetVersion, save_asset, try_load_asset  # noqa: E402
@@ -50,14 +50,14 @@ ShaderManager._lookup_texture_name_mapping = staticmethod(_lookup_ignoring_case)
 
 
 def joaat(text: str) -> int:
-    h = 0
-    for c in text.lower().encode():
-        h = (h + c) & 0xFFFFFFFF
-        h = (h + (h << 10)) & 0xFFFFFFFF
-        h ^= h >> 6
-    h = (h + (h << 3)) & 0xFFFFFFFF
-    h ^= h >> 11
-    return (h + (h << 15)) & 0xFFFFFFFF
+    hash_value = 0
+    for char_code in text.lower().encode():
+        hash_value = (hash_value + char_code) & 0xFFFFFFFF
+        hash_value = (hash_value + (hash_value << 10)) & 0xFFFFFFFF
+        hash_value ^= hash_value >> 6
+    hash_value = (hash_value + (hash_value << 3)) & 0xFFFFFFFF
+    hash_value ^= hash_value >> 11
+    return (hash_value + (hash_value << 15)) & 0xFFFFFFFF
 
 
 def drawable_key(path: Path) -> int:
@@ -79,10 +79,10 @@ def copy_with_key(source: Path, target: Path, old_key: int) -> None:
     raw = source.read_bytes()
     body = bytearray(zlib.decompress(raw[16:], -15))
     needle = struct.pack("<I", old_key)
-    at = body.find(needle)
-    if at < 0 or body.find(needle, at + 1) >= 0:
+    found_at = body.find(needle)
+    if found_at < 0 or body.find(needle, found_at + 1) >= 0:
         raise SystemExit(f"{source.name}: drawable key {old_key:#x} not found exactly once in the dictionary")
-    body[at:at + 4] = struct.pack("<I", wanted)
+    body[found_at:found_at + 4] = struct.pack("<I", wanted)
     packer = zlib.compressobj(6, zlib.DEFLATED, -15)
     target.write_bytes(raw[:16] + packer.compress(bytes(body)) + packer.flush())
 
@@ -110,7 +110,7 @@ def restore_fragment(source: Path, converted: Path) -> None:
 
 
 def bone_names(fragment: Path) -> list:
-    return [b.name for b in gen9.Fragment.import_rsc(str(fragment)).result.drawable.skeleton.get_bones()]
+    return [bone_item.name for bone_item in gen9.Fragment.import_rsc(str(fragment)).result.drawable.skeleton.get_bones()]
 
 
 def rebind(path: Path, new_position: dict, total: int, old_names: list) -> int:
@@ -119,15 +119,15 @@ def rebind(path: Path, new_position: dict, total: int, old_names: list) -> int:
     moved = 0
     direct = total <= DIRECT_LIMIT
     for drawable in dictionary.drawables.values():
-        names = [b.name for b in drawable.skeleton.get_bones()] if drawable.skeleton is not None else old_names
-        lost = [n for n in names if n not in new_position]
+        names = [bone_item.name for bone_item in drawable.skeleton.get_bones()] if drawable.skeleton is not None else old_names
+        lost = [item_count for item_count in names if item_count not in new_position]
         if lost:
             raise SystemExit(f"{path.name}: bones missing from the fragment skeleton: {lost[:5]}")
         if not direct:
             if drawable.skeleton is None:
                 raise SystemExit(f"{path.name}: a {total}-bone fragment needs the component's embedded skeleton")
             continue
-        table = np.array([new_position[n] for n in names] + [0] * (256 - len(names)), dtype=np.uint8)
+        table = numpy.array([new_position[item_count] for item_count in names] + [0] * (256 - len(names)), dtype=numpy.uint8)
         for lod in drawable.lods.values():
             for model in lod.models:
                 if not model.matrix_count:
@@ -136,7 +136,7 @@ def rebind(path: Path, new_position: dict, total: int, old_names: list) -> int:
                 for geometry in model.geometries:
                     buffer = geometry.vb.buffer
                     try:
-                        indices, weights = np.array(buffer["BLEND_INDICES0"]), np.array(buffer["BLEND_WEIGHT0"])
+                        indices, weights = numpy.array(buffer["BLEND_INDICES0"]), numpy.array(buffer["BLEND_WEIGHT0"])
                     except KeyError:
                         indices = None
                     if indices is not None:
@@ -208,7 +208,7 @@ def main(job_path: str) -> None:
         restore_fragment(legacy / yft_rel, out / yft_rel)
     new_yft = out / yft_rel if yft_changed else enhanced / yft_rel
     old_names, new_names = bone_names(enhanced / yft_rel), bone_names(new_yft)
-    position = {name: i for i, name in enumerate(new_names)}
+    position = {name: loop_number for loop_number, name in enumerate(new_names)}
     total = len(new_names)
     print(f"skeleton: Enhanced original {len(old_names)} bones, replacement {total}", flush=True)
 
@@ -229,7 +229,7 @@ def main(job_path: str) -> None:
             print(f"rebound Rockstar component {path.name}", flush=True)
 
     keys = {}
-    for rel in [r for r in changed if r.lower().endswith(".ydd") and r not in alias]:
+    for rel in [ref_value for ref_value in changed if ref_value.lower().endswith(".ydd") and ref_value not in alias]:
         keys[rel] = drawable_key(out / rel)
     for rel, original in alias.items():
         if original in keys:
@@ -249,14 +249,14 @@ def main(job_path: str) -> None:
             limit = total if direct else len(list(drawable.skeleton.get_bones()))
             top = 0
             for lod in drawable.lods.values():
-                for m in lod.models:
-                    for g in m.geometries:
+                for match_item in lod.models:
+                    for geometry_item in match_item.geometries:
                         try:
-                            top = max(top, int(np.array(g.vb.buffer["BLEND_INDICES0"]).max()))
+                            top = max(top, int(numpy.array(geometry_item.vb.buffer["BLEND_INDICES0"]).max()))
                         except KeyError:
                             pass  # not skinned
             assert top < limit, f"{path.name}: bone index {top} outside the {limit}-bone skeleton"
-    print(f"worker done: {sum(1 for p in out.rglob('*') if p.is_file())} files", flush=True)
+    print(f"worker done: {sum(1 for path_item in out.rglob('*') if path_item.is_file())} files", flush=True)
 
 
 if __name__ == "__main__":

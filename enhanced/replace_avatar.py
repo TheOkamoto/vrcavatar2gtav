@@ -27,8 +27,8 @@ from npc_registry_helper import build_rpf7_open_streaming  # noqa: E402
 LEGACY = Path(os.environ.get("VRC2GTAV_LEGACY_DIR", r"D:\GTAV"))
 ENHANCED = Path(os.environ.get("VRC2GTAV_ENHANCED_DIR", r"E:\GTAVEnhanced"))
 BLENDER = Path(os.environ.get("VRC2GTAV_BLENDER_DIR") or next(
-    (c for c in (ROOT / "BlenderTools" / "blender-4.0.2-windows-x64", ROOT.parent / "BlenderTools" / "blender-4.0.2-windows-x64")
-     if (c / "4.0" / "python" / "bin" / "python.exe").is_file()),
+    (candidate for candidate in (ROOT / "BlenderTools" / "blender-4.0.2-windows-x64", ROOT.parent / "BlenderTools" / "blender-4.0.2-windows-x64")
+     if (candidate / "4.0" / "python" / "bin" / "python.exe").is_file()),
     ROOT / "BlenderTools" / "blender-4.0.2-windows-x64"))
 RAGE = Path(os.environ.get("VRC2GTAV_RAGE", ROOT / "tools" / "rage.exe"))
 WORK = Path(os.environ.get("VRC2GTAV_WORK_DIR", ROOT / "staging" / "enhanced_work"))
@@ -66,7 +66,7 @@ def extract_ped_files(exe: Path, archive: Path, nested: str, peds: list, out: Pa
 
 
 def changed_files(ped: str, mod: Path, vanilla: Path) -> list:
-    names = [f"{ped}.{ext}" for ext in ("yft", "ymt")] + sorted(f"{ped}/{p.name}" for p in (mod / ped).glob("*") if p.is_file())
+    names = [f"{ped}.{ext}" for ext in ("yft", "ymt")] + sorted(f"{ped}/{path_item.name}" for path_item in (mod / ped).glob("*") if path_item.is_file())
     changed = []
     for rel in names:
         source = mod / rel
@@ -106,7 +106,7 @@ def override_dlc_packs(peds: list) -> None:
     overrides = find_dlc_overrides(peds)
     if not overrides:
         return
-    sample = {ext: min((p for p in WORK.rglob(f"*.{ext}") if "out" in p.parts), key=lambda p: p.stat().st_size, default=None) for ext in ("ydd", "ytd")}
+    sample = {ext: min((path_item for path_item in WORK.rglob(f"*.{ext}") if "out" in path_item.parts), key=lambda path_item: path_item.stat().st_size, default=None) for ext in ("ydd", "ytd")}
     for dlc, nested_map in overrides.items():
         pack = dlc.parent.name
         say(95.0, f"DLC pack {pack}: emptying {sum(map(len, nested_map.values()))} files")
@@ -134,13 +134,13 @@ def override_dlc_packs(peds: list) -> None:
 
 def main(argv: list) -> int:
     dry = "--dry-run" in argv
-    peds = [a for a in argv if not a.startswith("--")]
+    peds = [argument for argument in argv if not argument.startswith("--")]
     if not peds:
         print(__doc__)
         return 2
     groups: dict = {}
     for ped in peds:
-        kind = next((k for k in KINDS if ped.startswith(k)), None)
+        kind = next((kind_prefix for kind_prefix in KINDS if ped.startswith(kind_prefix)), None)
         if kind is None:
             raise SystemExit(f"unsupported ped '{ped}' (supported prefixes: {', '.join(KINDS)})")
         groups.setdefault(KINDS[kind], []).append(ped)
