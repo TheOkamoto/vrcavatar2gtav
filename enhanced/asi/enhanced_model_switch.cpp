@@ -36,6 +36,7 @@ enum class Native : uint64_t {
     SetMaxWanted      = 0xAA5F02DB48D704B9ull,
     DisplayHud        = 0xA6294919E56FF02Aull,
     DisplayRadar      = 0xA0EBB943C300E693ull,
+    TerminateScripts  = 0x9DC711BC69C548DFull,  // TERMINATE_ALL_SCRIPTS_WITH_THIS_NAME, as the Legacy autotest does for the phone
     GetEntityCoords   = 0x3FEF770D40960D5Aull,  // result: three 64-bit slots, a float in the low half of each
     HideHudComponent  = 0x6806C51AD12B83B8ull,  // HIDE_HUD_COMPONENT_THIS_FRAME
     LoadingScreen     = 0x10D0A8F259E93EC9ull,  // IS_LOADING_SCREEN_ACTIVE
@@ -197,12 +198,14 @@ void RunShots() {
     auto who = Call(Native::PlayerId);
     const uint32_t player = who ? static_cast<uint32_t>(*who) : 0;
     Call(Native::SetMaxWanted, 0);  // no police in the test scenes
+    const bool keepInvincible = GetPrivateProfileIntW(L"switch", L"invincible", 1, iniPath) != 0;
     for (int index = 1; index <= 16; ++index) {
         if (!ReadShot(index, shot)) {
             if (index == 1) Log("No usable [shot1] place in the ini: stopping");
             break;
         }
         Call(Native::SetWantedLevel, player, 0, false);
+        Call(Native::TerminateScripts, "cellphone_controller");  // story phone calls talk over the photos
         Call(Native::DisplayRadar, false);  // no minimap in the frames
         Call(Native::DisplayHud, false);
         auto result = Call(Native::PlayerPedId);
@@ -259,7 +262,7 @@ void RunShots() {
     Call(Native::SetMaxWanted, 5);
     if (ped) {
         Call(Native::FreezePosition, ped, false);
-        Call(Native::SetInvincible, ped, false);
+        if (!keepInvincible) Call(Native::SetInvincible, ped, false);
     }
     Log("Scenes done: %d shot(s)", shots);
 }
