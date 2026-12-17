@@ -1,0 +1,47 @@
+# EnhancedModelSwitch
+
+Automatically switch the player ped once in GTA V Enhanced Story Mode. No trainer, menu, key press, or Legacy files are required.
+
+## Build
+
+Run from `I:\waifuv4\VRCAvatar2GTAV_Work` with MSVC x64 Build Tools installed.
+
+```bat
+cmd.exe /d /c call repo\enhanced\asi\build_model_switch.bat --inspect
+```
+
+The batch file locates `vcvars64.bat`, compiles the ASI with the static runtime, and places the ASI, object file, and sample INI in `staging\enhanced_asi_out\`. Rebuilding preserves an existing staged INI. Omit `--inspect` to skip the export and import listings.
+
+## Install for a test
+
+1. Close the game. Use an Enhanced setup with an ASI loader and compatible ScriptHookV. The loader must have `ScriptHookV.dll` in memory when this ASI attaches.
+2. Copy only `EnhancedModelSwitch.asi` and `EnhancedModelSwitch.ini` from the staging folder to `E:\GTAVEnhanced\`, beside the game executable.
+3. Edit the INI before launching Story Mode. Use a known ped model. The script cannot check whether a model is a ped with the seven allowed natives.
+4. Check `E:\GTAVEnhanced\EnhancedModelSwitch.log` for the result. After testing, close the game and remove the ASI and INI. Keep or remove the log as needed.
+
+## Configuration
+
+```ini
+[switch]
+model=player_two        ; ASCII ped name or a hash such as 0x9B810FA2
+delay_ms=20000          ; milliseconds from the first ScriptMain callback
+```
+
+The script reads the INI once per ASI load. Names use lowercase JOAAT. A nonzero `0x`-prefixed 32-bit hash is used directly. A missing file, absent or empty model, or invalid numeric value skips the switch. An omitted or blank delay defaults to 20000 ms. Zero starts immediately.
+
+The seven allowed natives cannot report when controls become available. The delay starts when ScriptHookV first runs the script. Increase it if loading or a cutscene lasts longer.
+
+After the delay, the script requests the model once and yields each frame for up to 10 seconds. On load it switches the model, gets the new ped, and applies default components. It releases the request even on timeout. The script then sleeps in one-second intervals with no retries or INI polling.
+
+## Log
+
+The ASI appends one line per step in local time, using `[YYYY-MM-DD HH:MM:SS.mmm] message`. Example lines from a successful sequence would look like this.
+
+```text
+[2026-12-17 10:00:00.012] model=player_two hash=0x9B810FA2 delay_ms=20000
+[2026-12-17 10:00:20.018] REQUEST_MODEL 0x9B810FA2 (player=0)
+[2026-12-17 10:00:20.153] Success: switch sequence completed
+[2026-12-17 10:00:20.154] Idle
+```
+
+`Success` means the native calls completed. The script cannot independently confirm the visible model. `Timeout` means the model missed the 10-second deadline. `Skipped` identifies a configuration problem or missing ScriptHookV entry points. If binding fails, no script is registered. `Failed` indicates a missing native result or invalid new ped handle.

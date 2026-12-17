@@ -2,25 +2,23 @@
 
     python.exe -I gen9_worker.py <job.json>
 
-The job lists the files the Legacy mod changed for one ped. This converts them to GTA V Enhanced (gen9) and fixes what the
-converter cannot know, each point learnt by comparing our output with Rockstar's own Enhanced files and testing in game:
+The job maps Enhanced slots to gen8 build outputs and empty components. Conversion needs these fixes:
 
 * .yft: szio drops the skeleton type, the shared matrix set, the class id and the bone default scale. They are restored.
 * .ydd: Sollumz writes an embedded skeleton in its own bone order, and the vertex bone indices follow that order. Rockstar
   ships two layouts, chosen by the fragment's bone count (a vertex bone index is one byte):
     - up to 256 bones (story NPCs): no embedded skeleton, indices in the fragment's order, matrix_count / palette cover the
-      whole skeleton. The indices are rewritten by bone name, the embedded skeleton is dropped. If the fragment's bone order
-      changed, Rockstar's untouched components of the ped are rebound the same way.
+      whole skeleton. Indices are rewritten by name before dropping the embedded skeleton.
     - more than 256 bones (protagonists): every component keeps its own embedded skeleton, the engine maps it to the
       fragment by bone. Sollumz already writes that, so the files are kept and only checked.
-* The drawable inside each component .ydd is keyed by joaat(file name), which is how the game finds it. Legacy tolerates a wrong
-  key (the Legacy mod repeats one file on many slots), Enhanced does not: every file gets the key of its own name.
+* The drawable inside each component .ydd is keyed by joaat(file name), which is how the game finds it.
 """
 import hashlib
 import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import zlib
 from pathlib import Path
@@ -33,7 +31,6 @@ import pymateria.gta5.gen9 as gen9  # noqa: E402
 from szio.gta5 import AssetFormat, AssetTarget, AssetVersion, save_asset, try_load_asset  # noqa: E402
 from szio.gta5.shader import ShaderManager  # noqa: E402
 
-CONVERTED = {".ydd", ".yft", ".ytd"}
 DIRECT_LIMIT = 256  # bones a one-byte vertex index can address
 
 
@@ -87,13 +84,35 @@ def copy_with_key(source: Path, target: Path, old_key: int) -> None:
     target.write_bytes(raw[:16] + packer.compress(bytes(body)) + packer.flush())
 
 
-def convert(source: Path, out_dir: Path) -> None:
+def convert(source: Path, target: Path) -> None:
     loaded = try_load_asset(str(source), return_target=True)
     if loaded is None:
         raise SystemExit(f"could not read {source}")
     asset, _target = loaded
-    out_dir.mkdir(parents=True, exist_ok=True)
-    save_asset(asset, [AssetTarget(AssetFormat.NATIVE, AssetVersion.GEN9)], out_dir, source.stem)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    save_asset(asset, [AssetTarget(AssetFormat.NATIVE, AssetVersion.GEN9)], target.parent, target.stem)
+
+
+def shrink_oversized(path: Path, shrink: dict) -> None:
+    """Resize a texture larger than the limit to a square of that side with a full mip chain (needs Pillow, so it runs in the
+    system Python through shrink_image.py, and the rage CLI to encode BC3)."""
+    result = gen9.TextureDictionary.import_rsc(str(path)).result
+    texture = list(result.textures.values())[0]
+    side = int(shrink["max_side"])
+    if max(texture.width, texture.height) <= side:
+        return
+    scratch = path.with_suffix(".shrink")
+    scratch.mkdir(exist_ok=True)
+    source_dds, small_png, small_dds = scratch / "source.dds", scratch / "small.png", scratch / "small.dds"
+    texture.export_dds(str(source_dds))
+    subprocess.run([shrink["python"], shrink["helper"], str(source_dds), str(small_png), str(side)], check=True)
+    env = dict(os.environ, RAGE_NO_UPDATE_CHECK="1")
+    subprocess.run([shrink["rage"], "textures", "encode", "-f", "bc3", "--exe", shrink["exe"], "-o", str(small_dds), str(small_png)],
+                   env=env, check=True, stdout=subprocess.DEVNULL)
+    texture.import_dds(str(small_dds))
+    gen9.TextureDictionary.export_rsc(result, str(path))
+    shutil.rmtree(scratch, ignore_errors=True)
+    print(f"shrunk {path.name} to {side}", flush=True)
 
 
 def restore_fragment(source: Path, converted: Path) -> None:
@@ -152,17 +171,17 @@ def rebind(path: Path, new_position: dict, total: int, old_names: list) -> int:
 
 
 def blank_main(job: dict) -> None:
-    """Empty the files of a ped that an Online DLC pack overrides (Trevor's own head lives in mpPatchesNG), using the empty
-    components the avatar run already made: every .ydd becomes the empty drawable keyed by its own name, every .ytd the empty one."""
+    """Use each ped's converted blanks for higher-priority DLC slots."""
     out = Path(job["out"])
     for rel in job["files"]:
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        if rel.lower().endswith(".ydd"):
-            dummy = Path(job["ydd_dummy"])
+        suffix = target.suffix.lower()
+        dummy = Path(job["dummies"][Path(rel).parts[0]][suffix])
+        if suffix == ".ydd":
             copy_with_key(dummy, target, drawable_key(dummy))
         else:
-            shutil.copyfile(job["ytd_dummy"], target)
+            shutil.copyfile(dummy, target)
     print(f"{len(job['files'])} DLC files emptied", flush=True)
 
 
@@ -171,43 +190,30 @@ def main(job_path: str) -> None:
     if job.get("blank"):
         return blank_main(job)
     ped, out = job["ped"], Path(job["out"])
-    legacy, enhanced = Path(job["legacy_dir"]), Path(job["enhanced_dir"])
-    changed = list(job["changed"])
-    shutil.rmtree(out, ignore_errors=True)
+    enhanced = Path(job["enhanced_dir"])
+    sources = {rel: Path(source) for rel, source in job["sources"].items()}
     out.mkdir(parents=True)
 
-    # The Legacy mod stores identical files once (a protagonist repeats one body and atlas on every slot). The converter is not
-    # deterministic, so converting each copy would give different bytes and blow the archive past its 4 GiB limit: convert every
-    # distinct content once and copy the result to its repeats.
-    first_with, alias = {}, {}
-    for rel in changed:
-        source = legacy / rel
-        if source.suffix.lower() in CONVERTED:
-            key = (source.suffix.lower(), hashlib.sha256(source.read_bytes()).hexdigest())
-            if key in first_with:
-                alias[rel] = first_with[key]
-            else:
-                first_with[key] = rel
-    print(f"{len(changed)} files, {len(changed) - len(alias)} distinct to convert", flush=True)
-
-    for number, rel in enumerate(changed, 1):
-        source = legacy / rel
-        target_dir = out / Path(rel).parent
-        if rel in alias:
-            continue
-        if source.suffix.lower() in CONVERTED:
-            convert(source, target_dir)
+    # Conversion is nondeterministic. Reuse one result per content so RPF deduplication still works.
+    first_with, alias, fingerprints = {}, {}, {}
+    for rel, source in sources.items():
+        if source not in fingerprints:
+            fingerprints[source] = (source.suffix.lower(), hashlib.sha256(source.read_bytes()).digest())
+        key = fingerprints[source]
+        if key in first_with:
+            alias[rel] = first_with[key]
         else:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target_dir / source.name)
-        print(f"[WORKER {number}/{len(changed)}] {rel}", flush=True)
+            first_with[key] = rel
+    print(f"{len(sources)} files, {len(first_with)} distinct to convert", flush=True)
+    for number, rel in enumerate(first_with.values(), 1):
+        convert(sources[rel], out / rel)
+        if job.get("shrink") and rel.lower().endswith(".ytd"):
+            shrink_oversized(out / rel, job["shrink"])
+        print(f"[WORKER {number}/{len(first_with)}] {rel}", flush=True)
 
     yft_rel = f"{ped}.yft"
-    yft_changed = yft_rel in changed
-    if yft_changed:
-        restore_fragment(legacy / yft_rel, out / yft_rel)
-    new_yft = out / yft_rel if yft_changed else enhanced / yft_rel
-    old_names, new_names = bone_names(enhanced / yft_rel), bone_names(new_yft)
+    restore_fragment(sources[yft_rel], out / yft_rel)
+    old_names, new_names = bone_names(enhanced / yft_rel), bone_names(out / yft_rel)
     position = {name: loop_number for loop_number, name in enumerate(new_names)}
     total = len(new_names)
     print(f"skeleton: Enhanced original {len(old_names)} bones, replacement {total}", flush=True)
@@ -216,21 +222,7 @@ def main(job_path: str) -> None:
         moved = rebind(path, position, total, old_names)
         print(f"rebound {path.name}: {moved} indices", flush=True)
 
-    reordered = new_names[: len(old_names)] != old_names
-    if yft_changed and reordered and total <= DIRECT_LIMIT:
-        done = {Path(rel).name for rel in changed}
-        for path in sorted((enhanced / ped).glob("*.ydd")):
-            if path.name in done:
-                continue
-            target = out / ped / path.name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
-            rebind(target, position, total, old_names)
-            print(f"rebound Rockstar component {path.name}", flush=True)
-
-    keys = {}
-    for rel in [ref_value for ref_value in changed if ref_value.lower().endswith(".ydd") and ref_value not in alias]:
-        keys[rel] = drawable_key(out / rel)
+    keys = {rel: drawable_key(out / rel) for rel in first_with.values() if rel.lower().endswith(".ydd")}
     for rel, original in alias.items():
         if original in keys:
             copy_with_key(out / original, out / rel, keys[original])
