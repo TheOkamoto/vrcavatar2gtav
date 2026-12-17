@@ -45,3 +45,15 @@ The ASI appends one line per step in local time, using `[YYYY-MM-DD HH:MM:SS.mmm
 ```
 
 `Success` means the native calls completed. The script cannot independently confirm the visible model. `Timeout` means the model missed the 10-second deadline. `Skipped` identifies a configuration problem or missing ScriptHookV entry points. If binding fails, no script is registered. `Failed` indicates a missing native result or invalid new ped handle.
+
+## Visiting several models and the standard places (added after the first in-game tests)
+
+`EnhancedModelSwitch.ini` accepts `models=a,b,c` (one game session, every model in turn; `model=a` still works). Each model visits
+every `[shotN]` place: the ini `place` is `x, y, z, heading` where z is the ground (the game adds the ped's standing height itself),
+`frame=body` or `frame=face` picks the camera distance. The switch waits for the world to be ready (no loading screen, no character
+switch, the player ped exists for 4 s) using the same natives as the Legacy autotest, then sets the clock, removes the wanted level,
+hides the radar and HUD every frame and keeps the ped still and invincible during the shots.
+
+Test run with photos: `tools\handoff\enhanced\testar_asi.bat <name>` (outside the repo, in the work folder) deploys the ASI and ini, launches
+the game once, saves one photo per shot to `videos\<name>_fotos` and removes the ini afterwards so normal play is untouched.
+Known limits: scripted story phone calls still appear; there is no model-name text inside the game.

@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
+#include <cstring>
 #include <cwchar>
 #include <type_traits>
 
@@ -18,6 +20,27 @@ enum class Native : uint64_t {
     HasModelLoaded    = 0x98A4EB5D89A0C952ull,
     ReleaseModel      = 0xE532F5D78798DAABull,
     DefaultComponents = 0x45EEE61580806D63ull,
+    // Same hashes the Legacy autotest calls on this game build (vtoon_autotest.hpp).
+    SetEntityCoords   = 0x06843DA7060A026Bull,
+    SetEntityHeading  = 0x8E2530AA8ADA980Eull,
+    CollisionAtCoord  = 0x07503F7948F491A7ull,
+    SetClockTime      = 0x47C3B5848C3E45D8ull,
+    FreezePosition    = 0x428CA6DBD1094446ull,
+    SetInvincible     = 0x3882114BDE571AD4ull,  // SET_ENTITY_INVINCIBLE: Martin's men hunt the player in Los Santos in this save
+    CreateCamParams   = 0xB51194800B257161ull,
+    SetCamActive      = 0x026FB97D0A425F84ull,
+    RenderScriptCams  = 0x07E5B515DB0636FCull,
+    PointCamAtCoord   = 0xF75497BB865F0803ull,
+    DestroyCam        = 0x865908C81A2C22E9ull,
+    SetWantedLevel    = 0x39FF19C64EF7DA5Bull,
+    SetMaxWanted      = 0xAA5F02DB48D704B9ull,
+    DisplayHud        = 0xA6294919E56FF02Aull,
+    DisplayRadar      = 0xA0EBB943C300E693ull,
+    GetEntityCoords   = 0x3FEF770D40960D5Aull,  // result: three 64-bit slots, a float in the low half of each
+    HideHudComponent  = 0x6806C51AD12B83B8ull,  // HIDE_HUD_COMPONENT_THIS_FRAME
+    LoadingScreen     = 0x10D0A8F259E93EC9ull,  // IS_LOADING_SCREEN_ACTIVE
+    SwitchInProgress  = 0xD9D2CFFF49FAB35Full,  // IS_PLAYER_SWITCH_IN_PROGRESS
+    EntityExists      = 0x7239B21A38F536BAull,  // DOES_ENTITY_EXIST
 };
 
 struct ShvApi {
@@ -115,10 +138,17 @@ bool ParseNumber(const wchar_t* s, int base, uint32_t& result) {
     return true;
 }
 
+// Native arguments are 64-bit slots: a float travels as its 32 bits in the low half, a string as a pointer.
+inline uint64_t Slot(float value) { uint32_t bits; std::memcpy(&bits, &value, 4); return bits; }
+inline uint64_t Slot(bool value) { return value ? 1 : 0; }
+inline uint64_t Slot(int value) { return static_cast<uint64_t>(static_cast<int64_t>(value)); }
+inline uint64_t Slot(uint32_t value) { return value; }
+inline uint64_t Slot(const char* value) { return reinterpret_cast<uint64_t>(value); }
+
 template<class... Args>
 uint64_t* Call(Native id, Args... args) {
     shv.nativeInit(static_cast<uint64_t>(id));
-    (shv.nativePush64(args), ...);
+    (shv.nativePush64(Slot(args)), ...);
     return shv.nativeCall();
 }
 
@@ -141,40 +171,137 @@ bool WaitForModel(uint32_t hash) {
     return false;
 }
 
-void SwitchOnce() {
-    wchar_t model[256], delay[256];
-    uint32_t hash = 0, ms = 20000;
-    if (!ReadValue(L"model", model) || !model[0]) {
-        Log("Skipped: missing INI or missing, empty or oversized model");
-        return;
-    }
-    if (model[0] == L'0' && (model[1] == L'x' || model[1] == L'X'))
-        ParseNumber(model, 16, hash);
-    else
-        hash = JoaatLower(model);
-    if (!hash || !ReadValue(L"delay_ms", delay) || (*delay && !ParseNumber(delay, 10, ms))) {
-        Log("Skipped: invalid model or delay_ms");
-        return;
-    }
+struct Shot {
+    float x, y, z, heading;
+    bool face;
+};
 
-    Log("model=%ls hash=0x%08X delay_ms=%u", model, hash, ms);
-    if (ms) shv.scriptWait(ms);
-    Log("PLAYER_ID");
-    auto result = Call(Native::PlayerId);
-    if (!result) {
-        Log("Failed: no PLAYER_ID result");
-        return;
+bool ReadShot(int index, Shot& shot) {
+    wchar_t section[16], text[256], frame[16];
+    swprintf_s(section, L"shot%d", index);
+    if (!GetPrivateProfileStringW(section, L"place", L"", text, 256, iniPath)) return false;
+    text[wcscspn(text, L";")] = 0;
+    if (swscanf_s(text, L"%f , %f , %f , %f", &shot.x, &shot.y, &shot.z, &shot.heading) != 4) return false;
+    GetPrivateProfileStringW(section, L"frame", L"body", frame, 16, iniPath);
+    shot.face = wcsncmp(frame, L"face", 4) == 0;
+    return true;
+}
+
+// Visit every [shotN] place with a front camera, like the Legacy autotest: same place list for every avatar.
+void RunShots() {
+    const int hour = GetPrivateProfileIntW(L"scene", L"hour", 13, iniPath);
+    const int hold = GetPrivateProfileIntW(L"scene", L"hold_ms", 7000, iniPath);
+    int cam = 0, shots = 0;
+    uint32_t ped = 0;
+    Shot shot;
+    auto who = Call(Native::PlayerId);
+    const uint32_t player = who ? static_cast<uint32_t>(*who) : 0;
+    Call(Native::SetMaxWanted, 0);  // no police in the test scenes
+    for (int index = 1; index <= 16; ++index) {
+        if (!ReadShot(index, shot)) {
+            if (index == 1) Log("No usable [shot1] place in the ini: stopping");
+            break;
+        }
+        Call(Native::SetWantedLevel, player, 0, false);
+        Call(Native::DisplayRadar, false);  // no minimap in the frames
+        Call(Native::DisplayHud, false);
+        auto result = Call(Native::PlayerPedId);
+        ped = result ? static_cast<uint32_t>(*result) : 0;
+        if (!ped) { Log("Shot %d skipped: no ped", index); continue; }
+        Log("Shot %d: place %.2f %.2f %.2f heading %.0f frame=%s", index, shot.x, shot.y, shot.z, shot.heading, shot.face ? "face" : "body");
+        Call(Native::SetClockTime, hour, 0, 0);
+        Call(Native::SetEntityCoords, ped, shot.x, shot.y, shot.z, false, false, false, true);  // the game adds the ped's standing height itself: the ini z is the ground
+        Call(Native::SetEntityHeading, ped, shot.heading);
+        Call(Native::CollisionAtCoord, shot.x, shot.y, shot.z);
+        Call(Native::SetInvincible, ped, true);
+        shv.scriptWait(2500);  // let the area stream in and the ped land on the ground before freezing it
+        float rootX = shot.x, rootY = shot.y, rootZ = shot.z;
+        if (auto where = Call(Native::GetEntityCoords, ped, true)) {
+            const uint32_t bitsX = static_cast<uint32_t>(where[0]), bitsY = static_cast<uint32_t>(where[1]), bitsZ = static_cast<uint32_t>(where[2]);
+            std::memcpy(&rootX, &bitsX, 4);
+            std::memcpy(&rootY, &bitsY, 4);
+            std::memcpy(&rootZ, &bitsZ, 4);
+            Log("Shot %d: ped settled at %.2f %.2f %.2f", index, rootX, rootY, rootZ);
+        }
+        Call(Native::FreezePosition, ped, true);
+        const float radians = shot.heading * 0.0174533f;
+        const float dist = shot.face ? 0.95f : 2.4f, fov = shot.face ? 35.0f : 40.0f;
+        // The ini place is the standing height of the ped root; the head sits about 0.7 above it.
+        const float aimZ = rootZ + (shot.face ? 0.68f : 0.05f);
+        if (cam) Call(Native::DestroyCam, cam, false);
+        auto made = Call(Native::CreateCamParams, "DEFAULT_SCRIPTED_CAMERA", rootX - std::sin(radians) * dist,
+                         rootY + std::cos(radians) * dist, aimZ + (shot.face ? 0.0f : 0.15f), 0.0f, 0.0f, 0.0f, fov, true, 2);
+        cam = made ? static_cast<int>(*made) : 0;
+        Call(Native::PointCamAtCoord, cam, rootX, rootY, aimZ);
+        Call(Native::SetCamActive, cam, true);
+        Call(Native::RenderScriptCams, true, false, 0, true, false);
+        // Keep the HUD hidden every frame for the whole hold (the radar comes back if hidden only once).
+        const ULONGLONG until = GetTickCount64() + hold;
+        while (GetTickCount64() < until) {
+            Call(Native::DisplayRadar, false);
+            Call(Native::DisplayHud, false);
+            static const int hidden[] = {1, 3, 6, 7, 8, 9, 13};
+            for (int id : hidden) Call(Native::HideHudComponent, id);
+            shv.scriptWait(0);
+        }
+        ++shots;
     }
-    // Player index zero is valid. Copy it before the next native call.
-    const uint32_t player = static_cast<uint32_t>(*result);
+    Call(Native::RenderScriptCams, false, false, 0, true, false);
+    if (cam) Call(Native::DestroyCam, cam, false);
+    Call(Native::DisplayRadar, true);
+    Call(Native::DisplayHud, true);
+    Call(Native::SetMaxWanted, 5);
+    if (ped) {
+        Call(Native::FreezePosition, ped, false);
+        Call(Native::SetInvincible, ped, false);
+    }
+    Log("Scenes done: %d shot(s)", shots);
+}
+
+// Same "world ready" test as the Legacy autotest: no loading screen, no character switch, the player ped exists, for 4 s in a row.
+bool WaitForWorld() {
+    ULONGLONG readySince = 0;
+    const ULONGLONG start = GetTickCount64();
+    while (GetTickCount64() - start < 240000) {
+        auto ped = Call(Native::PlayerPedId);
+        const uint32_t pedHandle = ped ? static_cast<uint32_t>(*ped) : 0;
+        auto loading = Call(Native::LoadingScreen);
+        const bool noLoading = loading && !static_cast<uint32_t>(*loading);
+        auto switching = Call(Native::SwitchInProgress);
+        const bool noSwitch = switching && !static_cast<uint32_t>(*switching);
+        auto exists = Call(Native::EntityExists, pedHandle);
+        if (noLoading && noSwitch && exists && static_cast<uint32_t>(*exists)) {
+            if (!readySince) readySince = GetTickCount64();
+            if (GetTickCount64() - readySince >= 4000) {
+                Log("World ready after %llu ms", GetTickCount64() - start);
+                return true;
+            }
+        } else {
+            readySince = 0;
+        }
+        shv.scriptWait(250);
+    }
+    Log("Timeout: world not ready in 240000 ms");
+    return false;
+}
+
+// Name or 0x hash -> model hash (0 when it cannot be read).
+uint32_t ModelHash(const wchar_t* name) {
+    uint32_t hash = 0;
+    if (name[0] == L'0' && (name[1] == L'x' || name[1] == L'X')) ParseNumber(name, 16, hash);
+    else hash = JoaatLower(name);
+    return hash;
+}
+
+// Request, switch to and release one model. Returns true when the player ped changed model.
+bool SwitchTo(uint32_t hash, uint32_t player) {
     Log("REQUEST_MODEL 0x%08X (player=%u)", hash, player);
     Call(Native::RequestModel, hash);
     bool success = false;
     if (WaitForModel(hash)) {
         Log("SET_PLAYER_MODEL %u 0x%08X", player, hash);
         Call(Native::SetPlayerModel, player, hash);
-        Log("PLAYER_PED_ID");
-        result = Call(Native::PlayerPedId);
+        auto result = Call(Native::PlayerPedId);
         const uint32_t ped = result ? static_cast<uint32_t>(*result) : 0;
         if (ped) {
             Log("SET_PED_DEFAULT_COMPONENT_VARIATION %u", ped);
@@ -184,9 +311,50 @@ void SwitchOnce() {
             Log("Failed: no ped after SET_PLAYER_MODEL");
         }
     }
-    Log("SET_MODEL_AS_NO_LONGER_NEEDED 0x%08X", hash);
     Call(Native::ReleaseModel, hash);
-    if (success) Log("Success: switch sequence completed");
+    return success;
+}
+
+// `models=a,b,c` visits every model in one game session; plain `model=a` still works.
+void SwitchOnce() {
+    wchar_t list[256], delay[256];
+    if (!ReadValue(L"models", list) || !list[0]) {
+        if (!ReadValue(L"model", list) || !list[0]) {
+            Log("Skipped: missing INI or missing, empty or oversized model");
+            return;
+        }
+    }
+    uint32_t ms = 0;
+    if (!ReadValue(L"delay_ms", delay) || (*delay && !ParseNumber(delay, 10, ms))) {
+        Log("Skipped: invalid delay_ms");
+        return;
+    }
+    wchar_t* names[16];
+    int count = 0;
+    wchar_t* context = nullptr;
+    for (wchar_t* token = wcstok_s(list, L",", &context); token && count < 16; token = wcstok_s(nullptr, L",", &context)) {
+        token += wcsspn(token, L" \t");
+        for (size_t n = wcslen(token); n && (token[n - 1] == L' ' || token[n - 1] == L'\t'); --n) token[n - 1] = 0;
+        if (*token) names[count++] = token;
+    }
+    Log("%d model(s), delay_ms=%u", count, ms);
+    if (!WaitForWorld()) return;
+    if (ms) shv.scriptWait(ms);
+    auto who = Call(Native::PlayerId);
+    if (!who) {
+        Log("Failed: no PLAYER_ID result");
+        return;
+    }
+    // Player index zero is valid. Copy it before the next native call.
+    const uint32_t player = static_cast<uint32_t>(*who);
+    int done = 0;
+    for (int index = 0; index < count; ++index) {
+        const uint32_t hash = ModelHash(names[index]);
+        if (!hash) { Log("Model %d/%d %ls skipped: unreadable name", index + 1, count, names[index]); continue; }
+        Log("Model %d/%d: %ls hash=0x%08X", index + 1, count, names[index], hash);
+        if (SwitchTo(hash, player)) { RunShots(); ++done; }
+    }
+    if (done) Log("Success: %d of %d model(s) done", done, count);
 }
 
 void ScriptMain() {
@@ -198,18 +366,29 @@ void ScriptMain() {
     }
     for (;;) shv.scriptWait(1000);
 }
+
+// The ASI loader loads plugins alphabetically, before ScriptHookV.dll is in the process: wait for it on a thread (never inside
+// DllMain, which holds the loader lock), then register the script.
+DWORD WINAPI RegisterWhenReady(LPVOID param) {
+    HMODULE self = static_cast<HMODULE>(param);
+    for (int tries = 0; tries < 600 && !GetModuleHandleW(L"ScriptHookV.dll"); ++tries) Sleep(500);
+    if (!shv.Bind()) {
+        Log("Skipped: missing ScriptHookV.dll or incomplete script/native table");
+        return 0;
+    }
+    Sleep(1000);  // let ScriptHookV finish its own start-up before registering
+    shv.scriptRegister(self, ScriptMain);
+    registered = true;
+    Log("ScriptMain registered (ScriptHookV found after waiting)");
+    return 0;
+}
 } // namespace
 
 BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         if (!SetPaths(self)) return FALSE;
-        if (!shv.Bind()) {
-            Log("Skipped: missing ScriptHookV.dll or incomplete script/native table");
-            return TRUE;
-        }
-        shv.scriptRegister(self, ScriptMain);
-        registered = true;
-        Log("ScriptMain registered");
+        HANDLE thread = CreateThread(nullptr, 0, RegisterWhenReady, self, 0, nullptr);
+        if (thread) CloseHandle(thread);
     } else if (reason == DLL_PROCESS_DETACH && registered && shv.scriptUnregister) {
         shv.scriptUnregister(self);
     }
