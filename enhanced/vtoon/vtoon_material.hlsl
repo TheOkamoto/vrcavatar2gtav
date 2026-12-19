@@ -36,6 +36,7 @@ struct MaterialOutput {
     float4 albedo : SV_Target0;
 #if defined(VTOON_PARITY) && !defined(VTOON_FORWARD)
     float4 specular : SV_Target2;
+    float4 ambientMix : SV_Target3;
 #endif
 };
 #ifdef VTOON_FORWARD
@@ -113,6 +114,13 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         float hairLum = dot(lit, float3(0.2126, 0.7152, 0.0722));
         lit = lerp(hairLum.xxx, lit, lerp(0.70, 1.0, direct));
         lit *= lerp(0.75, 5.75, direct);
+        // Hair triangles crossing the alpha cutoff also contain fully opaque
+        // texels. Match their forward light to the deferred side of the cut
+        // without changing coverage or dimming the transparent tips.
+        float join = smoothstep(0.65, 0.98, texel.a);
+        float3 matchGain = lerp(float3(0.68, 0.94, 0.85),
+                                float3(0.97, 0.91, 0.82), direct);
+        lit *= lerp(float3(1,1,1), matchGain, join);
     }
     float refLum = max(ambient + 0.25 * sun, 0.05);
     float alpha = LegacyOpacity(opacity, hair, m.flagsMisc.x > 7.5,
@@ -126,6 +134,15 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     // Recover some headroom in the diffuse term before native deferred light.
     // The face under the bangs and the hair lose most light indoors.
     bool face = abs(m.flagsMisc.x - 2.0) < 0.5;
+    // Legacy stores natural and artificial ambient terms as sqrt(ao/2).
+    // Gen9 has a different exposure response. Keep native shading and mix
+    // only on the face and opaque hair. No exposure boost on forward bangs.
+    float ambientZ = face ? 0.84 : 0.61;
+    float2 ambientTerms = sqrt(0.5 * saturate(float2(ambientZ * 0.65 + 0.35, ambientZ + 0.30)));
+    float weight = face ? 0.45 : (hair ? 0.38 : 0.0);
+    ambientTerms.x = lerp(ambientTerms.x, face ? 0.94 : 0.84, direct);
+    weight = lerp(weight, face ? 0.86 : (hair ? 0.54 : 0.0), direct);
+    result.ambientMix = float4(ambientTerms, 0, weight);
     if (cloth) {
         float3 diffuse = base * base;
         lit = min(lit, diffuse + 0.68 * max(lit - diffuse, 0.0));

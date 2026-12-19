@@ -312,10 +312,19 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
     }
     copy.BlendState.RenderTarget[0].RenderTargetWriteMask =
         D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
-    // The parity shader has a second output. Leave native coverage, normals,
-    // AO, motion vectors and all alpha channels untouched.
-    if (materialEnabled && parityEnabled)
+    // The parity shader also writes specular and ambient terms. Leave native coverage, normals,
+    // motion vectors and all alpha channels untouched.
+    if (materialEnabled && parityEnabled) {
         copy.BlendState.RenderTarget[2].RenderTargetWriteMask = copy.BlendState.RenderTarget[0].RenderTargetWriteMask;
+        // Bound ambient occlusion only on classified opaque character draws.
+        // Keep the blue and alpha channels of the native fourth target.
+        auto& ambient = copy.BlendState.RenderTarget[3];
+        ambient.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
+        ambient.BlendEnable = TRUE;
+        ambient.BlendOp = D3D12_BLEND_OP_ADD;
+        ambient.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        ambient.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    }
     entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
 
     entry.pipeline = &p;

@@ -28,6 +28,29 @@ class BuilderTest(unittest.TestCase):
         with patch.object(sys, "argv", ["builder.py", *args]):
             self.assertEqual(builder.main(), 0)
 
+    def test_connected_hair_sheets(self):
+        from types import SimpleNamespace
+        import blender_hair_helper as hair
+
+        def triangle(index, slot, first, second, third):
+            edges = [(first, second), (second, third), (third, first)]
+            return SimpleNamespace(index=index, material_index=slot,
+                                   edge_keys=[tuple(sorted(edge)) for edge in edges])
+
+        mesh = SimpleNamespace(polygons=[
+            triangle(0, 4, 0, 1, 2),
+            triangle(1, 4, 2, 1, 3),
+            triangle(2, 4, 2, 3, 4),
+            triangle(3, 4, 4, 5, 6),  # vertex contact only
+            triangle(4, 5, 3, 4, 7),  # another material
+            triangle(5, 7, 8, 9, 10),  # transparent lens
+            triangle(6, 7, 9, 8, 11),
+        ])
+        selected = {0, 5}
+        self.assertEqual(hair._whole_hair_strands(mesh, selected, {4, 5}), {0, 1, 2, 5})
+        self.assertEqual(selected, {0, 5})
+        self.assertEqual(hair._whole_hair_strands(mesh, selected, set()), selected)
+
     def test_single(self):
         for language in ("pt", "ja", "en"):
             self.run_cli("--source", "scene.unity", "--target-ped", "player_zero",
