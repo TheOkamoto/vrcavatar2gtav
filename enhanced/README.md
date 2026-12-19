@@ -3,12 +3,63 @@
 Replace story NPCs (`ig_*`) and protagonists (`player_*`) with avatars from the builder.
 Only GTA V Enhanced is required. OpenRPF loads the generated archives in game.
 
+## Enhanced e Legacy
+
+O Enhanced está em desenvolvimento. Os testes usam o modo história com OpenRPF, atlas 4K e ray tracing, DLSS e geração de quadros desligados. A instalação do Legacy não é necessária para converter um avatar.
+
+| Recurso | Legacy | Enhanced |
+| --- | --- | --- |
+| Renderização | DirectX 11, VToon com iluminação diferida | DirectX 12, ASI nativo experimental, sem ReShade |
+| Modelos | Gen8 | Gen9, com esqueleto nativo ou conversão de pacotes Gen8 |
+| Builder | Pipeline Unity e Blender original | Mesmos argumentos de CLI e barra em PT, EN e JA. Cadastro separado em enhanced_build e saída automática do CMD em 10 s |
+| Texturas | Atlas 8K utilizável | 4K BC3 com mips. 8K adiado por falha visual |
+| Rosto e franja | Transferência de luz da superfície opaca vizinha | Aproximação por horário e ambiente. Ainda há diferenças de exposição e cor |
+| Animator | Camadas e controles em tempo real | NDMF, Modular Avatar e FX avaliados na pose inicial das malhas HIGH. Menus e troca dinâmica pendentes |
+| Física | Runtime de PhysBones do Legacy | Builder exporta os dados. A simulação completa no jogo ainda não foi validada |
+
+### Instalação de teste
+
+1. Configure o projeto e indique o diretório do Enhanced. Feche o jogo e faça backup dos arquivos de mods existentes.
+2. Configure VRC2GTAV_ENHANCED_MODS_DIR para uma pasta vazia de teste. Compile o avaliador do Animator e execute o builder abaixo com a cena e o bake NDMF correspondentes.
+3. Confira o log, o YFT, o YDD e o atlas. Copie os RPFs gerados para a pasta mods do Enhanced mantendo os subdiretórios, inclusive os DLCs. Preserve os originais fora de mods.
+4. Para testar o shader, compile o ASI com o perfil do mesmo avatar e use o VToonTrace.txt do pacote gerado. O modo experimental vtoon-forward separa cabelo e outras transparências. Não reutilize um filtro de outra malha.
+5. Após o teste, feche o jogo, retire os arquivos temporários e restaure os backups. O gerenciador interativo e o runtime completo do Legacy continuam separados.
+
+## Build an avatar
+
+Use the shared builder from a Windows console with a configured vrc2gtav.cfg.
+Set VRC2GTAV_ENHANCED_DIR to the Enhanced game directory if it differs from E:\GTAVEnhanced.
+The launcher uses the Legacy console banner, progress bar and a 10-second automatic exit on success or failure.
+Set VRC2GTAV_LOG_FILE to mirror the console to a UTF-8 log. Keep stdout attached.
+
+    enhanced\builder.bat --help
+    enhanced\builder.bat --slots-json slots.json --lang pt
+    enhanced\builder.bat --source Assets\Shinano.unity --avatar-name "Shinano Eternal Reunion" --target-ped player_zero --atlas-size 4096 --animator-export --animator-ndmf-bake er.json --no-deploy
+
+The common builder keeps the Enhanced registry and intermediate assets under
+`<project_root>/enhanced_build`. Use a new NDMF export whose referenced assets still exist.
+Run `enhanced\vtoon\build_animator.bat` before conversion for startup pose evaluation.
+The optional `animator_runtime/startup_parameters.txt` takes one NAME=VALUE per line.
+This applies one initial pose to HIGH meshes. Live menu changes are still pending.
+For compatible meshes the Gen9 worker also writes a per-character draw filter in
+`5_rpf_package/VToonTrace.txt`. Regenerate it after changing the mesh or Animator.
+The builder leaves ASI installation and the selection of the active filter to the test launcher.
+
+`--no-deploy` stops before Gen9 conversion. `--no-repack` writes loose Gen9 files under
+`mods/loose` for inspection. Only packed deployments are tracked by `--restore-all`.
+For an isolated build, set VRC2GTAV_ENHANCED_MODS_DIR to a separate output folder.
+Use the direct replacement commands below for existing packages.
+
+## Replace a built avatar
+
     enhanced\replace_avatar.bat ig_davenorton player_two --dry-run
     enhanced\replace_avatar.bat ig_davenorton player_two
 
 Run from the repository root. The batch launcher keeps the console attached for the apt-style
 `terminal_progress.py` bar. Redirected output includes `[PROGRESS pct=...]` lines.
 A dry run checks the inputs and lists base archive replacements without converting or writing mods.
+Use `--lang pt`, `--lang en` or `--lang ja` to select the progress label. The default `--lang auto`
+checks `VRC2GTAV_LANG`, the optional project language setting and then the system locale.
 
 ## Inputs
 
@@ -20,10 +71,14 @@ By default, `npcs` is next to the repository. For each ped, keep these builder o
 | `5_rpf_package/uppr_000_u.ydd` | `<ped>/uppr_000_u.ydd` |
 | `3_textures_gtav/<ped>_atlas.ytd` | `<ped>/uppr_diff_000_a_uni.ytd` |
 
-The atlas keeps its internal texture name. All other `.ydd` and `.ytd` slots in the Enhanced ped folder,
-including alternate outfits, receive empty components. Metadata and cloth files stay in place.
-The drawable comes from `common_assets.dummy_ydd` in the project configuration or
-`_deploy_tools/head_000_r.ydd` without a config. RAGE builds a 16x16 placeholder texture.
+For a standalone package, place `<ped>_atlas.ytd` next to the YFT and YDD in `5_rpf_package`.
+If both copies exist, the builder's `3_textures_gtav` atlas takes priority.
+
+The atlas keeps its internal texture name. Alternate torso slots use the same avatar and atlas.
+Other `.ydd` and `.ytd` slots come from the Enhanced ped directory and receive empty components.
+Metadata and cloth files stay in place. The empty drawable is bundled at
+`_deploy_tools/head_000_r.ydd`. RAGE builds a 16x16 placeholder texture.
+Enhanced ignores game and asset paths in `vrc2gtav.cfg`.
 
 `gen9_worker.py` uses Blender's Python with szio and pymateria. It converts each distinct gen8
 input once per ped, restores fragment fields, handles the two skeleton layouts and keys each
@@ -33,11 +88,12 @@ drawable by the JOAAT of its filename without the extension.
 
 `replace_avatar.py` rebuilds `x64e.rpf` for story NPCs and `x64v.rpf` for protagonists.
 It also empties conflicting slots under `update/x64/dlcpacks/<pack>/dlc.rpf`.
-Each archive starts from the original Enhanced installation. Pass all peds you want in the same
+Repacking preserves an existing mod archive when present. Pass all peds you want in the same
 archive together, including peds that share a DLC.
 
 | Variable | Default |
 | --- | --- |
+| `VRC2GTAV_LANG` | `auto` for the progress bar and shared messages (`pt`, `en`, `ja`) |
 | `VRC2GTAV_NPCS_DIR` | `<work folder>/npcs` |
 | `VRC2GTAV_ENHANCED_DIR` | `E:\GTAVEnhanced` |
 | `VRC2GTAV_ENHANCED_MODS_DIR` | `<Enhanced>/mods` for both base and DLC archives |
@@ -48,5 +104,103 @@ archive together, including peds that share a DLC.
 Use a fresh temporary work path separate from the inputs and output. The command removes
 its work directory on success and leaves it for diagnosis on failure.
 
-The VToon shader, PhysBones and related ASI features are still unavailable in Enhanced.
-Hidden accessories may show, and avatar cloth and physics are unavailable.
+## VToon DX12 development
+
+The in-game renderer still uses the native Enhanced shader. Hidden accessories may show,
+and PhysBones, cloth and other ASI features remain unavailable.
+
+The standalone test needs x64 MSVC Build Tools, a Windows SDK with DXC and a Shader Model 6
+D3D12 device. From the repository root, use one of the following commands.
+
+    enhanced\vtoon\build_test.bat
+    enhanced\vtoon\build_test.bat --hardware
+    enhanced\vtoon\build_test.bat --compile-only
+    enhanced\vtoon\build_test.bat --hardware --atlas "I:\path\atlas.dds" 1
+
+The default adapter is WARP. Hardware mode selects DXGI adapter 0. The optional atlas
+test accepts an absolute path to a square DXT5 DDS and the expected profile ID (1–31,
+or 0 for an unmarked texture). It uploads mip 0 as BC3 UNORM and verifies the two
+identifier blocks on the device. It runs separately from the synthetic rendering test.
+Resizing preserves valid solid ID blocks at 8 × 4 pixels. Rebuild old downscaled atlases
+from the marked source before using identification.
+
+The build tool consumes only the HLSL headers in `scripts/vtoon_asi` from this checkout.
+It writes the DXIL and test executables to `../staging/enhanced_vtoon` relative to the
+repository. No game installation or D3D11 device is needed. The renderer uses a private
+pixel descriptor table (b0–b13, then t0–t24), static samplers and single-sample targets.
+The synthetic VS and engine constants are fixtures. The tests check the five G-buffer
+outputs, directional light, shadow, LUT selection, depth rejection and hair blending.
+## Native Story Mode test for Michael
+
+The optional `vtoon-material` ASI uses the exported player_zero materials and the
+converted HIGH mesh. It replays only matching opaque draws with depth equality
+and RGB writes to target 0. The native deferred renderer still applies world lighting.
+Gen9 uses five colour targets already. None is available for the Legacy mask.
+
+Build with Visual Studio x64, the Windows SDK (DXC), Python and Pillow. Set
+`VTOON_PACKAGE` to the absolute path of the builder's player_zero directory.
+The package needs the atlas manifest and the matching INI and PNG profiles.
+Builds are avatar-specific. Do not reuse the binary with a different package.
+
+    enhanced\vtoon\build_trace.bat
+
+This generates `VToonTrace.asi` in `staging\enhanced_vtoon` under the work
+directory and runs WARP tests. Use the Python shipped with Blender with the
+same pymateria installation as the Gen9 converter to generate the matching filter.
+
+    python -I -B enhanced\vtoon\vtoon_geometry.py "path\to\converted\uppr_000_u.ydd" "path\to\VToonTrace.txt" --site "path\to\site-packages"
+
+Use only in offline Story Mode with ScriptHookV and the ASI loader. Keep the
+ASI and TXT together next to the game executable for the test. Remove both
+after closing the game. Inspect `VToonTrace.log` for panel upload, successful
+pipelines, draw count and skipped bindings. The first five minutes are logged.
+The material mode stays active for the session.
+
+The filter checks the Gen9 shader pair, target formats, index and vertex counts,
+stride, 4K atlas dimensions and character marker 1. The optional diagnostic
+`--mode vtoon-untagged` also accepts ID 0 for old 4K builds. A valid marker is
+preferable. Other diagnostics include `trace`, `preview-uv`, `preview-atlas`
+(swaps green and blue), `preview-inputs` (coloured strips) and `vtoon-lit`
+(region samples only). Diagnostic modes without material buffers stop after five minutes.
+
+The opaque material mode uses the shared VToon surface evaluator, per-pixel LUT,
+feature, glitter and shadow masks, and MatCap. It estimates the key direction
+from game time, reads the rendered camera orientation and reduces directional
+lighting indoors. The native sun vector, per-pixel camera position, second
+normal map, forward alpha and the separate deferred overlay remain open work.
+The supported shader pairs are version-specific. Recheck after game updates.
+
+### Comparing VToon with Legacy
+
+Use the same avatar, outfit, camera script and 4K atlas for both games. Render
+the same Unity scene root in batch mode. Keep resolution scaling, frame
+generation and ray tracing off throughout parity work. Compare against Legacy
+first and record Unity lighting separately. Reserve RT and DLSS for the final
+validation pass. Keep test profiles and archives separate from installed mods.
+
+The experimental vtoon-parity mode uses the same geometry and atlas checks
+as vtoon-material. It biases hair normals upward and caps the face and hair
+gain by the largest linear RGB component. It also tests writing zero to RGB
+on target 2. This target still needs confirmation in Gen9. Keep the original
+material mode as a control. The viewport in the trace is the last observed
+single viewport on a matching draw. It cannot establish a DLSS quality mode.
+
+Use asi/watch_enhanced.bat with -GameDir followed by the install directory
+to follow existing ASI logs on Windows. The console reports the source of
+each line. OpenRPF details depend on whether the loader emits its own log.
+Use -Once for a snapshot.
+
+Offline checks in enhanced/vtoon
+
+- Run vtoon_compare.py without arguments for RGB bounds and ratio tests.
+  Pass a JSON sampling plan for PNG measurements. Each scene maps named
+  inputs to an image path and normalized regions. Include a legacy reference
+  in each scene. Coordinates are left, top, right, bottom relative to the PNG.
+- Run vtoon_uv_report.py --site SITE YDD MANIFEST with the converter Python.
+  Use --gen8 for the source package. Cross-check the reported HIGH signatures
+  with the actual Gen9 trace. A transparent draw may span multiple materials.
+- build_test.bat and build_test.bat --hardware exercise the offline hair and
+  lens passes. build_trace.bat checks the five-target blend and depth snapshot.
+  The live ASI still leaves alpha to the game. On candidate=alpha lines,
+  rgb and alpha list D3D12 source factor, destination factor and blend operation
+  in that order. Inspect each target mask and zWrite before changing this pass.

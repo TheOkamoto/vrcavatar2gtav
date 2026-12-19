@@ -9,4 +9,5 @@ set CODE=%errorlevel%
 >"%~dp0..\..\staging\enhanced_replace.done" echo %CODE%
 echo.
 if %CODE%==0 (echo Pronto.) else (echo FALHOU com o codigo %CODE%.)
-timeout /t 60
+timeout /t 10 /nobreak
+exit /b %CODE%

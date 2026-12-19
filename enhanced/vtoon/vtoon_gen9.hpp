@@ -1,0 +1,121 @@
+#pragma once
+// Gen9 Story Mode: append private root arguments without replacing the game's heaps.
+#include <array>
+#include <algorithm>
+#include <cmath>
+#include <atomic>
+#include <d3d12.h>
+#include <wrl/client.h>
+
+namespace vtoon_gen9 {
+using Microsoft::WRL::ComPtr;
+using Signature = ID3D12RootSignature;
+using List = ID3D12GraphicsCommandList;
+using Handle = D3D12_GPU_DESCRIPTOR_HANDLE;
+struct Tables {
+    Signature* signature{};
+    Handle gpu[3]{};
+    void Bind(Signature* next) {
+        if (signature != next) *this = Tables{next};
+    }
+    bool Complete(Signature* expected) const {
+        return signature && signature == expected && gpu[0].ptr && gpu[1].ptr && gpu[2].ptr;
+    }
+};
+inline void (STDMETHODCALLTYPE* setRoot)(List*, Signature*);
+inline void (STDMETHODCALLTYPE* setTable)(List*, UINT, Handle);
+inline void (STDMETHODCALLTYPE* setHeaps)(List*, UINT, ID3D12DescriptorHeap* const*);
+
+struct Lighting {
+    float back[3], outdoor, right[3], time;
+    UINT allowUntagged{};
+    float alphaBoost{1.f};
+    UINT unityHair{1}, layer{};
+};
+static_assert(sizeof(Lighting) == 12 * sizeof(float));
+// Camera angles and clock are sampled in the script, never from a render callback.
+// Store a single consistent packet to avoid tearing across threads.
+inline std::atomic<UINT64> frame{};
+inline UINT64 Pack(float pitch, float yaw, unsigned minutes, bool outside) {
+    auto angle = [](float degrees) {
+        return UINT64(int(std::round(std::remainder(degrees,360.f) * 100.f)) + 18000);
+    };
+    return angle(pitch) | (angle(yaw) << 16) | (UINT64(minutes) << 32) |
+        (UINT64(outside) << 48) | (1ull << 49);
+}
+inline Lighting Decode(UINT64 word) {
+    auto radians = [](UINT64 v) { return (int(v & 65535) - 18000) * 0.000174532925f; };
+    const float pitch = radians(word), yaw = radians(word >> 16);
+    const float s = std::sin(yaw), c = std::cos(yaw), cp = std::cos(pitch);
+    return {{s*cp, -c*cp, -std::sin(pitch)}, float((word >> 48) & 1),
+            {c,s,0.f}, float((word >> 32) & 65535) / 60.f};
+}
+inline ComPtr<ID3D12Resource> masks;
+inline HRESULT Upload(ID3D12Device* device, const void* data, SIZE_T bytes) {
+    if (!data || bytes != 4ull*(1536*512 + 2048*2048 + 1024*512)) return E_INVALIDARG;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC d{};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    d.Width = bytes;
+    d.Height = d.SampleDesc.Count = 1;
+    d.DepthOrArraySize = d.MipLevels = 1;
+    d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    HRESULT result = device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,
+        D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&masks));
+    if (FAILED(result)) return result;
+    D3D12_RANGE empty{};
+    void* cpu{};
+    result = masks->Map(0,&empty,&cpu);
+    if (FAILED(result)) return result;
+    std::memcpy(cpu,data,bytes);
+    masks->Unmap(0,nullptr);
+    return S_OK;
+}
+
+inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signature** target) {
+    ComPtr<ID3D12VersionedRootSignatureDeserializer> reader;
+    HRESULT hr = D3D12CreateVersionedRootSignatureDeserializer(blob,size,IID_PPV_ARGS(&reader));
+    if (FAILED(hr)) return hr;
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* source{};
+    hr = reader->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1,&source);
+    if (FAILED(hr)) return hr;
+    auto expanded = *source;
+    auto& d = expanded.Desc_1_1;
+    if (d.NumParameters != 3) return E_INVALIDARG;
+    D3D12_ROOT_PARAMETER1 params[5]{};
+    for (UINT i = 0; i < 3; ++i) {
+        if (d.pParameters[i].ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return E_INVALIDARG;
+        params[i] = d.pParameters[i];
+    }
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[3].Descriptor = {0,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[4].Constants = {0,3,UINT(sizeof(Lighting)/4)};
+    params[3].ShaderVisibility = params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    d.NumParameters = 5;
+    d.pParameters = params;
+    // The Gen9 sampler table is bindless. Use a private static sampler for atlas mips.
+    D3D12_STATIC_SAMPLER_DESC samplers[9]{};
+    if (d.NumStaticSamplers > 8) return E_INVALIDARG;
+    if (d.NumStaticSamplers) std::copy_n(d.pStaticSamplers, d.NumStaticSamplers, samplers);
+    auto& sm = samplers[d.NumStaticSamplers++];
+    sm.Filter = D3D12_FILTER_ANISOTROPIC;
+    sm.MaxAnisotropy = 4;
+    sm.AddressU = sm.AddressV = sm.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sm.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    sm.MaxLOD = D3D12_FLOAT32_MAX;
+    sm.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    sm.RegisterSpace = 3;
+    d.pStaticSamplers = samplers;
+    ComPtr<ID3DBlob> serialized;
+    hr = D3D12SerializeVersionedRootSignature(&expanded,&serialized,nullptr);
+    if (FAILED(hr)) return hr;
+    return device->CreateRootSignature(0,serialized->GetBufferPointer(),serialized->GetBufferSize(),IID_PPV_ARGS(target));
+}
+inline void Rebind(List* list, Signature* signature, const Tables& tables) {
+    setRoot(list,signature);
+    for (UINT i = 0; i < 3; ++i) setTable(list,i,tables.gpu[i]);
+}
+} // namespace vtoon_gen9

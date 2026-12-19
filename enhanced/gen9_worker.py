@@ -99,7 +99,10 @@ def shrink_oversized(path: Path, shrink: dict) -> None:
     result = gen9.TextureDictionary.import_rsc(str(path)).result
     texture = list(result.textures.values())[0]
     side = int(shrink["max_side"])
-    if max(texture.width, texture.height) <= side:
+    # A native 4K builder atlas may have only its base mip. Generate its
+    # BC3 chain as well, leaving smaller textures and existing chains intact.
+    needs_chain = side == texture.width == texture.height == 4096 and len(list(texture.mips)) == 1
+    if max(texture.width, texture.height) <= side and not needs_chain:
         return
     scratch = path.with_suffix(".shrink")
     scratch.mkdir(exist_ok=True)
@@ -112,7 +115,8 @@ def shrink_oversized(path: Path, shrink: dict) -> None:
     texture.import_dds(str(small_dds))
     gen9.TextureDictionary.export_rsc(result, str(path))
     shutil.rmtree(scratch, ignore_errors=True)
-    print(f"shrunk {path.name} to {side}", flush=True)
+    action = "generated mips for" if needs_chain else "shrunk"
+    print(f"{action} {path.name} ({side}px)", flush=True)
 
 
 def restore_fragment(source: Path, converted: Path) -> None:
@@ -205,14 +209,24 @@ def main(job_path: str) -> None:
         else:
             first_with[key] = rel
     print(f"{len(sources)} files, {len(first_with)} distinct to convert", flush=True)
+    yft_rel = f"{ped}.yft"
+    with sources[yft_rel].open("rb") as stream:
+        native_fragment = stream.read(8) == struct.pack("<4sI", b"RSC7", 171)
     for number, rel in enumerate(first_with.values(), 1):
-        convert(sources[rel], out / rel)
+        if native_fragment and rel == yft_rel:
+            shutil.copyfile(sources[rel], out / rel)
+        else:
+            convert(sources[rel], out / rel)
+        if rel.lower() == f"{ped}/uppr_000_u.ydd".lower():
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from animator_gen9 import apply_startup_pose
+            apply_startup_pose(gen9, out / rel, sources[rel], ped)
         if job.get("shrink") and rel.lower().endswith(".ytd"):
             shrink_oversized(out / rel, job["shrink"])
         print(f"[WORKER {number}/{len(first_with)}] {rel}", flush=True)
 
-    yft_rel = f"{ped}.yft"
-    restore_fragment(sources[yft_rel], out / yft_rel)
+    if not native_fragment:
+        restore_fragment(sources[yft_rel], out / yft_rel)
     old_names, new_names = bone_names(enhanced / yft_rel), bone_names(out / yft_rel)
     position = {name: loop_number for loop_number, name in enumerate(new_names)}
     total = len(new_names)
@@ -234,6 +248,16 @@ def main(job_path: str) -> None:
 
     for path in sorted(out.rglob("*.ydd")):
         check = gen9.DrawableDictionary.import_rsc(str(path)).result
+        if job.get("draw_filter") and path == out / ped / "uppr_000_u.ydd":
+            # Recompute from final Gen9 buffers. Animator and Blender can change
+            # vertex counts even when index counts and materials stay identical.
+            from vtoon.vtoon_geometry import geometry, write_filter
+            output = Path(job["draw_filter"])
+            output.unlink(missing_ok=True)
+            try:
+                write_filter(geometry(check), output, "vtoon-forward")
+            except ValueError as error:
+                print(f"[VToon] {ped}: {error}", flush=True)
         assert drawable_key(path) == joaat(path.stem), f"{path.name}: wrong drawable key"
         for drawable in check.drawables.values():
             direct = total <= DIRECT_LIMIT

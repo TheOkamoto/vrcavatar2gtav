@@ -1,0 +1,48 @@
+#pragma once
+#include "vtoon_gen9.hpp"
+namespace vtoon_gen9 {
+inline void (*scriptWait)(DWORD);
+inline void (*init)(UINT64);
+inline void (*push)(UINT64);
+inline UINT64* (*call)();
+
+inline UINT64 Read(UINT64 hash) {
+    init(hash);
+    auto result = call();
+    return result ? result[0] : 0;
+}
+inline void Scene() {
+    for (;;) {
+        // GET_FINAL_RENDERED_CAM_ROT(2), including scripted shot cameras.
+        init(0x5B4E4C817FCC2DFBull);
+        push(2);
+        if (auto result = call()) {
+            float pitch{}, yaw{};
+            std::memcpy(&pitch, result, 4);
+            std::memcpy(&yaw, result + 2, 4);
+            const unsigned hours = unsigned(Read(0x25223CA6B4D20B7Full));
+            const unsigned minutes = unsigned(Read(0x13D2B8ADD79640F2ull));
+            const auto ped = Read(0xD80958FC74E988A6ull);
+            init(0x2107BA504071A6BBull);
+            push(ped);
+            auto inside = call();
+            if (inside && ped && hours < 24 && minutes < 60 && std::isfinite(pitch) && std::isfinite(yaw))
+                frame.store(Pack(pitch,yaw,60*hours+minutes, unsigned(*inside) == 0));
+        }
+        scriptWait(0);
+    }
+}
+inline bool Subscribe(HMODULE shv, HMODULE self) {
+    using Register = void(*)(HMODULE,void(*)());
+    auto bind = [shv](auto& fn, const char* symbol) {
+        fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(GetProcAddress(shv,symbol));
+        return fn != nullptr;
+    };
+    Register subscribe{};
+    if (!bind(subscribe,"?scriptRegister@@YAXPEAUHINSTANCE__@@P6AXXZ@Z") ||
+        !bind(scriptWait,"?scriptWait@@YAXK@Z") || !bind(init,"?nativeInit@@YAX_K@Z") ||
+        !bind(push,"?nativePush64@@YAX_K@Z") || !bind(call,"?nativeCall@@YAPEA_KXZ")) return false;
+    subscribe(self,Scene);
+    return true;
+}
+} // namespace vtoon_gen9

@@ -1,6 +1,6 @@
 """Replace GTA V Enhanced peds using builder outputs and the game's own component names.
 
-    python replace_avatar.py ig_davenorton player_zero player_one player_two [--dry-run]
+    python replace_avatar.py ig_davenorton player_zero player_one player_two [--dry-run] [--lang auto|pt|en|ja]
 
 Read gen8 assets from <npcs>/<ped> and write OpenRPF archives under <Enhanced>/mods.
 Override paths with VRC2GTAV_NPCS_DIR, VRC2GTAV_ENHANCED_DIR, VRC2GTAV_ENHANCED_MODS_DIR,
@@ -8,12 +8,14 @@ VRC2GTAV_BLENDER_DIR, VRC2GTAV_RAGE and VRC2GTAV_WORK_DIR.
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -22,8 +24,8 @@ ROOT = REPO.parent  # the work folder: tools/, staging/ and BlenderTools/ live n
 sys.path.insert(0, str(REPO / "scripts" / "common_tools"))
 
 import terminal_progress  # noqa: E402
+import vrc2gtav_i18n as project_i18n  # noqa: E402
 from npc_registry_helper import build_rpf7_open_streaming  # noqa: E402
-from vrc2gtav_paths import get_dummy_ydd_path, has_project_config_file  # noqa: E402
 
 NPCS = Path(os.environ.get("VRC2GTAV_NPCS_DIR", ROOT / "npcs"))
 ENHANCED = Path(os.environ.get("VRC2GTAV_ENHANCED_DIR", r"E:\GTAVEnhanced"))
@@ -49,13 +51,17 @@ KINDS = {
 }
 
 
+def message(key, **values):
+    return project_i18n.translate("enhanced." + key, **values)
+
+
 def say(percent: float, text: str) -> None:
     print(f"[PROGRESS pct={percent:.1f}] {text}", flush=True)
 
 
 def rage(*args) -> None:
     env = dict(os.environ, RAGE_NO_UPDATE_CHECK="1")
-    subprocess.run([str(RAGE), "--exe", str(ENHANCED_EXE), *map(str, args)], env=env, check=True, stdout=subprocess.DEVNULL)
+    terminal_progress.run_child([str(RAGE), "--exe", str(ENHANCED_EXE), *map(str, args)], env=env, check=True)
 
 
 def build_dummy_texture(target: Path) -> None:
@@ -67,18 +73,28 @@ def build_dummy_texture(target: Path) -> None:
     rage("textures", "build", "--mips", "1", "-o", target, image)
 
 
-def avatar_inputs(ped: str) -> dict:
-    package = NPCS / ped / "5_rpf_package"
+def avatar_inputs(ped: str, packages=None) -> dict:
+    avatar = NPCS / ped
+    package = avatar / "5_rpf_package"
+    # Prefer the builder's live atlas over a potentially older copy in an exported package.
+    atlas = avatar / "3_textures_gtav" / f"{ped}_atlas.ytd"
+    if packages is not None:
+        package, atlas = packages[ped]
+    if not atlas.is_file():
+        packed = package / atlas.name
+        if not packed.is_file():
+            raise SystemExit(f"missing build input: {atlas} or {packed}")
+        atlas = packed
     return {
         f"{ped}.yft": package / f"{ped}.yft",
         f"{ped}/{BODY}": package / BODY,
-        f"{ped}/{ATLAS}": NPCS / ped / "3_textures_gtav" / f"{ped}_atlas.ytd",
+        f"{ped}/{ATLAS}": atlas,
     }
 
 
-def replacement_sources(ped: str, enhanced_files: Path, dummies: dict) -> dict:
+def replacement_sources(ped: str, enhanced_files: Path, dummies: dict, packages=None) -> dict:
     """Only replace slots present in the Enhanced archive. Preserve metadata and cloth."""
-    sources = avatar_inputs(ped)
+    sources = avatar_inputs(ped, packages)
     for rel in sources:
         if not (enhanced_files / rel).is_file():
             raise SystemExit(f"missing Enhanced slot: {rel}")
@@ -122,17 +138,18 @@ def find_dlc_overrides(peds: list) -> dict:
     return found
 
 
-def override_dlc_packs(peds: list, samples: dict) -> None:
+def override_dlc_packs(peds: list, samples: dict, report=say) -> None:
     """Write mods/update/x64/dlcpacks/<pack>/dlc.rpf for every pack that overrides one of the peds, with those files emptied."""
     overrides = find_dlc_overrides(peds)
     if not overrides:
         return
     for index, (dlc, nested_map) in enumerate(overrides.items()):
         pack = dlc.parent.name
-        say(95.0 + 4 * index / len(overrides), f"DLC pack {pack}: emptying {sum(map(len, nested_map.values()))} files")
+        report(95.0 + 4 * index / len(overrides), f"{pack}: " + message("dlc", count=sum(map(len, nested_map.values()))))
         work = WORK / f"dlc_{pack}"
         outer_dir = work / "outer"
-        rage("extract", "-o", outer_dir, dlc)
+        existing = MODS / dlc.relative_to(ENHANCED)
+        rage("extract", "-o", outer_dir, existing if existing.is_file() else dlc)
         for nested, files in nested_map.items():
             nested_file = outer_dir / nested
             nested_dir = work / "nested"
@@ -147,17 +164,83 @@ def override_dlc_packs(peds: list, samples: dict) -> None:
             shutil.rmtree(nested_dir, ignore_errors=True)
         target = MODS / "update" / "x64" / "dlcpacks" / pack / "dlc.rpf"
         target.parent.mkdir(parents=True, exist_ok=True)
-        build_rpf7_open_streaming(target, outer_dir)
-        say(95.0 + 4 * (index + 1) / len(overrides), f"DLC pack {pack}: {target.stat().st_size / 1e6:.0f} MB written to {target}")
+        publish(target, outer_dir)
+        report(95.0 + 4 * (index + 1) / len(overrides), message("write", size=round(target.stat().st_size / 1e6), path=target))
         shutil.rmtree(work, ignore_errors=True)
 
 
+def publish(target, folder):
+    """Keep the existing mod intact on a failed repack."""
+    if target.resolve() == (ENHANCED / target.relative_to(MODS)).resolve():
+        raise ValueError("Enhanced mods must be separate from the game archives")
+    with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
+        output = Path(scratch) / target.name
+        build_rpf7_open_streaming(output, folder)
+        output.replace(target)
+
+
+def tracked():
+    path = MODS / "vrc2gtav_peds.json"
+    return set(json.loads(path.read_text("utf8"))) if path.exists() else set()
+
+
+def remember(peds, remove=False):
+    entries = tracked()
+    (entries.difference_update if remove else entries.update)(peds)
+    (MODS / "vrc2gtav_peds.json").write_text(json.dumps(sorted(entries)), encoding="utf8")
+
+
+def restore(all_peds, names, dry):
+    peds = sorted(tracked()) if all_peds else [p.strip() for p in names.split(",") if p.strip()]
+    groups = group_peds(peds)
+    if not groups or dry:
+        return 0
+    # Only touch the requested components. Keep other characters in the same RPF.
+    changes = {}
+    for (outer, nested), group in groups.items():
+        changes[ENHANCED / outer] = {nested: [pattern for ped in group
+                                            for pattern in (ped + ".yft", ped + "/*.ydd", ped + "/*.ytd")]}
+    changes.update(find_dlc_overrides(peds))
+    for original, archives in changes.items():
+        target = MODS / original.relative_to(ENHANCED)
+        if not target.is_file():
+            continue
+        with tempfile.TemporaryDirectory(dir=MODS) as temp:
+            outer = Path(temp) / "outer"
+            vanilla = Path(temp) / "vanilla"
+            rage("extract", "-o", outer, target)
+            for i, (nested, patterns) in enumerate(archives.items()):
+                rage("extract", "-o", vanilla, original, nested)
+                directory = Path(temp) / str(i)
+                rage("extract", "-o", directory, outer / nested)
+                clean = Path(temp) / f"clean{i}"
+                for pattern in patterns:
+                    rage("extract", "-o", clean, vanilla / nested, pattern)
+                shutil.copytree(clean, directory, dirs_exist_ok=True)
+                build_rpf7_open_streaming(outer / nested, directory)
+            publish(target, outer)
+    remember(peds, remove=True)
+    return 0
+
+
 def main(argv: list) -> int:
-    dry = "--dry-run" in argv
-    peds = list(dict.fromkeys(argument for argument in argv if not argument.startswith("--")))
+    project_i18n.set_active_language(cli_args=argv)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--lang", choices=("auto", *project_i18n.SUPPORTED_LANGUAGES),
+                        help=project_i18n.translate("common.language_option_help"))
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("peds", nargs="*")
+    options = parser.parse_intermixed_args(argv)
+    dry = options.dry_run
+    peds = list(dict.fromkeys(options.peds))
     if not peds:
         print(__doc__)
         return 2
+    with terminal_progress.progress_bar(lambda: project_i18n.translate("progress.bar_label")):
+        return replace(peds, dry=dry)
+
+
+def group_peds(peds):
     groups: dict = {}
     for ped in peds:
         kind = next((kind_prefix for kind_prefix in KINDS if ped.startswith(kind_prefix)), None)
@@ -165,14 +248,25 @@ def main(argv: list) -> int:
             raise SystemExit(f"unsupported ped '{ped}' (supported prefixes: {', '.join(KINDS)})")
         groups.setdefault(KINDS[kind], []).append(ped)
 
-    dummy_drawable = get_dummy_ydd_path() if has_project_config_file() else REPO / "_deploy_tools" / "head_000_r.ydd"
+    return groups
+
+
+def replace(peds, *, dry=False, packages=None, loose=False):
+    groups = group_peds(peds)
+
+    def report(percent, text):
+        # The common builder reserves its final 18 percent for deployment.
+        say(82 + 0.18 * percent if packages is not None else percent, text)
+
+    # The shared project config can point to a separate Legacy installation.
+    dummy_drawable = REPO / "_deploy_tools" / "head_000_r.ydd"
     dummies = {".ydd": dummy_drawable, ".ytd": WORK / "dummy.ytd"}
-    required = [dummy_drawable, *(source for ped in peds for source in avatar_inputs(ped).values())]
+    required = [dummy_drawable, *(source for ped in peds for source in avatar_inputs(ped, packages).values())]
     for source in required:
         if not source.is_file():
             raise SystemExit(f"missing build input: {source}")
 
-    with terminal_progress.progress_bar(lambda: "Enhanced avatar replacement"):
+    if groups:
         # A leftover of a failed run in our own default folder is cleared; a folder the caller supplied is never touched.
         if WORK.exists() and "VRC2GTAV_WORK_DIR" not in os.environ:
             shutil.rmtree(WORK)
@@ -185,33 +279,36 @@ def main(argv: list) -> int:
         for (outer, nested), group in groups.items():
             def tick(text):
                 nonlocal step
-                say(95.0 * step / total_steps, f"{outer}: {text}")
+                report(95.0 * step / total_steps, f"{outer}: {message(text)}")
                 step += 1
 
             base = WORK / outer.replace(".", "_")
-            tick("reading Enhanced")
+            tick("read")
             enhanced_outer = base / "enhanced_outer"
-            if dry:
+            archive = MODS / outer
+            origin = archive if archive.is_file() else ENHANCED / outer
+            if dry or loose:
                 rage("extract", "-o", enhanced_outer, ENHANCED / outer, nested)
             else:
-                rage("extract", "-o", enhanced_outer, ENHANCED / outer)
+                rage("extract", "-o", enhanced_outer, origin)
             nested_path = enhanced_outer / nested
             enhanced_files = base / "enhanced_files"
             for ped in group:
                 rage("extract", "-o", enhanced_files, nested_path, f"{ped}.*")
                 rage("extract", "-o", enhanced_files, nested_path, f"{ped}/*")
 
-            tick("listing slots" if dry else "converting")
+            tick("list" if dry else "convert")
             outputs = []
             for ped in group:
-                sources = replacement_sources(ped, enhanced_files, dummies)
-                print(f"{ped}: {len(sources)} files to replace", flush=True)
+                sources = replacement_sources(ped, enhanced_files, dummies, packages)
+                print(f"{ped}: " + message("count", count=len(sources)), flush=True)
                 if dry:
                     for rel, source in sources.items():
                         print(f"  {rel} <- {source.name}")
                     continue
                 out = base / "out" / ped
                 run_worker({"ped": ped, "out": str(out), "enhanced_dir": str(enhanced_files),
+                            "draw_filter": str(packages[ped][0] / "VToonTrace.txt") if packages else None,
                             "sources": {rel: str(source) for rel, source in sources.items()},
                             "shrink": {"max_side": MAX_ATLAS_SIDE, "python": sys.executable, "rage": str(RAGE), "exe": str(ENHANCED_EXE),
                                        "helper": str(Path(__file__).with_name("shrink_image.py"))} if MAX_ATLAS_SIDE else None})
@@ -220,11 +317,13 @@ def main(argv: list) -> int:
                 for rel, source in sources.items():
                     if source in dummies.values():
                         samples[ped].setdefault(source.suffix, str(out / rel))
+                if loose:
+                    shutil.copytree(out, MODS / "loose" / outer / nested, dirs_exist_ok=True)
                 outputs.append(out)
-            if dry:
+            if dry or loose:
                 continue
 
-            tick("replacing the files")
+            tick("replace")
             nested_dir = base / "enhanced_nested"
             rage("extract", "-o", nested_dir, nested_path)
             added = replaced = 0
@@ -236,18 +335,19 @@ def main(argv: list) -> int:
                         replaced += target.is_file()
                         target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(source, target)
-            print(f"{replaced} files replaced, {added} added", flush=True)
+            print(message("replaced", count=replaced, added=added), flush=True)
 
-            tick("building the archives")
+            tick("pack")
             build_rpf7_open_streaming(nested_path, nested_dir)
             MODS.mkdir(parents=True, exist_ok=True)
-            build_rpf7_open_streaming(MODS / outer, enhanced_outer)
-            say(95.0 * step / total_steps, f"{outer}: {(MODS / outer).stat().st_size / 1e6:.0f} MB written to {MODS / outer}")
+            publish(archive, enhanced_outer)
+            remember(group)
+            report(95.0 * step / total_steps, message("write", size=round(archive.stat().st_size / 1e6), path=archive))
 
-        if not dry:
-            override_dlc_packs(peds, samples)
+        if not dry and not loose:
+            override_dlc_packs(peds, samples, report)
         shutil.rmtree(WORK)
-        say(100.0, "done")
+        report(100.0, message("done"))
     return 0
 
 

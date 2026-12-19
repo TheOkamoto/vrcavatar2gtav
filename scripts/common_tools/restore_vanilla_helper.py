@@ -471,6 +471,7 @@ def run_multi_slot_builds(
     repack_and_deploy: bool = True,
     atlas_only: bool = False,
     secondary_atlas_size: int = 0,
+    reserve_deploy_progress: bool = False,
 ) -> List[Dict[str, Any]]:
     """Build multiple `(target_ped -> source/avatar_name)` slots in parallel when safe, with one shared repack."""
     import u2r_parallel_build
@@ -502,7 +503,7 @@ def run_multi_slot_builds(
     )
     deploy = deploy and not atlas_only
     will_deploy_multi = bool(deploy and repack_and_deploy)
-    multi_build_share = 0.82 if will_deploy_multi else 0.98
+    multi_build_share = 0.82 if will_deploy_multi or reserve_deploy_progress else 0.98
     total_slots = max(1, len(parsed_slots))
     results: List[Dict[str, Any]] = []
     built_peds: List[str] = []

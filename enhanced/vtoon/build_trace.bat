@@ -1,0 +1,37 @@
+@echo off
+setlocal
+set "src=%~dp0"
+for %%I in ("%src%..\..\..\staging\enhanced_vtoon") do set "out=%%~fI"
+if not exist "%out%\" mkdir "%out%"
+pushd "%out%" || exit /b 1
+set "TMP=%out%"
+set "TEMP=%out%"
+set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%vswhere%" goto failed
+set "vcvars="
+for /f "usebackq delims=" %%I in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "vcvars=%%I\VC\Auxiliary\Build\vcvars64.bat"
+if not exist "%vcvars%" goto failed
+call "%vcvars%" || goto failed
+
+set "PATH=%WindowsSdkDir%bin\%WindowsSDKVersion%x64;%PATH%"
+dxc.exe -T ps_6_0 -E MainUV -WX "%src%vtoon_preview.hlsl" -Fh vtoon_preview.inc -Vn g_uvPreview || goto failed
+dxc.exe -T ps_6_0 -E MainAtlas -WX "%src%vtoon_atlas.hlsl" -Fh vtoon_atlas.inc -Vn g_atlasPreview || goto failed
+dxc.exe -T ps_6_0 -E MainInputs -WX "%src%vtoon_inputs.hlsl" -Fh vtoon_inputs.inc -Vn g_inputPreview || goto failed
+set "flags=/I. /nologo /O2 /EHsc /std:c++17 /MT /W4 /utf-8"
+if not defined VTOON_PACKAGE set "VTOON_PACKAGE=%out%\..\..\npcs\player_zero"
+python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli || goto failed
+cl.exe %flags% /I"%src%..\..\scripts\vtoon_asi" "%src%vtoon_core_export.cpp" || goto failed
+vtoon_core_export.exe || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -E MainLit -WX "%src%vtoon_lit.hlsl" -Fh vtoon_lit.inc -Vn g_lit || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_material.inc -Vn g_material || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity.inc -Vn g_parity || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward.inc -Vn g_forward || goto failed
+rc.exe /nologo /i . /fo vtoon_panels.res "%src%vtoon_panels.rc" || goto failed
+cl.exe %flags% /LD "%src%vtoon_asi.cpp" vtoon_panels.res /Fe:VToonTrace.asi d3d12.lib dxgi.lib || goto failed
+cl.exe %flags% "%src%vtoon_trace_test.cpp" d3d12.lib dxgi.lib || goto failed
+vtoon_trace_test.exe || goto failed
+popd
+exit /b 0
+:failed
+popd
+exit /b 1

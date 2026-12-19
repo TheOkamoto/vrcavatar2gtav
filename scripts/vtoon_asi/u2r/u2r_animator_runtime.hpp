@@ -33,6 +33,7 @@
 namespace gtav_vtoon {
 
 class VToonAnimatorRuntime {
+    friend struct U2RStartupPose;  // CPU-only evaluation during Gen9 conversion
 public:
     static VToonAnimatorRuntime& Instance() {
         static VToonAnimatorRuntime runtimeInst;
@@ -333,7 +334,7 @@ private:
     }
 
     bool LoadBundleLocked(const std::string& bundleDir, const std::string& pedName, uint32_t modelHash,
-                          const JsonValue& manifestRoot) {
+                          const JsonValue& manifestRoot, bool loadAudio = true) {
         UnloadLocked();
 
         activeModelHash_ = modelHash;
@@ -343,7 +344,7 @@ private:
 
         const std::string clipsBinPath = bundleDir + "animator_clips.bin";
         clipPack_.Open(clipsBinPath);
-        audio_.Load(manifestRoot, bundleDir);
+        if (loadAudio) audio_.Load(manifestRoot, bundleDir);
 
         const std::string iconsPng = bundleDir + "animator_icons.png";
         if (GetFileAttributesA(iconsPng.c_str()) != INVALID_FILE_ATTRIBUTES) iconAtlasPath_ = iconsPng;

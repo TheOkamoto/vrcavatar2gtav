@@ -1,0 +1,643 @@
+#pragma once
+// Scoped to a Story Mode renderer session. Keep all diagnostics on the worker.
+#include <atomic>
+#include <cstdio>
+#include <cstdint>
+#include <wrl/client.h>
+#include <d3d12.h>
+#include <d3dcompiler.h>
+#include "vtoon_stream.hpp"
+#include "vtoon_preview.inc"
+#include "vtoon_atlas.inc"
+#include "vtoon_inputs.inc"
+#include "vtoon_lit.inc"
+#include "vtoon_material.inc"
+#include "vtoon_parity.inc"
+#include "vtoon_forward.inc"
+#include "vtoon_gen9.hpp"
+#include "vtoon_opacity.hpp"
+
+namespace vtoon_live {
+using Microsoft::WRL::ComPtr;
+using List = ID3D12GraphicsCommandList;
+using State = ID3D12PipelineState;
+using Device = ID3D12Device;
+using DrawFn = void (STDMETHODCALLTYPE*)(List*, UINT, UINT, UINT, INT, UINT);
+using StateFn = void (STDMETHODCALLTYPE*)(List*, State*);
+using TargetsFn = void (STDMETHODCALLTYPE*)(List*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE*);
+using VertexFn = void (STDMETHODCALLTYPE*)(List*, UINT, UINT, const D3D12_VERTEX_BUFFER_VIEW*);
+using CreateFn = HRESULT (STDMETHODCALLTYPE*)(Device*, const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**);
+inline DrawFn originalDraw{};
+inline StateFn originalState{};
+inline TargetsFn originalTargets{};
+inline VertexFn originalVertex{};
+inline CreateFn originalCreate{};
+inline std::atomic<bool> enabled{};
+inline UINT counts[64]{};
+inline UINT countSize{};
+struct Stats {
+    List* list{};
+    State* state{};
+    UINT targets{}, stride{}, bytes{};
+    bool depth{};
+    vtoon_gen9::Tables tables{};
+    UINT viewport{};
+};
+// No compiler TLS on engine-owned recording threads. A bounded table
+// assigns each thread its own slots. Exhaustion drops metadata only.
+struct Recorder {
+    std::atomic<DWORD> owner{};
+    Stats slots[64]{};
+};
+inline Recorder recorders[256]{};
+inline std::atomic<UINT> overflow{};
+inline Stats* Current(List* list) {
+    const DWORD tid = GetCurrentThreadId();
+    const auto key = reinterpret_cast<uintptr_t>(list) >> 5;
+    for (UINT i = 0; i < _countof(recorders); ++i) {
+        auto& rec = recorders[((tid >> 2) + i) % _countof(recorders)];
+        DWORD owner = rec.owner.load(std::memory_order_relaxed);
+        if (!owner && rec.owner.compare_exchange_strong(owner, tid)) owner = tid;
+        if (owner != tid) continue;
+        auto& item = rec.slots[(key ^ (key >> 6) ^ (key >> 12)) % _countof(rec.slots)];
+        if (item.list != list) item = Stats{list};
+        return &item;
+    }
+    overflow.fetch_add(1, std::memory_order_relaxed);
+    return nullptr;
+}
+struct Sample {
+    std::atomic<unsigned> ready{};
+    Stats data{};
+    UINT indices{}, instances{};
+};
+inline Sample samples[512]{};
+inline std::atomic<bool> anyDraw{};
+// These callbacks run on the game's loader threads. No CRT formatting,
+// allocations, semantic strings or input layout pointer walks here.
+inline std::atomic<UINT> invalidHeaders{}, invalidStreams{};
+inline std::atomic<UINT> streamCalls{}, streamReturns{};
+// Compact copy for the worker. Do not retain pointers to the pipeline stream.
+struct AlphaState {
+    struct Target {
+        BYTE mask{}, blend{}, src{}, dst{}, op{}, srcA{}, dstA{}, opA{};
+    } targets[5]{};
+    BYTE independent{}, depthTest{}, depthWrite{}, depthFunc{}, cull{}, coverage{};
+    void Read(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) {
+        independent = BYTE(d.BlendState.IndependentBlendEnable != 0);
+        coverage = BYTE(d.BlendState.AlphaToCoverageEnable != 0);
+        depthTest = BYTE(d.DepthStencilState.DepthEnable != 0);
+        depthWrite = BYTE(d.DepthStencilState.DepthWriteMask);
+        depthFunc = BYTE(d.DepthStencilState.DepthFunc);
+        cull = BYTE(d.RasterizerState.CullMode);
+        for (UINT i=0; i<5; ++i) {
+            const auto& t = d.BlendState.RenderTarget[independent ? i : 0];
+            targets[i] = {t.RenderTargetWriteMask, BYTE(t.BlendEnable != 0),
+                BYTE(t.SrcBlend), BYTE(t.DestBlend), BYTE(t.BlendOp),
+                BYTE(t.SrcBlendAlpha), BYTE(t.DestBlendAlpha), BYTE(t.BlendOpAlpha)};
+        }
+    }
+};
+struct Pipeline {
+    AlphaState alpha{};
+    std::atomic<State*> state{};
+    DXGI_FORMAT targets[8]{}, depth{};
+    UINT count{}, samples{};
+    bool blend{};
+    SIZE_T vertexBytes{}, pixelBytes{};
+    UINT64 vertexKey{}, pixelKey{};
+    const char* origin{};
+    uintptr_t root{};
+};
+// Strict per-package geometry match, in addition to shader, MRT and atlas checks.
+struct Geometry {
+    UINT indices{}, stride{}, bytes{};
+};
+inline Geometry geometry[256]{};
+inline UINT geometryCount{};
+inline bool MatchesMesh(const Stats& draw, UINT indices) {
+    for (UINT i=0; i<geometryCount; ++i) {
+        const auto& mesh = geometry[i];
+        if (indices == mesh.indices && draw.stride == mesh.stride && draw.bytes == mesh.bytes) return true;
+    }
+    return false;
+}
+enum class Gen9Pass { Other, Opaque, Alpha };
+inline Gen9Pass PassFor(const Pipeline& p, const Stats& draw, UINT instances) {
+    if (instances != 1 || !draw.depth || draw.targets != 5 || p.count != 5 ||
+        p.depth != DXGI_FORMAT_D32_FLOAT_S8X24_UINT || p.samples != 1 ||
+        p.targets[3] != DXGI_FORMAT_B8G8R8A8_UNORM || p.targets[4] != DXGI_FORMAT_R16G16_FLOAT)
+        return Gen9Pass::Other;
+    if (p.blend) {
+        if (p.targets[0] == DXGI_FORMAT_R16G16B16A16_FLOAT && p.targets[1] == DXGI_FORMAT_R16_FLOAT &&
+            p.targets[2] == DXGI_FORMAT_R8_UNORM && draw.stride == 72 &&
+            ((p.vertexKey == 0x9B0AF7FD89BA62D7ull && p.pixelKey == 0x56445B75354D20ECull) ||
+             (p.vertexKey == 0x8A5A3862D272986Aull && p.pixelKey == 0x322AC1288BDB5DF8ull) ||
+             (p.vertexKey == 0x033E35DFFC7BC78Dull && p.pixelKey == 0x808E8A2D050CFF87ull)))
+            return Gen9Pass::Alpha;
+        return Gen9Pass::Other;
+    }
+    for (UINT i = 0; i < 3; ++i)
+        if (p.targets[i] != DXGI_FORMAT_B8G8R8A8_UNORM) return Gen9Pass::Other;
+    if (draw.stride == 72 && p.vertexKey == 0x65358D10FECB8982ull && p.pixelKey == 0x8569A4BA5A0C9DEEull)
+        return Gen9Pass::Opaque;
+    if (draw.stride == 64 && p.vertexKey == 0x99DE5F26AEA95A46ull && p.pixelKey == 0x095424E1903F4712ull)
+        return Gen9Pass::Opaque;
+    return Gen9Pass::Other;
+}
+inline Gen9Pass Classify(const Pipeline& p, const Stats& draw, UINT indices, UINT instances) {
+    return MatchesMesh(draw, indices) ? PassFor(p,draw,instances) : Gen9Pass::Other;
+}
+// Optional Story Mode UV diagnostic. Use the game's VS and root layout in
+// place, rerun only depth-equal opaque fragments, preserve all non-RGB data.
+// Record only the register layout for linking our replacement PS. A cached
+// stream can have an unavailable shader blob. Never chase pointers outside it.
+inline void ReadInputLayout(D3D12_SHADER_BYTECODE code, char* output, size_t size) {
+    if (!code.pShaderBytecode || code.BytecodeLength < 32 || !size) return;
+    __try {
+        auto bytes = static_cast<const BYTE*>(code.pShaderBytecode);
+        if (std::memcmp(bytes,"DXBC",4)) return;
+        UINT chunks{};
+        std::memcpy(&chunks,bytes+28,4);
+        if (chunks > 64 || chunks*4+32 > code.BytecodeLength) return;
+        for (UINT i=0;i<chunks;++i) {
+            UINT offset{};
+            std::memcpy(&offset,bytes+32+4*i,4);
+            if (offset > code.BytecodeLength-16) continue;
+            auto chunk = bytes+offset;
+            const bool modern = std::memcmp(chunk,"ISG1",4)==0;
+            if (!modern && std::memcmp(chunk,"ISGN",4)) continue;
+            UINT length{},count{},start{};
+            std::memcpy(&length,chunk+4,4);
+            std::memcpy(&count,chunk+8,4);
+            std::memcpy(&start,chunk+12,4);
+            const UINT stride = modern ? 32 : 24;
+            if (length > code.BytecodeLength-offset-8 || start > length ||
+                count > 32 || count*stride > length-start) return;
+            auto base = chunk+8;
+            size_t used=0;
+            for(UINT j=0;j<count;++j) {
+                const BYTE* field = base+start+j*stride+(modern ? 4 : 0);
+                UINT name{}, semantic{},reg{};
+                std::memcpy(&name,field,4);
+                std::memcpy(&semantic,field+4,4);
+                std::memcpy(&reg,field+16,4);
+                if (name>=length) return;
+                const int n=std::snprintf(output+used,size-used,"%.*s%u@%u/%x ",
+                    int((std::min)(16u,length-name)),reinterpret_cast<const char*>(base+name),semantic,reg,UINT(field[20]));
+                if (n<0 || size_t(n)>=size-used) return;
+                used+=size_t(n);
+            }
+            return;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { output[0]=0; }
+}
+
+struct Preview {
+    std::atomic<State*> source{};
+    Pipeline* pipeline{};
+    ComPtr<ID3D12RootSignature> extended;
+    ComPtr<State> keepSource, replacement, ancillary, hair;
+    bool forward{};
+    char inputs[384]{};
+    const char* stage{"extend"};
+    HRESULT status{E_PENDING};
+};
+inline Preview previews[64]{};
+inline std::atomic<UINT> previewCount{}, replayCount{};
+inline bool previewEnabled{}, atlasEnabled{}, inputsEnabled{}, litEnabled{}, materialEnabled{}, parityEnabled{}, allowUntagged{};
+inline HRESULT ExtendFor(Device*, uintptr_t, ID3D12RootSignature**);
+inline std::atomic<UINT> missedTables{}, alphaDraws{}, splitDraws{};
+inline bool forwardEnabled{};
+inline vtoon_gen9::Opacity opacity{};
+inline bool CompatibleAlpha(const Graphics& d) {
+    const auto& rt = d.BlendState.RenderTarget[0];
+    const auto& z = d.DepthStencilState;
+    return d.NumRenderTargets == 5 && d.BlendState.IndependentBlendEnable &&
+        !d.BlendState.AlphaToCoverageEnable && rt.BlendEnable &&
+        rt.SrcBlend == D3D12_BLEND_SRC_ALPHA && rt.DestBlend == D3D12_BLEND_INV_SRC_ALPHA &&
+        rt.BlendOp == D3D12_BLEND_OP_ADD && rt.RenderTargetWriteMask == D3D12_COLOR_WRITE_ENABLE_ALL &&
+        z.DepthEnable && z.DepthFunc != 0 && d.RasterizerState.FillMode != 0;
+}
+// The native shader produces alpha, motion vectors and other ancillary data
+// exactly once. Our straight-alpha passes alone contribute RGB to target 0.
+inline HRESULT BuildForward(Device* device, Graphics copy, Preview& entry) {
+    ReadInputLayout(copy.PS,entry.inputs,sizeof(entry.inputs));
+    entry.stage = "layout";
+    if (!CompatibleAlpha(copy)) return E_NOTIMPL;
+    auto& z = copy.DepthStencilState;
+    const bool split = opacity.writeHair && z.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL;
+    auto& rt = copy.BlendState.RenderTarget[0];
+    rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALPHA;
+    z.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    entry.stage = "native";
+    HRESULT hr = originalCreate(device,&copy,IID_PPV_ARGS(&entry.ancillary));
+    if (FAILED(hr)) return hr;
+    copy.pRootSignature = entry.extended.Get();
+    copy.PS = {g_forward, sizeof(g_forward)};
+    rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN |
+                               D3D12_COLOR_WRITE_ENABLE_BLUE;
+    for (UINT i=1; i<5; ++i) {
+        copy.BlendState.RenderTarget[i].RenderTargetWriteMask = 0;
+        copy.BlendState.RenderTarget[i].BlendEnable = FALSE;
+    }
+    z.StencilWriteMask = 0;
+    if (split) {
+        z.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        entry.stage = "hair";
+        hr = originalCreate(device,&copy,IID_PPV_ARGS(&entry.hair));
+        if (FAILED(hr)) return hr;
+        z.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    }
+    entry.stage = "remaining";
+    hr = originalCreate(device,&copy,IID_PPV_ARGS(&entry.replacement));
+    if (SUCCEEDED(hr)) entry.stage = "ready";
+    return hr;
+}
+inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, State* state) {
+    if (!previewEnabled || !desc.pRootSignature || !desc.VS.pShaderBytecode ||
+        desc.PrimitiveTopologyType != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE ||
+        desc.GS.BytecodeLength || desc.HS.BytecodeLength || desc.DS.BytecodeLength ||
+        desc.StreamOutput.NumEntries) return;
+    const auto pass = PassFor(p, Stats{nullptr,nullptr,5,72,0,true}, 1);
+    const bool forward = forwardEnabled && pass == Gen9Pass::Alpha;
+    if (!forward && pass != Gen9Pass::Opaque &&
+        PassFor(p, Stats{nullptr,nullptr,5,64,0,true}, 1) != Gen9Pass::Opaque) return;
+    const UINT slot = previewCount.fetch_add(1);
+    if (slot >= _countof(previews)) return;
+    auto& entry = previews[slot];
+    Graphics copy = desc;
+    copy.CachedPSO = {};
+    if (materialEnabled) {
+        entry.status = ExtendFor(device, p.root, &entry.extended);
+        if (FAILED(entry.status)) {
+            entry.keepSource = state;
+            entry.source.store(state, std::memory_order_release);
+            return;
+        }
+        if (forward) {
+            entry.forward = true;
+            entry.pipeline = &p;
+            entry.keepSource = state;
+            entry.status = BuildForward(device, copy, entry);
+            entry.source.store(state, std::memory_order_release);
+            return;
+        }
+        copy.pRootSignature = entry.extended.Get();
+        if (parityEnabled) copy.PS = {g_parity, sizeof(g_parity)};
+        else copy.PS = {g_material, sizeof(g_material)};
+    } else if (litEnabled) copy.PS = {g_lit, sizeof(g_lit)};
+    else if (inputsEnabled) copy.PS = {g_inputPreview, sizeof(g_inputPreview)};
+    else if (atlasEnabled) copy.PS = {g_atlasPreview, sizeof(g_atlasPreview)};
+    else copy.PS = {g_uvPreview, sizeof(g_uvPreview)};
+    copy.RasterizerState = {};
+    copy.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    copy.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    copy.RasterizerState.DepthClipEnable = TRUE;
+    copy.SampleMask = UINT_MAX;
+    auto& depth = copy.DepthStencilState;
+    depth = {};
+    depth.DepthEnable = TRUE;
+    depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    depth.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+    depth.FrontFace = depth.BackFace = {D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP,
+                                       D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS};
+    copy.BlendState = {};
+    copy.BlendState.IndependentBlendEnable = TRUE;
+    for (auto& rt : copy.BlendState.RenderTarget) {
+        rt.SrcBlend = rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+        rt.DestBlend = rt.DestBlendAlpha = D3D12_BLEND_ZERO;
+        rt.BlendOp = rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        rt.LogicOp = D3D12_LOGIC_OP_NOOP;
+    }
+    copy.BlendState.RenderTarget[0].RenderTargetWriteMask =
+        D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    // The parity shader has a second output. Leave native coverage, normals,
+    // AO, motion vectors and all alpha channels untouched.
+    if (materialEnabled && parityEnabled)
+        copy.BlendState.RenderTarget[2].RenderTargetWriteMask = copy.BlendState.RenderTarget[0].RenderTargetWriteMask;
+    entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
+
+    entry.pipeline = &p;
+    entry.keepSource = state;
+    entry.source.store(state, std::memory_order_release);
+}
+inline const Preview* PreviewFor(const Stats& info, UINT indices, UINT instances) {
+    if (!previewEnabled || !info.state || info.targets != 5 || !info.depth) return nullptr;
+    const UINT limit = previewCount.load();
+    for (UINT i = 0; i < limit && i < _countof(previews); ++i) {
+        const auto& item = previews[i];
+        if (item.source.load(std::memory_order_acquire) == info.state && item.replacement &&
+            Classify(*item.pipeline, info, indices, instances) ==
+                (item.forward ? Gen9Pass::Alpha : Gen9Pass::Opaque)) return &item;
+    }
+    return nullptr;
+}
+inline Pipeline records[32768]{};
+inline std::atomic<UINT> created{};
+inline UINT64 ShaderKey(D3D12_SHADER_BYTECODE code) {
+    UINT64 key{};
+    if (!code.pShaderBytecode || code.BytecodeLength < 20) return 0;
+    // A cached descriptor may not provide readable shader bytes. Only
+    // protect our optional header read, never the real D3D12 call.
+    __try {
+        const auto* p = static_cast<const unsigned char*>(code.pShaderBytecode);
+        if (!std::memcmp(p, "DXBC", 4)) std::memcpy(&key, p + 4, sizeof(key));
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
+                EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        invalidHeaders.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    return key;
+}
+inline Device* traceDevice{};
+inline HRESULT Observe(HRESULT result, const Graphics* desc, void** output, const char* origin) {
+    if (SUCCEEDED(result) && enabled.load(std::memory_order_relaxed) && output && *output && desc && desc->NumRenderTargets <= 8) {
+        const UINT pos = created.fetch_add(1);
+        if (pos < _countof(records)) {
+            auto& record = records[pos];
+            record.origin = origin;
+            record.count = desc->NumRenderTargets;
+            std::memcpy(record.targets, desc->RTVFormats, sizeof(record.targets));
+            record.depth = desc->DSVFormat;
+            record.samples = desc->SampleDesc.Count;
+            record.blend = desc->BlendState.RenderTarget[0].BlendEnable != 0;
+            if (record.blend && record.count == 5) record.alpha.Read(*desc);
+            record.vertexBytes = desc->VS.BytecodeLength;
+            record.pixelBytes = desc->PS.BytecodeLength;
+            record.vertexKey = ShaderKey(desc->VS);
+            record.pixelKey = ShaderKey(desc->PS);
+            record.root = reinterpret_cast<uintptr_t>(desc->pRootSignature);
+            record.state.store(static_cast<State*>(*output), std::memory_order_release);
+            if (previewEnabled && !std::strcmp(origin, "cached-stream"))
+                BuildPreview(traceDevice, record, *desc, static_cast<State*>(*output));
+        }
+    }
+    return result;
+}
+
+inline HRESULT STDMETHODCALLTYPE Create(Device* device, const Graphics* desc, REFIID iid, void** output) {
+    return Observe(originalCreate(device, desc, iid, output), desc, output, "graphics");
+}
+using Library = ID3D12PipelineLibrary;
+using LibraryNext = ID3D12PipelineLibrary1;
+inline HRESULT (STDMETHODCALLTYPE* originalLoad)(Library*, LPCWSTR, const Graphics*, REFIID, void**);
+// Retain only serialized root signatures, never shader code or COM references.
+// Deserialization is deferred to the trace worker.
+struct RootSnapshot {
+    std::atomic<uintptr_t> id{};
+    SIZE_T length{};
+    const unsigned char* bytes{};
+};
+inline RootSnapshot roots[16384]{};
+inline unsigned char rootArena[128u << 20]{};
+inline std::atomic<SIZE_T> rootUsed{};
+inline std::atomic<UINT> rootCount{};
+inline HRESULT (STDMETHODCALLTYPE* originalRoot)(Device*, UINT, const void*, SIZE_T, REFIID, void**);
+inline HRESULT STDMETHODCALLTYPE Root(Device* device, UINT mask, const void* bytes, SIZE_T size, REFIID iid, void** output) {
+    const HRESULT hr = originalRoot(device, mask, bytes, size, iid, output);
+    if (SUCCEEDED(hr) && output && *output && bytes && size && size <= 65536 &&
+        enabled.load(std::memory_order_relaxed)) {
+        const UINT index = rootCount.fetch_add(1);
+        if (index < _countof(roots)) {
+            auto& root = roots[index];
+            const auto offset = rootUsed.fetch_add((size + 7) & ~SIZE_T(7));
+            if (offset > sizeof(rootArena) - size) return hr;
+            std::memcpy(rootArena + offset, bytes, size);
+            root.bytes = rootArena + offset;
+            root.length = size;
+            root.id.store(reinterpret_cast<uintptr_t>(*output), std::memory_order_release);
+        }
+    }
+    return hr;
+}
+inline HRESULT ExtendFor(Device* device, uintptr_t id, ID3D12RootSignature** out) {
+    for (UINT i = (std::min)(rootCount.load(), UINT(_countof(roots))); i > 0; --i) {
+        const auto& root = roots[i-1];
+        if (root.id.load(std::memory_order_acquire) == id)
+            return vtoon_gen9::Extend(device,root.bytes,root.length,out);
+    }
+    return E_FAIL;
+}
+inline HRESULT (STDMETHODCALLTYPE* originalCached)(LibraryNext*, LPCWSTR, const Stream*, REFIID, void**);
+inline HRESULT (STDMETHODCALLTYPE* originalReset)(List*, ID3D12CommandAllocator*, State*);
+
+inline HRESULT STDMETHODCALLTYPE Load(Library* library, LPCWSTR name, const Graphics* desc, REFIID iid, void** output) {
+    return Observe(originalLoad(library, name, desc, iid, output), desc, output, "library");
+}
+inline HRESULT ObserveStream(HRESULT status, const Stream* stream, void** output, const char* origin) {
+    Graphics desc{};
+    if (SUCCEEDED(status) && stream && ReadGraphics(*stream, desc)) Observe(status, &desc, output, origin);
+    return status;
+}
+
+inline HRESULT STDMETHODCALLTYPE LoadStream(LibraryNext* library, LPCWSTR name, const Stream* stream, REFIID iid, void** output) {
+    streamCalls.fetch_add(1, std::memory_order_relaxed);
+    HRESULT result = originalCached(library, name, stream, iid, output);
+    ObserveStream(result, stream, output, "cached-stream");
+    streamReturns.fetch_add(1, std::memory_order_relaxed);
+    return result;
+}
+inline HRESULT STDMETHODCALLTYPE Reset(List* list, ID3D12CommandAllocator* allocator, State* state) {
+    HRESULT status = originalReset(list, allocator, state);
+    if (SUCCEEDED(status)) {
+        if (auto* info = Current(list)) *info = Stats{list, state};
+    }
+    return status;
+}
+inline void STDMETHODCALLTYPE SetState(List* list, State* pipeline) {
+    if (auto* info = Current(list)) info->state = pipeline;
+    originalState(list, pipeline);
+}
+inline std::atomic<UINT> materialViewport{};
+inline void (STDMETHODCALLTYPE* originalViewports)(List*,UINT,const D3D12_VIEWPORT*);
+inline void STDMETHODCALLTYPE Viewports(List* list, UINT count, const D3D12_VIEWPORT* views) {
+    if (auto* info = Current(list)) {
+        info->viewport = 0;
+        if (count == 1 && views && views->Width > 0 && views->Height > 0 &&
+            views->Width < 65535 && views->Height < 65535)
+            info->viewport = (UINT(views->Width + 0.5f) << 16) | UINT(views->Height + 0.5f);
+    }
+    originalViewports(list,count,views);
+}
+inline void STDMETHODCALLTYPE Targets(List* list, UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* colors,
+                                      BOOL contiguous, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
+    if (auto* info = Current(list)) {
+        info->targets = count;
+        info->depth = depth != nullptr;
+    }
+    originalTargets(list, count, colors, contiguous, depth);
+}
+inline void STDMETHODCALLTYPE Vertex(List* list, UINT first, UINT count, const D3D12_VERTEX_BUFFER_VIEW* views) {
+    if (!first && count && views) {
+        if (auto* info = Current(list)) {
+            info->stride = views->StrideInBytes;
+            info->bytes = views->SizeInBytes;
+        }
+    }
+    originalVertex(list, first, count, views);
+}
+inline void STDMETHODCALLTYPE BindRoot(List* list, ID3D12RootSignature* root) {
+    if (auto* info = Current(list)) info->tables.Bind(root);
+    vtoon_gen9::setRoot(list,root);
+}
+inline void STDMETHODCALLTYPE BindTable(List* list, UINT index, D3D12_GPU_DESCRIPTOR_HANDLE gpu) {
+    if (index < 3) {
+        if (auto* info = Current(list)) info->tables.gpu[index] = gpu;
+    }
+    vtoon_gen9::setTable(list,index,gpu);
+}
+inline void STDMETHODCALLTYPE BindHeaps(List* list, UINT count, ID3D12DescriptorHeap* const* heaps) {
+    if (auto* info = Current(list)) {
+        for (auto& gpu : info->tables.gpu) gpu = {};
+    }
+    vtoon_gen9::setHeaps(list,count,heaps);
+}
+inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UINT start, INT base, UINT first) {
+    const Preview* preview{};
+    vtoon_gen9::Tables tables{};
+    State* source{};
+    if (enabled.load(std::memory_order_relaxed)) {
+        if (!anyDraw.load(std::memory_order_relaxed)) anyDraw.store(true);
+        for (UINT idx = 0; idx < countSize; ++idx) {
+            if (indices != counts[idx]) continue;
+            const auto* current = Current(list);
+            if (!current) break;
+            const auto& info = *current;
+            preview = PreviewFor(info, indices, instances);
+            source = info.state;
+            if (preview && preview->extended) {
+                if (info.viewport) materialViewport.store(info.viewport,std::memory_order_relaxed);
+                tables = info.tables;
+                if (!tables.Complete(reinterpret_cast<ID3D12RootSignature*>(preview->pipeline->root)) ||
+                    !vtoon_gen9::frame.load() || !vtoon_gen9::masks) {
+                    missedTables.fetch_add(1,std::memory_order_relaxed);
+                    preview = nullptr;
+                }
+            }
+            const auto key = (reinterpret_cast<uintptr_t>(info.state) >> 5) ^ (indices * 131u) ^ info.targets ^ (info.bytes >> 3);
+            for (UINT probe = 0; probe < 16; ++probe) {
+                auto& slot = samples[(key + probe) % _countof(samples)];
+                unsigned available = slot.ready.load();
+                if (available == 0 && slot.ready.compare_exchange_strong(available, 1)) {
+                    slot.data = info;
+                    slot.indices = indices;
+                    slot.instances = instances;
+                    slot.ready.store(2);
+                    break;
+                }
+                if (available >= 2 && slot.indices == indices && slot.data.state == info.state &&
+                    slot.data.targets == info.targets && slot.data.bytes == info.bytes &&
+                    slot.data.stride == info.stride) break;
+            }
+            break;
+        }
+    }
+    if (preview && preview->forward)
+        originalState(list,preview->ancillary.Get());
+    originalDraw(list, indices, instances, start, base, first);
+    if (preview) {
+        if (preview->extended) {
+            vtoon_gen9::Rebind(list,preview->extended.Get(),tables);
+            auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
+            lighting.allowUntagged = allowUntagged ? 1u : 0u;
+            lighting.alphaBoost = opacity.boost;
+            lighting.unityHair = opacity.unityHair ? 1u : 0u;
+            lighting.layer = preview->hair ? 1u : 0u;
+            list->SetGraphicsRootShaderResourceView(3, vtoon_gen9::masks->GetGPUVirtualAddress());
+            list->SetGraphicsRoot32BitConstants(4,UINT(sizeof(lighting)/4),&lighting,0);
+        }
+        if (preview->forward) {
+            alphaDraws.fetch_add(1,std::memory_order_relaxed);
+            if (preview->hair) {
+                originalState(list,preview->hair.Get());
+                originalDraw(list,indices,instances,start,base,first);
+                list->SetGraphicsRoot32BitConstant(4,2,UINT(offsetof(vtoon_gen9::Lighting,layer)/4));
+                splitDraws.fetch_add(1,std::memory_order_relaxed);
+            }
+        }
+        originalState(list, preview->replacement.Get());
+        originalDraw(list, indices, instances, start, base, first);
+        if (preview->extended) vtoon_gen9::Rebind(list,tables.signature,tables);
+        originalState(list, source);
+        replayCount.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+// Same in-process Direct3D COM dispatch approach as the DX11 renderer.
+// Preserve other overlays if the method changed while installing.
+struct Method {
+    void** address{};
+    void* previous{};
+    void* installed{};
+    template<class Func>
+    bool Attach(void* object, UINT index, Func callback, Func& original) {
+        auto entry = *static_cast<void***>(object) + index;
+        DWORD protection{};
+        if (!VirtualProtect(entry, sizeof(void*), PAGE_READWRITE, &protection)) return false;
+        previous = *entry;
+        original = reinterpret_cast<Func>(previous);
+        installed = reinterpret_cast<void*>(callback);
+        if (InterlockedCompareExchangePointer(entry, installed, previous) == previous) address = entry;
+        DWORD ignored{};
+        VirtualProtect(entry, sizeof(void*), protection, &ignored);
+        return address != nullptr;
+    }
+    void Detach() {
+        DWORD protection{};
+        if (!address || !VirtualProtect(address, sizeof(void*), PAGE_READWRITE, &protection)) return;
+        InterlockedCompareExchangePointer(address, previous, installed);
+        DWORD ignored{};
+        VirtualProtect(address, sizeof(void*), protection, &ignored);
+        address = nullptr;
+    }
+};
+inline Method methods[13];
+inline void Stop() {
+    enabled.store(false);
+    for (auto& method : methods) method.Detach();
+}
+inline bool Start(Device* device, bool commands = true, bool libraryTrace = false) {
+    if (commands) {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<List> list;
+        if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
+            FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
+            FAILED(list->Close())) return false;
+        if (materialEnabled &&
+            (!methods[12].Attach(list.Get(),21,Viewports,originalViewports) ||
+             !methods[9].Attach(list.Get(),30,BindRoot,vtoon_gen9::setRoot) ||
+             !methods[10].Attach(list.Get(),32,BindTable,vtoon_gen9::setTable) ||
+             !methods[11].Attach(list.Get(),28,BindHeaps,vtoon_gen9::setHeaps))) {
+            Stop();
+            return false;
+        }
+        // ID3D12GraphicsCommandList and ID3D12Device base interface methods.
+        if (!methods[0].Attach(list.Get(), 13, Draw, originalDraw) ||
+            !methods[1].Attach(list.Get(), 25, SetState, originalState) ||
+            !methods[2].Attach(list.Get(), 46, Targets, originalTargets) ||
+            !methods[3].Attach(list.Get(), 44, Vertex, originalVertex) ||
+            !methods[5].Attach(list.Get(), 10, Reset, originalReset)) {
+            Stop();
+            return false;
+        }
+    }
+    if (!methods[4].Attach(device, 10, Create, originalCreate)) {
+        Stop();
+        return false;
+    }
+    ComPtr<ID3D12Device2> newer;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&newer)))) {
+        // Do not intercept Device2::CreatePipelineState. It stalled startup and in-game rendering.
+        methods[6].Attach(device, 16, Root, originalRoot);
+        ComPtr<LibraryNext> library;
+        if (libraryTrace && SUCCEEDED(newer->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(&library)))) {
+            methods[7].Attach(library.Get(), 9, Load, originalLoad);
+            methods[8].Attach(library.Get(), 13, LoadStream, originalCached);
+        }
+    }
+    traceDevice = device;
+    enabled.store(true);
+    return true;
+}
+} // namespace vtoon_live
