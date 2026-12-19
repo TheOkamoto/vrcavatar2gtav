@@ -212,6 +212,7 @@ inline bool ParseU2RMorphFile(const std::string& bytes, U2RMorphSet& out) {
 }
 
 class U2RMorphRuntime {
+    friend struct U2RStartupPose;  // CPU-only evaluation during Gen9 conversion
 public:
     using FnCreateBuffer = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
 

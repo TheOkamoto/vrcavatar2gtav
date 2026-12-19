@@ -13,24 +13,24 @@ def analyze(data, materials):
                 continue
             for model in group.models:
                 for geom in model.geometries:
-                    vb = geom.vb.buffer
-                    u, v = vb["TEXTURE0"].T
+                    vertices = geom.vb.buffer
+                    horizontal, vertical = vertices["TEXTURE0"].T
                     indices = geom.ib.indices.reshape(-1, 3)
-                    matched = u * 0
+                    matched = horizontal * 0
                     slots = []
-                    for name, m in materials.items():
-                        x = m["u_offset"]
-                        y = 1 - m["v_offset"] - m["v_scale"]
-                        region = ((u >= x) & (u < x + m["u_scale"]) &
-                                  (v >= y) & (v < y + m["v_scale"]))
+                    for name, material in materials.items():
+                        left = material["u_offset"]
+                        top = 1 - material["v_offset"] - material["v_scale"]
+                        region = ((horizontal >= left) & (horizontal < left + material["u_scale"]) &
+                                  (vertical >= top) & (vertical < top + material["v_scale"]))
                         if not region.any():
                             continue
                         matched += region
                         slots.append(dict(name=name, vertices=int(region.sum()),
                                           triangles=int(region[indices].all(axis=1).sum()),
-                                          queue=m.get("render_queue"), alpha=m.get("alpha_mode"),
-                                          cutoff=m.get("cutoff"), double_sided=m.get("is_double_sided")))
-                    rows.append(dict(indices=int(indices.size), stride=vb.dtype.itemsize, bytes=vb.nbytes,
+                                          queue=material.get("render_queue"), alpha=material.get("alpha_mode"),
+                                          cutoff=material.get("cutoff"), double_sided=material.get("is_double_sided")))
+                    rows.append(dict(indices=int(indices.size), stride=vertices.dtype.itemsize, bytes=vertices.nbytes,
                                      materials=slots, unmatched=int((matched == 0).sum()),
                                      ambiguous=int((matched > 1).sum())))
     if not rows:

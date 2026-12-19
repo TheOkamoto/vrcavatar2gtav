@@ -5,14 +5,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import numpy as np
+import numpy
 
 
 def pose_mesh(vertices, indices, pose):
     """Keep counts and buffers stable for the VToon geometry filter."""
-    if pose.shape != (len(vertices), 4) or not np.isfinite(pose).all():
+    if pose.shape != (len(vertices), 4) or not numpy.isfinite(pose).all():
         raise ValueError("Invalid Animator vertex data")
-    if not np.isin(pose[:, 3], [0, 1]).all():
+    if not numpy.isin(pose[:, 3], [0, 1]).all():
         raise ValueError("Invalid Animator visibility")
     if indices.size % 3 or (indices.size and (indices.min() < 0 or indices.max() >= len(vertices))):
         raise ValueError("Invalid triangle list")
@@ -38,20 +38,20 @@ def apply_startup_pose(gen9, path, source, ped):
     baked = metadata.get("modular_avatar_summary", {}).get("ndmf_baked", False)
     print(f"[Animator] {ped} NDMF={baked} playable={metadata.get('summary', {}).get('playable_layer_count', 0)} layers", flush=True)
     dictionary = gen9.DrawableDictionary.import_rsc(str(path)).result
-    geos = [geom for d in dictionary.drawables.values() for lod, group in d.lods.items()
+    geos = [geom for drawable in dictionary.drawables.values() for lod, group in drawable.lods.items()
             if lod.name == "HIGH" for model in group.models for geom in model.geometries]
     if not geos:
         raise ValueError("Missing HIGH avatar geometry")
     with tempfile.TemporaryDirectory(dir=path.parent) as work:
         raw, output = Path(work)/"in.bin", Path(work)/"out.bin"
-        points = np.concatenate([g.vb.buffer["POSITION0"][:, :3] for g in geos])
+        points = numpy.concatenate([geometry.vb.buffer["POSITION0"][:, :3] for geometry in geos])
         points.astype("<f4").tofile(raw)
         command = [str(exe), str(runtime), ped, str(raw), str(output)]
         settings = runtime / "startup_parameters.txt"
         if settings.exists():
             command.append(str(settings))
         subprocess.run(command, check=True)
-        pose = np.fromfile(output, dtype="<f4").reshape(-1, 4)
+        pose = numpy.fromfile(output, dtype="<f4").reshape(-1, 4)
         if len(pose) != len(points):
             raise ValueError("Animator vertex count mismatch")
         cursor = removed = 0
@@ -60,18 +60,18 @@ def apply_startup_pose(gen9, path, source, ped):
             removed += pose_mesh(vertices, geo.ib.indices, pose[cursor:cursor+len(vertices)])
             cursor += len(vertices)
         tmp = Path(work)/path.name
-        expected = [(g.ib.indices.copy(),g.vb.buffer["POSITION0"].copy()) for g in geos]
+        expected = [(geometry.ib.indices.copy(),geometry.vb.buffer["POSITION0"].copy()) for geometry in geos]
         gen9.DrawableDictionary.export_rsc(dictionary, str(tmp))
         # Check the actual serialized data. A stale vertex/index view must not
         # silently publish an avatar with multiple variants still visible.
         loaded = gen9.DrawableDictionary.import_rsc(str(tmp)).result
-        check = [g for d in loaded.drawables.values() for lod, group in d.lods.items()
-                 if lod.name == "HIGH" for m in group.models for g in m.geometries]
+        check = [geometry for drawable in loaded.drawables.values() for lod, group in drawable.lods.items()
+                 if lod.name == "HIGH" for model in group.models for geometry in model.geometries]
         if len(check) != len(geos):
             raise ValueError("Animator output geometry mismatch")
-        for (indices, positions), b in zip(expected, check):
-            if not np.array_equal(indices, b.ib.indices) or not np.array_equal(
-                    positions, b.vb.buffer["POSITION0"]):
+        for (indices, positions), reloaded in zip(expected, check):
+            if not numpy.array_equal(indices, reloaded.ib.indices) or not numpy.array_equal(
+                    positions, reloaded.vb.buffer["POSITION0"]):
                 raise ValueError("Animator output does not match the evaluated pose")
         os.replace(tmp,path)
         print(f"[Animator] {ped} hidden triangles={removed} HIGH meshes={len(geos)}", flush=True)

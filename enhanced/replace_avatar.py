@@ -191,7 +191,7 @@ def remember(peds, remove=False):
 
 
 def restore(all_peds, names, dry):
-    peds = sorted(tracked()) if all_peds else [p.strip() for p in names.split(",") if p.strip()]
+    peds = sorted(tracked()) if all_peds else [ped.strip() for ped in names.split(",") if ped.strip()]
     groups = group_peds(peds)
     if not groups or dry:
         return 0
@@ -209,11 +209,11 @@ def restore(all_peds, names, dry):
             outer = Path(temp) / "outer"
             vanilla = Path(temp) / "vanilla"
             rage("extract", "-o", outer, target)
-            for i, (nested, patterns) in enumerate(archives.items()):
+            for index, (nested, patterns) in enumerate(archives.items()):
                 rage("extract", "-o", vanilla, original, nested)
-                directory = Path(temp) / str(i)
+                directory = Path(temp) / str(index)
                 rage("extract", "-o", directory, outer / nested)
-                clean = Path(temp) / f"clean{i}"
+                clean = Path(temp) / f"clean{index}"
                 for pattern in patterns:
                     rage("extract", "-o", clean, vanilla / nested, pattern)
                 shutil.copytree(clean, directory, dirs_exist_ok=True)

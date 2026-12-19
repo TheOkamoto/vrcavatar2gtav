@@ -668,6 +668,56 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "Blender 4.0.2 に Sollumz アドオンが見つかりません。ダウンロードしてインストールしますか？",
         "pt": "O add-on Sollumz não foi encontrado no Blender 4.0.2. Baixar e instalar o Sollumz agora?",
     },
+    "enhanced.read": {
+        "en": "Reading Enhanced",
+        "pt": "Lendo arquivos do Enhanced",
+        "ja": "Enhanced のファイルを読み込み中",
+    },
+    "enhanced.list": {
+        "en": "Listing slots",
+        "pt": "Listando componentes",
+        "ja": "スロットを確認中",
+    },
+    "enhanced.convert": {
+        "en": "Converting to Gen9",
+        "pt": "Convertendo para Gen9",
+        "ja": "Gen9 に変換中",
+    },
+    "enhanced.replace": {
+        "en": "Replacing files",
+        "pt": "Substituindo arquivos",
+        "ja": "ファイルを置換中",
+    },
+    "enhanced.pack": {
+        "en": "Building archives",
+        "pt": "Empacotando arquivos",
+        "ja": "アーカイブを作成中",
+    },
+    "enhanced.count": {
+        "en": "{count} files to replace",
+        "pt": "{count} arquivos para substituir",
+        "ja": "置換対象は {count} ファイル",
+    },
+    "enhanced.replaced": {
+        "en": "{count} files replaced, {added} added",
+        "pt": "{count} arquivos substituídos, {added} adicionados",
+        "ja": "{count} ファイルを置換、{added} ファイルを追加",
+    },
+    "enhanced.write": {
+        "en": "{size} MB written to {path}",
+        "pt": "{size} MB gravados em {path}",
+        "ja": "{path} に {size} MB を書き込みました",
+    },
+    "enhanced.dlc": {
+        "en": "Clearing {count} DLC components",
+        "pt": "Limpando {count} componentes do DLC",
+        "ja": "DLC の {count} 個のパーツをクリア中",
+    },
+    "enhanced.done": {
+        "en": "Done",
+        "pt": "Concluído",
+        "ja": "完了",
+    },
     "progress.bar_label": {
         "en": "Progress",
         "ja": "進行状況",

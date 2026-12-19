@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
-def main(builder) -> int:
+def main(builder, *, destination=None) -> int:
     """Run the builder CLI; `builder` is the universal_gtav_builder module that owns the build functions."""
     build_and_deploy_npc_from_source = builder.build_and_deploy_npc_from_source
     run_in_blender_build = builder.run_in_blender_build
@@ -166,7 +166,11 @@ def main(builder) -> int:
     should_deploy = not parsed.no_deploy and not parsed.atlas_only
     should_repack = should_deploy and (not parsed.no_repack)
 
+    # A custom destination owns all writes to game files, including restoration.
+    local_deploy = should_deploy and destination is None
     if parsed.restore_all or parsed.restore_peds:
+        if destination is not None:
+            return destination(parsed, [])
         import restore_vanilla_helper
 
         restore_targets = [
@@ -209,14 +213,17 @@ def main(builder) -> int:
             "texture_overrides": resolved_tex_overrides or None,
             "animator_options": resolved_animator_options,
         }
-        restore_vanilla_helper.run_multi_slot_builds(
+        results = restore_vanilla_helper.run_multi_slot_builds(
             slots_path if slots_path.is_file() else parsed.slots_json,
             shared_defaults=shared_defaults,
             atlas_only=parsed.atlas_only,
-            deploy=should_deploy,
-            repack_and_deploy=should_repack,
+            deploy=local_deploy,
+            repack_and_deploy=local_deploy and should_repack,
+            reserve_deploy_progress=destination is not None and should_deploy,
             secondary_atlas_size=resolved_secondary_atlas_size,
         )
+        if destination is not None and should_deploy:
+            return destination(parsed, results)
         return 0
 
     resolved_source = str(parsed.source or "").strip()
@@ -244,15 +251,16 @@ def main(builder) -> int:
     if not ped_targets:
         raise ValueError("--target-ped must specify at least one target")
 
+    results = []
     built_peds: List[str] = []
     ped_total = max(1, len(ped_targets))
-    cli_build_share = 0.82 if should_repack else 0.98
+    cli_build_share = 0.82 if should_repack or (destination is not None and should_deploy) else 0.98
     for idx_ped, ped_slot in enumerate(ped_targets):
         result = build_and_deploy_npc_from_source(
             source_spec=resolved_source,
             target_ped=ped_slot,
             avatar_name=parsed.avatar_name,
-            deploy=should_deploy,
+            deploy=local_deploy,
             repack_archives=False,
             force_reextract=(parsed.force_reextract if idx_ped == 0 else False),
             skip_atlas=bool(parsed.skip_atlas),
@@ -284,7 +292,9 @@ def main(builder) -> int:
             build_share=cli_build_share,
         )
         built_peds.append(str(result["ped_name"]))
-        if parsed.target_character and not parsed.atlas_only:
+        if destination is not None:
+            results.append(result)
+        elif parsed.target_character and not parsed.atlas_only:
             import shutil as shutil_mod
             import error_handler_helper as err_helper_mod
             import vrc2gtav_paths as project_paths_cfg
@@ -319,6 +329,8 @@ def main(builder) -> int:
             ped_name=str(result["ped_name"]),
         )
 
+    if destination is not None and should_deploy:
+        return destination(parsed, results)
     if should_repack and built_peds:
         import restore_vanilla_helper
 

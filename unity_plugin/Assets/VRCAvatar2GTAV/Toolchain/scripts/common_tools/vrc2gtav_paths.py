@@ -287,6 +287,17 @@ def load_project_config(
             raw_project_root, project_root_dir=resolved_cfg_file.parent.resolve()
         )
 
+    enhanced = operating_system.environ.get("VRC2GTAV_BUILD_GEN9")
+    if enhanced:
+        # Keep the source tools, but never reuse Gen8 staging, registry or modded skeletons.
+        parser.set("directories", "project_root", effective_root.as_posix())
+        for key in ("scripts_root", "common_tools", "deploy_tools", "unity_assets"):
+            if parser.has_option("directories", key):
+                parser.set("directories", key, parser.get("directories", key))
+        effective_root = effective_root / "enhanced_build"
+        parser.set("directories", "gtav_root", Path(enhanced).as_posix())
+        parser.set("directories", "gtav_mods", (effective_root / "vanilla_input").as_posix())
+        parser.set("directories", "staging", (effective_root / "staging").as_posix())
     parser.set("directories", "project_root", effective_root.as_posix())
 
     _CONFIG_CACHE["config_path"] = resolved_cfg_file
@@ -1337,6 +1348,16 @@ def get_character_paths(
     return resolved_character
 
 
+def game_rage_flags(root: Path) -> List[str]:
+    """Use the same edition for props, skeletons and archive discovery."""
+    enhanced = root / "GTA5_Enhanced.exe"
+    if enhanced.is_file():
+        return ["--exe", str(enhanced)]
+    if (root / "GTA5.exe").is_file():
+        return ["--exe", str(root)]
+    return []
+
+
 def ensure_streamedpedprops_extracted() -> Path:
     """
     Ensure streamedpedprops.rpf is extracted into staging, extracting it from
@@ -1356,10 +1377,7 @@ def ensure_streamedpedprops_extracted() -> Path:
         )
 
     props_extracted_dir.mkdir(parents=True, exist_ok=True)
-    gtav_root_dir = get_gtav_root_dir()
-    rage_global_flags: List[str] = []
-    if (gtav_root_dir / "GTA5.exe").is_file():
-        rage_global_flags = ["--exe", str(gtav_root_dir)]
+    rage_global_flags = game_rage_flags(get_gtav_root_dir())
     rage_command = build_rage_command(
         *rage_global_flags,
         "extract",
@@ -1412,10 +1430,7 @@ def ensure_character_skeleton_yft(character_section: str) -> Path:
         temp_extract_dir = get_staging_dir() / "_tmp_vanilla_skeleton_fetch"
         shutil.rmtree(temp_extract_dir, ignore_errors=True)
         try:
-            gtav_root_dir = get_gtav_root_dir()
-            rage_global_flags: List[str] = []
-            if (gtav_root_dir / "GTA5.exe").is_file():
-                rage_global_flags = ["--exe", str(gtav_root_dir)]
+            rage_global_flags = game_rage_flags(get_gtav_root_dir())
             streamed_rel_str = rpf_paths_cfg["streamedpeds_rpf_relative"].as_posix()
             print(
                 translate(
@@ -1459,10 +1474,7 @@ def ensure_character_skeleton_yft(character_section: str) -> Path:
     )
     if nested_streamedpeds_rpf.is_file():
         vanilla_backup_dir.mkdir(parents=True, exist_ok=True)
-        gtav_root_dir = get_gtav_root_dir()
-        rage_global_flags = []
-        if (gtav_root_dir / "GTA5.exe").is_file():
-            rage_global_flags = ["--exe", str(gtav_root_dir)]
+        rage_global_flags = game_rage_flags(get_gtav_root_dir())
         rage_command = build_rage_command(
             *rage_global_flags,
             "extract",

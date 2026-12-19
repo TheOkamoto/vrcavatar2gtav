@@ -56,7 +56,7 @@ SOLLUMZ_FALLBACK_ZIP_URL = (
     "https://github.com/Sollumz/Sollumz/releases/download/v2.9.0/sollumz.zip"
 )
 RAGE_CLI_LATEST_API_URL = "https://api.github.com/repos/VIRUXE/rage-cli/releases/latest"
-RAGE_CLI_FALLBACK_TAG = "v0.29.0"
+RAGE_CLI_FALLBACK_TAG = "v0.31.1"
 
 VRC_AVATAR_DESCRIPTOR_GUID = "661092b4961be7145bfbe56e1e62337b"
 MA_COMPONENT_GUIDS: Set[str] = {

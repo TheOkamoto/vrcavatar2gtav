@@ -767,7 +767,6 @@ def patch_yft_skeleton(
     import mathutils
     import pymateria as pymateria_root
     import pymateria.gta5 as gta5_module
-    import pymateria.gta5.gen8 as gen8_module
 
     resolved_source = Path(source_yft_path)
     resolved_output = Path(output_yft_path)
@@ -776,7 +775,14 @@ def patch_yft_skeleton(
             translate("hand.yft_source_not_found", path=resolved_source)
         )
 
-    fragment_asset = gen8_module.Fragment.import_rsc(str(resolved_source)).result
+    # A Gen9 ped fragment can stay native all the way through the worker.
+    with resolved_source.open("rb") as stream:
+        native_gen9 = stream.read(8) == struct.pack("<4sI", b"RSC7", 171)
+    if native_gen9:
+        import pymateria.gta5.gen9 as fragment_format
+    else:
+        import pymateria.gta5.gen8 as fragment_format
+    fragment_asset = fragment_format.Fragment.import_rsc(str(resolved_source)).result
     if fragment_asset is None or fragment_asset.drawable is None:
         raise RuntimeError(translate("hand.fragment_missing_drawable", path=resolved_source))
     skeleton_obj = fragment_asset.drawable.skeleton
@@ -914,11 +920,13 @@ def patch_yft_skeleton(
 
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     grow_shared_matrix_set(fragment_asset.shared_matrix_set, len(skeleton_obj.get_bones()))
-    gen8_module.Fragment.export_rsc(fragment_asset, str(resolved_output))
-    ensure_yft_shared_matrix_set_capacity(resolved_output)
+    fragment_format.Fragment.export_rsc(fragment_asset, str(resolved_output))
+    # The raw offsets used by this fix are Gen8-specific.
+    if not native_gen9:
+        ensure_yft_shared_matrix_set_capacity(resolved_output)
 
     # Round-trip validation after binary export
-    verify_fragment = gen8_module.Fragment.import_rsc(str(resolved_output)).result
+    verify_fragment = fragment_format.Fragment.import_rsc(str(resolved_output)).result
     verify_positions: Dict[str, mathutils.Vector] = {}
     verify_tags: Dict[str, int] = {}
 

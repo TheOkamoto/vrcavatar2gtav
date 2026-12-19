@@ -9,9 +9,9 @@ from PIL import Image
 
 
 def literal(values):
-    if not all(math.isfinite(v) for v in values):
+    if not all(math.isfinite(component) for component in values):
         raise ValueError("non-finite VToon parameter")
-    return "float4(" + ", ".join(f"{v:.7f}" for v in values) + ")"
+    return "float4(" + ", ".join(f"{component:.7f}" for component in values) + ")"
 
 
 FIELDS = dict(
@@ -47,7 +47,7 @@ FIELDS = dict(
 
 
 def vector(section, fields):
-    vals = [float(x) for field in fields.split() for x in section[field].split(",")]
+    vals = [float(component) for field in fields.split() for component in section[field].split(",")]
     if len(vals) > 4:
         raise ValueError(fields)
     return literal(vals + [0.0] * (4 - len(vals)))
@@ -83,25 +83,25 @@ def generate(ped):
     lines.extend(["uint Region(float2 uv) {", "    uv = frac(uv);"])
     # GTA stores the atlas top-down. The manifest uses bottom-up V.
     for index, mat in enumerate(materials):
-        x = mat["u_offset"]
-        y = 1 - mat["v_offset"] - mat["v_scale"]
-        w, h = mat["u_scale"], mat["v_scale"]
-        u, v = x + w / 2, y + h / 2
-        rgba = lut.getpixel((int(u * lut.height), int(v * lut.height)))
+        left = mat["u_offset"]
+        top = 1 - mat["v_offset"] - mat["v_scale"]
+        width, height = mat["u_scale"], mat["v_scale"]
+        central_horizontal, central_vertical = left + width / 2, top + height / 2
+        rgba = lut.getpixel((int(central_horizontal * lut.height), int(central_vertical * lut.height)))
         slot = round(rgba[0] / 17)
         if f"Mat_1_{slot}" not in ini:
             raise ValueError(f"unmapped material {index}, slot {slot}")
         slots.append(slot)
-        masks.append(literal([c / 255 for c in rgba]))
-        ao = shadow.getpixel((int(u * shadow.width), int(v * shadow.height)))
-        shadows.append(literal([c / 255 for c in ao]))
-        lines.append(f"    if (all(uv >= float2({x:.8f},{y:.8f})) && all(uv < float2({x+w:.8f},{y+h:.8f}))) return {index};")
+        masks.append(literal([channel / 255 for channel in rgba]))
+        shadow_pixel = shadow.getpixel((int(central_horizontal * shadow.width), int(central_vertical * shadow.height)))
+        shadows.append(literal([channel / 255 for channel in shadow_pixel]))
+        lines.append(f"    if (all(uv >= float2({left:.8f},{top:.8f})) && all(uv < float2({left+width:.8f},{top+height:.8f}))) return {index};")
     lines.extend(["    return 0;", "}"])
     for name, values in (("materialMask", masks), ("shadowMask", shadows)):
         lines.append(f"static const float4 {name}[] = {{" + ",\n".join(values) + "};")
     lines.append("static const uint profileIndex[] = {" + ",".join(map(str, slots)) + "};")
     for field, keys in FIELDS.items():
-        values = [vector(ini[f"Mat_1_{i}"] if f"Mat_1_{i}" in ini else ini["Mat_1_0"], keys) for i in range(16)]
+        values = [vector(ini[f"Mat_1_{slot}"] if f"Mat_1_{slot}" in ini else ini["Mat_1_0"], keys) for slot in range(16)]
         lines.append(f"static const float4 preset_{field}[] = {{" + ",\n".join(values) + "};")
     lines.extend(["VToonMaterialData Profile(uint slot) {", "    VToonMaterialData m = (VToonMaterialData)0;"])
     lines.extend(f"    m.{field} = preset_{field}[slot];" for field in FIELDS)

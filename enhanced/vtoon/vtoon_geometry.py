@@ -12,10 +12,10 @@ def geometry(data):
                 continue
             for model in group.models:
                 for geom in model.geometries:
-                    vb = geom.vb.buffer
-                    stride = vb.dtype.itemsize
+                    vertices = geom.vb.buffer
+                    stride = vertices.dtype.itemsize
                     if stride in (64, 72):
-                        rows.add((len(geom.ib.indices), stride, len(vb) * stride))
+                        rows.add((len(geom.ib.indices), stride, len(vertices) * stride))
     if not rows or len(rows) > 256:
         raise ValueError("No compatible HIGH meshes or geometry table too large")
     return sorted(rows)
@@ -25,7 +25,7 @@ def write_filter(rows, output, mode):
     counts = sorted({row[0] for row in rows})
     if len(counts) >= 64:
         raise ValueError("Too many distinct index counts")
-    lines = [*map(str, counts), mode, *(f"{n} {stride} {size}" for n, stride, size in rows)]
+    lines = [*map(str, counts), mode, *(f"{count} {stride} {size}" for count, stride, size in rows)]
     output.write_text("\n".join(lines) + "\n", encoding="ascii")
     print(f"{len(rows)} HIGH meshes, {len(counts)} distinct counts")
 
