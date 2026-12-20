@@ -269,10 +269,35 @@ inline void ComputeChainMatrices(
                 for (size_t idx = 0; idx < node_count; ++idx) pushed[idx] = chain.worldPos[idx];
                 if (CollideChain(chain, colliders, colliderCount, pushed, node_count)) {
                     touchedNow = true;
+                    Quat limParentRot = parentWorldRot;
                     for (size_t idx = 0; idx + 1 < node_count; ++idx) {
                         const Vec3 along = VecSub(pushed[idx + 1], pushed[idx]);
-                        const Vec3 dir = VecLen(along) > 1e-6f ? VecNorm(along) : VecNorm(VecSub(chain.worldPos[idx + 1], chain.worldPos[idx]));
+                        Vec3 dir = VecLen(along) > 1e-6f ? VecNorm(along) : VecNorm(VecSub(chain.worldPos[idx + 1], chain.worldPos[idx]));
+                        const Quat restNodeRot = QuatNorm(QuatMul(limParentRot, simBones[idx].localRot));
+                        const Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, simBones[idx + 1].localPos));
+                        if (chain.limitType > 0) {
+                            const Vec3 limRef = VecNorm(QuatRotateVec(restNodeRot, simBones[idx].limitAxisLocal));
+                            float cosAng = VecDot(dir, limRef);
+                            if (cosAng > 1.0f) cosAng = 1.0f;
+                            if (cosAng < -1.0f) cosAng = -1.0f;
+                            const float curAng = std::acos(cosAng);
+                            const float maxDeg = onHead
+                                                     ? U2RSimMaxAngle(simBones[idx].maxAngleDeg, simBones[idx].joints, node_count - 1)
+                                                     : simBones[idx].maxAngleDeg;
+                            const float maxAng = maxDeg * (kPi / 180.0f);
+                            if (curAng > maxAng && maxAng >= 0.0f) {
+                                const Vec3 tang = VecSub(dir, VecScale(limRef, cosAng));
+                                if (VecLen(tang) > 1e-6f) {
+                                    dir = VecNorm(VecAdd(
+                                        VecScale(limRef, std::cos(maxAng)),
+                                        VecScale(VecNorm(tang), std::sin(maxAng))));
+                                }
+                            }
+                        }
                         pushed[idx + 1] = VecAdd(pushed[idx], VecScale(dir, simLen[idx]));
+                        const Quat aimDelta = QuatFromTwoVectors(restSegDir, dir);
+                        limParentRot = QuatNorm(QuatMul(aimDelta, restNodeRot));
+                        stepRotOut[idx] = limParentRot;
                     }
                     for (size_t idx = 1; idx < node_count; ++idx) chain.worldPos[idx] = pushed[idx];
                 }
