@@ -104,14 +104,15 @@ archive together, including peds that share a DLC.
 Use a fresh temporary work path separate from the inputs and output. The command removes
 its work directory on success and leaves it for diagnosis on failure.
 
-### Tip: keep the Blender 4.0.2 folder as it is
+### Tip: if you have MochiFitter, there is nothing to worry about
 
-MochiFitter's legacy Blender mode (the Install button) still downloads Blender 4.0.2 for Windows
-x64 from `download.blender.org/release/Blender4.0/` into a `BlenderTools/blender-4.0.2-windows-x64`
-folder in the Unity project root. Its default mode (SuperMochiFitter) does not use Blender at all.
-The worker looks for the same folder, so a Blender in a different version placed there would stop
-both tools from finding their 4.0.2. If you move to a newer Blender, install it in a separate
-folder and pass it with `VRC2GTAV_BLENDER_DIR`.
+MochiFitter's legacy Blender mode (the Install button) downloads Blender 4.0.2 for Windows x64 from
+`download.blender.org/release/Blender4.0/` into `BlenderTools/blender-4.0.2-windows-x64` in the Unity project
+root, which is the exact version and folder this project looks for. Its default mode (SuperMochiFitter) does
+not use Blender, and without it the first-run helper downloads the same 4.0.2 for you. So nobody needs to
+install or choose a Blender by hand. Only change that folder if you decide to move to a newer Blender; in
+that case install it in a separate folder and pass it with `VRC2GTAV_BLENDER_DIR`, so MochiFitter keeps
+finding its 4.0.2.
 
 Checked in a read-only review before moving: Sollumz 2.9.0 declares Windows wheels of pymateria 0.2.0
 for Python 3.10 to 3.14, so a newer Blender is not blocked by pymateria. `gen9_worker.py` never imports
