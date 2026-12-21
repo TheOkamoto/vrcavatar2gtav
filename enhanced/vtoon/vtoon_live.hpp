@@ -13,9 +13,21 @@
 #include "vtoon_lit.inc"
 #include "vtoon_material.inc"
 #include "vtoon_parity.inc"
+#include "vtoon_parity_tbn.inc"
 #include "vtoon_forward.inc"
+#include "vtoon_forward_tbn.inc"
+#include "vtoon_cb_probe.inc"
+#include "vtoon_cb_probe_alpha.inc"
+#include "vtoon_deferred.inc"
+#include "vtoon_deferred_probe.inc"
+#include "vtoon_mask.inc"
 #include "vtoon_gen9.hpp"
+#include "vtoon_bump_gen9.hpp"
+#include "vtoon_cb_probe.hpp"
 #include "vtoon_opacity.hpp"
+#include "vtoon_transfer.hpp"
+#include "vtoon_def_probe.hpp"
+#include "vtoon_def_cb_probe.hpp"
 
 namespace vtoon_live {
 using Microsoft::WRL::ComPtr;
@@ -42,30 +54,9 @@ struct Stats {
     bool depth{};
     vtoon_gen9::Tables tables{};
     UINT viewport{};
+    SIZE_T rt0Handle{};
 };
-// No compiler TLS on engine-owned recording threads. A bounded table
-// assigns each thread its own slots. Exhaustion drops metadata only.
-struct Recorder {
-    std::atomic<DWORD> owner{};
-    Stats slots[64]{};
-};
-inline Recorder recorders[256]{};
-inline std::atomic<UINT> overflow{};
-inline Stats* Current(List* list) {
-    const DWORD tid = GetCurrentThreadId();
-    const auto key = reinterpret_cast<uintptr_t>(list) >> 5;
-    for (UINT i = 0; i < _countof(recorders); ++i) {
-        auto& rec = recorders[((tid >> 2) + i) % _countof(recorders)];
-        DWORD owner = rec.owner.load(std::memory_order_relaxed);
-        if (!owner && rec.owner.compare_exchange_strong(owner, tid)) owner = tid;
-        if (owner != tid) continue;
-        auto& item = rec.slots[(key ^ (key >> 6) ^ (key >> 12)) % _countof(rec.slots)];
-        if (item.list != list) item = Stats{list};
-        return &item;
-    }
-    overflow.fetch_add(1, std::memory_order_relaxed);
-    return nullptr;
-}
+#include "vtoon_recorder.hpp"
 struct Sample {
     std::atomic<unsigned> ready{};
     Stats data{};
@@ -76,7 +67,7 @@ inline std::atomic<bool> anyDraw{};
 // These callbacks run on the game's loader threads. No CRT formatting,
 // allocations, semantic strings or input layout pointer walks here.
 inline std::atomic<UINT> invalidHeaders{}, invalidStreams{};
-inline std::atomic<UINT> streamCalls{}, streamReturns{};
+inline std::atomic<UINT> streamCalls{}, streamReturns{}, streamFailed{}, streamParseFailed{};
 // Compact copy for the worker. Do not retain pointers to the pipeline stream.
 struct AlphaState {
     struct Target {
@@ -139,7 +130,9 @@ inline Gen9Pass PassFor(const Pipeline& p, const Stats& draw, UINT instances) {
     }
     for (UINT i = 0; i < 3; ++i)
         if (p.targets[i] != DXGI_FORMAT_B8G8R8A8_UNORM) return Gen9Pass::Other;
-    if (draw.stride == 72 && p.vertexKey == 0x65358D10FECB8982ull && p.pixelKey == 0x8569A4BA5A0C9DEEull)
+    if (draw.stride == 72 &&
+        ((p.vertexKey == 0x65358D10FECB8982ull && p.pixelKey == 0x8569A4BA5A0C9DEEull) ||
+         (p.vertexKey == 0x22EA234663622D43ull && p.pixelKey == 0xD0BD1ED22D8C0CACull)))
         return Gen9Pass::Opaque;
     if (draw.stride == 64 && p.vertexKey == 0x99DE5F26AEA95A46ull && p.pixelKey == 0x095424E1903F4712ull)
         return Gen9Pass::Opaque;
@@ -197,7 +190,7 @@ struct Preview {
     std::atomic<State*> source{};
     Pipeline* pipeline{};
     ComPtr<ID3D12RootSignature> extended;
-    ComPtr<State> keepSource, replacement, ancillary, hair;
+    ComPtr<State> keepSource, replacement, ancillary, hair, maskOnly;
     bool forward{};
     char inputs[384]{};
     const char* stage{"extend"};
@@ -205,8 +198,22 @@ struct Preview {
 };
 inline Preview previews[64]{};
 inline std::atomic<UINT> previewCount{}, replayCount{};
-inline bool previewEnabled{}, atlasEnabled{}, inputsEnabled{}, litEnabled{}, materialEnabled{}, parityEnabled{}, allowUntagged{};
+struct DeferredPreview {
+    std::atomic<State*> source{};
+    uintptr_t root{};
+    ComPtr<ID3D12RootSignature> extended;
+    ComPtr<State> keepSource, replacement;
+    UINT64 vertexKey{}, pixelKey{};
+    bool probe{}; // built with the constant probe's extra root parameter
+    HRESULT status{E_PENDING};
+};
+inline DeferredPreview deferredPreviews[16]{};
+inline std::atomic<UINT> deferredPreviewCount{};
+inline bool deferredEnabled{};
+inline bool previewEnabled{}, atlasEnabled{}, inputsEnabled{}, litEnabled{}, materialEnabled{}, parityEnabled{}, allowUntagged{}, cbProbeEnabled{}, cbProbeAlphaMode{};
 inline HRESULT ExtendFor(Device*, uintptr_t, ID3D12RootSignature**);
+inline HRESULT ExtendDeferredFor(Device*, uintptr_t, ID3D12RootSignature**, bool withProbeUav = false);
+inline HRESULT ExtendProbeFor(Device*, uintptr_t, ID3D12RootSignature**);
 inline std::atomic<UINT> missedTables{}, alphaDraws{}, splitDraws{};
 inline bool forwardEnabled{};
 inline vtoon_gen9::Opacity opacity{};
@@ -234,7 +241,9 @@ inline HRESULT BuildForward(Device* device, Graphics copy, Preview& entry) {
     HRESULT hr = originalCreate(device,&copy,IID_PPV_ARGS(&entry.ancillary));
     if (FAILED(hr)) return hr;
     copy.pRootSignature = entry.extended.Get();
-    copy.PS = {g_forward, sizeof(g_forward)};
+    const bool useTbn = vtoon_gen9::HasTangentInputs(entry.inputs);
+    copy.PS = useTbn ? D3D12_SHADER_BYTECODE{g_forwardTbn, sizeof(g_forwardTbn)}
+                     : D3D12_SHADER_BYTECODE{g_forward, sizeof(g_forward)};
     rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN |
                                D3D12_COLOR_WRITE_ENABLE_BLUE;
     for (UINT i=1; i<5; ++i) {
@@ -246,21 +255,30 @@ inline HRESULT BuildForward(Device* device, Graphics copy, Preview& entry) {
         z.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
         entry.stage = "hair";
         hr = originalCreate(device,&copy,IID_PPV_ARGS(&entry.hair));
+        if (FAILED(hr) && useTbn) {
+            copy.PS = {g_forward, sizeof(g_forward)};
+            hr = originalCreate(device,&copy,IID_PPV_ARGS(&entry.hair));
+        }
         if (FAILED(hr)) return hr;
         z.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     }
     entry.stage = "remaining";
     hr = originalCreate(device,&copy,IID_PPV_ARGS(&entry.replacement));
+    if (FAILED(hr) && useTbn && !entry.hair) {
+        copy.PS = {g_forward, sizeof(g_forward)};
+        hr = originalCreate(device,&copy,IID_PPV_ARGS(&entry.replacement));
+    }
     if (SUCCEEDED(hr)) entry.stage = "ready";
     return hr;
 }
+#include "vtoon_overlay_pipelines.hpp"
 inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, State* state) {
     if (!previewEnabled || !desc.pRootSignature || !desc.VS.pShaderBytecode ||
         desc.PrimitiveTopologyType != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE ||
         desc.GS.BytecodeLength || desc.HS.BytecodeLength || desc.DS.BytecodeLength ||
         desc.StreamOutput.NumEntries) return;
     const auto pass = PassFor(p, Stats{nullptr,nullptr,5,72,0,true}, 1);
-    const bool forward = forwardEnabled && pass == Gen9Pass::Alpha;
+    const bool forward = (forwardEnabled && pass == Gen9Pass::Alpha);
     if (!forward && pass != Gen9Pass::Opaque &&
         PassFor(p, Stats{nullptr,nullptr,5,64,0,true}, 1) != Gen9Pass::Opaque) return;
     const UINT slot = previewCount.fetch_add(1);
@@ -268,6 +286,46 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
     auto& entry = previews[slot];
     Graphics copy = desc;
     copy.CachedPSO = {};
+    if (cbProbeEnabled) {
+        if (cbProbeAlphaMode && !forward) return;
+        if (!cbProbeAlphaMode && forward) return;
+        entry.status = ExtendProbeFor(device, p.root, &entry.extended);
+        if (FAILED(entry.status)) {
+            entry.keepSource = state;
+            entry.source.store(state, std::memory_order_release);
+            return;
+        }
+        entry.forward = forward;
+        copy.pRootSignature = entry.extended.Get();
+        copy.PS = forward ? D3D12_SHADER_BYTECODE{g_cbProbeAlpha, sizeof(g_cbProbeAlpha)}
+                          : D3D12_SHADER_BYTECODE{g_cbProbeOpaque, sizeof(g_cbProbeOpaque)};
+        copy.RasterizerState = {};
+        copy.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        copy.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        copy.RasterizerState.DepthClipEnable = TRUE;
+        copy.SampleMask = UINT_MAX;
+        copy.DepthStencilState = {};
+        copy.DepthStencilState.DepthEnable = TRUE;
+        copy.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        copy.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+        copy.DepthStencilState.FrontFace = copy.DepthStencilState.BackFace = {
+            D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP,
+            D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS};
+        copy.BlendState = {};
+        copy.BlendState.IndependentBlendEnable = TRUE;
+        for (auto& rt : copy.BlendState.RenderTarget) {
+            rt.SrcBlend = rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+            rt.DestBlend = rt.DestBlendAlpha = D3D12_BLEND_ZERO;
+            rt.BlendOp = rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            rt.LogicOp = D3D12_LOGIC_OP_NOOP;
+            rt.RenderTargetWriteMask = 0;
+        }
+        entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
+        entry.pipeline = &p;
+        entry.keepSource = state;
+        entry.source.store(state, std::memory_order_release);
+        return;
+    }
     if (materialEnabled) {
         entry.status = ExtendFor(device, p.root, &entry.extended);
         if (FAILED(entry.status)) {
@@ -284,7 +342,10 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
             return;
         }
         copy.pRootSignature = entry.extended.Get();
-        if (parityEnabled) copy.PS = {g_parity, sizeof(g_parity)};
+        ReadInputLayout(copy.PS, entry.inputs, sizeof(entry.inputs));
+        const bool useTbn = parityEnabled && vtoon_gen9::HasTangentInputs(entry.inputs);
+        if (useTbn) copy.PS = {g_parityTbn, sizeof(g_parityTbn)};
+        else if (parityEnabled) copy.PS = {g_parity, sizeof(g_parity)};
         else copy.PS = {g_material, sizeof(g_material)};
     } else if (litEnabled) copy.PS = {g_lit, sizeof(g_lit)};
     else if (inputsEnabled) copy.PS = {g_inputPreview, sizeof(g_inputPreview)};
@@ -292,7 +353,9 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
     else copy.PS = {g_uvPreview, sizeof(g_uvPreview)};
     copy.RasterizerState = {};
     copy.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    copy.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    copy.RasterizerState.CullMode = (materialEnabled && desc.RasterizerState.CullMode != 0)
+        ? desc.RasterizerState.CullMode : D3D12_CULL_MODE_NONE;
+    copy.RasterizerState.FrontCounterClockwise = desc.RasterizerState.FrontCounterClockwise;
     copy.RasterizerState.DepthClipEnable = TRUE;
     copy.SampleMask = UINT_MAX;
     auto& depth = copy.DepthStencilState;
@@ -325,7 +388,28 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
         ambient.SrcBlend = D3D12_BLEND_SRC_ALPHA;
         ambient.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
     }
+    entry.stage = "opaque-tbn";
     entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
+    if (FAILED(entry.status) && materialEnabled && parityEnabled &&
+        copy.PS.pShaderBytecode == g_parityTbn) {
+        entry.stage = "opaque-notbn";
+        copy.PS = {g_parity, sizeof(g_parity)};
+        entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
+    }
+    if (SUCCEEDED(entry.status)) {
+        entry.stage = "ready";
+        if (materialEnabled && parityEnabled && deferredEnabled) {
+            Graphics maskCopy = copy;
+            maskCopy.PS = {g_maskOnly, sizeof(g_maskOnly)};
+            for (auto& rt : maskCopy.BlendState.RenderTarget) {
+                rt.BlendEnable = FALSE;
+                rt.RenderTargetWriteMask = 0;
+            }
+            if (FAILED(originalCreate(device, &maskCopy, IID_PPV_ARGS(&entry.maskOnly)))) {
+                entry.maskOnly.Reset();
+            }
+        }
+    }
 
     entry.pipeline = &p;
     entry.keepSource = state;
@@ -380,6 +464,8 @@ inline HRESULT Observe(HRESULT result, const Graphics* desc, void** output, cons
             record.state.store(static_cast<State*>(*output), std::memory_order_release);
             if (previewEnabled && !std::strcmp(origin, "cached-stream"))
                 BuildPreview(traceDevice, record, *desc, static_cast<State*>(*output));
+            if (deferredEnabled && IsDeferredLightingMatch(record))
+                BuildDeferredPreview(traceDevice, record, *desc, static_cast<State*>(*output));
         }
     }
     return result;
@@ -428,6 +514,22 @@ inline HRESULT ExtendFor(Device* device, uintptr_t id, ID3D12RootSignature** out
     }
     return E_FAIL;
 }
+inline HRESULT ExtendDeferredFor(Device* device, uintptr_t id, ID3D12RootSignature** out, bool withProbeUav) {
+    for (UINT i = (std::min)(rootCount.load(), UINT(_countof(roots))); i > 0; --i) {
+        const auto& root = roots[i - 1];
+        if (root.id.load(std::memory_order_acquire) == id)
+            return vtoon_gen9::ExtendDeferred(device, root.bytes, root.length, out, withProbeUav);
+    }
+    return E_FAIL;
+}
+inline HRESULT ExtendProbeFor(Device* device, uintptr_t id, ID3D12RootSignature** out) {
+    for (UINT i = (std::min)(rootCount.load(), UINT(_countof(roots))); i > 0; --i) {
+        const auto& root = roots[i-1];
+        if (root.id.load(std::memory_order_acquire) == id)
+            return vtoon_gen9::ExtendWithProbeUav(device,root.bytes,root.length,out);
+    }
+    return E_FAIL;
+}
 inline HRESULT (STDMETHODCALLTYPE* originalCached)(LibraryNext*, LPCWSTR, const Stream*, REFIID, void**);
 inline HRESULT (STDMETHODCALLTYPE* originalReset)(List*, ID3D12CommandAllocator*, State*);
 
@@ -435,8 +537,10 @@ inline HRESULT STDMETHODCALLTYPE Load(Library* library, LPCWSTR name, const Grap
     return Observe(originalLoad(library, name, desc, iid, output), desc, output, "library");
 }
 inline HRESULT ObserveStream(HRESULT status, const Stream* stream, void** output, const char* origin) {
+    if (FAILED(status)) { streamFailed.fetch_add(1, std::memory_order_relaxed); return status; }
     Graphics desc{};
-    if (SUCCEEDED(status) && stream && ReadGraphics(*stream, desc)) Observe(status, &desc, output, origin);
+    if (stream && ReadGraphics(*stream, desc)) Observe(status, &desc, output, origin);
+    else streamParseFailed.fetch_add(1, std::memory_order_relaxed);
     return status;
 }
 
@@ -450,7 +554,7 @@ inline HRESULT STDMETHODCALLTYPE LoadStream(LibraryNext* library, LPCWSTR name, 
 inline HRESULT STDMETHODCALLTYPE Reset(List* list, ID3D12CommandAllocator* allocator, State* state) {
     HRESULT status = originalReset(list, allocator, state);
     if (SUCCEEDED(status)) {
-        if (auto* info = Current(list)) *info = Stats{list, state};
+        if (auto* info = Current(list, true)) *info = Stats{list, state};
     }
     return status;
 }
@@ -474,6 +578,7 @@ inline void STDMETHODCALLTYPE Targets(List* list, UINT count, const D3D12_CPU_DE
     if (auto* info = Current(list)) {
         info->targets = count;
         info->depth = depth != nullptr;
+        info->rt0Handle = (count > 0 && colors) ? colors[0].ptr : 0;
     }
     originalTargets(list, count, colors, contiguous, depth);
 }
@@ -508,6 +613,10 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
     State* source{};
     if (enabled.load(std::memory_order_relaxed)) {
         if (!anyDraw.load(std::memory_order_relaxed)) anyDraw.store(true);
+        if (vtoon_gen9::g_defProbeEnabled && indices <= 6u) {
+            if (const auto* curD = Current(list))
+                vtoon_gen9::ObserveDeferredCandidate(curD->state, indices, instances, curD->targets, curD->depth, curD->viewport, true);
+        }
         for (UINT idx = 0; idx < countSize; ++idx) {
             if (indices != counts[idx]) continue;
             const auto* current = Current(list);
@@ -519,7 +628,11 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 if (info.viewport) materialViewport.store(info.viewport,std::memory_order_relaxed);
                 tables = info.tables;
                 if (!tables.Complete(reinterpret_cast<ID3D12RootSignature*>(preview->pipeline->root)) ||
-                    !vtoon_gen9::frame.load() || !vtoon_gen9::masks) {
+                    !vtoon_gen9::frame.load() ||
+                    (!cbProbeEnabled && (!vtoon_gen9::masks ||
+                        !vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire) ||
+                        !vtoon_gen9::bumpMaps.mainNormal || !vtoon_gen9::bumpMaps.bumpSecond)) ||
+                    (cbProbeEnabled && !vtoon_gen9::cbProbe.gpuBuffer)) {
                     missedTables.fetch_add(1,std::memory_order_relaxed);
                     preview = nullptr;
                 }
@@ -542,10 +655,25 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             break;
         }
     }
-    if (preview && preview->forward)
+    if (preview && preview->forward && !cbProbeEnabled)
         originalState(list,preview->ancillary.Get());
     originalDraw(list, indices, instances, start, base, first);
     if (preview) {
+        if (cbProbeEnabled && preview->extended) {
+            if (!vtoon_gen9::cbProbe.dumpedOpaque || !vtoon_gen9::cbProbe.dumpedAlpha) {
+                vtoon_gen9::Rebind(list,preview->extended.Get(),tables);
+                auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
+                list->SetGraphicsRoot32BitConstants(3,UINT(sizeof(lighting)/4),&lighting,0);
+                list->SetGraphicsRootUnorderedAccessView(4,vtoon_gen9::cbProbe.gpuBuffer->GetGPUVirtualAddress());
+                originalState(list, preview->replacement.Get());
+                originalDraw(list, indices, instances, start, base, first);
+                vtoon_gen9::RecordCbProbeCopy(list, preview->forward);
+                vtoon_gen9::Rebind(list,tables.signature,tables);
+                originalState(list, source);
+                replayCount.fetch_add(1, std::memory_order_relaxed);
+            }
+            return;
+        }
         if (preview->extended) {
             vtoon_gen9::Rebind(list,preview->extended.Get(),tables);
             auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
@@ -553,21 +681,69 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             lighting.alphaBoost = opacity.boost;
             lighting.unityHair = opacity.unityHair ? 1u : 0u;
             lighting.layer = preview->hair ? 1u : 0u;
+            lighting.bumpiness = preview->forward ? opacity.deferredGain : 1.f;
+            lighting.bumpMode = opacity.bumpMode;
+            const bool xferReady = vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire);
+            ID3D12Resource* hdrRt0 = nullptr;
+            ID3D12Resource* maskRes = nullptr;
+            ID3D12Resource* litRes = nullptr;
+            UINT xferW = 0, xferH = 0;
+            bool doForwardXfer = false;
+            if (xferReady) {
+                maskRes = vtoon_gen9::g_transfer.maskBuf.Get();
+                litRes = vtoon_gen9::g_transfer.litCopyBuf.Get();
+                list->SetGraphicsRootShaderResourceView(7, litRes->GetGPUVirtualAddress());
+                list->SetGraphicsRootUnorderedAccessView(8, maskRes->GetGPUVirtualAddress());
+                if (preview->forward && opacity.alphaLightTransfer) {
+                    const auto* curInfo = Current(list);
+                    const SIZE_T rt0Ptr = curInfo ? curInfo->rt0Handle : 0;
+                    if (vtoon_gen9::LookupHdrRt0(rt0Ptr, hdrRt0, xferW, xferH)) {
+                        lighting.reservedOne = (xferW & 0xFFFFu) | ((xferH & 0xFFFFu) << 16);
+                        // bits 16..31: mask row width (the buffer), which can be wider than the render target
+                        lighting.reservedTwo = ((vtoon_gen9::g_transfer.litPitch >> 8) & 0xFFu) |
+                                               (1u << 8) | (opacity.xferDebug ? (1u << 9) : 0u) |
+                                               ((vtoon_gen9::g_transfer.capacityW & 0xFFFFu) << 16);
+                        vtoon_gen9::RecordBeginForwardXfer(list, maskRes, litRes, hdrRt0, xferW, xferH);
+                        doForwardXfer = true;
+                    }
+                } else if (!preview->forward) {
+                    lighting.reservedOne = (vtoon_gen9::g_transfer.capacityW & 0xFFFFu) |
+                                           ((vtoon_gen9::g_transfer.capacityH & 0xFFFFu) << 16);
+                    lighting.reservedTwo = ((vtoon_gen9::g_transfer.litPitch >> 8) & 0xFFu) |
+                                           (deferredEnabled ? (1u << 10) : 0u);
+                }
+            }
             list->SetGraphicsRootShaderResourceView(3, vtoon_gen9::masks->GetGPUVirtualAddress());
             list->SetGraphicsRoot32BitConstants(4,UINT(sizeof(lighting)/4),&lighting,0);
-        }
-        if (preview->forward) {
-            alphaDraws.fetch_add(1,std::memory_order_relaxed);
-            if (preview->hair) {
-                originalState(list,preview->hair.Get());
-                originalDraw(list,indices,instances,start,base,first);
-                list->SetGraphicsRoot32BitConstant(4,2,UINT(offsetof(vtoon_gen9::Lighting,layer)/4));
-                splitDraws.fetch_add(1,std::memory_order_relaxed);
+            list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::bumpMaps.mainNormal->GetGPUVirtualAddress());
+            list->SetGraphicsRootShaderResourceView(6, vtoon_gen9::bumpMaps.bumpSecond->GetGPUVirtualAddress());
+            if (preview->forward) {
+                alphaDraws.fetch_add(1,std::memory_order_relaxed);
+                if (preview->hair) {
+                    originalState(list,preview->hair.Get());
+                    originalDraw(list,indices,instances,start,base,first);
+                    list->SetGraphicsRoot32BitConstant(4,2,UINT(offsetof(vtoon_gen9::Lighting,layer)/4));
+                    splitDraws.fetch_add(1,std::memory_order_relaxed);
+                }
             }
+            originalState(list, preview->replacement.Get());
+            originalDraw(list, indices, instances, start, base, first);
+            if (!preview->forward && preview->maskOnly && maskRes) {
+                originalState(list, preview->maskOnly.Get());
+                originalDraw(list, indices, instances, start, base, first);
+                D3D12_RESOURCE_BARRIER uavBarrier{};
+                uavBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                uavBarrier.UAV.pResource = maskRes;
+                list->ResourceBarrier(1, &uavBarrier);
+            }
+            if (doForwardXfer) vtoon_gen9::RecordEndForwardXfer(list, litRes);
+            vtoon_gen9::Rebind(list,tables.signature,tables);
+            originalState(list, source);
+            replayCount.fetch_add(1, std::memory_order_relaxed);
+            return;
         }
         originalState(list, preview->replacement.Get());
         originalDraw(list, indices, instances, start, base, first);
-        if (preview->extended) vtoon_gen9::Rebind(list,tables.signature,tables);
         originalState(list, source);
         replayCount.fetch_add(1, std::memory_order_relaxed);
     }
@@ -601,7 +777,85 @@ struct Method {
         address = nullptr;
     }
 };
-inline Method methods[13];
+inline void (STDMETHODCALLTYPE* originalDrawInstanced)(List*, UINT, UINT, UINT, UINT);
+inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instances, UINT startV, UINT startI) {
+    const DeferredPreview* defPreview{};
+    vtoon_gen9::Tables tables{};
+    State* source{};
+    if (enabled.load(std::memory_order_relaxed)) {
+        if (vtoon_gen9::g_defProbeEnabled && verts <= 6u) {
+            if (const auto* curD = Current(list))
+                vtoon_gen9::ObserveDeferredCandidate(curD->state, verts, instances, curD->targets, curD->depth, curD->viewport, false);
+        }
+        if (deferredEnabled && verts == 4u && instances == 1u &&
+            vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire) &&
+            vtoon_gen9::masks && vtoon_gen9::frame.load()) {
+            if (const auto* curD = Current(list)) {
+                defPreview = DeferredPreviewFor(*curD);
+                if (defPreview) {
+                    tables = curD->tables;
+                    source = curD->state;
+                    if (!tables.CompleteDeferred(reinterpret_cast<ID3D12RootSignature*>(defPreview->root))) {
+                        defSkipTableCount.fetch_add(1u, std::memory_order_relaxed);
+                        defPreview = nullptr;
+                    }
+                } else {
+                    const UINT vpW = curD->viewport >> 16;
+                    const UINT vpH = curD->viewport & 65535u;
+                    if (curD->targets == 1 && curD->depth && vpW >= 1024u && vpH >= 576u) {
+                        RecordDefMiss(curD->state, curD->viewport);
+                    } else if (curD->targets == 1 && (vpW < 1024u || vpH < 576u)) {
+                        for (UINT di = 0; di < deferredPreviewCount.load(std::memory_order_acquire) && di < _countof(deferredPreviews); ++di) {
+                            if (deferredPreviews[di].source.load(std::memory_order_acquire) == curD->state) {
+                                defSkipVpCount.fetch_add(1u, std::memory_order_relaxed);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    originalDrawInstanced(list, verts, instances, startV, startI);
+    if (!defPreview) return;
+    ID3D12Resource* maskRes = vtoon_gen9::g_transfer.maskBuf.Get();
+    if (!maskRes) { defSkipMaskCount.fetch_add(1u, std::memory_order_relaxed); return; }
+    vtoon_gen9::RecordMaskBeginRead(list, maskRes);
+    vtoon_gen9::RebindDeferred(list, defPreview->extended.Get(), tables);
+    auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
+    lighting.allowUntagged = allowUntagged ? 1u : 0u;
+    lighting.alphaBoost = opacity.boost;
+    lighting.unityHair = opacity.unityHair ? 1u : 0u;
+    lighting.layer = 0u;
+    lighting.bumpiness = opacity.deferredGain;
+    lighting.bumpMode = opacity.bumpMode;
+    lighting.reservedOne = (vtoon_gen9::g_transfer.capacityW & 0xFFFFu) |
+                           ((vtoon_gen9::g_transfer.capacityH & 0xFFFFu) << 16);
+    const UINT px10 = (std::min)(63u, UINT(std::round(opacity.outlinePx * 10.f)));
+    const UINT depth200 = (std::min)(511u, UINT(std::round(opacity.outlineDepth * 200.f)));
+    lighting.reservedTwo = (opacity.outline ? 1u : 0u) | (px10 << 1) | (depth200 << 7) | (opacity.tagDebug ? 1u << 16 : 0u);
+    list->SetGraphicsRootShaderResourceView(2, vtoon_gen9::masks->GetGPUVirtualAddress());
+    list->SetGraphicsRoot32BitConstants(3, UINT(sizeof(lighting) / 4), &lighting, 0);
+    list->SetGraphicsRootShaderResourceView(4, maskRes->GetGPUVirtualAddress());
+    const bool defCbOn = defPreview->probe && vtoon_gen9::g_defCbProbe.gpuBuffer;
+    if (defCbOn) {
+        list->SetGraphicsRootUnorderedAccessView(5, vtoon_gen9::g_defCbProbe.gpuBuffer->GetGPUVirtualAddress());
+    }
+    originalState(list, defPreview->replacement.Get());
+    originalDrawInstanced(list, verts, instances, startV, startI);
+    if (defCbOn) {
+        vtoon_gen9::RecordDefCbProbeCopy(list);
+    }
+    vtoon_gen9::RecordMaskEndRead(list, maskRes);
+    vtoon_gen9::RebindDeferred(list, tables.signature, tables);
+    originalState(list, source);
+    vtoon_gen9::NoteDeferredDraw();
+    if (defPreview->pixelKey == 0x827A3A77CD287E5Bull)
+        vtoon_gen9::g_transfer.deferredHitsA.fetch_add(1, std::memory_order_relaxed);
+    else if (defPreview->pixelKey == 0xDEDC7E2F4BF9F163ull)
+        vtoon_gen9::g_transfer.deferredHitsB.fetch_add(1, std::memory_order_relaxed);
+}
+inline Method methods[16];
 inline void Stop() {
     enabled.store(false);
     for (auto& method : methods) method.Detach();
@@ -613,6 +867,7 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
         if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
             FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
             FAILED(list->Close())) return false;
+        g_dummyCmdVtbl = *reinterpret_cast<void***>(list.Get());
         if (materialEnabled &&
             (!methods[12].Attach(list.Get(),21,Viewports,originalViewports) ||
              !methods[9].Attach(list.Get(),30,BindRoot,vtoon_gen9::setRoot) ||
@@ -630,10 +885,17 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
             Stop();
             return false;
         }
+        if (vtoon_gen9::g_defProbeEnabled || deferredEnabled) {
+            methods[14].Attach(list.Get(), 12, DrawNonIndexed, originalDrawInstanced);
+        }
     }
     if (!methods[4].Attach(device, 10, Create, originalCreate)) {
         Stop();
         return false;
+    }
+    methods[15].Attach(device, 12, HookCreateCmdList, originalCreateCmdList);
+    if (materialEnabled && vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire)) {
+        methods[13].Attach(device, 20, vtoon_gen9::HookCreateRtv, vtoon_gen9::originalCreateRtv);
     }
     ComPtr<ID3D12Device2> newer;
     if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&newer)))) {

@@ -12,6 +12,18 @@ struct Opacity {
     float boost{1.f};
     bool unityHair{true};
     bool writeHair{true};
+    UINT bumpMode{3u};
+    bool alphaLightTransfer{false};
+    bool xferDebug{false};
+    bool deferredOverlay{true};
+    float deferredGain{0.55f};
+    bool outline{true};
+    float outlinePx{1.5f};
+    float outlineDepth{0.04f};
+    UINT deferredPass{2u};
+    bool defCbProbe{false};
+    bool dumpNative{false};
+    bool tagDebug{false};
 
     static float ParseBoost(const wchar_t* text) {
         wchar_t* end{};
@@ -21,12 +33,43 @@ struct Opacity {
         return (!*end || *end == L';' || *end == L'#') &&
                std::isfinite(value) && value >= 0.f ? value : 1.f;
     }
+    static float ParseFloat(const wchar_t* text, float fallback, float minVal, float maxVal) {
+        wchar_t* end{};
+        const float value = std::wcstof(text, &end);
+        if (end == text) return fallback;
+        while (std::iswspace(*end)) ++end;
+        if (*end && *end != L';' && *end != L'#') return fallback;
+        if (!std::isfinite(value) || value < minVal || value > maxVal) return fallback;
+        return value;
+    }
     static Opacity Load(const std::wstring& ini) {
         wchar_t buffer[64]{};
         const DWORD len = GetPrivateProfileStringW(L"Global",L"alpha_boost",L"1",buffer,64,ini.c_str());
+        wchar_t gainBuf[64]{};
+        const DWORD gainLen = GetPrivateProfileStringW(L"Global",L"deferred_gain",L"0.55",gainBuf,64,ini.c_str());
+        wchar_t outPxBuf[64]{};
+        const DWORD outPxLen = GetPrivateProfileStringW(L"Global",L"outline_px",L"1.5",outPxBuf,64,ini.c_str());
+        wchar_t outDepthBuf[64]{};
+        const DWORD outDepthLen = GetPrivateProfileStringW(L"Global",L"outline_depth",L"0.04",outDepthBuf,64,ini.c_str());
+        const int rawBump = GetPrivateProfileIntW(L"Global",L"bump_mode",3,ini.c_str());
+        const UINT clampedBump = (rawBump >= 0 && rawBump <= 3) ? static_cast<UINT>(rawBump) : 3u;
+        const int rawDefPass = GetPrivateProfileIntW(L"Global", L"deferred_pass", 1, ini.c_str());
+        const UINT clampedDefPass = (rawDefPass >= 0 && rawDefPass <= 2) ? static_cast<UINT>(rawDefPass) : 1u;
         return {len < 63 ? ParseBoost(buffer) : 1.f,
                 GetPrivateProfileIntW(L"Global",L"hair_unity_alpha",1,ini.c_str()) != 0,
-                GetPrivateProfileIntW(L"Global",L"hair_zwrite",1,ini.c_str()) != 0};
+                GetPrivateProfileIntW(L"Global",L"hair_zwrite",1,ini.c_str()) != 0,
+                clampedBump,
+                GetPrivateProfileIntW(L"Global",L"alpha_light_transfer",0,ini.c_str()) != 0,
+                GetPrivateProfileIntW(L"Global",L"xfer_debug",0,ini.c_str()) != 0,
+                GetPrivateProfileIntW(L"Global",L"deferred_overlay",1,ini.c_str()) != 0,
+                gainLen < 63 ? ParseFloat(gainBuf, 0.55f, 0.05f, 4.0f) : 0.55f,
+                GetPrivateProfileIntW(L"Global",L"outline",1,ini.c_str()) != 0,
+                outPxLen < 63 ? ParseFloat(outPxBuf, 1.5f, 0.5f, 6.0f) : 1.5f,
+                outDepthLen < 63 ? ParseFloat(outDepthBuf, 0.04f, 0.005f, 0.5f) : 0.04f,
+                clampedDefPass,
+                GetPrivateProfileIntW(L"Global", L"def_cb_probe", 0, ini.c_str()) != 0,
+                GetPrivateProfileIntW(L"Global", L"dump_native", 0, ini.c_str()) != 0,
+                GetPrivateProfileIntW(L"Global", L"view_debug", 0, ini.c_str()) != 0};
     }
 };
 } // namespace vtoon_gen9

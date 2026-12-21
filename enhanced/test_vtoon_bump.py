@@ -1,0 +1,101 @@
+"""Regression checks for Enhanced Normal Map and Normal Map 2nd asset packing."""
+import configparser
+import importlib.util
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+
+def load_profiles_module():
+    mod_path = Path(__file__).resolve().parent / "vtoon" / "vtoon_gen9_profiles.py"
+    spec = importlib.util.spec_from_file_location("vtoon_gen9_profiles", mod_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class EnhancedBumpPackingTest(unittest.TestCase):
+    def setUp(self):
+        self.profiles = load_profiles_module()
+
+    def test_flat_normal_and_missing_bump2nd_pack_neutral(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            tex_dir = root / "3_textures_gtav" / "textures"
+            tex_dir.mkdir(parents=True)
+            flat_png = tex_dir / "player_zero_flat_normal.png"
+            Image.new("RGBA", (16, 16), (128, 128, 255, 255)).save(flat_png)
+            manifest = {"normal_png": str(flat_png), "shader_bumpiness": 1.0}
+            out_normal = root / "vtoon_normal.bin"
+            self.profiles.write_normal_bin(out_normal, root, manifest)
+            width, height = struct.unpack("<II", out_normal.read_bytes()[:8])
+            self.assertEqual((width, height), (4, 4))
+            self.assertEqual(out_normal.read_bytes()[8:12], bytes((128, 128, 255, 255)))
+            self.assertFalse(self.profiles.is_non_flat_normal(flat_png))
+
+            ini = configparser.ConfigParser()
+            ini["Char_1"] = {"name": "player_zero"}
+            out_second = root / "vtoon_bump2nd.bin"
+            self.profiles.write_bump2nd_bin(out_second, root / "3_textures_gtav", ini)
+            size_val, slices = struct.unpack("<II", out_second.read_bytes()[:8])
+            self.assertEqual((size_val, slices), (4, 1))
+            self.assertEqual(out_second.read_bytes()[8:], bytes(4 * 4 * 4))
+
+    def test_real_normal_and_bump2nd_strip_preserve_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            tex_dir = root / "3_textures_gtav" / "textures"
+            prof_dir = root / "3_textures_gtav" / "vtoon_profiles"
+            tex_dir.mkdir(parents=True)
+            prof_dir.mkdir(parents=True)
+            normal_img = Image.new("RGBA", (8, 8), (128, 128, 255, 255))
+            normal_img.putpixel((2, 3), (200, 90, 240, 255))
+            normal_path = tex_dir / "player_zero_flat_normal.png"
+            normal_img.save(normal_path)
+            manifest = {"normal_png": str(normal_path), "shader_bumpiness": 0.75}
+            out_normal = root / "vtoon_normal.bin"
+            self.profiles.write_normal_bin(out_normal, root, manifest)
+            raw_main = out_normal.read_bytes()
+            self.assertEqual(struct.unpack("<II", raw_main[:8]), (8, 8))
+            pix_off = 8 + (3 * 8 + 2) * 4
+            self.assertEqual(raw_main[pix_off:pix_off + 4], bytes((200, 90, 240, 255)))
+            self.assertTrue(self.profiles.is_non_flat_normal(normal_path))
+
+            strip_img = Image.new("RGBA", (8, 16), (0, 0, 0, 0))
+            strip_img.putpixel((1, 1), (1, 120, 128, 120))
+            strip_img.putpixel((2, 8 + 3), (180, 110, 250, 255))
+            strip_path = prof_dir / "vtoon_bump2nd_player_zero.png"
+            strip_img.save(strip_path)
+            ini = configparser.ConfigParser()
+            ini["Char_1"] = {"name": "player_zero", "bump2nd_png": r"vtoon_profiles\vtoon_bump2nd_player_zero.png"}
+            out_second = root / "vtoon_bump2nd.bin"
+            self.profiles.write_bump2nd_bin(out_second, root / "3_textures_gtav", ini)
+            raw_second = out_second.read_bytes()
+            self.assertEqual(struct.unpack("<II", raw_second[:8]), (8, 2))
+            self.assertEqual(raw_second[8 + (1 * 8 + 1) * 4:8 + (1 * 8 + 1) * 4 + 4], bytes((1, 120, 128, 120)))
+            self.assertEqual(raw_second[8 + (11 * 8 + 2) * 4:8 + (11 * 8 + 2) * 4 + 4], bytes((180, 110, 250, 255)))
+
+    def test_zero_bumpiness_packs_neutral_even_with_real_normal(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            tex_dir = root / "3_textures_gtav" / "textures"
+            tex_dir.mkdir(parents=True)
+            normal_img = Image.new("RGBA", (8, 8), (128, 128, 255, 255))
+            normal_img.putpixel((0, 0), (220, 40, 230, 255))
+            normal_path = tex_dir / "player_zero_flat_normal.png"
+            normal_img.save(normal_path)
+            manifest = {"normal_png": str(normal_path), "shader_bumpiness": 0.0}
+            out_normal = root / "vtoon_normal.bin"
+            self.profiles.write_normal_bin(out_normal, root, manifest)
+            self.assertEqual(struct.unpack("<II", out_normal.read_bytes()[:8]), (4, 4))
+            self.assertFalse(self.profiles.resolve_normal_path(root, {}) is not None)
+            manifest_path = root / "3_textures_gtav" / "atlas_manifest.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    unittest.main()

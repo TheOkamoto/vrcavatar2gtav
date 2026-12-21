@@ -34,6 +34,10 @@ enum class Native : uint64_t {
     DestroyCam        = 0x865908C81A2C22E9ull,
     SetWantedLevel    = 0x39FF19C64EF7DA5Bull,
     SetMaxWanted      = 0xAA5F02DB48D704B9ull,
+    ClearWanted       = 0xB302540597885499ull,  // CLEAR_PLAYER_WANTED_LEVEL
+    DispatchCops      = 0xDB172424876553F4ull,  // SET_DISPATCH_COPS_FOR_PLAYER
+    RandomCops        = 0x102E68B2024D536Dull,  // SET_CREATE_RANDOM_COPS
+    PoliceIgnore      = 0x32C62AA929C2DA6Aull,
     DisplayHud        = 0xA6294919E56FF02Aull,
     DisplayRadar      = 0xA0EBB943C300E693ull,
     TerminateScripts  = 0x9DC711BC69C548DFull,  // TERMINATE_ALL_SCRIPTS_WITH_THIS_NAME, as the Legacy autotest does for the phone
@@ -153,6 +157,26 @@ uint64_t* Call(Native id, Args... args) {
     return shv.nativeCall();
 }
 
+// Test sessions run with the police off from start to finish: the airport is restricted and a wanted level breaks the scenes.
+void PoliceOff() {
+    auto who = Call(Native::PlayerId);
+    const uint32_t player = who ? static_cast<uint32_t>(*who) : 0;
+    Call(Native::SetMaxWanted, 0);
+    Call(Native::ClearWanted, player);
+    Call(Native::PoliceIgnore, player, true);
+    Call(Native::DispatchCops, player, false);
+    Call(Native::RandomCops, false);
+}
+
+// Script wait that keeps the police off on every frame it yields.
+void Wait(DWORD ms) {
+    const ULONGLONG until = GetTickCount64() + ms;
+    do {
+        PoliceOff();
+        shv.scriptWait(0);
+    } while (GetTickCount64() < until);
+}
+
 bool WaitForModel(uint32_t hash) {
     const ULONGLONG start = GetTickCount64();
     Log("HAS_MODEL_LOADED polling (10000 ms timeout)");
@@ -166,7 +190,7 @@ bool WaitForModel(uint32_t hash) {
             Log("HAS_MODEL_LOADED true");
             return true;
         }
-        shv.scriptWait(0);
+        Wait(0);
     }
     Log("Timeout: model 0x%08X did not load in 10000 ms", hash);
     return false;
@@ -186,6 +210,23 @@ bool ReadShot(int index, Shot& shot) {
     GetPrivateProfileStringW(section, L"frame", L"body", frame, 16, iniPath);
     shot.face = wcsncmp(frame, L"face", 4) == 0;
     return true;
+}
+
+// Root position of the ped; false when the native gives nothing.
+bool PedPosition(uint32_t ped, float (&out)[3]) {
+    auto where = Call(Native::GetEntityCoords, ped, true);
+    if (!where) return false;
+    for (int axis = 0; axis < 3; ++axis) {
+        const uint32_t bits = static_cast<uint32_t>(where[axis]);
+        std::memcpy(&out[axis], &bits, 4);
+    }
+    return true;
+}
+
+// True when the ped already stands at the shot's place. Teleporting it there again makes it drop and hop.
+bool StandsAt(uint32_t ped, const Shot& shot) {
+    float at[3];
+    return PedPosition(ped, at) && std::fabs(at[0] - shot.x) < 1.0f && std::fabs(at[1] - shot.y) < 1.0f && std::fabs(at[2] - shot.z) < 1.5f;
 }
 
 // Visit every [shotN] place with a front camera, like the Legacy autotest: same place list for every avatar.
@@ -212,9 +253,11 @@ void RunShots() {
         ped = result ? static_cast<uint32_t>(*result) : 0;
         if (!ped) { Log("Shot %d skipped: no ped", index); continue; }
         Log("Shot %d: place %.2f %.2f %.2f heading %.0f frame=%s", index, shot.x, shot.y, shot.z, shot.heading, shot.face ? "face" : "body");
-        Call(Native::FreezePosition, ped, false);  // a ped frozen by the previous shot would hang in the air at the new place
+        const bool samePlace = StandsAt(ped, shot);
+        if (!samePlace) Call(Native::FreezePosition, ped, false);  // a ped frozen by the previous shot would hang in the air at the new place
         Call(Native::SetClockTime, hour, 0, 0);
-        Call(Native::SetEntityCoords, ped, shot.x, shot.y, shot.z, false, false, false, true);  // the game adds the ped's standing height itself: the ini z is the ground
+        if (!samePlace)
+            Call(Native::SetEntityCoords, ped, shot.x, shot.y, shot.z, false, false, false, true);  // the game adds the ped's standing height itself: the ini z is the ground
         Call(Native::SetEntityHeading, ped, shot.heading);
         Call(Native::CollisionAtCoord, shot.x, shot.y, shot.z);
         Call(Native::SetInvincible, ped, true);
@@ -222,15 +265,25 @@ void RunShots() {
         // the ped would hover. Freezing happens only after this.
         for (ULONGLONG until = GetTickCount64() + 5000; GetTickCount64() < until;) {
             Call(Native::CollisionAtCoord, shot.x, shot.y, shot.z);
-            shv.scriptWait(0);
+            Wait(0);
+        }
+        // Right after SET_PLAYER_MODEL the game can put the new ped back where the old one stood: move it again.
+        if (!samePlace && !StandsAt(ped, shot)) {
+            Log("Shot %d: the first move did not stick, moving again", index);
+            Call(Native::SetEntityCoords, ped, shot.x, shot.y, shot.z, false, false, false, true);
+            Call(Native::SetEntityHeading, ped, shot.heading);
+            for (ULONGLONG until = GetTickCount64() + 3000; GetTickCount64() < until;) {
+                Call(Native::CollisionAtCoord, shot.x, shot.y, shot.z);
+                Wait(0);
+            }
         }
         float rootX = shot.x, rootY = shot.y, rootZ = shot.z;
-        if (auto where = Call(Native::GetEntityCoords, ped, true)) {
-            const uint32_t bitsX = static_cast<uint32_t>(where[0]), bitsY = static_cast<uint32_t>(where[1]), bitsZ = static_cast<uint32_t>(where[2]);
-            std::memcpy(&rootX, &bitsX, 4);
-            std::memcpy(&rootY, &bitsY, 4);
-            std::memcpy(&rootZ, &bitsZ, 4);
-            Log("Shot %d: ped settled at %.2f %.2f %.2f", index, rootX, rootY, rootZ);
+        float at[3];
+        if (PedPosition(ped, at)) {
+            rootX = at[0];
+            rootY = at[1];
+            rootZ = at[2];
+            Log("Shot %d: ped settled at %.2f %.2f %.2f%s", index, rootX, rootY, rootZ, samePlace ? " (already there)" : "");
         }
         Call(Native::FreezePosition, ped, true);
         const float radians = shot.heading * 0.0174533f;
@@ -251,7 +304,7 @@ void RunShots() {
             Call(Native::DisplayHud, false);
             static const int hidden[] = {1, 3, 6, 7, 8, 9, 13};
             for (int id : hidden) Call(Native::HideHudComponent, id);
-            shv.scriptWait(0);
+            Wait(0);
         }
         ++shots;
     }
@@ -259,7 +312,6 @@ void RunShots() {
     if (cam) Call(Native::DestroyCam, cam, false);
     Call(Native::DisplayRadar, true);
     Call(Native::DisplayHud, true);
-    Call(Native::SetMaxWanted, 5);
     if (ped) {
         Call(Native::FreezePosition, ped, false);
         if (!keepInvincible) Call(Native::SetInvincible, ped, false);
@@ -288,7 +340,7 @@ bool WaitForWorld() {
         } else {
             readySince = 0;
         }
-        shv.scriptWait(250);
+        Wait(250);
     }
     Log("Timeout: world not ready in 240000 ms");
     return false;
@@ -348,7 +400,7 @@ void SwitchOnce() {
     }
     Log("%d model(s), delay_ms=%u", count, ms);
     if (!WaitForWorld()) return;
-    if (ms) shv.scriptWait(ms);
+    if (ms) Wait(ms);
     auto who = Call(Native::PlayerId);
     if (!who) {
         Log("Failed: no PLAYER_ID result");
@@ -373,7 +425,7 @@ void ScriptMain() {
         SwitchOnce();
         Log("Idle");
     }
-    for (;;) shv.scriptWait(1000);
+    for (;;) Wait(1000);
 }
 
 // The ASI loader loads plugins alphabetically, before ScriptHookV.dll is in the process: wait for it on a thread (never inside

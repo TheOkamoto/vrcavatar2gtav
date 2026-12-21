@@ -175,18 +175,34 @@ def rebind(path: Path, new_position: dict, total: int, old_names: list) -> int:
 
 
 def blank_main(job: dict) -> None:
-    """Use each ped's converted blanks for higher-priority DLC slots."""
+    """Use each ped's converted blanks for higher-priority DLC slots, keeping torso drawables and atlases."""
+    import re
+    upper_body = re.compile(r"^uppr_\d+_[a-z]+(_\d+)?\.ydd$", re.IGNORECASE)
+    upper_atlas = re.compile(r"^uppr_diff_\d+_[a-z]_[a-z]+\.ytd$", re.IGNORECASE)
     out = Path(job["out"])
+    kept = emptied = 0
     for rel in job["files"]:
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
+        ped = Path(rel).parts[0]
+        entry = job["dummies"][ped]
         suffix = target.suffix.lower()
-        dummy = Path(job["dummies"][Path(rel).parts[0]][suffix])
-        if suffix == ".ydd":
-            copy_with_key(dummy, target, drawable_key(dummy))
+        name = target.name
+        if upper_body.match(name) and entry.get("body"):
+            src = Path(entry["body"])
+            copy_with_key(src, target, drawable_key(src))
+            kept += 1
+        elif upper_atlas.match(name) and entry.get("atlas"):
+            shutil.copyfile(Path(entry["atlas"]), target)
+            kept += 1
         else:
-            shutil.copyfile(dummy, target)
-    print(f"{len(job['files'])} DLC files emptied", flush=True)
+            dummy = Path(entry[suffix])
+            if suffix == ".ydd":
+                copy_with_key(dummy, target, drawable_key(dummy))
+            else:
+                shutil.copyfile(dummy, target)
+            emptied += 1
+    print(f"{kept} DLC torso/atlas files kept, {emptied} emptied", flush=True)
 
 
 def main(job_path: str) -> None:

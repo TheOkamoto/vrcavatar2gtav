@@ -1,0 +1,19 @@
+@echo off
+setlocal
+set "src=%~dp0..\..\scripts\physbones_asi\"
+for %%I in ("%~dp0..\..\..\staging\enhanced_vtoon") do set "out=%%~fI"
+if not exist "%out%\" mkdir "%out%"
+pushd "%out%" || exit /b 1
+set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%vswhere%" goto failed
+set "vcvars="
+for /f "usebackq delims=" %%I in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "vcvars=%%I\VC\Auxiliary\Build\vcvars64.bat"
+if not exist "%vcvars%" goto failed
+call "%vcvars%" >NUL <NUL || goto failed
+cl.exe /nologo /O2 /EHsc /std:c++17 /LD "%src%gtav_physbones.cpp" /Fe:"%out%\GTAVPhysBones.asi" /Fo:"%out%\\" user32.lib <NUL || goto failed
+del /q "%out%\gtav_physbones.obj" "%out%\GTAVPhysBones.exp" "%out%\GTAVPhysBones.lib" 2>NUL
+popd
+exit /b 0
+:failed
+popd
+exit /b 1

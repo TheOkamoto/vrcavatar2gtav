@@ -187,6 +187,7 @@ def tracked():
 def remember(peds, remove=False):
     entries = tracked()
     (entries.difference_update if remove else entries.update)(peds)
+    MODS.mkdir(parents=True, exist_ok=True)  # restoring before any install has no mods folder
     (MODS / "vrc2gtav_peds.json").write_text(json.dumps(sorted(entries)), encoding="utf8")
 
 
@@ -270,7 +271,7 @@ def replace(peds, *, dry=False, packages=None, loose=False):
         # A leftover of a failed run in our own default folder is cleared; a folder the caller supplied is never touched.
         if WORK.exists() and "VRC2GTAV_WORK_DIR" not in os.environ:
             shutil.rmtree(WORK)
-        WORK.mkdir(parents=True)
+        WORK.mkdir(parents=True, exist_ok=True)
         if not dry:
             build_dummy_texture(dummies[".ytd"])
         samples = {}
@@ -292,10 +293,16 @@ def replace(peds, *, dry=False, packages=None, loose=False):
             else:
                 rage("extract", "-o", enhanced_outer, origin)
             nested_path = enhanced_outer / nested
+            template_path = nested_path
+            if not (dry or loose) and origin != ENHANCED / outer:
+                # an earlier install already rewrote these peds in the mods copy: convert from the game's own files
+                vanilla_outer = base / "vanilla_outer"
+                rage("extract", "-o", vanilla_outer, ENHANCED / outer, nested)
+                template_path = vanilla_outer / nested
             enhanced_files = base / "enhanced_files"
             for ped in group:
-                rage("extract", "-o", enhanced_files, nested_path, f"{ped}.*")
-                rage("extract", "-o", enhanced_files, nested_path, f"{ped}/*")
+                rage("extract", "-o", enhanced_files, template_path, f"{ped}.*")
+                rage("extract", "-o", enhanced_files, template_path, f"{ped}/*")
 
             tick("list" if dry else "convert")
             outputs = []
@@ -312,8 +319,12 @@ def replace(peds, *, dry=False, packages=None, loose=False):
                             "sources": {rel: str(source) for rel, source in sources.items()},
                             "shrink": {"max_side": MAX_ATLAS_SIDE, "python": sys.executable, "rage": str(RAGE), "exe": str(ENHANCED_EXE),
                                        "helper": str(Path(__file__).with_name("shrink_image.py"))} if MAX_ATLAS_SIDE else None})
-                # A DLC must reuse a blank rebound to this ped's own skeleton.
-                samples[ped] = {}
+                # A DLC must reuse a blank rebound to this ped's own skeleton,
+                # while keeping the converted avatar torso/atlas on DLC uppr_* overrides.
+                samples[ped] = {
+                    "body": str(out / ped / BODY),
+                    "atlas": str(out / ped / ATLAS),
+                }
                 for rel, source in sources.items():
                     if source in dummies.values():
                         samples[ped].setdefault(source.suffix, str(out / rel))
@@ -346,7 +357,8 @@ def replace(peds, *, dry=False, packages=None, loose=False):
 
         if not dry and not loose:
             override_dlc_packs(peds, samples, report)
-        shutil.rmtree(WORK)
+        if "VRC2GTAV_WORK_DIR" not in os.environ:
+            shutil.rmtree(WORK)
         report(100.0, message("done"))
     return 0
 

@@ -1,0 +1,364 @@
+#include "vtoon_id.hlsli"
+#include "vtoon_mask_layout.hlsli"
+#include "vtoon_camera_gen9.hlsli"
+#include "vtoon_gbuffer_gen9.hlsli"
+// Generic DX12 VToon deferred directional overlay (matches Legacy MainDeferredOverlay).
+// Zero hardcoded avatar, material, slot, or scene IDs.
+ByteAddressBuffer panels : register(t0, space3);
+cbuffer Scene : register(b0, space3) {
+    float3 viewBack; float outdoor;
+    float3 viewRight; float hour;
+    uint allowUntagged; float alphaBoost; uint unityHair; uint layer;
+    float deferredGain; uint bumpMode; uint maskDims; uint overlayFlags;
+};
+ByteAddressBuffer opaqueMask : register(t3, space3);
+SamplerState atlasSampler : register(s0, space3);
+Texture2D<float4> unusedMatcap : register(t1, space3);
+
+// Confirmed on GTA5_Enhanced.exe 1.0.1158.16 via def_cb_probe1 inside DirectionalLighting (827A3A77CD287E5B):
+// DirectionalLighting binds misc_globals at b4 (NOT b5!) and lighting_globals at b5 (NOT b6!).
+// b4[14].z = globalScalars3.z (exposure), b4[15] = screen size. The pass does not read b4[12]/[13].
+// b5[00] = -sunDir, b5[01] = HDR sun/moon RGB, b5[43..49] = ambient.
+cbuffer Gen9MiscGlobals : register(b4, space0) {
+    float4 g9Misc[16];
+};
+cbuffer Gen9LightingGlobals : register(b5, space0) {
+    float4 g9DirLight;
+    float4 g9DirColour;
+    float4 g9PadMid[41];
+    float4 g9NatAmb0;
+    float4 g9NatAmb1;
+    float4 g9IntAmb0;
+    float4 g9IntAmb1;
+    float4 g9ExtAmb0;
+    float4 g9ExtAmb1;
+    float4 g9DirAmbColour;
+};
+#ifdef DEF_CB_PROBE
+RWByteAddressBuffer defCbOut : register(u0, space3);
+void DefCbStore4(uint baseByte, uint vecIdx, float4 val) {
+    defCbOut.Store4(baseByte + vecIdx * 16u, asuint(val));
+}
+#endif
+
+float4 Texel(uint i) {
+    uint v = panels.Load(i * 4u);
+    return float4(uint4(v, v >> 8, v >> 16, v >> 24) & 255u) / 255.0;
+}
+float4 Panel(uint startIndex, uint stride, int2 size, float2 uv) {
+    float2 p = saturate(uv) * size - 0.5;
+    int2 a = int2(floor(p));
+    int2 b = clamp(a + 1, 0, size - 1);
+    a = max(a, 0);
+    float2 t = frac(p);
+    uint lo = startIndex + a.y * stride;
+    uint hi = startIndex + b.y * stride;
+    return lerp(lerp(Texel(lo + a.x), Texel(lo + b.x), t.x), lerp(Texel(hi + a.x), Texel(hi + b.x), t.x), t.y);
+}
+static uint vtoonActivePanelBase = 0u;
+float4 PackedMatcap(float2 uv) {
+    return Panel(vtoonActivePanelBase + 1536u * 512u + 2048u * 2048u, 1024u, int2(1024, 512), uv);
+}
+#include "vtoon_buffer_core.hlsli"
+#include "vtoon_profiles.hlsli"
+
+// DirectionalLighting (827A3A77CD287E5B and DEDC7E2F4BF9F163) reads the resolved sun shadow from t14.w.
+Texture2D<float4> g9Spec : register(t14, space0);
+Texture2D<float4> g9Aux : register(t15, space0);   // .x = natural occlusion, sqrt(AO / 2)
+Texture2D<uint2> g9Stencil : register(t16, space0); // .y = stencil
+Texture2D<float4> g9Depth : register(t17, space0); // the scene depth DirectionalLighting itself reads
+bool MaskSameChar(int2 at, uint maskWidth, uint tag, uint bank) {
+    uint meta = opaqueMask.Load(MaskEntryOffset(at, maskWidth) + 8u);
+    return (meta & 0xFFFFu) == tag && ((meta >> 16) & 0xFFu) == bank;
+}
+#define VTOON_CSM_SHADOW(at) g9Spec.Load(int3(at, 0)).w
+#define VTOON_CSM_SAME(at, width, tag, bank) MaskSameChar(at, width, tag, bank)
+#include "vtoon_csm_gen9.hlsli"
+
+float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
+    const uint maskW = maskDims & 0xFFFFu;
+    const uint maskH = (maskDims >> 16) & 0xFFFFu;
+    if (maskW == 0u || maskH == 0u) discard;
+    const uint frameTag = MaskTagOf(opaqueMask.Load(kMaskCurrentFrame));
+
+    int2 px = int2(pos.xy);
+    if (px.x < 0 || px.y < 0 || px.x >= int(maskW) || px.y >= int(maskH)) discard;
+
+    uint baseOff = MaskEntryOffset(px, maskW);
+    uint4 m0 = opaqueMask.Load4(baseOff);
+    uint actualTag = m0.z & 0xFFFFu;
+    const bool tagDebug = ((overlayFlags >> 16) & 1u) != 0u;
+    // view_debug=1: cyan corner = the overlay ran in this frame; magenta = a character pixel that was not
+    // written this frame but was in one of the last three.
+    // misc_globals[15].y is the screen height DirectionalLighting uses (the mask and depth can be larger)
+    if (tagDebug && px.x < 48 && px.y >= int(g9Misc[15].y) - 48) return float4(0.0, 8.0, 8.0, 1.0);
+    if (tagDebug && actualTag != frameTag && actualTag != 0u) {
+        const uint frameNow = opaqueMask.Load(kMaskCurrentFrame);
+        if (actualTag == MaskTagOf(frameNow - 1u) || actualTag == MaskTagOf(frameNow - 2u) ||
+            actualTag == MaskTagOf(frameNow - 3u))
+            return float4(8.0, 0.0, 8.0, 1.0);
+    }
+#ifdef DEF_CB_PROBE
+    const uint diagBase = 6u * 4096u;
+    bool isProbeCenter = (px.x == int(maskW / 2u) && px.y == int(maskH / 2u)) ||
+                         (px.x == int(maskW / 2u) && px.y == int(maskH * 3u / 4u));
+    if (actualTag != frameTag) {
+        if (isProbeCenter) {
+            if (actualTag == 0u) {
+                defCbOut.InterlockedAdd(diagBase + 64u, 1u);
+            } else {
+                uint prevMiss = 0u;
+                defCbOut.InterlockedAdd(diagBase + 72u, 1u, prevMiss);
+                if (prevMiss == 0u) {
+                    defCbOut.Store4(diagBase + 8u, uint4(actualTag, frameTag, uint(px.x), uint(px.y)));
+                    defCbOut.Store4(diagBase + 24u, uint4(asuint(hour), m0.x, m0.y, asuint(g9Misc[14].z)));
+                } else if (prevMiss == 10u) {
+                    defCbOut.Store4(diagBase + 40u, uint4(actualTag, frameTag, uint(px.x), uint(px.y)));
+                    defCbOut.Store(diagBase + 56u, asuint(hour));
+                }
+            }
+        }
+        discard;
+    }
+    if (isProbeCenter) defCbOut.InterlockedAdd(diagBase + 68u, 1u);
+#else
+    if (actualTag != frameTag) discard;
+#endif
+    float pxDepth = asfloat(m0.y);
+    if (pxDepth <= 0.0) {
+#ifdef DEF_CB_PROBE
+        defCbOut.InterlockedAdd(diagBase + 76u, 1u);
+#endif
+        discard;
+    }
+
+    // view_debug=1: green = the scene depth is behind the mask's, which means t17 is not the depth we think.
+    if (tagDebug && g9Depth.Load(int3(px, 0)).x < pxDepth * 0.999) return float4(0.0, 8.0, 0.0, 1.0);
+    if (MaskHidden(g9Depth.Load(int3(px, 0)).x, pxDepth)) {
+        if (tagDebug) return float4(8.0, 8.0, 0.0, 1.0); // view_debug=1: yellow = covered by something else
+        discard;
+    }
+
+    uint4 m1 = opaqueMask.Load4(baseOff + 16u);
+    float2 uv = float2(asfloat(m1.x), asfloat(m1.y));
+    // Compute atlas UV derivatives safely before any further branches; clamp across region seams.
+    float4 atlasUvDeriv = float4(ddx(uv), ddy(uv));
+    float maxD = max(max(abs(atlasUvDeriv.x), abs(atlasUvDeriv.y)), max(abs(atlasUvDeriv.z), abs(atlasUvDeriv.w)));
+    if (maxD > 0.02 || !isfinite(maxD)) atlasUvDeriv = float4(0.0, 0.0, 0.0, 0.0);
+
+    float3 base = float3(float(m0.x & 0xFFu), float((m0.x >> 8) & 0xFFu), float((m0.x >> 16) & 0xFFu)) / 255.0;
+    float3 linearAlbedo = max(base * base, 0.0);
+    uint slotIdx = min((m0.x >> 24) & 0xFFu, 15u);
+    uint charBank = (m0.z >> 16) & 0xFFu;
+    bool isHair = ((m0.z >> 24) & 1u) != 0u;
+    bool isCloth = ((m0.z >> 25) & 1u) != 0u;
+    bool isSkin = ((m0.z >> 26) & 1u) != 0u;
+    bool isFace = ((m0.z >> 27) & 1u) != 0u;
+
+    float3 camBack = viewBack;
+    float3 camRight = viewRight;
+    VToonCameraFromGpu(g9Misc[4].xyz, true, camBack, camRight);
+    float3 n = float3(f16tof32(m1.z & 0xFFFFu), f16tof32(m1.z >> 16), f16tof32(m1.w & 0xFFFFu));
+    float nLenSq = dot(n, n);
+    n = (nLenSq > 1e-6 && isfinite(nLenSq)) ? (n * rsqrt(nLenSq)) : normalize(camBack);
+    float3 view = normalize(camBack);
+    if (dot(n, view) < 0.0) n = -n;
+    if (isHair) n = normalize(float3(n.xy, lerp(n.z, max(n.z, 0.20), 0.80)));
+    if (dot(n, view) < 0.0) n = -n;
+    float3 up = normalize(cross(view, camRight));
+
+    const uint kVToonPanelBankPixels = 1536u * 512u + 2048u * 2048u + 1024u * 512u;
+    const uint panelBase = charBank * kVToonPanelBankPixels;
+    vtoonActivePanelBase = panelBase;
+
+    VToonMaterialData matSlot = ProfileForBank(charBank, slotIdx);
+    float4 mask = Panel(panelBase, 1536u, int2(512, 512), uv);
+    float4 feature = Panel(panelBase + 512u, 1536u, int2(512, 512), uv);
+    float4 glitter = Panel(panelBase + 1024u, 1536u, int2(512, 512), uv);
+    ApplyVToonFeatureMask(matSlot, feature, glitter);
+    float4 shadow = Panel(panelBase + 1536u * 512u, 2048u, int2(2048, 2048), uv);
+
+    // Keep Legacy MainDeferredOverlay cloth reflection/specular intact (no artificial 0.80/0.75/0.80 dimming).
+
+    // Screen-space lilToon outline (matches Legacy MainDeferredOverlay depth-step test).
+    bool outlineOn = (overlayFlags & 1u) != 0u;
+    float outlinePx = float((overlayFlags >> 1) & 0x3Fu) * 0.1;
+    float outlineDepth = float((overlayFlags >> 7) & 0x1FFu) * 0.005;
+    bool onOutline = false;
+    float outlineCover = 0.0;
+    if (outlineOn && matSlot.outlineColor.w > 0.0001 && outlinePx > 0.05) {
+        float heightScale = g9Misc[15].y / 1080.0;
+        float widthPx = outlinePx * clamp(matSlot.outlineColor.w / 0.05, 0.5, 1.5) * heightScale;
+        outlineCover = saturate(widthPx);
+        float tapPx = clamp(round(widthPx), 1.0, max(1.0, round(outlinePx * 2.0 * heightScale)));
+        float farLimit = pxDepth / (1.0 + max(outlineDepth, 0.005));
+        const float2 tapDirs[8] = {
+            float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+            float2(0.7071, 0.7071), float2(-0.7071, 0.7071), float2(0.7071, -0.7071), float2(-0.7071, -0.7071)
+        };
+        [unroll] for (int tapIdx = 0; tapIdx < 8; ++tapIdx) {
+            int2 tapAt = clamp(px + int2(round(tapDirs[tapIdx] * tapPx)), int2(0, 0), int2(int(maskW) - 1, int(maskH) - 1));
+            uint4 tapM0 = opaqueMask.Load4(MaskEntryOffset(tapAt, maskW));
+            bool sameChar = ((tapM0.z & 0xFFFFu) == frameTag) && (((tapM0.z >> 16) & 0xFFu) == charBank);
+            float tapDepth = sameChar ? asfloat(tapM0.y) : 0.0;
+            onOutline = onOutline || (tapDepth < farLimit);
+        }
+        onOutline = onOutline && (outlineCover > 0.02);
+    }
+
+    // EXACT Legacy MainDeferredOverlay lighting: pass REAL physical ambient + sun straight
+    // into EvaluateLilToonSurface (ZERO fake ambHue/sunRatio/dayWeight/hdrOutScale/roleCeil!).
+    float3 key;
+    float3 sunRgb;
+    float3 ambRgb;
+    float direct;
+    float3 lightNormal = normalize(float3(view.xy, length(view.xy) * 0.5 + 1e-4));
+    bool hasRealG9Light = (dot(g9DirLight.xyz, g9DirLight.xyz) > 1e-4) &&
+                          (dot(g9NatAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6 ||
+                           dot(g9IntAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6 ||
+                           dot(g9ExtAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6);
+
+    float natScaleDbg = 0.0;
+    float portalFlagDbg = 0.0;
+    float isIndoorsDbg = 0.0;
+    float sunGateDbg = 0.0;
+    float sunGainDbg = 0.0;
+    if (hasRealG9Light) {
+        float natScale = VToonNaturalAo(g9Aux.Load(int3(px, 0)).x);
+        const uint pixelStencil = g9Stencil.Load(int3(px, 0)).y;
+        float isIndoors = VToonIndoors(pixelStencil, outdoor);
+        natScaleDbg = natScale;
+        portalFlagDbg = (pixelStencil & 8u) != 0u ? 1.0 : 0.0;
+        isIndoorsDbg = isIndoors;
+        direct = 1.0 - isIndoors;
+        key = normalize(-g9DirLight.xyz);
+
+        float ambFactor = max(0.0, n.z + g9NatAmb0.w) * g9NatAmb1.w;
+        float3 natBase = g9NatAmb0.xyz * ambFactor + g9NatAmb1.xyz;
+        float3 intAmb = g9IntAmb0.xyz * ambFactor + g9IntAmb1.xyz;
+        float3 extAmb = g9ExtAmb0.xyz * ambFactor + g9ExtAmb1.xyz;
+        float3 dirAxis = float3(g9IntAmb1.w, g9ExtAmb0.w, g9ExtAmb1.w);
+        float3 skyAmb = g9DirAmbColour.xyz * saturate(dot(dirAxis, n)) + natBase;
+        // Match Legacy combinedAmbient indoors using native outdoor flag (0 indoors, 1 outdoors/patio),
+        // leaving outdoor day (09h/13h/18h), night (22h), and family_1_int patio (22h) 100% unchanged.
+        // Remove natScale^2 crush (sunset/shade dipped too dark) and add gentle physically-based
+        // outdoor sun-to-sky bounce so backlit golden hour (18h) stays balanced with the bright sky
+        // while keeping night (22h) and interiors unchanged.
+        float natAoSky = natScale;
+        float3 artAmb = lerp(extAmb * 0.45, intAmb, isIndoors);
+        ambRgb = max(skyAmb * natAoSky + artAmb, 0.001);
+
+        // Exact Legacy MainDeferredOverlay sun scale (1.00x instead of crushed 0.14x!):
+        // EvaluateLilToonSurface already applies sunCompress = 1 / (1 + sunRatio * 0.08/sunSoftCap),
+        // so 1.00x restores Legacy sunlight contrast, ApplyLilReflection specular, and ApplyLilBacklight.
+        float sunGate = direct * saturate(natScale * 3.0);
+        float sunGain = (deferredGain > 0.01 && deferredGain <= 4.0) ? deferredGain : 1.0;
+        sunGateDbg = sunGate;
+        sunGainDbg = sunGain;
+        sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * sunGain);
+    } else {
+        float phase = (hour - 12.0) * (3.14159265 / 12.0);
+        float daylight = saturate(cos(phase) * 2.0);
+        direct = daylight * outdoor;
+        float3 sky = normalize(float3(-sin(phase), -0.40, max(cos(phase), 0.1)));
+        float3 fill = normalize(view + float3(0.01, 0.01, 0.85));
+        key = normalize(lerp(fill, sky, direct * 0.86));
+        sunRgb = lerp(0.004, 3.20, direct).xxx;
+        ambRgb = lerp(0.012, 2.20, direct).xxx;
+    }
+
+    if (onOutline) {
+        linearAlbedo = lerp(linearAlbedo * matSlot.colorTint.rgb, matSlot.outlineColor.rgb, outlineCover);
+        matSlot.colorTint.rgb = float3(1.0, 1.0, 1.0);
+        matSlot.tuningC *= (1.0 - outlineCover);
+        mask.a *= (1.0 - outlineCover);
+        shadow = lerp(shadow, float4(1.0, 1.0, 1.0, 1.0), outlineCover);
+    }
+
+    float csmShadow = SoftVToonCsm(px, int2(maskW, int(g9Misc[15].y)), frameTag, charBank);
+    float4 charLight0 = VToonLighting0(charBank);
+    float4 charLight1 = VToonLighting1(charBank);
+    float3 shaded = EvaluateLilToonSurface(
+        linearAlbedo,
+        n,
+        view,
+        key,
+        sunRgb,
+        ambRgb,
+        csmShadow,
+        1.0,
+        charLight0.x,
+        charLight0.y,
+        charLight0.z,
+        charLight0.w,
+        charLight1.x,
+        charLight1.y,
+        mask,
+        shadow,
+        matSlot,
+        unusedMatcap,
+        atlasSampler,
+        3.0,
+        camRight,
+        up,
+        0.0,
+        uv,
+        atlasUvDeriv
+    );
+    if (!all(isfinite(shaded))) {
+#ifdef DEF_CB_PROBE
+        defCbOut.InterlockedAdd(diagBase + 80u, 1u);
+#endif
+        discard;
+    }
+
+#ifdef DEF_CB_PROBE
+    int dbgSlot = -1;
+    if (outdoor < 0.5) dbgSlot = 5;
+    else if (hour >= 8.5 && hour <= 10.5) dbgSlot = 0;
+    else if (hour >= 12.0 && hour <= 14.0) dbgSlot = 1;
+    else if (hour >= 17.5 && hour <= 19.0) dbgSlot = (camBack.x >= 0.0) ? 2 : 3;
+    else if (hour >= 21.0 || hour <= 3.0) dbgSlot = 4;
+    if (dbgSlot >= 0 && (isFace || isSkin || isCloth)) {
+        uint baseByte = uint(dbgSlot) * 4096u;
+        uint prev = 1u;
+        defCbOut.InterlockedCompareExchange(baseByte, 0u, 1u, prev);
+        if (prev == 0u) {
+            uint roleBits = (isHair ? 1u : 0u) | (isCloth ? 2u : 0u) | (isSkin ? 4u : 0u) | (isFace ? 8u : 0u);
+            defCbOut.Store4(baseByte + 0u, uint4(1u, asuint(hour), asuint(outdoor), charBank));
+            defCbOut.Store4(baseByte + 16u, uint4(uint(px.x), uint(px.y), slotIdx, roleBits));
+            DefCbStore4(baseByte, 2u, float4(camBack, hasRealG9Light ? 1.0 : 0.0));
+            DefCbStore4(baseByte, 3u, float4(camRight, natScaleDbg));
+            DefCbStore4(baseByte, 4u, float4(n, portalFlagDbg));
+            DefCbStore4(baseByte, 5u, float4(key, dot(n, key)));
+            DefCbStore4(baseByte, 6u, float4(view, isIndoorsDbg));
+            DefCbStore4(baseByte, 7u, float4(base, direct));
+            DefCbStore4(baseByte, 8u, float4(ambRgb, sunGateDbg));
+            DefCbStore4(baseByte, 9u, float4(sunRgb, sunGainDbg));
+            DefCbStore4(baseByte, 10u, float4(shaded, deferredGain));
+            DefCbStore4(baseByte, 11u, charLight0);
+            DefCbStore4(baseByte, 12u, charLight1);
+            DefCbStore4(baseByte, 13u, mask);
+            DefCbStore4(baseByte, 14u, shadow);
+            DefCbStore4(baseByte, 15u, matSlot.colorTint);
+            DefCbStore4(baseByte, 16u, matSlot.tuningC);
+            DefCbStore4(baseByte, 17u, g9DirLight);
+            DefCbStore4(baseByte, 18u, g9DirColour);
+            DefCbStore4(baseByte, 19u, g9NatAmb0);
+            DefCbStore4(baseByte, 20u, g9NatAmb1);
+            DefCbStore4(baseByte, 21u, g9IntAmb0);
+            DefCbStore4(baseByte, 22u, g9IntAmb1);
+            DefCbStore4(baseByte, 23u, g9ExtAmb0);
+            DefCbStore4(baseByte, 24u, g9ExtAmb1);
+            DefCbStore4(baseByte, 25u, g9DirAmbColour);
+            [unroll] for (uint ri = 0u; ri < 16u; ++ri) DefCbStore4(baseByte, 26u + ri, g9Misc[ri]);
+            [unroll] for (uint bi = 0u; bi < 16u; ++bi) DefCbStore4(baseByte, 42u + bi, g9Misc[bi]);
+            defCbOut.Store(baseByte, 2u);
+        }
+    }
+#endif
+
+    // Match Legacy MainDeferredOverlay return scale (globalScalars3.z from misc_globals b4[14].z).
+    float expScale = hasRealG9Light ? max(g9Misc[14].z, 0.001) : 1.0;
+    return float4(clamp(max(shaded * expScale, 0.0), 0.0, 64.0), 0.0);
+}

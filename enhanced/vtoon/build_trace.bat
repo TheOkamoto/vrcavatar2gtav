@@ -19,16 +19,29 @@ dxc.exe -T ps_6_0 -E MainAtlas -WX "%src%vtoon_atlas.hlsl" -Fh vtoon_atlas.inc -
 dxc.exe -T ps_6_0 -E MainInputs -WX "%src%vtoon_inputs.hlsl" -Fh vtoon_inputs.inc -Vn g_inputPreview || goto failed
 set "flags=/I. /nologo /O2 /EHsc /std:c++17 /MT /W4 /utf-8"
 if not defined VTOON_PACKAGE set "VTOON_PACKAGE=%out%\..\..\npcs\player_zero"
-python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli || goto failed
+if not defined VTOON_PED_NAME set "VTOON_PED_NAME=player_zero"
+if defined VTOON_EXTRA_PED (
+  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" || goto failed
+) else (
+  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" || goto failed
+)
 cl.exe %flags% /I"%src%..\..\scripts\vtoon_asi" "%src%vtoon_core_export.cpp" || goto failed
 vtoon_core_export.exe || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainLit -WX "%src%vtoon_lit.hlsl" -Fh vtoon_lit.inc -Vn g_lit || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_material.inc -Vn g_material || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity.inc -Vn g_parity || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_USE_TBN=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity_tbn.inc -Vn g_parityTbn || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward.inc -Vn g_forward || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 -D VTOON_USE_TBN=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward_tbn.inc -Vn g_forwardTbn || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred.inc -Vn g_deferredOverlay || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D DEF_CB_PROBE=1 -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred_probe.inc -Vn g_deferredOverlayProbe || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask.inc -Vn g_maskOnly || goto failed
+dxc.exe -T cs_6_0 -E MainMaskLayoutTest -WX "%src%vtoon_mask_layout_test.hlsl" -Fh vtoon_mask_layout_test.inc -Vn g_maskLayoutTest || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe.inc -Vn g_cbProbeOpaque || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D PROBE_ALPHA=1 -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe_alpha.inc -Vn g_cbProbeAlpha || goto failed
 rc.exe /nologo /i . /fo vtoon_panels.res "%src%vtoon_panels.rc" || goto failed
-cl.exe %flags% /LD "%src%vtoon_asi.cpp" vtoon_panels.res /Fe:VToonTrace.asi d3d12.lib dxgi.lib || goto failed
-cl.exe %flags% "%src%vtoon_trace_test.cpp" d3d12.lib dxgi.lib || goto failed
+cl.exe %flags% /LD "%src%vtoon_asi.cpp" vtoon_panels.res /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib || goto failed
+cl.exe %flags% "%src%vtoon_trace_test.cpp" d3d12.lib dxgi.lib user32.lib || goto failed
 vtoon_trace_test.exe || goto failed
 popd
 exit /b 0

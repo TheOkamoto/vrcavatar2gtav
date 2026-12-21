@@ -3,6 +3,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <atomic>
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -21,6 +22,9 @@ struct Tables {
     bool Complete(Signature* expected) const {
         return signature && signature == expected && gpu[0].ptr && gpu[1].ptr && gpu[2].ptr;
     }
+    bool CompleteDeferred(Signature* expected) const {
+        return signature && signature == expected && gpu[0].ptr && gpu[1].ptr;
+    }
 };
 inline void (STDMETHODCALLTYPE* setRoot)(List*, Signature*);
 inline void (STDMETHODCALLTYPE* setTable)(List*, UINT, Handle);
@@ -31,8 +35,10 @@ struct Lighting {
     UINT allowUntagged{};
     float alphaBoost{1.f};
     UINT unityHair{1}, layer{};
+    float bumpiness{1.f};
+    UINT bumpMode{3}, reservedOne{}, reservedTwo{};
 };
-static_assert(sizeof(Lighting) == 12 * sizeof(float));
+static_assert(sizeof(Lighting) == 16 * sizeof(float));
 // Camera angles and clock are sampled in the script, never from a render callback.
 // Store a single consistent packet to avoid tearing across threads.
 inline std::atomic<UINT64> frame{};
@@ -52,7 +58,8 @@ inline Lighting Decode(UINT64 word) {
 }
 inline ComPtr<ID3D12Resource> masks;
 inline HRESULT Upload(ID3D12Device* device, const void* data, SIZE_T bytes) {
-    if (!data || bytes != 4ull*(1536*512 + 2048*2048 + 1024*512)) return E_INVALIDARG;
+    const SIZE_T bankBytes = 4ull * (1536 * 512 + 2048 * 2048 + 1024 * 512);
+    if (!data || bytes < bankBytes || (bytes % bankBytes) != 0) return E_INVALIDARG;
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_UPLOAD;
     heap.CreationNodeMask = heap.VisibleNodeMask = 1;
@@ -74,6 +81,7 @@ inline HRESULT Upload(ID3D12Device* device, const void* data, SIZE_T bytes) {
     return S_OK;
 }
 
+inline char lastExtendErr[256]{};
 inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signature** target) {
     ComPtr<ID3D12VersionedRootSignatureDeserializer> reader;
     HRESULT hr = D3D12CreateVersionedRootSignatureDeserializer(blob,size,IID_PPV_ARGS(&reader));
@@ -84,7 +92,7 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
     auto expanded = *source;
     auto& d = expanded.Desc_1_1;
     if (d.NumParameters != 3) return E_INVALIDARG;
-    D3D12_ROOT_PARAMETER1 params[5]{};
+    D3D12_ROOT_PARAMETER1 params[9]{};
     for (UINT i = 0; i < 3; ++i) {
         if (d.pParameters[i].ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return E_INVALIDARG;
         params[i] = d.pParameters[i];
@@ -93,8 +101,18 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
     params[3].Descriptor = {0,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
     params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[4].Constants = {0,3,UINT(sizeof(Lighting)/4)};
-    params[3].ShaderVisibility = params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    d.NumParameters = 5;
+    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[5].Descriptor = {1,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[6].Descriptor = {2,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[7].Descriptor = {3,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    params[8].Descriptor = {0,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+    params[3].ShaderVisibility = params[4].ShaderVisibility =
+        params[5].ShaderVisibility = params[6].ShaderVisibility =
+        params[7].ShaderVisibility = params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    d.NumParameters = 9;
     d.pParameters = params;
     // The Gen9 sampler table is bindless. Use a private static sampler for atlas mips.
     D3D12_STATIC_SAMPLER_DESC samplers[9]{};
@@ -109,13 +127,75 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
     sm.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     sm.RegisterSpace = 3;
     d.pStaticSamplers = samplers;
-    ComPtr<ID3DBlob> serialized;
-    hr = D3D12SerializeVersionedRootSignature(&expanded,&serialized,nullptr);
-    if (FAILED(hr)) return hr;
+    ComPtr<ID3DBlob> serialized, errorBlob;
+    hr = D3D12SerializeVersionedRootSignature(&expanded,&serialized,&errorBlob);
+    if (FAILED(hr)) {
+        if (errorBlob && errorBlob->GetBufferPointer())
+            std::snprintf(lastExtendErr, sizeof(lastExtendErr), "%.*s",
+                int((std::min)(SIZE_T(250), errorBlob->GetBufferSize())),
+                static_cast<const char*>(errorBlob->GetBufferPointer()));
+        return hr;
+    }
     return device->CreateRootSignature(0,serialized->GetBufferPointer(),serialized->GetBufferSize(),IID_PPV_ARGS(target));
+}
+inline HRESULT ExtendDeferred(ID3D12Device* device, const void* blob, SIZE_T size, Signature** target, bool withProbeUav = false) {
+    ComPtr<ID3D12VersionedRootSignatureDeserializer> reader;
+    HRESULT hr = D3D12CreateVersionedRootSignatureDeserializer(blob, size, IID_PPV_ARGS(&reader));
+    if (FAILED(hr)) return hr;
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* source{};
+    hr = reader->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &source);
+    if (FAILED(hr)) return hr;
+    auto expanded = *source;
+    auto& d = expanded.Desc_1_1;
+    if (d.NumParameters != 2) return E_INVALIDARG;
+    D3D12_ROOT_PARAMETER1 params[6]{};
+    for (UINT i = 0; i < 2; ++i) {
+        if (d.pParameters[i].ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return E_INVALIDARG;
+        params[i] = d.pParameters[i];
+    }
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[2].Descriptor = {0, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[3].Constants = {0, 3, UINT(sizeof(Lighting) / 4)};
+    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[4].Descriptor = {3, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+    for (UINT i = 2; i < 5; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    d.NumParameters = 5;
+    if (withProbeUav) {
+        params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[5].Descriptor = {0, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+        params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        d.NumParameters = 6;
+    }
+    d.pParameters = params;
+    D3D12_STATIC_SAMPLER_DESC samplers[9]{};
+    if (d.NumStaticSamplers > 8) return E_INVALIDARG;
+    if (d.NumStaticSamplers) std::copy_n(d.pStaticSamplers, d.NumStaticSamplers, samplers);
+    auto& sm = samplers[d.NumStaticSamplers++];
+    sm.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sm.AddressU = sm.AddressV = sm.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sm.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    sm.MaxLOD = D3D12_FLOAT32_MAX;
+    sm.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    sm.RegisterSpace = 3;
+    d.pStaticSamplers = samplers;
+    ComPtr<ID3DBlob> serialized, errorBlob;
+    hr = D3D12SerializeVersionedRootSignature(&expanded, &serialized, &errorBlob);
+    if (FAILED(hr)) {
+        if (errorBlob && errorBlob->GetBufferPointer())
+            std::snprintf(lastExtendErr, sizeof(lastExtendErr), "%.*s",
+                int((std::min)(SIZE_T(250), errorBlob->GetBufferSize())),
+                static_cast<const char*>(errorBlob->GetBufferPointer()));
+        return hr;
+    }
+    return device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(target));
 }
 inline void Rebind(List* list, Signature* signature, const Tables& tables) {
     setRoot(list,signature);
     for (UINT i = 0; i < 3; ++i) setTable(list,i,tables.gpu[i]);
+}
+inline void RebindDeferred(List* list, Signature* signature, const Tables& tables) {
+    setRoot(list, signature);
+    for (UINT i = 0; i < 2; ++i) setTable(list, i, tables.gpu[i]);
 }
 } // namespace vtoon_gen9

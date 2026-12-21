@@ -1,0 +1,260 @@
+#pragma once
+// CPU mip-chain builder and upload helpers for Enhanced Main Normal (t1, space3)
+// and lilToon Normal Map 2nd (t2, space3) packed as immutable RGBA8 ByteAddressBuffers.
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include <d3d12.h>
+#include <wrl/client.h>
+
+namespace vtoon_gen9 {
+using Microsoft::WRL::ComPtr;
+
+struct BumpResources {
+    ComPtr<ID3D12Resource> mainNormal{};
+    ComPtr<ID3D12Resource> bumpSecond{};
+    bool hasMainNormal{};
+    bool hasBumpSecond{};
+    UINT mainWidth{};
+    UINT mainHeight{};
+    UINT secondSize{};
+    UINT secondSlices{};
+};
+
+inline BumpResources bumpMaps{};
+
+inline std::vector<uint8_t> HalveRgbaBox(const uint8_t* srcData, UINT srcWidth, UINT srcHeight, bool wrapMode) {
+    const UINT dstWidth = (srcWidth > 1u) ? (srcWidth >> 1u) : 1u;
+    const UINT dstHeight = (srcHeight > 1u) ? (srcHeight >> 1u) : 1u;
+    std::vector<uint8_t> dstData(static_cast<size_t>(dstWidth) * dstHeight * 4u);
+    for (UINT rowIdx = 0u; rowIdx < dstHeight; ++rowIdx) {
+        for (UINT colIdx = 0u; colIdx < dstWidth; ++colIdx) {
+            for (UINT chanIdx = 0u; chanIdx < 4u; ++chanIdx) {
+                UINT sumVal = 0u;
+                for (UINT tapIdx = 0u; tapIdx < 4u; ++tapIdx) {
+                    UINT srcRow = rowIdx * 2u + (tapIdx >> 1u);
+                    UINT srcCol = colIdx * 2u + (tapIdx & 1u);
+                    if (wrapMode) {
+                        srcRow %= srcHeight;
+                        srcCol %= srcWidth;
+                    } else {
+                        srcRow = (std::min)(srcRow, srcHeight - 1u);
+                        srcCol = (std::min)(srcCol, srcWidth - 1u);
+                    }
+                    sumVal += srcData[(static_cast<size_t>(srcRow) * srcWidth + srcCol) * 4u + chanIdx];
+                }
+                dstData[(static_cast<size_t>(rowIdx) * dstWidth + colIdx) * 4u + chanIdx] =
+                    static_cast<uint8_t>((sumVal + 2u) / 4u);
+            }
+        }
+    }
+    return dstData;
+}
+
+inline UINT CountMipLevels(UINT widthVal, UINT heightVal) {
+    UINT mipCount = 1u;
+    UINT curDim = (std::max)(widthVal, heightVal);
+    while ((curDim >> mipCount) > 0u) ++mipCount;
+    return mipCount;
+}
+
+inline std::vector<uint8_t> BuildNormalBufferBytes(const uint8_t* rawData, SIZE_T rawSize, UINT& outWidth, UINT& outHeight, bool& outHasReal) {
+    outWidth = 4u;
+    outHeight = 4u;
+    outHasReal = false;
+    UINT srcWidth = 0u;
+    UINT srcHeight = 0u;
+    const uint8_t* srcPixels = nullptr;
+    std::vector<uint8_t> fallback(4u * 4u * 4u);
+    for (size_t pixIdx = 0u; pixIdx < 16u; ++pixIdx) {
+        fallback[pixIdx * 4u + 0u] = 128u;
+        fallback[pixIdx * 4u + 1u] = 128u;
+        fallback[pixIdx * 4u + 2u] = 255u;
+        fallback[pixIdx * 4u + 3u] = 255u;
+    }
+    if (rawData && rawSize >= 8u) {
+        std::memcpy(&srcWidth, rawData, 4u);
+        std::memcpy(&srcHeight, rawData + 4u, 4u);
+        const SIZE_T expected = 8ull + static_cast<SIZE_T>(srcWidth) * srcHeight * 4ull;
+        if (srcWidth >= 4u && srcHeight >= 4u && srcWidth <= 4096u && srcHeight <= 4096u && rawSize == expected) {
+            srcPixels = rawData + 8u;
+            outWidth = srcWidth;
+            outHeight = srcHeight;
+            for (SIZE_T pixIdx = 0u; pixIdx < static_cast<SIZE_T>(srcWidth) * srcHeight; ++pixIdx) {
+                const int diffX = static_cast<int>(srcPixels[pixIdx * 4u + 0u]) - 128;
+                const int diffY = static_cast<int>(srcPixels[pixIdx * 4u + 1u]) - 128;
+                if (diffX * diffX + diffY * diffY > 4) {
+                    outHasReal = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!srcPixels) srcPixels = fallback.data();
+    const UINT mipCount = CountMipLevels(outWidth, outHeight);
+    std::vector<uint8_t> packed(16u);
+    const UINT header[4]{outWidth, outHeight, mipCount, outHasReal ? 1u : 0u};
+    std::memcpy(packed.data(), header, sizeof(header));
+    std::vector<uint8_t> curLevel(srcPixels, srcPixels + static_cast<size_t>(outWidth) * outHeight * 4u);
+    UINT curWidth = outWidth;
+    UINT curHeight = outHeight;
+    for (UINT mipIdx = 0u; mipIdx < mipCount; ++mipIdx) {
+        packed.insert(packed.end(), curLevel.begin(), curLevel.end());
+        if (mipIdx + 1u < mipCount) {
+            curLevel = HalveRgbaBox(curLevel.data(), curWidth, curHeight, false);
+            curWidth = (curWidth > 1u) ? (curWidth >> 1u) : 1u;
+            curHeight = (curHeight > 1u) ? (curHeight >> 1u) : 1u;
+        }
+    }
+    return packed;
+}
+
+inline std::vector<uint8_t> BuildBump2ndBufferBytes(const uint8_t* rawData, SIZE_T rawSize, UINT& outSize, UINT& outSlices, bool& outHasReal) {
+    outSize = 4u;
+    outSlices = 1u;
+    outHasReal = false;
+    UINT sliceSize = 0u;
+    UINT sliceCount = 0u;
+    const uint8_t* srcPixels = nullptr;
+    std::vector<uint8_t> fallback(4u * 4u * 4u, 0u);
+    if (rawData && rawSize >= 8u) {
+        std::memcpy(&sliceSize, rawData, 4u);
+        std::memcpy(&sliceCount, rawData + 4u, 4u);
+        const SIZE_T expected = 8ull + static_cast<SIZE_T>(sliceSize) * sliceSize * sliceCount * 4ull;
+        const bool isPow2 = sliceSize >= 4u && (sliceSize & (sliceSize - 1u)) == 0u;
+        if (isPow2 && sliceSize <= 1024u && sliceCount >= 1u && sliceCount <= 255u && rawSize == expected) {
+            srcPixels = rawData + 8u;
+            outSize = sliceSize;
+            outSlices = sliceCount;
+            outHasReal = (sliceCount >= 2u);
+        }
+    }
+    if (!srcPixels) srcPixels = fallback.data();
+    const UINT mipCount = CountMipLevels(outSize, outSize);
+    UINT slicePixels = 0u;
+    UINT curDim = outSize;
+    for (UINT mipIdx = 0u; mipIdx < mipCount; ++mipIdx) {
+        slicePixels += curDim * curDim;
+        curDim = (curDim > 1u) ? (curDim >> 1u) : 1u;
+    }
+    std::vector<uint8_t> packed(16u);
+    const UINT header[4]{outSize, outSlices, mipCount, slicePixels};
+    std::memcpy(packed.data(), header, sizeof(header));
+    const size_t rawSliceBytes = static_cast<size_t>(outSize) * outSize * 4u;
+    for (UINT sliceIdx = 0u; sliceIdx < outSlices; ++sliceIdx) {
+        std::vector<uint8_t> curLevel(
+            srcPixels + static_cast<size_t>(sliceIdx) * rawSliceBytes,
+            srcPixels + static_cast<size_t>(sliceIdx + 1u) * rawSliceBytes);
+        UINT curSize = outSize;
+        const bool wrapMode = (sliceIdx > 0u);
+        for (UINT mipIdx = 0u; mipIdx < mipCount; ++mipIdx) {
+            packed.insert(packed.end(), curLevel.begin(), curLevel.end());
+            if (mipIdx + 1u < mipCount) {
+                curLevel = HalveRgbaBox(curLevel.data(), curSize, curSize, wrapMode);
+                curSize = (curSize > 1u) ? (curSize >> 1u) : 1u;
+            }
+        }
+    }
+    return packed;
+}
+
+inline HRESULT UploadBytesBuffer(ID3D12Device* device, const std::vector<uint8_t>& bytes, ComPtr<ID3D12Resource>& outRes) {
+    if (!device || bytes.empty()) return E_INVALIDARG;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = bytes.size();
+    desc.Height = desc.SampleDesc.Count = 1;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    HRESULT status = device->CreateCommittedResource(
+        &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&outRes));
+    if (FAILED(status)) return status;
+    D3D12_RANGE empty{};
+    void* mapped{};
+    status = outRes->Map(0, &empty, &mapped);
+    if (FAILED(status)) return status;
+    std::memcpy(mapped, bytes.data(), bytes.size());
+    outRes->Unmap(0, nullptr);
+    return S_OK;
+}
+
+inline constexpr UINT kVmc2Magic = 0x32434D56u; // "VMC2" multi-character container
+
+inline std::vector<uint8_t> PackMultiCharBuffer(
+    const uint8_t* rawData,
+    SIZE_T rawSize,
+    bool isSecond,
+    UINT& outWidthOrSize,
+    UINT& outHeightOrSlices,
+    bool& outHasReal
+) {
+    if (!rawData || rawSize < 8u) {
+        return isSecond ? BuildBump2ndBufferBytes(rawData, rawSize, outWidthOrSize, outHeightOrSlices, outHasReal)
+                        : BuildNormalBufferBytes(rawData, rawSize, outWidthOrSize, outHeightOrSlices, outHasReal);
+    }
+    UINT magic = 0u, count = 0u;
+    std::memcpy(&magic, rawData, 4u);
+    std::memcpy(&count, rawData + 4u, 4u);
+    if (magic != kVmc2Magic || count == 0u || count > 16u || rawSize < 8ull + static_cast<SIZE_T>(count) * 8ull) {
+        return isSecond ? BuildBump2ndBufferBytes(rawData, rawSize, outWidthOrSize, outHeightOrSlices, outHasReal)
+                        : BuildNormalBufferBytes(rawData, rawSize, outWidthOrSize, outHeightOrSlices, outHasReal);
+    }
+    std::vector<std::vector<uint8_t>> banks;
+    banks.reserve(count);
+    outHasReal = false;
+    outWidthOrSize = 0u;
+    outHeightOrSlices = 0u;
+    for (UINT idx = 0u; idx < count; ++idx) {
+        UINT offBytes = 0u, lenBytes = 0u;
+        std::memcpy(&offBytes, rawData + 8u + idx * 8u, 4u);
+        std::memcpy(&lenBytes, rawData + 12u + idx * 8u, 4u);
+        if (static_cast<SIZE_T>(offBytes) + lenBytes > rawSize) return {};
+        UINT wVal = 0u, hVal = 0u;
+        bool bankReal = false;
+        auto packed = isSecond
+            ? BuildBump2ndBufferBytes(rawData + offBytes, lenBytes, wVal, hVal, bankReal)
+            : BuildNormalBufferBytes(rawData + offBytes, lenBytes, wVal, hVal, bankReal);
+        if (idx == 0u || (bankReal && !outHasReal)) {
+            outWidthOrSize = wVal;
+            outHeightOrSlices = hVal;
+        }
+        outHasReal = outHasReal || bankReal;
+        banks.push_back(std::move(packed));
+    }
+    const UINT headerWords = 4u + count;
+    std::vector<uint8_t> merged(static_cast<size_t>(headerWords) * 4u, 0u);
+    std::memcpy(merged.data(), &kVmc2Magic, 4u);
+    std::memcpy(merged.data() + 4u, &count, 4u);
+    UINT cursorWords = headerWords;
+    for (UINT idx = 0u; idx < count; ++idx) {
+        std::memcpy(merged.data() + (4u + idx) * 4u, &cursorWords, 4u);
+        merged.insert(merged.end(), banks[idx].begin(), banks[idx].end());
+        cursorWords += static_cast<UINT>(banks[idx].size() / 4u);
+    }
+    return merged;
+}
+
+inline HRESULT UploadBumpMaps(
+    ID3D12Device* device,
+    const void* mainRaw,
+    SIZE_T mainSize,
+    const void* secondRaw,
+    SIZE_T secondSize
+) {
+    auto mainPacked = PackMultiCharBuffer(
+        static_cast<const uint8_t*>(mainRaw), mainSize, false, bumpMaps.mainWidth, bumpMaps.mainHeight, bumpMaps.hasMainNormal);
+    auto secondPacked = PackMultiCharBuffer(
+        static_cast<const uint8_t*>(secondRaw), secondSize, true, bumpMaps.secondSize, bumpMaps.secondSlices, bumpMaps.hasBumpSecond);
+    HRESULT status = UploadBytesBuffer(device, mainPacked, bumpMaps.mainNormal);
+    if (FAILED(status)) return status;
+    return UploadBytesBuffer(device, secondPacked, bumpMaps.bumpSecond);
+}
+
+inline bool HasTangentInputs(const char* inputText) {
+    return inputText && std::strstr(inputText, "TEXCOORD5@5/") && std::strstr(inputText, "TEXCOORD6@6/");
+}
+} // namespace vtoon_gen9

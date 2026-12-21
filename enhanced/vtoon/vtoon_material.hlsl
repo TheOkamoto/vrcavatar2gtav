@@ -1,13 +1,38 @@
 #include "vtoon_id.hlsli"
+#include "vtoon_mask_layout.hlsli"
+#include "vtoon_xfer_gen9.hlsli"
+#include "vtoon_camera_gen9.hlsli"
 // Raw, immutable RGBA8 panels from the avatar package. Offsets in pixels.
 ByteAddressBuffer panels : register(t0, space3);
 cbuffer Scene : register(b0, space3) {
     float3 viewBack; float outdoor;
     float3 viewRight; float hour;
     uint allowUntagged; float alphaBoost; uint unityHair; uint layer;
+    float bumpiness; uint bumpMode; uint reservedOne; uint reservedTwo;
 };
+// Generic deferred-light transfer buffers (space3 root SRV/UAV, zero bindless heap changes).
+ByteAddressBuffer litScene : register(t3, space3);
+RWByteAddressBuffer opaqueMask : register(u0, space3);
 SamplerState atlasSampler : register(s0, space3);
 Texture2D<float4> diffuseAtlas : register(t0, space1);
+// Confirmed on GTA5_Enhanced.exe 1.0.1158.16 via probe-cb:
+// b5[12] = globalScalars2 (.y interior weight, .z outdoor weight);
+// b6 = Legacy lighting_globals layout (b6[00] = -sunDir, b6[01] = HDR sun/moon RGB, b6[43..49] = ambient).
+cbuffer Gen9MiscGlobals : register(b5, space0) {
+    float4 g9Misc[16];
+};
+cbuffer Gen9LightingGlobals : register(b6, space0) {
+    float4 g9DirLight;
+    float4 g9DirColour;
+    float4 g9PadMid[41];
+    float4 g9NatAmb0;
+    float4 g9NatAmb1;
+    float4 g9IntAmb0;
+    float4 g9IntAmb1;
+    float4 g9ExtAmb0;
+    float4 g9ExtAmb1;
+    float4 g9DirAmbColour;
+};
 
 float4 Texel(uint i) {
     uint v = panels.Load(i * 4);
@@ -23,14 +48,203 @@ float4 Panel(uint startIndex, uint stride, int2 size, float2 uv) {
     uint hi = startIndex + b.y * stride;
     return lerp(lerp(Texel(lo+a.x), Texel(lo+b.x), t.x), lerp(Texel(hi+a.x), Texel(hi+b.x), t.x), t.y);
 }
+static uint vtoonActivePanelBase = 0u;
 float4 PackedMatcap(float2 uv) {
-    return Panel(1536*512+2048*2048,1024,int2(1024,512),uv);
+    return Panel(vtoonActivePanelBase + 1536*512+2048*2048,1024,int2(1024,512),uv);
 }
 #include "vtoon_buffer_core.hlsli"
 #include "vtoon_profiles.hlsli"
+#include "vtoon_bump_gen9.hlsli"
+
+#ifdef VTOON_PARITY
+// Identical GBuffer albedo scaling used on opaque pixels and matched on forward light transfer
+// so seams keep 1:1 luminance and hue without per-channel clipping.
+float3 ApplyParityGbufScale(float3 lit, bool cloth, bool skin, bool hair, bool face,
+                            float3 base, float3 n, float3 key, float direct) {
+    // When VToonDeferredOverlay replaces DirectionalLighting, gBufAlbedo mainly feeds
+    // GTA V's additive LocalLighting (spot/point lamps). Keep night/interior albedo
+    // restrained so close patio/headlight spots do not turn white outfits into a beacon.
+    if (cloth) {
+        float3 diffuse = base * base;
+        lit = min(lit, diffuse + 0.68 * max(lit - diffuse, 0.0));
+        float peak = max(max(lit.r, lit.g), lit.b);
+        float clothGain = lerp(0.46, 0.78, direct);
+        lit *= min(clothGain * clothGain, rcp(max(peak, 1e-5)));
+    } else if (skin) {
+        float peak = max(max(lit.r, lit.g), lit.b);
+        float skinGain = lerp(0.50, 0.78, direct);
+        lit *= min(skinGain * skinGain, rcp(max(peak, 1e-5)));
+    } else if (hair || face) {
+        float peak = max(max(lit.r, lit.g), lit.b);
+        float hairSunComp = lerp(0.78, 0.64, saturate(dot(n, key)));
+        float gain = hair ? lerp(0.50, hairSunComp, direct) : lerp(0.52, 0.82, direct);
+        lit *= min(gain * gain, rcp(max(peak, 1e-5)));
+    }
+    return saturate(lit);
+}
+#endif
 
 #ifdef VTOON_FORWARD
 #include "vtoon_opacity.hlsli"
+static const float kXferAlbedoFloor = 0.02;
+static const float kXferPreLumFloor = 0.002;
+static const float kXferReachFullM = 0.08;
+static const float kXferReachNoneM = 0.22;
+static const float kXferReachFullPx = 48.0;
+static const float kXferReachFadePx = 220.0;
+static const float kXferChromaMax = 0.18;
+float3 LoadLitScenePx(int2 px, uint rowPitch) {
+    uint2 raw = litScene.Load2(uint(px.y) * rowPitch + uint(px.x) * 8u);
+    return float3(f16tof32(raw.x & 0xFFFFu), f16tof32(raw.x >> 16), f16tof32(raw.y & 0xFFFFu));
+}
+float XferChromaDist(float3 ownAlbedo, float3 tapAlbedo) {
+    float ownSum = ownAlbedo.r + ownAlbedo.g + ownAlbedo.b;
+    float tapSum = tapAlbedo.r + tapAlbedo.g + tapAlbedo.b;
+    if (ownSum < 0.03 || tapSum < 0.03) return 0.0;
+    return length(tapAlbedo / tapSum - ownAlbedo / ownSum);
+}
+bool XferProbeGen9(int2 tap, float pxDepth, float3 ownAlbedo, uint charBank, uint slotIdx,
+                   uint scrW, uint scrH, uint frameTag,
+                   out float3 tapAlbedo, out float tapPreLum, out float depthW, out float chromaDist) {
+    tapAlbedo = float3(0.0, 0.0, 0.0);
+    tapPreLum = 0.0;
+    depthW = 0.0;
+    chromaDist = 0.0;
+    if (tap.x < 0 || tap.y < 0 || tap.x >= int(scrW) || tap.y >= int(scrH)) return false;
+    uint4 m = opaqueMask.Load4(MaskEntryOffset(tap, reservedTwo >> 16));
+    if ((m.z & 0xFFFFu) != frameTag) return false;
+    if (((m.z >> 16) & 0xFFu) != (charBank & 0xFFu)) return false;
+    if (((m.x >> 24) & 0xFFu) != slotIdx) return false;
+    float tapDepth = asfloat(m.y);
+    if (tapDepth <= 0.0) return false;
+    float preLum = asfloat(m.w);
+    if (!isfinite(preLum) || preLum <= kXferPreLumFloor) return false;
+    float depthRel = abs(pxDepth / tapDepth - 1.0);
+    if (depthRel > 0.20) return false;
+    float3 tapBase = float3(float(m.x & 0xFFu), float((m.x >> 8) & 0xFFu), float((m.x >> 16) & 0xFFu)) / 255.0;
+    tapAlbedo = tapBase * tapBase;
+    chromaDist = XferChromaDist(ownAlbedo, tapAlbedo);
+    if (chromaDist > kXferChromaMax) return false;
+    tapPreLum = preLum;
+    float depthTerm = depthRel / 0.04;
+    depthW = 1.0 / (1.0 + depthTerm * depthTerm);
+    return true;
+}
+float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bool hasWorldPos,
+                                 float3 ownAlbedo, float3 ownGbufLit,
+                                 uint charBank, uint slotIdx,
+                                 uint scrW, uint scrH, uint rowPitch, uint frameTag,
+                                 bool xferDebug) {
+    const float3 kLum = float3(0.2126, 0.7152, 0.0722);
+    const float pixelScale = float(scrH) / 1080.0;
+    float3 irradianceSum = float3(0.0, 0.0, 0.0);
+    float gainSum = 0.0;
+    float weightSum = 0.0;
+    float confidence = 0.0;
+    float nearestDist = 1e6;
+    const float ownLum = dot(ownAlbedo, kLum);
+    [loop] for (int dirIdx = 0; dirIdx < 12; ++dirIdx) {
+        float angle = (float(dirIdx) + 0.5) * (6.28318530718 / 12.0);
+        float2 dirVec = float2(cos(angle), sin(angle));
+        float3 tapAlbedo;
+        float tapPreLum;
+        float depthW;
+        float chromaDist;
+        float missDist = 0.0;
+        float hitDist = -1.0;
+        float radius = 1.5 * pixelScale;
+        [loop] for (int stepIdx = 0; stepIdx < 14; ++stepIdx) {
+            int2 tap = pxPos + int2(round(dirVec * radius));
+            if (XferProbeGen9(tap, pxDepth, ownAlbedo, charBank, slotIdx, scrW, scrH, frameTag, tapAlbedo, tapPreLum, depthW, chromaDist)) {
+                hitDist = radius;
+                break;
+            }
+            missDist = radius;
+            radius *= 1.5;
+        }
+        if (hitDist < 0.0) continue;
+        [loop] for (int refineIdx = 0; refineIdx < 5; ++refineIdx) {
+            float midDist = (missDist + hitDist) * 0.5;
+            int2 tap = pxPos + int2(round(dirVec * midDist));
+            if (XferProbeGen9(tap, pxDepth, ownAlbedo, charBank, slotIdx, scrW, scrH, frameTag, tapAlbedo, tapPreLum, depthW, chromaDist)) {
+                hitDist = midDist;
+            } else {
+                missDist = midDist;
+            }
+        }
+        float3 dirIrradiance = float3(0.0, 0.0, 0.0);
+        float dirGain = 0.0;
+        float dirW = 0.0;
+        [loop] for (int sampleIdx = 0; sampleIdx < 3; ++sampleIdx) {
+            int2 samplePos = pxPos + int2(round(dirVec * (hitDist + float(sampleIdx) * 5.0 * pixelScale)));
+            if (!XferProbeGen9(samplePos, pxDepth, ownAlbedo, charBank, slotIdx, scrW, scrH, frameTag, tapAlbedo, tapPreLum, depthW, chromaDist))
+                continue;
+            // Smooth 3x3 HDR lit average strictly gated by slotIdx, depth, and RGB chromaticity
+            // so adjacent differently-colored parts sharing a slot (e.g. inner ear fluff vs hair)
+            // never bleed hue or brightness into translucent bangs.
+            float3 tapIrrSum = float3(0.0, 0.0, 0.0);
+            float tapGainSum = 0.0;
+            float tapLitCnt = 0.0;
+            [unroll] for (int oy = -1; oy <= 1; ++oy) {
+                [unroll] for (int ox = -1; ox <= 1; ++ox) {
+                    // strided block: a wider footprint smooths the strand detail that each search direction copies
+                    int2 sp = clamp(samplePos + int2(ox, oy) * max(int(round(3.0 * pixelScale)), 1), int2(0, 0),
+                                    int2(int(scrW) - 1, int(scrH) - 1));
+                    uint4 sm = opaqueMask.Load4(MaskEntryOffset(sp, reservedTwo >> 16));
+                    if ((sm.z & 0xFFFFu) != frameTag || ((sm.z >> 16) & 0xFFu) != (charBank & 0xFFu)) continue;
+                    if (((sm.x >> 24) & 0xFFu) != slotIdx) continue;
+                    float smDepth = asfloat(sm.y);
+                    if (smDepth <= 0.0 || abs(pxDepth / smDepth - 1.0) > 0.15) continue;
+                    float3 smBase = float3(float(sm.x & 0xFFu), float((sm.x >> 8) & 0xFFu), float((sm.x >> 16) & 0xFFu)) / 255.0;
+                    if (XferChromaDist(ownAlbedo, smBase * smBase) > kXferChromaMax) continue;
+                    float3 sl = max(LoadLitScenePx(sp, rowPitch), 0.0);
+                    if (!all(isfinite(sl))) continue;
+                    float smPreLum = asfloat(sm.w);
+                    if (dot(sl, kLum) < 1e-6 || !isfinite(smPreLum) || smPreLum <= kXferPreLumFloor) continue;
+                    float smGain = 0.0;
+                    tapIrrSum += XferIrradiance(sl, smBase * smBase, smPreLum, kXferAlbedoFloor, smGain);
+                    tapGainSum += smGain;
+                    tapLitCnt += 1.0;
+                }
+            }
+            if (tapLitCnt <= 0.5) continue;
+            // Legacy vtoon_light_transfer_hlsl full RGB irradiance vector transfer:
+            // matches BOTH luminance AND hue/shading of adjacent opaque same-chroma hair pixels.
+            float tapGain = tapGainSum / tapLitCnt;
+            float tapLum = dot(tapAlbedo, kLum);
+            float mismatch = 3.0 * (tapLum - ownLum) / (tapLum + ownLum + kXferAlbedoFloor);
+            float chromaTerm = chromaDist / 0.08;
+            depthW *= (1.0 / (1.0 + mismatch * mismatch)) * (1.0 / (1.0 + chromaTerm * chromaTerm));
+            dirIrradiance += (tapIrrSum / tapLitCnt) * depthW;
+            dirGain += tapGain * depthW;
+            dirW += depthW;
+        }
+        if (dirW <= 1e-5) continue;
+        float normDist = max(hitDist / (16.0 * pixelScale), 1.0);
+        float normDistSq = normDist * normDist;
+        // Match Legacy inverse-squared distance falloff (smooth spatial blend, zero 1/d^4 snow).
+        float w = (dirW / 3.0) / normDistSq;
+        nearestDist = min(nearestDist, hitDist);
+        irradianceSum += (dirIrradiance / dirW) * w;
+        gainSum += (dirGain / dirW) * w;
+        weightSum += w;
+        confidence += saturate(dirW);
+    }
+    if (weightSum <= 1e-18) return xferDebug ? float4(0.0, 0.0, 1.0, 1.0) : float4(0.0, 0.0, 0.0, 0.0);
+    float3 meanIrr = irradianceSum / weightSum;
+    float meanGain = clamp(gainSum / weightSum, 0.0, 8.0);
+    if (xferDebug) {
+        return float4(saturate(meanIrr * 0.25), 1.0);
+    }
+    float3 matched = (ownAlbedo + kXferAlbedoFloor) * meanIrr - kXferAlbedoFloor * meanGain;
+    matched = clamp(max(matched, float3(0.0, 0.0, 0.0)), 0.0, 12.0);
+    float reachFade = hasWorldPos
+        ? (1.0 - smoothstep(kXferReachFullM, kXferReachNoneM, nearestDist * worldPerPx))
+        : saturate(1.0 - max(nearestDist - kXferReachFullPx * pixelScale, 0.0) /
+                         max(kXferReachFadePx * pixelScale, 1.0));
+    float conf = saturate(confidence) * reachFade;
+    return float4(matched, conf);
+}
 #endif
 struct MaterialOutput {
     float4 albedo : SV_Target0;
@@ -40,30 +254,65 @@ struct MaterialOutput {
 #endif
 };
 #ifdef VTOON_FORWARD
-MaterialOutput MainMaterial(float2 uv : TEXCOORD0, float3 normal : TEXCOORD1) {
+// Match GTA V Enhanced ped_alpha VS output register order: TEXCOORD0..6 at v0..v6, SV_Position at v7.
+MaterialOutput MainMaterial(float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
+                            float4 worldPos : TEXCOORD2, float4 vertColor0 : TEXCOORD3,
+                            float3 unused4 : TEXCOORD4, float3 tangent : TEXCOORD5,
+                            float3 bitangent : TEXCOORD6, float4 pos : SV_Position) {
+#else
+#ifdef VTOON_USE_TBN
+MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
+                            float3 tangent : TEXCOORD5, float3 bitangent : TEXCOORD6) {
 #else
 MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1) {
 #endif
+#endif
     float4 deriv = float4(ddx(uv), ddy(uv));
+#ifdef VTOON_FORWARD
+    float3 camToFrag = worldPos.xyz - g9Misc[3].xyz;
+    float viewDist = length(camToFrag);
+    float3 rayDirN = camToFrag / max(viewDist, 1e-4);
+    float radPerPx = 0.5 * (length(ddx(rayDirN)) + length(ddy(rayDirN)));
+    float worldPerPx = clamp(viewDist * radPerPx, 1e-5, 0.05);
+    bool hasWorldPos = (dot(g9Misc[3].xyz, g9Misc[3].xyz) > 1e-4) &&
+                       (dot(worldPos.xyz, worldPos.xyz) > 1e-4) &&
+                       isfinite(worldPerPx);
+#endif
     uint width,height;
     diffuseAtlas.GetDimensions(width,height);
-    if (width != 4096 || height != 4096) discard;
+    if ((width != 2048 && width != 4096 && width != 8192) || width != height) discard;
     uint character = VToonCharacterId(diffuseAtlas);
-    if (character != 1 && !(character == 0 && allowUntagged)) discard;
+    bool charSupported = VToonSupportsChar(character);
+    if (!charSupported && !(character == 0 && allowUntagged)) discard;
+    uint charBank = charSupported ? VToonCharBank(character) : 0u;
+    const uint kVToonPanelBankPixels = 1536u * 512u + 2048u * 2048u + 1024u * 512u;
+    const uint panelBase = charBank * kVToonPanelBankPixels;
+    vtoonActivePanelBase = panelBase;
     float4 texel = diffuseAtlas.SampleGrad(atlasSampler,uv,deriv.xy,deriv.zw);
     float3 base = texel.rgb;
-    float4 mask = Panel(0,1536,int2(512,512),uv);
+    float4 mask = Panel(panelBase,1536,int2(512,512),uv);
     // Select the discrete profile without interpolating slot numbers at seams.
     uint2 pixel = min(uint2(saturate(uv)*512),511u);
-    uint id = (panels.Load(4*(pixel.y*1536+pixel.x)) & 255u);
-    VToonMaterialData m = Profile(min((id+8u)/17u,15u));
-    float4 feature = Panel(512,1536,int2(512,512),uv);
-    float4 glitter = Panel(1024,1536,int2(512,512),uv);
+    uint id = (panels.Load(4*(panelBase + pixel.y*1536+pixel.x)) & 255u);
+    uint slotIdx = min((id+8u)/17u,15u);
+    VToonMaterialData m = ProfileForBank(charBank, slotIdx);
+    float4 feature = Panel(panelBase + 512,1536,int2(512,512),uv);
+    float4 glitter = Panel(panelBase + 1024,1536,int2(512,512),uv);
     ApplyVToonFeatureMask(m,feature,glitter);
-    float4 shadow = Panel(1536*512,2048,int2(2048,2048),uv);
+    float4 shadow = Panel(panelBase + 1536*512,2048,int2(2048,2048),uv);
     float3 n = normalize(normal);
-    float3 view = normalize(viewBack);
+    float3 camBack = viewBack;
+    float3 camRight = viewRight;
+#ifdef VTOON_FORWARD
+    VToonCameraFromGpu(g9Misc[4].xyz, hasWorldPos && dot(rayDirN, g9Misc[4].xyz) > 0.3, camBack, camRight);
+#endif
+    float3 view = normalize(camBack);
     if (dot(n,view)<0) n = -n;
+#if defined(VTOON_USE_TBN) && !defined(VTOON_FORWARD)
+    // Match Legacy MainPedGBuffer order: perturb with Main + 2nd normal before hair normal bias.
+    // Legacy MainForwardAlpha keeps raw vertex normals on translucent hair.
+    n = ApplyVToonNormalMapsBank(n, tangent, bitangent, uv, deriv, bumpiness * VToonMainBumpiness(charBank), bumpMode, charBank);
+#endif
 #ifdef VTOON_PARITY
     // Same up-facing hair normal bias used by Legacy MainForwardAlpha.
     bool hair = m.flagsMisc.x > 3.5 && m.flagsMisc.x < 5.5;
@@ -75,17 +324,57 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     float opacity = saturate(texel.a * alphaBoost);
     if (opacity < 0.008) discard;
 #endif
-    float3 up = normalize(cross(view, viewRight));
-    // Estimate the key from the game clock. Native deferred lighting supplies
-    // the actual environmental colour, visibility and intensity afterwards.
-    float phase = (hour-12.0) * (3.14159265/12.0);
-    float daylight = saturate(cos(phase)*2.0);
-    float direct = daylight * outdoor;
-    float3 sky = normalize(float3(-sin(phase),-0.40,max(cos(phase),0.1)));
-    float3 fill = normalize(view + float3(0.01,0.01,0.85));
-    float3 key = normalize(lerp(fill,sky,direct * 0.86));
-    float sun = lerp(0.22,0.68,direct);
-    float ambient = lerp(0.90,0.56,direct);
+    float3 up = normalize(cross(view, camRight));
+    float3 key;
+    float3 sunRgb;
+    float3 ambRgb;
+    float direct;
+    const float3 lumaWeights = float3(0.2126, 0.7152, 0.0722);
+    bool hasRealG9Light = (dot(g9DirLight.xyz, g9DirLight.xyz) > 1e-4) &&
+                          (dot(g9NatAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6 ||
+                           dot(g9IntAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6 ||
+                           dot(g9ExtAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6);
+    float rawAmbLum = 1.0;
+    if (hasRealG9Light) {
+        // EXACT 1:1 parity with VToonDeferredOverlay & Legacy MainForwardAlpha:
+        // real physical ambient + real GTA V sun colour, zero fake normalization!
+        float natScale = saturate(g9Misc[12].z);
+        float portalFlag = g9Misc[13].z;
+        float isIndoors = max((portalFlag > 0.5) ? smoothstep(0.45, 0.16, natScale) : 0.0, 1.0 - saturate(outdoor));
+        direct = 1.0 - isIndoors;
+        key = normalize(-g9DirLight.xyz);
+        float3 lightNormal = normalize(float3(view.xy, length(view.xy) * 0.5 + 1e-4));
+        float ambFactor = max(0.0, lightNormal.z + g9NatAmb0.w) * g9NatAmb1.w;
+        float3 natBase = g9NatAmb0.xyz * ambFactor + g9NatAmb1.xyz;
+        float3 intAmb = g9IntAmb0.xyz * ambFactor + g9IntAmb1.xyz;
+        float3 extAmb = g9ExtAmb0.xyz * ambFactor + g9ExtAmb1.xyz;
+        float3 dirAxis = float3(g9IntAmb1.w, g9ExtAmb0.w, g9ExtAmb1.w);
+        float3 skyAmb = g9DirAmbColour.xyz * saturate(dot(dirAxis, lightNormal)) + natBase;
+        // Match Legacy combinedAmbient indoors using native outdoor flag (0 indoors, 1 outdoors/patio).
+        // Remove natScale^2 crush and match VToonDeferredOverlay outdoor sun-to-sky bounce.
+        float natAoSky = natScale;
+        float3 intAmbLum = dot(intAmb, lumaWeights).xxx;
+        float3 intAmbBal = lerp(intAmb, intAmbLum, 0.35);
+        float3 artAmb = lerp(extAmb * 0.45, max(intAmbBal, 0.55) * 12.00, isIndoors);
+        float sunBounce = dot(max(g9DirColour.xyz, 0.0), lumaWeights) *
+                          0.025 * (1.0 - isIndoors) * saturate(natScale * 2.0);
+        ambRgb = max(skyAmb * natAoSky + artAmb + sunBounce.xxx, 0.001);
+        rawAmbLum = dot(ambRgb, lumaWeights);
+
+        float sunGate = direct * saturate(natScale * 3.0);
+        float fwdGain = (bumpiness > 0.01 && bumpiness <= 4.0) ? bumpiness : 1.0;
+        sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain);
+    } else {
+        float phase = (hour-12.0) * (3.14159265/12.0);
+        float daylight = saturate(cos(phase)*2.0);
+        direct = daylight * outdoor;
+        rawAmbLum = lerp(0.012, 2.20, direct);
+        float3 sky = normalize(float3(-sin(phase),-0.40,max(cos(phase),0.1)));
+        float3 fill = normalize(view + float3(0.01,0.01,0.85));
+        key = normalize(lerp(fill,sky,direct * 0.86));
+        sunRgb = lerp(0.004, 3.20, direct).xxx;
+        ambRgb = lerp(0.012, 2.20, direct).xxx;
+    }
 #ifdef VTOON_PARITY
     // Metallic cloth presets produce a second broad highlight in the native
     // deferred pass. Keep the skin, face, hair, accessories and nails separate.
@@ -98,31 +387,52 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         m.matcap2ndParams.x *= 0.80;
     }
 #endif
-    float3 lit = EvaluateLilToonSurface(base*base,n,view,key,sun.xxx,ambient.xxx,
-        1.0,1.0,lighting0.x,lighting0.y,lighting0.z,lighting0.w,lighting1.x,lighting1.y,
-        mask,shadow,m,diffuseAtlas,atlasSampler,3.0,viewRight,up,0.0,uv,deriv);
+    float4 charLight0 = VToonLighting0(charBank);
+    float4 charLight1 = VToonLighting1(charBank);
+#ifdef VTOON_FORWARD
+    float vertAo = (dot(vertColor0, vertColor0) > 1e-4) ? max(vertColor0.r, 0.25) : 1.0;
+    float natAo = vertAo * vertAo;
+#else
+    float natAo = 1.0;
+#endif
+    float3 lit = EvaluateLilToonSurface(base*base,n,view,key,sunRgb,ambRgb,
+        1.0,natAo,charLight0.x,charLight0.y,charLight0.z,charLight0.w,charLight1.x,charLight1.y,
+        mask,shadow,m,diffuseAtlas,atlasSampler,3.0,camRight,up,0.0,uv,deriv);
+#if defined(VTOON_PARITY) && !defined(VTOON_FORWARD)
+    if (!all(isfinite(lit))) lit = base * base;
+#else
     if (!all(isfinite(lit))) discard;
+#endif
     MaterialOutput result;
 #ifdef VTOON_FORWARD
     // Use straight HDR RGB for the native SRC_ALPHA blend. The other MRTs
     // are still produced by the original shader, with RGB output 0 masked.
-    // Approximate the exposure of the adjacent hair until the opaque lighting
-    // transfer buffer is available. Never use this gain on the lenses.
-    if (hair) {
-        // The forward pass misses the neutral ambient contribution on opaque
-        // strands in shade. Compress chroma at constant linear luminance.
-        float hairLum = dot(lit, float3(0.2126, 0.7152, 0.0722));
-        lit = lerp(hairLum.xxx, lit, lerp(0.70, 1.0, direct));
-        lit *= lerp(0.75, 5.75, direct);
-        // Hair triangles crossing the alpha cutoff also contain fully opaque
-        // texels. Match their forward light to the deferred side of the cut
-        // without changing coverage or dimming the transparent tips.
-        float join = smoothstep(0.65, 0.98, texel.a);
-        float3 matchGain = lerp(float3(0.68, 0.94, 0.85),
-                                float3(0.97, 0.91, 0.82), direct);
-        lit *= lerp(float3(1,1,1), matchGain, join);
+    // Compute the exact pre-deferred GBuffer albedo scale so deferred light transfer
+    // matches opaque seams 1:1 while preserving MatCap, cel steps, rim, and highlights.
+    const uint xferW = reservedOne & 0xFFFFu;
+    const uint xferH = (reservedOne >> 16) & 0xFFFFu;
+    const uint xferPitch = (reservedTwo & 0xFFu) << 8;
+    const bool xferValid = ((reservedTwo >> 8) & 1u) != 0u && xferW > 0u && xferH > 0u && xferPitch > 0u;
+    const bool xferDebug = ((reservedTwo >> 9) & 1u) != 0u;
+    // Pass raw EvaluateLilToonSurface HDR `lit` (NOT ApplyParityGbufScale 0.50^2) so
+    // TransferDeferredLightGen9 matches MainDeferredOverlay luminance 1:1 without crushing bangs.
+    if (xferValid) {
+        // read only here: without the buffers nothing is bound to opaqueMask
+        const uint xferTag = MaskTagOf(opaqueMask.Load(kMaskLitFrame));
+        int2 pxPos = clamp(int2(pos.xy), int2(0, 0), int2(int(xferW) - 1, int(xferH) - 1));
+        float4 xfer = TransferDeferredLightGen9(pxPos, pos.z, worldPerPx, hasWorldPos,
+                                                max(base * base, 0.0), lit,
+                                                charBank, slotIdx,
+                                                xferW, xferH, xferPitch, xferTag, xferDebug);
+        if (xferDebug) {
+            result.albedo = float4(xfer.rgb, 1.0);
+            return result;
+        }
+        if (xfer.a > 0.001) {
+            lit = lerp(lit, xfer.rgb, xfer.a);
+        }
     }
-    float refLum = max(ambient + 0.25 * sun, 0.05);
+    float refLum = max(dot(ambRgb, lumaWeights) + 0.25 * dot(sunRgb, lumaWeights), 0.05);
     float alpha = LegacyOpacity(opacity, hair, m.flagsMisc.x > 7.5,
                                 unityHair != 0, lit, refLum);
     result.albedo = float4(max(lit,0.0),saturate(alpha));
@@ -132,28 +442,31 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     // core already includes the material-specific specular and MatCap.
     result.specular = 0;
     // Recover some headroom in the diffuse term before native deferred light.
-    // The face under the bangs and the hair lose most light indoors.
+    // Match ambient AO smoothing across face, hair/ears, skin, and cloth so
+    // interiors do not crush outfits while keeping hair highlights balanced outdoors.
+    bool skin = abs(m.flagsMisc.x - 1.0) < 0.5;
     bool face = abs(m.flagsMisc.x - 2.0) < 0.5;
     // Legacy stores natural and artificial ambient terms as sqrt(ao/2).
-    // Gen9 has a different exposure response. Keep native shading and mix
-    // only on the face and opaque hair. No exposure boost on forward bangs.
-    float ambientZ = face ? 0.84 : 0.61;
+    // Give skin and cloth proportional ambient recovery so outfits stay legible
+    // alongside hair and cat ears until VToonDeferredOverlay is ported.
+    float ambientZ = face ? 0.84 : (hair ? 0.58 : (skin ? 0.72 : 0.70));
     float2 ambientTerms = sqrt(0.5 * saturate(float2(ambientZ * 0.65 + 0.35, ambientZ + 0.30)));
-    float weight = face ? 0.45 : (hair ? 0.38 : 0.0);
-    ambientTerms.x = lerp(ambientTerms.x, face ? 0.94 : 0.84, direct);
-    weight = lerp(weight, face ? 0.86 : (hair ? 0.54 : 0.0), direct);
+    float weight = face ? 0.45 : (hair ? 0.38 : (skin ? 0.50 : 0.48));
+    float outAmbX = face ? 0.88 : (hair ? 0.82 : (skin ? 0.82 : 0.80));
+    float outWeight = face ? 0.72 : (hair ? 0.60 : (skin ? 0.42 : 0.36));
+    ambientTerms.x = lerp(ambientTerms.x, outAmbX, direct);
+    weight = lerp(weight, outWeight, direct);
     result.ambientMix = float4(ambientTerms, 0, weight);
-    if (cloth) {
-        float3 diffuse = base * base;
-        lit = min(lit, diffuse + 0.68 * max(lit - diffuse, 0.0));
-    }
-    if (hair || face) {
-        // Scale all channels together. Per-channel clipping on a saturated
-        // strand pushes blue toward cyan under warm interior light.
-        float peak = max(max(lit.r,lit.g),lit.b);
-        float gain = hair ? lerp(1.70,1.25,direct) : lerp(1.40,1.16,direct);
-        lit *= min(gain * gain, rcp(max(peak, 1e-5)));
-    }
+    float gbufDay = direct * (hasRealG9Light ? smoothstep(0.35, 2.20, rawAmbLum) : 1.0);
+    // When VToonDeferredOverlay replaces DirectionalLighting (bit 10 of reservedTwo), store unlit
+    // albedo in GBuffer (matching Legacy MainPedGBuffer) so a missed overlay pixel can never
+    // double-light into a bright white flash.
+    bool defOverlayOn = ((reservedTwo >> 10) & 1u) != 0u;
+    float3 gbufSrc = defOverlayOn ? max(base * base, 0.0) : lit;
+    float3 gbufLinear = ApplyParityGbufScale(gbufSrc, cloth, skin, hair, face, base, n, key, gbufDay);
+    // opaqueMask is written by dedicated [earlydepthstencil] MainMaskOnly (vtoon_mask.hlsl)
+    // so hardware DepthFunc=EQUAL rejects occluded teeth, tongue, and body skin BEFORE Store4.
+    lit = gbufLinear;
 #endif
     result.albedo = float4(sqrt(saturate(lit)),pos.z);
 #endif

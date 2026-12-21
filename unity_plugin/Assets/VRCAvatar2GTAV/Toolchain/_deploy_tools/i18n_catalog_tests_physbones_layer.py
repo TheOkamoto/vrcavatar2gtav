@@ -1223,6 +1223,11 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "World タイプの Immobile がゲームに反映され、アニメーションによる髪の揺れは残る",
         "pt": "Immobile do tipo World chega ao jogo e a animação continua balançando o cabelo",
     },
+    "tests.u2r_collision_keeps_angle": {
+        "en": "Collider push-out keeps the PhysBone angle limit, so hair does not open past it",
+        "ja": "コライダーによる押し出し後も PhysBone の角度制限が保たれ、髪が制限を超えて開かない",
+        "pt": "O empurrão do colisor mantém o limite de ângulo do PhysBone, e o cabelo não abre além dele",
+    },
     "tests.u2r_install_keeps_others": {
         "en": "Installing one character keeps the others' Immobile type and hair joint counts",
         "ja": "キャラクター1体のインストールで他の Immobile タイプと髪の関節数が保たれる",

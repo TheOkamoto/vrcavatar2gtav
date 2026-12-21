@@ -124,3 +124,100 @@ class EnhancedInputsTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "player_two_atlas.ytd"):
                 replacement.main([self.ped, "--dry-run"])
             runner.assert_not_called()
+
+    def test_blank_main_keeps_dlc_upper_body_and_atlas(self):
+        import importlib
+        import sys
+        import types
+
+        fake_gen8 = types.ModuleType("pymateria.gta5.gen8")
+        fake_gen9 = types.ModuleType("pymateria.gta5.gen9")
+        fake_gta5 = types.ModuleType("pymateria.gta5")
+        fake_gta5.gen8 = fake_gen8
+        fake_gta5.gen9 = fake_gen9
+        fake_pymateria = types.ModuleType("pymateria")
+        fake_pymateria.__path__ = []
+        fake_pymateria.gta5 = fake_gta5
+        fake_pymateria.rsc7 = types.SimpleNamespace()
+        fake_szio_gta5 = types.ModuleType("szio.gta5")
+        fake_szio_gta5.AssetFormat = fake_szio_gta5.AssetTarget = fake_szio_gta5.AssetVersion = None
+        fake_szio_gta5.save_asset = fake_szio_gta5.try_load_asset = None
+        fake_szio_shader = types.ModuleType("szio.gta5.shader")
+        fake_szio_shader.ShaderManager = type("ShaderManager", (), {})
+        fake_szio = types.ModuleType("szio")
+        fake_szio.__path__ = []
+        fake_szio.gta5 = fake_szio_gta5
+        fake_numpy = types.ModuleType("numpy")
+        stub_modules = {
+            "pymateria": fake_pymateria,
+            "pymateria.gta5": fake_gta5,
+            "pymateria.gta5.gen8": fake_gen8,
+            "pymateria.gta5.gen9": fake_gen9,
+            "szio": fake_szio,
+            "szio.gta5": fake_szio_gta5,
+            "szio.gta5.shader": fake_szio_shader,
+            "numpy": fake_numpy,
+        }
+        with patch.dict(os.environ, {"VRC2GTAV_GEN9_SITE": str(self.root)}), \
+             patch.dict(sys.modules, stub_modules):
+            gen9_worker = importlib.import_module("enhanced.gen9_worker")
+
+        dummy_dir = self.root / "dummies"
+        dummy_dir.mkdir()
+        dummy_ydd = dummy_dir / "dummy.ydd"
+        dummy_ytd = dummy_dir / "dummy.ytd"
+        body_ydd = dummy_dir / "uppr_000_u.ydd"
+        atlas_ytd = dummy_dir / "uppr_diff_000_a_uni.ytd"
+        dummy_ydd.write_bytes(b"DYDD")
+        dummy_ytd.write_bytes(b"DYTD")
+        body_ydd.write_bytes(b"BODY")
+        atlas_ytd.write_bytes(b"ATLS")
+
+        out = self.root / "dlc_out"
+        job = {
+            "out": str(out),
+            "files": [
+                f"{self.ped}/uppr_008_r.ydd",
+                f"{self.ped}/uppr_005_u_1.ydd",
+                f"{self.ped}/uppr_diff_008_a_whi.ytd",
+                f"{self.ped}/hair_004_u.ydd",
+                f"{self.ped}/lowr_diff_001_a_uni.ytd",
+            ],
+            "dummies": {
+                self.ped: {
+                    ".ydd": str(dummy_ydd),
+                    ".ytd": str(dummy_ytd),
+                    "body": str(body_ydd),
+                    "atlas": str(atlas_ytd),
+                }
+            },
+        }
+        copied_ydds = []
+
+        def fake_copy_with_key(src, dst, key):
+            copied_ydds.append((Path(src).name, Path(dst).name, key))
+            dst.write_bytes(Path(src).read_bytes())
+
+        with patch.object(gen9_worker, "drawable_key", side_effect=lambda path: f"key:{Path(path).name}"), \
+             patch.object(gen9_worker, "copy_with_key", side_effect=fake_copy_with_key), \
+             contextlib.redirect_stdout(StringIO()):
+            gen9_worker.blank_main(job)
+
+        self.assertEqual((out / self.ped / "uppr_008_r.ydd").read_bytes(), b"BODY")
+        self.assertEqual((out / self.ped / "uppr_005_u_1.ydd").read_bytes(), b"BODY")
+        self.assertEqual((out / self.ped / "uppr_diff_008_a_whi.ytd").read_bytes(), b"ATLS")
+        self.assertEqual((out / self.ped / "hair_004_u.ydd").read_bytes(), b"DYDD")
+        self.assertEqual((out / self.ped / "lowr_diff_001_a_uni.ytd").read_bytes(), b"DYTD")
+        self.assertEqual(copied_ydds, [
+            ("uppr_000_u.ydd", "uppr_008_r.ydd", "key:uppr_000_u.ydd"),
+            ("uppr_000_u.ydd", "uppr_005_u_1.ydd", "key:uppr_000_u.ydd"),
+            ("dummy.ydd", "hair_004_u.ydd", "key:dummy.ydd"),
+        ])
+
+
+class ReinstallTemplateTest(unittest.TestCase):
+    def test_reinstall_converts_from_the_games_own_files(self):
+        # the mods copy already holds the previous avatar's fragment: it is only the base that gets rewritten
+        source = (Path(__file__).resolve().parent / "replace_avatar.py").read_text(encoding="utf-8")
+        self.assertIn('rage("extract", "-o", vanilla_outer, ENHANCED / outer, nested)', source)
+        self.assertNotIn('rage("extract", "-o", enhanced_files, nested_path', source)

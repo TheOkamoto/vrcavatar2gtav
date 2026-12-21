@@ -344,6 +344,20 @@ def _world_immobile_checks(print_status_result) -> bool:
     return print_status_result(i18n.translate("tests.u2r_world_immobile"), passed)
 
 
+def _collision_angle_checks(print_status_result) -> bool:
+    from pathlib import Path
+
+    scripts = Path(__file__).resolve().parent.parent
+    solver = (scripts / "physbones_asi" / "gtav_physbones_solver.hpp").read_text(encoding="utf-8")
+    start = solver.find("CollideChain(chain, colliders, colliderCount, pushed, node_count)")
+    end = solver.find("chain.prevStepOffset = chain.curStepOffset", start)
+    block = solver[start:end] if 0 <= start < end else ""
+    passed = ("chain.limitType > 0" in block and "std::acos(" in block and "limParentRot" in block
+              and "stepRotOut[idx] = limParentRot" in block
+              and "VecSub(collided[idx + 1], collided[idx])" in block)
+    return print_status_result(i18n.translate("tests.u2r_collision_keeps_angle"), passed)
+
+
 def _hair_chain_checks(print_status_result) -> bool:
     import tempfile
     from pathlib import Path
@@ -1272,6 +1286,7 @@ def run_u2r_checks(print_status_result) -> bool:
         & _planner_scene_checks(print_status_result)
         & _chain_reach_checks(print_status_result)
         & _world_immobile_checks(print_status_result)
+        & _collision_angle_checks(print_status_result)
         & _hair_chain_checks(print_status_result)
         & _morph_position_key_checks(print_status_result)
         & _prop_rig_checks(print_status_result)

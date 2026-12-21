@@ -3,7 +3,161 @@
 #include <windows.h>
 #include <cstring>
 #include <dxgi1_4.h>
+#include <thread>
 #include "vtoon_live.hpp"
+#include "vtoon_mask_layout_test.inc"
+
+// Regression for the 1-2 frame flicker: GTA V records command lists on several threads, so the
+// list that writes a frame's mask can be recorded before the previous frame's overlay list.
+// The writer must still use the tag of the frame it executes in, and stale entries must be rejected.
+static bool CheckMaskFrameId(ID3D12Device* device) {
+    using vtoon_gen9::g_transfer;
+    using Microsoft::WRL::ComPtr;
+    if (FAILED(vtoon_gen9::InitTransferBuffers(device, 64, 64))) return false;
+    ID3D12Resource* mask = g_transfer.maskBuf.Get();
+
+    D3D12_ROOT_PARAMETER params[3]{};
+    params[0].ParameterType = params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    params[1].Descriptor.ShaderRegister = 1;
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[2].Constants = {0, 0, 1};
+    D3D12_ROOT_SIGNATURE_DESC desc{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3D12RootSignature> root;
+    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) ||
+        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))))
+        return false;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
+    compute.pRootSignature = root.Get();
+    compute.CS = {g_maskLayoutTest, sizeof(g_maskLayoutTest)};
+    ComPtr<ID3D12PipelineState> pipeline;
+    if (FAILED(device->CreateComputePipelineState(&compute, IID_PPV_ARGS(&pipeline)))) return false;
+
+    auto makeBuffer = [&](D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = type;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        d.Width = 256;
+        d.Height = d.SampleDesc.Count = 1;
+        d.DepthOrArraySize = d.MipLevels = 1;
+        d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        d.Flags = flags;
+        ComPtr<ID3D12Resource> out;
+        device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&out));
+        return out;
+    };
+    auto seen = makeBuffer(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                           D3D12_RESOURCE_STATE_COMMON);
+    auto readback = makeBuffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!seen || !readback) return false;
+
+    enum { lateWriter, firstWriter, firstOverlay, sameFrameRead, secondOverlay, staleRead, listCount };
+    ComPtr<ID3D12CommandAllocator> allocators[listCount];
+    ComPtr<ID3D12GraphicsCommandList> lists[listCount];
+    for (int i = 0; i < listCount; ++i) {
+        if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocators[i]))) ||
+            FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[i].Get(), nullptr,
+                                             IID_PPV_ARGS(&lists[i])))) return false;
+    }
+    auto dispatch = [&](ID3D12GraphicsCommandList* list, UINT readSlot) {
+        D3D12_RESOURCE_BARRIER uav{};
+        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uav.UAV.pResource = mask;
+        list->ResourceBarrier(1, &uav);
+        list->SetPipelineState(pipeline.Get());
+        list->SetComputeRootSignature(root.Get());
+        list->SetComputeRootUnorderedAccessView(0, mask->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(1, seen->GetGPUVirtualAddress());
+        list->SetComputeRoot32BitConstant(2, readSlot, 0);
+        list->Dispatch(1, 1, 1);
+    };
+    auto overlay = [&](ID3D12GraphicsCommandList* list) {
+        vtoon_gen9::RecordMaskBeginRead(list, mask);
+        vtoon_gen9::RecordMaskEndRead(list, mask);
+    };
+    // Recording order differs from execution order: the second frame's writer is recorded first.
+    dispatch(lists[lateWriter].Get(), 0);
+    dispatch(lists[firstWriter].Get(), 0);
+    overlay(lists[firstOverlay].Get());
+    dispatch(lists[sameFrameRead].Get(), 1);
+    overlay(lists[secondOverlay].Get());
+    dispatch(lists[staleRead].Get(), 2);
+    dispatch(lists[staleRead].Get(), 3); // camera helper
+    dispatch(lists[staleRead].Get(), 4); // sun shadow helper
+    dispatch(lists[staleRead].Get(), 5); // occlusion helper
+    dispatch(lists[staleRead].Get(), 6); // light transfer helper
+    D3D12_RESOURCE_BARRIER toCopy{};
+    toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toCopy.Transition = {seen.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    lists[staleRead]->ResourceBarrier(1, &toCopy);
+    lists[staleRead]->CopyBufferRegion(readback.Get(), 0, seen.Get(), 0, 24);
+
+    const int executionOrder[]{firstWriter, firstOverlay, lateWriter, sameFrameRead, secondOverlay, staleRead};
+    ID3D12CommandList* submit[listCount]{};
+    for (int i = 0; i < listCount; ++i) {
+        if (FAILED(lists[i]->Close())) return false;
+    }
+    for (int i = 0; i < listCount; ++i) submit[i] = lists[executionOrder[i]].Get();
+    D3D12_COMMAND_QUEUE_DESC queueDesc{};
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12Fence> fence;
+    if (FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue))) ||
+        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return false;
+    queue->ExecuteCommandLists(listCount, submit);
+    queue->Signal(fence.Get(), 1);
+    for (int i = 0; i < 2000 && fence->GetCompletedValue() < 1; ++i) Sleep(5);
+    if (fence->GetCompletedValue() < 1 || device->GetDeviceRemovedReason() != S_OK) return false;
+    UINT* result{};
+    if (FAILED(readback->Map(0, nullptr, reinterpret_cast<void**>(&result)))) return false;
+    const UINT sameFrame = result[0], stale = result[1], camera = result[2], shadow = result[3], hidden = result[4], irradiance = result[5];
+    readback->Unmap(0, nullptr);
+    std::printf("mask frame id: same frame=%u (1 expected), previous frame=%u (2 expected)\n", sameFrame, stale);
+    std::printf("gpu camera wins over a stale script camera=%u (1 expected)\n", camera);
+    std::printf("sun shadow softened inside the character only=%u (1 expected)\n", shadow);
+    std::printf("covered pixels left to the object in front=%u (1 expected)\n", hidden);
+    std::printf("transferred light independent of the neighbour's albedo=%u (1 expected)\n", irradiance);
+    if (sameFrame != 1u || stale != 2u || camera != 1u || shadow != 1u || hidden != 1u || irradiance != 1u || g_transfer.litFrames.load() != 2u) return false;
+
+    ComPtr<ID3D12InfoQueue> messages;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&messages)))) {
+        UINT64 errors = 0;
+        for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
+            SIZE_T length = 0;
+            messages->GetMessage(i, nullptr, &length);
+            std::vector<uint8_t> storage(length);
+            auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+            if (FAILED(messages->GetMessage(i, message, &length)) || message->Severity > D3D12_MESSAGE_SEVERITY_ERROR)
+                continue;
+            std::printf("D3D12: %s\n", message->pDescription);
+            ++errors;
+        }
+        std::printf("debug layer errors=%llu\n", static_cast<unsigned long long>(errors));
+        if (errors) return false;
+    }
+    return true;
+}
+
+// The game records a command list on whichever thread is free: what was bound must follow the list.
+static bool CheckListState() {
+    using namespace vtoon_live;
+    auto* first = reinterpret_cast<List*>(uintptr_t{0x10000});
+    auto* second = reinterpret_cast<List*>(uintptr_t{0x10000} + (uintptr_t{8192} << 5));  // same home slot
+    auto* mine = Current(first, true);
+    if (!mine) return false;
+    mine->targets = 1;
+    auto* other = Current(second, true);
+    if (!other || other == mine) return false;
+    other->targets = 5;
+    const UINT before = migrations.load();
+    UINT seenTargets = 0;
+    std::thread([&] { if (auto* info = Current(first)) seenTargets = info->targets; }).join();
+    const bool moved = migrations.load() == before + 1;
+    const bool kept = Current(second)->targets == 5;
+    std::printf("list state across threads: targets=%u (1 expected) migration counted=%d other list kept=%d\n",
+                seenTargets, int(moved), int(kept));
+    return seenTargets == 1 && moved && kept;
+}
 
 int main() {
     using namespace vtoon_live;
@@ -12,6 +166,11 @@ int main() {
         Opacity::ParseBoost(L"1.25") != 1.25f || Opacity::ParseBoost(L"-1") != 1.f ||
         Opacity::ParseBoost(L"nan") != 1.f || Opacity::ParseBoost(L"0.5bad") != 1.f) return 43;
     std::puts("PASS alpha_boost: zero, fractional, boosted and invalid values");
+    // Optional: set VTOON_D3D12_DEBUG=1 to run every WARP check under the D3D12 debug layer.
+    ComPtr<ID3D12Debug> debugLayer;
+    const bool debugOn = GetEnvironmentVariableW(L"VTOON_D3D12_DEBUG", nullptr, 0) != 0 &&
+        SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debugLayer)));
+    if (debugOn) debugLayer->EnableDebugLayer();
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> adapter;
     ComPtr<Device> device;
@@ -89,6 +248,12 @@ int main() {
         Classify(p, draw, 57999, 1) != Gen9Pass::Other) return 7;
     draw.bytes = 22920 * 72;
     if (Classify(p, draw, 57999, 1) != Gen9Pass::Opaque) return 11;
+    // Cutscene ped.sps GBuffer PSO must also classify as Opaque so family_1_int never drops to vanilla PBR.
+    p.vertexKey = 0x22EA234663622D43ull;
+    p.pixelKey = 0xD0BD1ED22D8C0CACull;
+    if (Classify(p, draw, 57999, 1) != Gen9Pass::Opaque) return 64;
+    p.vertexKey = 0x65358D10FECB8982ull;
+    p.pixelKey = 0x8569A4BA5A0C9DEEull;
     draw.bytes = 995832;
     p.targets[4] = DXGI_FORMAT_R32G32_FLOAT;
     if (Classify(p, draw, 42651, 1) != Gen9Pass::Other) return 8;
@@ -128,6 +293,58 @@ int main() {
     bindings.Bind(nullptr);
     if (bindings.gpu[0].ptr || bindings.Complete(root.Get())) return 15;
     std::puts("PASS WARP extended root, table invalidation and camera frame");
+    {
+        D3D12_ROOT_PARAMETER defParams[2]{};
+        D3D12_DESCRIPTOR_RANGE defRanges[2]{};
+        for (UINT i = 0; i < 2; ++i) {
+            defRanges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, i, 0, 0};
+            defParams[i].DescriptorTable = {1, &defRanges[i]};
+        }
+        D3D12_ROOT_SIGNATURE_DESC defDesc{2, defParams, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+        ComPtr<ID3DBlob> defBlob;
+        ComPtr<ID3D12RootSignature> defRoot;
+        if (FAILED(D3D12SerializeRootSignature(&defDesc, D3D_ROOT_SIGNATURE_VERSION_1, &defBlob, nullptr)) ||
+            FAILED(vtoon_gen9::ExtendDeferred(device.Get(), defBlob->GetBufferPointer(), defBlob->GetBufferSize(), &defRoot))) return 52;
+        vtoon_gen9::Tables defTables;
+        defTables.Bind(defRoot.Get());
+        defTables.gpu[0].ptr = 1;
+        if (defTables.CompleteDeferred(defRoot.Get())) return 53;
+        defTables.gpu[1].ptr = 2;
+        if (!defTables.CompleteDeferred(defRoot.Get()) || defTables.Complete(defRoot.Get())) return 54;
+        std::puts("PASS WARP deferred overlay root extension and 2-table completion");
+    }
+    if (!CheckListState()) return 56;
+    std::puts("PASS command list state survives a change of thread");
+    if (!CheckMaskFrameId(device.Get())) return 55;
+    std::puts("PASS WARP mask frame id follows GPU execution order, not recording order");
+    {
+        std::vector<uint8_t> flatMain(8u + 4u * 4u * 4u);
+        const UINT flatHdr[2]{4u, 4u};
+        std::memcpy(flatMain.data(), flatHdr, 8u);
+        for (size_t idx = 0u; idx < 16u; ++idx) {
+            flatMain[8u + idx * 4u + 0u] = 128u;
+            flatMain[8u + idx * 4u + 1u] = 128u;
+            flatMain[8u + idx * 4u + 2u] = 255u;
+            flatMain[8u + idx * 4u + 3u] = 255u;
+        }
+        UINT mainWid = 0u, mainHei = 0u, secSize = 0u, secSlices = 0u;
+        bool hasMain = false, hasSec = false;
+        auto flatPacked = vtoon_gen9::BuildNormalBufferBytes(flatMain.data(), flatMain.size(), mainWid, mainHei, hasMain);
+        if (hasMain || mainWid != 4u || mainHei != 4u || flatPacked.size() != 16u + (16u + 4u + 1u) * 4u) return 47;
+        flatMain[8u] = 190u;
+        auto realPacked = vtoon_gen9::BuildNormalBufferBytes(flatMain.data(), flatMain.size(), mainWid, mainHei, hasMain);
+        if (!hasMain || realPacked.size() != flatPacked.size()) return 48;
+        std::vector<uint8_t> stripBytes(8u + 4u * 4u * 2u * 4u, 0u);
+        const UINT secHdr[2]{4u, 2u};
+        std::memcpy(stripBytes.data(), secHdr, 8u);
+        stripBytes[8u] = 1u;
+        auto secPacked = vtoon_gen9::BuildBump2ndBufferBytes(stripBytes.data(), stripBytes.size(), secSize, secSlices, hasSec);
+        if (!hasSec || secSize != 4u || secSlices != 2u || secPacked.size() != 16u + 2u * (16u + 4u + 1u) * 4u) return 49;
+        if (FAILED(vtoon_gen9::UploadBumpMaps(device.Get(), flatMain.data(), flatMain.size(), stripBytes.data(), stripBytes.size()))) return 50;
+        if (!vtoon_gen9::HasTangentInputs("TEXCOORD0@0/3 TEXCOORD1@1/7 TEXCOORD5@5/7 TEXCOORD6@6/7 ") ||
+            vtoon_gen9::HasTangentInputs("TEXCOORD0@0/3 TEXCOORD1@1/7 ")) return 51;
+        std::puts("PASS WARP bump map mip-chain, upload and TBN input detection");
+    }
     counts[countSize++] = 12345;
     if (!Start(device.Get())) return 2;
     if (FAILED(list->Close()) || FAILED(list->Reset(allocator.Get(), nullptr))) return 6;
