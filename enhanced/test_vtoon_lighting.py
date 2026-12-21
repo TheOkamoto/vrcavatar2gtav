@@ -28,5 +28,20 @@ class DeferredOverlayInputsTest(unittest.TestCase):
         self.assertIn("stencil & 8u", helpers)
 
 
+class TangentFrameInputsTest(unittest.TestCase):
+    def test_tangent_variants_declare_the_registers_before_the_tangent(self):
+        # pixel shaders link by register: without TEXCOORD3 and TEXCOORD4 the tangent lands on register 3, the
+        # pipeline is refused and the game silently drew with the shader that has no normal maps
+        inputs = shader_code("vtoon_tbn_inputs.hlsli")
+        order = [inputs.index(semantic) for semantic in ("TEXCOORD3", "TEXCOORD4", "TEXCOORD5", "TEXCOORD6")]
+        self.assertEqual(order, sorted(order))
+        for name in ("vtoon_material.hlsl", "vtoon_mask.hlsl"):
+            self.assertIn("VTOON_TBN_INPUTS", shader_code(name), name)
+
+    def test_overlay_mask_stores_the_normal_after_the_normal_maps(self):
+        mask = shader_code("vtoon_mask.hlsl")
+        self.assertLess(mask.index("ApplyVToonNormalMapsBank("), mask.index("packedNxy"))
+
+
 if __name__ == "__main__":
     unittest.main()

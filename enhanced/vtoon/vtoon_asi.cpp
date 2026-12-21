@@ -283,7 +283,8 @@ DWORD WINAPI Run(void* module) {
                     tick, streamCalls.load(), streamReturns.load(), streamFailed.load(), streamParseFailed.load(), created.load(), invalidHeaders.load(), invalidStreams.load(), overflow.load(), migrations.load(), rootCount.load());
             }
             if (tick % 20 == 0 && previewEnabled) {
-                std::fprintf(log, "%s pipelines=%u draws=%u", mode, previewCount.load(), replayCount.load());
+                std::fprintf(log, "%s pipelines=%u draws=%u normalMaps=%u refused=%u", mode, previewCount.load(),
+                             replayCount.load(), tbnPipelines.load(), tbnFallbacks.load());
                 if (forwardEnabled)
                     std::fprintf(log," alpha=%u split=%u xfer=%u defPso=%u defDraw=%u(A=%u,B=%u) lit=%u",
                                  alphaDraws.load(),splitDraws.load(),

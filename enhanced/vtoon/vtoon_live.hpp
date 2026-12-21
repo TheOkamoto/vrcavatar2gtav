@@ -21,6 +21,7 @@
 #include "vtoon_deferred.inc"
 #include "vtoon_deferred_probe.inc"
 #include "vtoon_mask.inc"
+#include "vtoon_mask_tbn.inc"
 #include "vtoon_gen9.hpp"
 #include "vtoon_bump_gen9.hpp"
 #include "vtoon_cb_probe.hpp"
@@ -215,6 +216,7 @@ inline HRESULT ExtendFor(Device*, uintptr_t, ID3D12RootSignature**);
 inline HRESULT ExtendDeferredFor(Device*, uintptr_t, ID3D12RootSignature**, bool withProbeUav = false);
 inline HRESULT ExtendProbeFor(Device*, uintptr_t, ID3D12RootSignature**);
 inline std::atomic<UINT> missedTables{}, alphaDraws{}, splitDraws{};
+inline std::atomic<UINT> tbnPipelines{}, tbnFallbacks{}; // normal-map pipelines created / refused
 inline bool forwardEnabled{};
 inline vtoon_gen9::Opacity opacity{};
 inline bool CompatibleAlpha(const Graphics& d) {
@@ -393,6 +395,7 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
     if (FAILED(entry.status) && materialEnabled && parityEnabled &&
         copy.PS.pShaderBytecode == g_parityTbn) {
         entry.stage = "opaque-notbn";
+        tbnFallbacks.fetch_add(1, std::memory_order_relaxed);
         copy.PS = {g_parity, sizeof(g_parity)};
         entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
     }
@@ -400,14 +403,22 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
         entry.stage = "ready";
         if (materialEnabled && parityEnabled && deferredEnabled) {
             Graphics maskCopy = copy;
-            maskCopy.PS = {g_maskOnly, sizeof(g_maskOnly)};
+            // the overlay shades from the mask, so the mask needs the normal maps the replacement got
+            const bool tbn = copy.PS.pShaderBytecode == g_parityTbn;
+            if (tbn) maskCopy.PS = {g_maskOnlyTbn, sizeof(g_maskOnlyTbn)};
+            else maskCopy.PS = {g_maskOnly, sizeof(g_maskOnly)};
             for (auto& rt : maskCopy.BlendState.RenderTarget) {
                 rt.BlendEnable = FALSE;
                 rt.RenderTargetWriteMask = 0;
             }
-            if (FAILED(originalCreate(device, &maskCopy, IID_PPV_ARGS(&entry.maskOnly)))) {
-                entry.maskOnly.Reset();
+            HRESULT maskStatus = originalCreate(device, &maskCopy, IID_PPV_ARGS(&entry.maskOnly));
+            if (FAILED(maskStatus) && tbn) {
+                maskCopy.PS = {g_maskOnly, sizeof(g_maskOnly)};
+                maskStatus = originalCreate(device, &maskCopy, IID_PPV_ARGS(&entry.maskOnly));
+            } else if (SUCCEEDED(maskStatus) && tbn) {
+                tbnPipelines.fetch_add(1, std::memory_order_relaxed);
             }
+            if (FAILED(maskStatus)) entry.maskOnly.Reset();
         }
     }
 

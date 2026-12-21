@@ -34,9 +34,18 @@ float4 PackedMatcap(float2 uv) {
 }
 #include "vtoon_buffer_core.hlsli"
 #include "vtoon_profiles.hlsli"
+#ifdef VTOON_USE_TBN
+#include "vtoon_bump_gen9.hlsli"
+#include "vtoon_tbn_inputs.hlsli"
+#endif
 
 [earlydepthstencil]
+#ifdef VTOON_USE_TBN
+void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
+                  VTOON_TBN_INPUTS) {
+#else
 void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1) {
+#endif
     // derivatives before any early return: the overlay shades the mip the screen size asks for, not mip 0
     const float2 uvAlongX = ddx(uv), uvAlongY = ddy(uv);
     const uint maskW = reservedOne & 0xFFFFu;
@@ -72,7 +81,16 @@ void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal
     bool face = abs(m.flagsMisc.x - 2.0) < 0.5;
     bool hair = m.flagsMisc.x > 3.5 && m.flagsMisc.x < 5.5;
 
-    float3 n = normalize(normal); // raw: MainDeferredOverlay turns it towards the camera
+    float3 n = normalize(normal); // not turned towards the camera: MainDeferredOverlay does that
+#ifdef VTOON_USE_TBN
+#ifdef VTOON_TEST_BUMPINESS
+    const float mainBump = bumpiness; // offline test: the package built here may have no normal map
+#else
+    const float mainBump = bumpiness * VToonMainBumpiness(charBank);
+#endif
+    // Main + 2nd normal maps, as Legacy writes them into its G-buffer
+    n = ApplyVToonNormalMapsBank(n, tangent, bitangent, uv, float4(uvAlongX, uvAlongY), mainBump, bumpMode, charBank);
+#endif
 
     uint packedBase = uint(round(saturate(base.r) * 255.0)) |
                       (uint(round(saturate(base.g) * 255.0)) << 8) |

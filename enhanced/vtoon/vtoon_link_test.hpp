@@ -1,0 +1,210 @@
+// Offline WARP check of the normal-map path: every tangent-frame pixel shader must link with a vertex shader laid
+// out like the game's, and the overlay mask must receive the normal perturbed by the map.
+// Include after vtoon_live.hpp. A link failure silently fell back to the shader without normal maps in game.
+#pragma once
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "vtoon_link_test_vs.inc"
+#include "vtoon_link_alpha_vs.inc"
+#include "vtoon_mask_tbn_test.inc"
+
+namespace vtoon_link_test {
+using Microsoft::WRL::ComPtr;
+
+inline ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE type,
+                                     D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = type;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = bytes;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = flags;
+    ComPtr<ID3D12Resource> out;
+    device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&out));
+    return out;
+}
+
+inline HRESULT Pipeline(ID3D12Device* device, ID3D12RootSignature* root, const void* pixel, SIZE_T pixelSize,
+                        ComPtr<ID3D12PipelineState>& out, D3D12_SHADER_BYTECODE vertex = {g_linkVs, sizeof(g_linkVs)}) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = root;
+    desc.VS = vertex;
+    desc.PS = {pixel, pixelSize};
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.SampleMask = UINT_MAX;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 4;
+    for (UINT idx = 0; idx < 4; ++idx) desc.RTVFormats[idx] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.SampleDesc.Count = 1;
+    return device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&out));
+}
+
+inline float HalfToFloat(UINT half) {
+    const UINT sign = (half >> 15) & 1u, exponent = (half >> 10) & 31u, mantissa = half & 1023u;
+    const float value = exponent ? std::ldexp(float(mantissa + 1024u), int(exponent) - 25)
+                                 : std::ldexp(float(mantissa), -24);
+    return sign ? -value : value;
+}
+
+inline bool CheckNormalMaps(ID3D12Device* device) {
+    // the game's root signature has three descriptor tables; the shaders read the atlas and two game cbuffers
+    D3D12_DESCRIPTOR_RANGE ranges[3]{};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 5, 0, 0};
+    ranges[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 6, 0, 0};
+    D3D12_ROOT_PARAMETER params[3]{};
+    for (UINT idx = 0; idx < 3; ++idx) {
+        params[idx].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[idx].DescriptorTable = {1, &ranges[idx]};
+    }
+    D3D12_ROOT_SIGNATURE_DESC rootDesc{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    ComPtr<ID3DBlob> blob, error;
+    ComPtr<ID3D12RootSignature> root;
+    if (FAILED(D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+        FAILED(vtoon_gen9::Extend(device, blob->GetBufferPointer(), blob->GetBufferSize(), &root))) return false;
+
+    ComPtr<ID3D12PipelineState> parity, forward, mask, maskTbn, maskTilted;
+    const HRESULT linked[5]{
+        Pipeline(device, root.Get(), g_parityTbn, sizeof(g_parityTbn), parity),
+        Pipeline(device, root.Get(), g_forwardTbn, sizeof(g_forwardTbn), forward,
+                 {g_linkAlphaVs, sizeof(g_linkAlphaVs)}),
+        Pipeline(device, root.Get(), g_maskOnly, sizeof(g_maskOnly), mask),
+        Pipeline(device, root.Get(), g_maskOnlyTbn, sizeof(g_maskOnlyTbn), maskTbn),
+        Pipeline(device, root.Get(), g_maskTbnTest, sizeof(g_maskTbnTest), maskTilted)};
+    std::printf("tangent shaders link with the game's vertex layouts: parity=%d forward=%d mask=%d maskTbn=%d\n",
+                int(SUCCEEDED(linked[0])), int(SUCCEEDED(linked[1])), int(SUCCEEDED(linked[2])), int(SUCCEEDED(linked[3])));
+    for (HRESULT result : linked)
+        if (FAILED(result)) return false;
+
+    // one 4x4 normal map tilted along the tangent, and a detail strip that stays neutral
+    std::vector<uint8_t> tilted(8u + 4u * 4u * 4u), strip(8u + 4u * 4u * 2u * 4u, 0u);
+    const UINT mainHeader[2]{4u, 4u}, stripHeader[2]{4u, 2u};
+    std::memcpy(tilted.data(), mainHeader, 8u);
+    std::memcpy(strip.data(), stripHeader, 8u);
+    for (size_t idx = 0u; idx < 16u; ++idx) {
+        tilted[8u + idx * 4u + 0u] = 190u;
+        tilted[8u + idx * 4u + 1u] = 128u;
+        tilted[8u + idx * 4u + 2u] = 255u;
+        tilted[8u + idx * 4u + 3u] = 255u;
+    }
+    if (FAILED(vtoon_gen9::UploadBumpMaps(device, tilted.data(), tilted.size(), strip.data(), strip.size()))) return false;
+
+    constexpr UINT kAtlas = 2048u;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC texture{};
+    texture.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    texture.Width = texture.Height = kAtlas;
+    texture.DepthOrArraySize = texture.MipLevels = 1;
+    texture.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    texture.SampleDesc.Count = 1;
+    ComPtr<ID3D12Resource> atlas;
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_COPY_DEST,
+                                               nullptr, IID_PPV_ARGS(&atlas)))) return false;
+    const UINT64 atlasBytes = UINT64(kAtlas) * kAtlas * 4u;
+    const UINT64 panelBytes = 4ull * (1536 * 512 + 2048 * 2048 + 1024 * 512);
+    const UINT64 maskBytes = 256u + 4u * 4u * 32u;
+    auto staging = Buffer(device, atlasBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto panels = Buffer(device, panelBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto entries = Buffer(device, maskBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto readback = Buffer(device, maskBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!staging || !panels || !entries || !readback) return false;
+    void* cpu{};
+    if (FAILED(staging->Map(0, nullptr, &cpu))) return false;
+    std::memset(cpu, 0x80, size_t(atlasBytes));
+    staging->Unmap(0, nullptr);
+    if (FAILED(panels->Map(0, nullptr, &cpu))) return false;
+    std::memset(cpu, 0, size_t(panelBytes));
+    panels->Unmap(0, nullptr);
+
+    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
+                                        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    ComPtr<ID3D12DescriptorHeap> views;
+    D3D12_COMMAND_QUEUE_DESC queueDesc{};
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    if (FAILED(device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&views))) ||
+        FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue))) ||
+        FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
+        FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
+        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return false;
+    device->CreateShaderResourceView(atlas.Get(), nullptr, views->GetCPUDescriptorHandleForHeapStart());
+
+    D3D12_TEXTURE_COPY_LOCATION source{}, target{};
+    source.pResource = staging.Get();
+    source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    source.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, kAtlas, kAtlas, 1, kAtlas * 4u};
+    target.pResource = atlas.Get();
+    list->CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition = {atlas.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    list->ResourceBarrier(1, &barrier);
+
+    // same order as HLSL cbuffer Scene: viewBack, outdoor, viewRight, hour, flags, bumpiness, bumpMode, mask size
+    const float one = 1.0f, noon = 12.0f;
+    UINT scene[16]{};
+    std::memcpy(&scene[2], &one, 4u);
+    std::memcpy(&scene[3], &one, 4u);
+    std::memcpy(&scene[4], &one, 4u);
+    std::memcpy(&scene[7], &noon, 4u);
+    scene[8] = 1u;
+    std::memcpy(&scene[9], &one, 4u);
+    std::memcpy(&scene[12], &one, 4u);
+    scene[13] = 3u;
+    scene[14] = 4u | (4u << 16);
+
+    ID3D12DescriptorHeap* heaps[]{views.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetGraphicsRootSignature(root.Get());
+    list->SetGraphicsRootDescriptorTable(0, views->GetGPUDescriptorHandleForHeapStart());
+    list->SetGraphicsRootShaderResourceView(3, panels->GetGPUVirtualAddress());
+    list->SetGraphicsRoot32BitConstants(4, 16, scene, 0);
+    list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::bumpMaps.mainNormal->GetGPUVirtualAddress());
+    list->SetGraphicsRootShaderResourceView(6, vtoon_gen9::bumpMaps.bumpSecond->GetGPUVirtualAddress());
+    list->SetGraphicsRootUnorderedAccessView(8, entries->GetGPUVirtualAddress());
+    const D3D12_VIEWPORT viewport{0.0f, 0.0f, 4.0f, 4.0f, 0.0f, 1.0f};
+    list->RSSetViewports(1, &viewport);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    // left half with the normal-map mask, right half with the plain one
+    const D3D12_RECT left{0, 0, 2, 4}, right{2, 0, 4, 4};
+    list->RSSetScissorRects(1, &left);
+    list->SetPipelineState(maskTilted.Get());
+    list->DrawInstanced(3, 1, 0, 0);
+    list->RSSetScissorRects(1, &right);
+    list->SetPipelineState(mask.Get());
+    list->DrawInstanced(3, 1, 0, 0);
+    barrier.Transition = {entries.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    list->ResourceBarrier(1, &barrier);
+    list->CopyBufferRegion(readback.Get(), 0, entries.Get(), 0, maskBytes);
+    if (FAILED(list->Close())) return false;
+    ID3D12CommandList* lists[]{list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    if (FAILED(queue->Signal(fence.Get(), 1))) return false;
+    HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    fence->SetEventOnCompletion(1, done);
+    const DWORD waited = WaitForSingleObject(done, 20000);
+    CloseHandle(done);
+    if (waited != WAIT_OBJECT_0 || FAILED(readback->Map(0, nullptr, &cpu))) return false;
+    const auto* words = static_cast<const UINT*>(cpu);
+    // entry words: base, depth, meta, luminance, uv.x, uv.y, normal xy, normal z
+    const UINT* withMap = words + 64u;
+    const UINT* plain = words + 64u + 2u * 8u;
+    const float tiltX = HalfToFloat(withMap[6] & 0xFFFFu), tiltZ = HalfToFloat(withMap[7] & 0xFFFFu);
+    const float flatX = HalfToFloat(plain[6] & 0xFFFFu), flatZ = HalfToFloat(plain[7] & 0xFFFFu);
+    readback->Unmap(0, nullptr);
+    const bool ok = tiltX > 0.4f && tiltZ > 0.8f && tiltZ < 0.95f && std::fabs(flatX) < 0.01f && flatZ > 0.99f;
+    std::printf("overlay mask normal follows the map=%d (x=%.3f z=%.3f, without map x=%.3f z=%.3f)\n",
+                int(ok), tiltX, tiltZ, flatX, flatZ);
+    return ok;
+}
+}  // namespace vtoon_link_test

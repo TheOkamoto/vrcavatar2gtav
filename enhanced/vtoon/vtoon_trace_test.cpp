@@ -5,6 +5,7 @@
 #include <dxgi1_4.h>
 #include <thread>
 #include "vtoon_live.hpp"
+#include "vtoon_link_test.hpp"
 #include "vtoon_mask_layout_test.inc"
 
 // Regression for the 1-2 frame flicker: GTA V records command lists on several threads, so the
@@ -316,6 +317,7 @@ int main() {
     if (!CheckListState()) return 56;
     std::puts("PASS command list state survives a change of thread");
     if (!CheckMaskFrameId(device.Get())) return 55;
+    if (!vtoon_link_test::CheckNormalMaps(device.Get())) return 57;
     std::puts("PASS WARP mask frame id follows GPU execution order, not recording order");
     {
         std::vector<uint8_t> flatMain(8u + 4u * 4u * 4u);

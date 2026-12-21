@@ -55,6 +55,7 @@ float4 PackedMatcap(float2 uv) {
 #include "vtoon_buffer_core.hlsli"
 #include "vtoon_profiles.hlsli"
 #include "vtoon_bump_gen9.hlsli"
+#include "vtoon_tbn_inputs.hlsli"
 
 #ifdef VTOON_PARITY
 // Identical GBuffer albedo scaling used on opaque pixels and matched on forward light transfer
@@ -262,7 +263,7 @@ MaterialOutput MainMaterial(float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
 #else
 #ifdef VTOON_USE_TBN
 MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
-                            float3 tangent : TEXCOORD5, float3 bitangent : TEXCOORD6) {
+                            VTOON_TBN_INPUTS) {
 #else
 MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1) {
 #endif
