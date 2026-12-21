@@ -263,15 +263,25 @@ inline void ComputeChainMatrices(
                 Quat aimDelta = QuatFromTwoVectors(restSegDir, curDir);
                 stepRotOut[idx] = QuatNorm(QuatMul(aimDelta, restNodeRot));
             }
-            // VRCPhysBoneCollider: push the bones out of the colliders, then give the segments their length back
+            // VRCPhysBoneCollider: push the bones out of the colliders, then give the segments their length back.
+            // Evaluate against world-space colliders at real segment lengths so U2R-shrunk multi-joint head chains
+            // do not get trapped inside head/neck spheres, then project back to simLen and re-apply the cone limit.
             if (colliderCount > 0u && chain.collisionRadius > 0.0f && node_count <= static_cast<size_t>(kMaxBonesPerChain)) {
                 Vec3 pushed[kMaxBonesPerChain]{};
-                for (size_t idx = 0; idx < node_count; ++idx) pushed[idx] = chain.worldPos[idx];
+                pushed[0] = chain.worldPos[0];
+                for (size_t idx = 1; idx < node_count; ++idx) {
+                    const Vec3 seg = VecSub(chain.worldPos[idx], chain.worldPos[idx - 1]);
+                    const Vec3 segDir = VecLen(seg) > 1e-6f ? VecNorm(seg) : Vec3{0.0f, 0.0f, -1.0f};
+                    pushed[idx] = VecAdd(pushed[idx - 1], VecScale(segDir, chain.segLengths[idx - 1]));
+                }
                 if (CollideChain(chain, colliders, colliderCount, pushed, node_count)) {
                     touchedNow = true;
                     Quat limParentRot = parentWorldRot;
+                    // directions come from the collided points: pushed[] is rewritten at the simulated lengths below
+                    Vec3 collided[kMaxBonesPerChain]{};
+                    for (size_t idx = 0; idx < node_count; ++idx) collided[idx] = pushed[idx];
                     for (size_t idx = 0; idx + 1 < node_count; ++idx) {
-                        const Vec3 along = VecSub(pushed[idx + 1], pushed[idx]);
+                        const Vec3 along = VecSub(collided[idx + 1], collided[idx]);
                         Vec3 dir = VecLen(along) > 1e-6f ? VecNorm(along) : VecNorm(VecSub(chain.worldPos[idx + 1], chain.worldPos[idx]));
                         const Quat restNodeRot = QuatNorm(QuatMul(limParentRot, simBones[idx].localRot));
                         const Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, simBones[idx + 1].localPos));

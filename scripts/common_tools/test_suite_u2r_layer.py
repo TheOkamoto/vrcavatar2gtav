@@ -352,8 +352,11 @@ def _collision_angle_checks(print_status_result) -> bool:
     start = solver.find("CollideChain(chain, colliders, colliderCount, pushed, node_count)")
     end = solver.find("chain.prevStepOffset = chain.curStepOffset", start)
     block = solver[start:end] if 0 <= start < end else ""
-    passed = ("chain.limitType > 0" in block and "std::acos(" in block and "limParentRot" in block
-              and "stepRotOut[idx] = limParentRot" in block)
+    # the colliders must see the drawn lengths, not the shrunk lengths of head chains
+    setup = solver[solver.rfind("VRCPhysBoneCollider", 0, start):start] if start >= 0 else ""
+    passed = ("chain.segLengths[idx - 1]" in setup and "chain.limitType > 0" in block and "std::acos(" in block and "limParentRot" in block
+              and "stepRotOut[idx] = limParentRot" in block
+              and "VecSub(collided[idx + 1], collided[idx])" in block)
     return print_status_result(i18n.translate("tests.u2r_collision_keeps_angle"), passed)
 
 
