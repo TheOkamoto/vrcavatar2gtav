@@ -239,10 +239,36 @@ inline std::vector<uint8_t> PackMultiCharBuffer(
     return merged;
 }
 
-// A missing or empty resource uploads a header with zero effects, so the root SRV is always valid.
+// The overlay trusts the sizes in the header, so a blob that does not fit itself is refused here, not read past its end.
+inline bool EmissionBankFits(const uint8_t* bank, size_t length) {
+    if (length < 16u) return false;
+    uint32_t head[4]{};
+    std::memcpy(head, bank, sizeof(head));
+    if (head[0] == 0u) return true; // no effect: the header alone
+    const bool shape = head[0] <= 8u && head[1] >= 2u && head[2] >= 4u && head[2] <= 1024u && (head[2] & (head[2] - 1u)) == 0u;
+    return shape && length >= 16u + 512u + size_t(head[1]) * head[2] * head[2] * 4u;
+}
+inline bool EmissionBlobFits(const uint8_t* data, size_t size) {
+    if (size < 16u) return false;
+    uint32_t magic = 0u, count = 0u;
+    std::memcpy(&magic, data, 4);
+    if (magic != 0x32434D56u) return EmissionBankFits(data, size); // "VMC2": a directory of banks follows
+    std::memcpy(&count, data + 4, 4);
+    if (count > (size - 8u) / 8u) return false;
+    for (uint32_t bank = 0; bank < count; ++bank) {
+        uint32_t offset = 0u, length = 0u;
+        std::memcpy(&offset, data + 8u + bank * 8u, 4);
+        std::memcpy(&length, data + 12u + bank * 8u, 4);
+        if ((offset & 3u) != 0u || offset > size || length > size - offset || !EmissionBankFits(data + offset, length)) return false;
+    }
+    return true;
+}
+
+// A missing, empty or inconsistent resource uploads a header with zero effects, so the root SRV is always valid.
 inline HRESULT UploadEmission(ID3D12Device* device, const void* raw, SIZE_T size) {
-    std::vector<uint8_t> bytes(size >= 16u ? size : 16u, 0u);
-    if (raw && size >= 16u) std::memcpy(bytes.data(), raw, size);
+    const bool usable = raw && size >= 16u && EmissionBlobFits(static_cast<const uint8_t*>(raw), size);
+    std::vector<uint8_t> bytes(usable ? size : 16u, 0u);
+    if (usable) std::memcpy(bytes.data(), raw, size);
     return UploadBytesBuffer(device, bytes, emissionBuffer);
 }
 

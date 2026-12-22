@@ -167,6 +167,27 @@ int main() {
         Opacity::ParseBoost(L"1.25") != 1.25f || Opacity::ParseBoost(L"-1") != 1.f ||
         Opacity::ParseBoost(L"nan") != 1.f || Opacity::ParseBoost(L"0.5bad") != 1.f) return 43;
     std::puts("PASS alpha_boost: zero, fractional, boosted and invalid values");
+    {
+        using vtoon_gen9::EmissionBlobFits;
+        std::vector<uint8_t> empty(16u, 0u);
+        std::vector<uint8_t> shortBlob(16u, 0u);
+        const uint32_t oneEffect[4] = {1u, 2u, 4u, 0u}; // 1 effect, 2 slices of 4 x 4 texels
+        std::memcpy(shortBlob.data(), oneEffect, sizeof(oneEffect));
+        std::vector<uint8_t> whole(16u + 512u + 2u * 4u * 4u * 4u, 0u);
+        std::memcpy(whole.data(), oneEffect, sizeof(oneEffect));
+        std::vector<uint8_t> directory(8u + 8u + whole.size(), 0u); // VMC2 with one bank
+        const uint32_t header[4] = {0x32434D56u, 1u, 16u, uint32_t(whole.size())};
+        std::memcpy(directory.data(), header, sizeof(header));
+        std::memcpy(directory.data() + 16u, whole.data(), whole.size());
+        std::vector<uint8_t> badOffset = directory;
+        const uint32_t pastEnd = uint32_t(directory.size()) + 4u;
+        std::memcpy(badOffset.data() + 8u, &pastEnd, 4);
+        if (!EmissionBlobFits(empty.data(), empty.size()) || !EmissionBlobFits(whole.data(), whole.size()) ||
+            !EmissionBlobFits(directory.data(), directory.size())) return 60;
+        if (EmissionBlobFits(shortBlob.data(), shortBlob.size()) || EmissionBlobFits(badOffset.data(), badOffset.size()) ||
+            EmissionBlobFits(whole.data(), whole.size() - 1u)) return 61;
+        std::puts("PASS emission blob: valid headers and directories fit, truncated or out-of-range ones are refused");
+    }
     // Optional: set VTOON_D3D12_DEBUG=1 to run every WARP check under the D3D12 debug layer.
     ComPtr<ID3D12Debug> debugLayer;
     const bool debugOn = GetEnvironmentVariableW(L"VTOON_D3D12_DEBUG", nullptr, 0) != 0 &&

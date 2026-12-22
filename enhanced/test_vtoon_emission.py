@@ -1,6 +1,7 @@
 """Blinking / scrolling emission: the packing of the resource and the wiring of the overlay that reads it."""
 import configparser
 import importlib.util
+import re
 import struct
 import tempfile
 import unittest
@@ -59,7 +60,7 @@ class EmissionPackingTest(unittest.TestCase):
 
 class EmissionWiringTest(unittest.TestCase):
     def read(self, name):
-        return (VTOON / name).read_text(encoding="utf-8")
+        return re.sub(r"//[^\n]*", "", (VTOON / name).read_text(encoding="utf-8"))
 
     def test_overlay_adds_the_emission_unlit_outside_the_outline(self):
         overlay = self.read("vtoon_deferred.hlsl")
@@ -77,11 +78,82 @@ class EmissionWiringTest(unittest.TestCase):
         signature = self.read("vtoon_gen9.hpp")
         self.assertIn("params[5].Descriptor = {4, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};", signature)
         self.assertIn("params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;", signature)
+        self.assertIn("d.NumParameters = 6;", signature)
+        self.assertIn("d.NumParameters = 7;", signature)
+        self.assertIn("for (UINT i = 2; i < 6; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;", signature)
         live = self.read("vtoon_live.hpp")
         self.assertIn("SetGraphicsRootShaderResourceView(5, vtoon_gen9::emissionBuffer", live)
         self.assertIn("SetGraphicsRootUnorderedAccessView(6, vtoon_gen9::g_defCbProbe", live)
         self.assertIn('104 RCDATA "vtoon_emission.bin"', self.read("vtoon_panels.rc"))
-        self.assertIn("UploadEmission", self.read("vtoon_asi.cpp"))
+        asi = self.read("vtoon_asi.cpp")
+        self.assertIn("UploadEmission", asi)
+        self.assertIn("MAKEINTRESOURCEW(104)", asi)
+
+    def test_edge_texels_are_clamped_like_the_legacy_sampler(self):
+        # The uv is wrapped with frac before the fetch; masking the texel index instead of clamping it blended the opposite edge
+        # into the border, a moving line of light while the effect scrolled.
+        include = self.read("vtoon_emission_gen9.hlsli")
+        self.assertIn("clamp(xy, int2(0, 0), int2(int(sliceSize) - 1, int(sliceSize) - 1))", include)
+        self.assertNotIn("& (sliceSize - 1u)", include)
+
+    def test_resource_that_does_not_fit_its_header_is_refused_before_upload(self):
+        header = self.read("vtoon_bump_gen9.hpp")
+        self.assertIn("EmissionBlobFits(static_cast<const uint8_t*>(raw), size)", header)
+        self.assertIn("length > size - offset", header)
+        self.assertIn("PASS emission blob", (VTOON / "vtoon_trace_test.cpp").read_text(encoding="utf-8"))
+
+    def test_third_ped_needs_the_second(self):
+        batch = (VTOON / "build_trace.bat").read_text(encoding="utf-8")
+        self.assertIn("if defined VTOON_EXTRA_PED2 if not defined VTOON_EXTRA_PED (", batch)
+
+
+class EmissionRobustnessTest(unittest.TestCase):
+    def setUp(self):
+        self.profiles = load_profiles_module()
+
+    def parse_effects(self, lines):
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read_string("[Char_1]\n" + "\n".join(lines))
+        return self.profiles.read_emission_effects(ini)
+
+    def test_comment_malformed_and_non_finite_lines(self):
+        good = ",".join(str(value) for value in range(1, 17))
+        nan_line = ",".join(["nan"] + ["1"] * 15)
+        effects = self.parse_effects([f"emis_anim0 = {good} ; blinks", "emis_anim1 = alpha,beta", f"emis_anim2 = {nan_line}"])
+        self.assertEqual(len(effects), 1)
+        self.assertEqual(effects[0], [float(value) for value in range(1, 17)])
+
+    def test_gap_in_the_effect_numbers_is_padded_with_empty_effects(self):
+        good = ",".join(["2"] * 16)
+        effects = self.parse_effects([f"emis_anim2 = {good}"])
+        self.assertEqual(len(effects), 3)
+        self.assertEqual(effects[0], [0.0] * 16)
+        self.assertEqual(effects[2], [2.0] * 16)
+
+    def test_strips_that_cannot_fit_write_empty_header(self):
+        for size in ((5, 10), (4, 6), (4, 4)):  # not a power of two, height not a multiple, a single slice
+            with tempfile.TemporaryDirectory() as raw:
+                package = Path(raw)
+                (package / "vtoon_profiles").mkdir()
+                Image.new("RGBA", size, (1, 2, 3, 255)).save(package / "vtoon_profiles" / "vtoon_emission_demo.png")
+                ini = configparser.ConfigParser(interpolation=None)
+                ini.read_string("[Char_1]\nemis_png = vtoon_profiles\\vtoon_emission_demo.png\nemis_anim0 = " + ",".join(["1"] * 16))
+                target = package / "emission.bin"
+                self.profiles.write_emission_bin(target, package, ini, "Char_1")
+                self.assertEqual(target.read_bytes(), struct.pack("<IIII", 0, 0, 0, 0), size)
+
+    def test_directory_listing_banks_points_into_aligned_blobs(self):
+        blobs = [struct.pack("<IIII", 0, 0, 0, 0), bytes(16 + 512 + 2 * 4 * 4 * 4)]
+        with tempfile.TemporaryDirectory() as raw:
+            target = Path(raw) / "emission.bin"
+            self.profiles._write_vmc2_container(target, blobs)
+            data = target.read_bytes()
+        magic, count = struct.unpack("<II", data[:8])
+        self.assertEqual((magic, count), (0x32434D56, 2))
+        for index, blob in enumerate(blobs):
+            offset, length = struct.unpack("<II", data[8 + index * 8:16 + index * 8])
+            self.assertEqual(offset % 4, 0)
+            self.assertEqual(data[offset:offset + length], blob)
 
 
 if __name__ == "__main__":

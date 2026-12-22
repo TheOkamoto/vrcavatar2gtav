@@ -20,8 +20,9 @@ uint VToonEmisPacked(uint stripBase, uint sliceSize, uint slice, uint2 xy) {
 }
 
 float3 VToonEmisTexel(uint stripBase, uint sliceSize, uint slice, int2 xy) {
-    uint2 wrapped = uint2(xy) & (sliceSize - 1u); // slice sizes are powers of two
-    uint packed = VToonEmisPacked(stripBase, sliceSize, slice, wrapped);
+    // clamp to the edge texel like the Legacy sampler (the animated uv is already wrapped with frac)
+    uint2 edge = uint2(clamp(xy, int2(0, 0), int2(int(sliceSize) - 1, int(sliceSize) - 1)));
+    uint packed = VToonEmisPacked(stripBase, sliceSize, slice, edge);
     return float3(packed & 255u, (packed >> 8u) & 255u, (packed >> 16u) & 255u) * (1.0 / 255.0);
 }
 
