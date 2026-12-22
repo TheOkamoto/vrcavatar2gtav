@@ -65,6 +65,15 @@ class ArtificialAmbientGateTest(unittest.TestCase):
         self.assertLess(overlay.index(gate), overlay.index("lerp(extAmb, intAmb, isIndoors) * (artOcc * artOcc)"))
 
 
+class FaceSunShadowTest(unittest.TestCase):
+    def test_face_gets_half_the_sun_shadow(self):
+        # A grey patch around the mouth at noon: measured 0.92 (patch over the cheek above it) against 0.955 in the Legacy; half of the
+        # shadow gives 0.965, no shadow 0.98. A wider blur radius (2x to 4x) left it at 0.91 to 0.92.
+        overlay = shader_code("vtoon_deferred.hlsl")
+        self.assertIn("if (isFace) csmShadow = lerp(1.0, csmShadow, 0.5);", overlay)
+        self.assertLess(overlay.index("float csmShadow = SoftVToonCsm("), overlay.index("if (isFace) csmShadow = lerp"))
+
+
 class GbufferAlbedoTest(unittest.TestCase):
     def test_gbuffer_albedo_is_unscaled_outdoors_for_the_local_lights(self):
         # With the overlay on, the G-buffer albedo only feeds the game's local lights. The Legacy writes it unscaled; the parity scale left

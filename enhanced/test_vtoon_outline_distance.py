@@ -41,6 +41,12 @@ class OutlineDistanceTest(unittest.TestCase):
         # the tap distance stays capped by outline_px like the Legacy
         self.assertIn("round(outlinePx * 2.0 * heightScale)", shader)
 
+    def test_outline_neighbours_use_the_scene_depth(self):
+        # A neighbour of another object used to count as depth 0 (background): a pillar in front of the avatar got a dark line.
+        shader = code_without_comments("vtoon_deferred.hlsl")
+        self.assertIn("float tapDepth = g9Depth.Load(int3(tapAt, 0)).x;", shader)
+        self.assertNotIn("sameChar ? asfloat(tapM0.y) : 0.0", shader)
+
     def test_ini_keys_default_to_distance_mode_and_reload_with_the_hotkey(self):
         opacity = code_without_comments("vtoon_opacity.hpp")
         self.assertIn('L"outline_distance", 1', opacity)

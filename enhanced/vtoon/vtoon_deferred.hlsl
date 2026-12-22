@@ -204,9 +204,9 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         };
         [unroll] for (int tapIdx = 0; tapIdx < 8; ++tapIdx) {
             int2 tapAt = clamp(px + int2(round(tapDirs[tapIdx] * tapPx)), int2(0, 0), int2(int(maskW) - 1, int(maskH) - 1));
-            uint4 tapM0 = opaqueMask.Load4(MaskEntryOffset(tapAt, maskW));
-            bool sameChar = ((tapM0.z & 0xFFFFu) == frameTag) && (((tapM0.z >> 16) & 0xFFu) == charBank);
-            float tapDepth = sameChar ? asfloat(tapM0.y) : 0.0;
+            // like the Legacy with a valid scene depth: the neighbour's own depth, so something drawn in front of the character
+            // (a pillar, a prop) is not mistaken for background and gets no line; the background is far (reversed depth near 0)
+            float tapDepth = g9Depth.Load(int3(tapAt, 0)).x;
             onOutline = onOutline || (tapDepth < farLimit);
         }
         onOutline = onOutline && (outlineCover > 0.02);
@@ -295,6 +295,11 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     }
 
     float csmShadow = SoftVToonCsm(px, int2(maskW, int(g9Misc[15].y)), frameTag, charBank);
+    // The Gen9 cascades resolve the sun shadow sharper than the Legacy's, so the nose and the bangs print a soft grey patch around the mouth
+    // at noon that the Legacy does not show (luminance of the patch against the cheek above it: 0.92 here, 0.955 in the Legacy, 0.98
+    // without the sun shadow). A wider blur does not change it (the shadow is larger than the disk). Half of the sun shadow on the face
+    // gives 0.965; the body keeps all of it.
+    if (isFace) csmShadow = lerp(1.0, csmShadow, 0.5);
     float4 charLight0 = VToonLighting0(charBank);
     float4 charLight1 = VToonLighting1(charBank);
     float3 shaded = EvaluateLilToonSurface(
