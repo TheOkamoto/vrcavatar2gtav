@@ -701,7 +701,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             vtoon_gen9::Rebind(list,preview->extended.Get(),tables);
             auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
             lighting.allowUntagged = allowUntagged ? 1u : 0u;
-            const auto& cfg = CurrentOpacity();
+            const auto cfg = CurrentOpacity(); // a copy: the reload thread may reuse the slot
             // alphaBoost is only read by the translucent pass; the mask-only pass takes rain_wetness through it
             lighting.alphaBoost = preview->forward ? cfg.boost : cfg.rainWetness;
             lighting.unityHair = cfg.unityHair ? 1u : 0u;
@@ -737,6 +737,11 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                     lighting.reservedTwo = ((vtoon_gen9::g_transfer.litPitch >> 8) & 0xFFu) |
                                            (deferredEnabled ? (1u << 10) : 0u);
                 }
+            }
+            if (preview->forward) {
+                // rain_wetness for the translucent pass: 5 bits (steps of 0.05 up to 1.5) in the free bits 11..15 of reservedTwo
+                const float rain = (std::min)(1.5f, (std::max)(0.f, cfg.rainWetness));
+                lighting.reservedTwo |= UINT(std::lround(rain * (31.f / 1.5f))) << 11;
             }
             list->SetGraphicsRootShaderResourceView(3, vtoon_gen9::masks->GetGPUVirtualAddress());
             list->SetGraphicsRoot32BitConstants(4,UINT(sizeof(lighting)/4),&lighting,0);
@@ -849,7 +854,7 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     vtoon_gen9::RebindDeferred(list, defPreview->extended.Get(), tables);
     auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
     lighting.allowUntagged = allowUntagged ? 1u : 0u;
-    const auto& cfg = CurrentOpacity();
+    const auto cfg = CurrentOpacity(); // a copy: the reload thread may reuse the slot
     lighting.alphaBoost = cfg.boost;
     lighting.unityHair = cfg.unityHair ? 1u : 0u;
     {

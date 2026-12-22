@@ -101,8 +101,7 @@ void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal
                       ((slotIdx & 0xFFu) << 24);
     uint meta = (maskTag & 0xFFFFu) | ((charBank & 0xFFu) << 16) |
                 (hair ? (1u << 24) : 0u) | (cloth ? (1u << 25) : 0u) |
-                (skin ? (1u << 26) : 0u) | (face ? (1u << 27) : 0u) |
-                (uint(round(wet * 15.0)) << 28); // wetness in 4 bits for the overlay (gloss)
+                (skin ? (1u << 26) : 0u) | (face ? (1u << 27) : 0u);
     const float3 lumaWeights = float3(0.2126, 0.7152, 0.0722);
     float preDeferredLum = dot(base * base, lumaWeights);
 

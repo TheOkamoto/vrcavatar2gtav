@@ -155,7 +155,6 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     bool isCloth = ((m0.z >> 25) & 1u) != 0u;
     bool isSkin = ((m0.z >> 26) & 1u) != 0u;
     bool isFace = ((m0.z >> 27) & 1u) != 0u;
-    const float pedWet = float((m0.z >> 28) & 15u) * (1.0 / 15.0);
 
     float3 camBack = viewBack;
     float3 camRight = viewRight;
@@ -321,7 +320,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         3.0,
         camRight,
         up,
-        saturate(0.45 * pedWet), // wet gloss: the Legacy adds 0.45 * wetness to the specular mask
+        0.0,
         uv,
         atlasUvDeriv
     );

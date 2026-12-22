@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <dxgi1_4.h>
 #include <thread>
 #include "vtoon_live.hpp"
@@ -192,11 +193,11 @@ int main() {
     {
         // The two outline keys: defaults, out-of-range values brought to the limit, a long inline comment, a missing file.
         wchar_t folder[MAX_PATH]{}, file[MAX_PATH]{};
-        GetTempPathW(MAX_PATH, folder);
-        GetTempFileNameW(folder, L"vtn", 0, file);
+        if (!GetTempPathW(MAX_PATH, folder) || !GetTempFileNameW(folder, L"vtn", 0, file)) return 73;
+        bool wrote = true;
         auto load = [&](const char* body) {
             FILE* out = nullptr;
-            _wfopen_s(&out, file, L"wb");
+            if (_wfopen_s(&out, file, L"wb") != 0 || !out) { wrote = false; return Opacity(); }
             std::fputs(body, out);
             std::fclose(out);
             return Opacity::Load(file);
@@ -207,8 +208,12 @@ int main() {
         const Opacity high = load("[Global]\r\noutline_scale = 12\r\n");
         const Opacity soaked = load("[Global]\r\nrain_wetness = 3\r\n");
         const Opacity dry = load("[Global]\r\nrain_wetness = 0\r\n");
-        const Opacity commented = load("[Global]\r\noutline_scale = 0.5 ; multiplies the lilToon width in distance mode, a comment that is much longer than sixty-three characters\r\n");
+        const std::string longRemark(400, 'x');  // far past the 255 characters the value buffers hold
+        const Opacity commented = load(("[Global]\r\noutline_scale = 0.5 ; " + longRemark + "\r\n").c_str());
+        const Opacity switchedOff = load(("[Global]\r\nrain_wetness = 0 ; " + longRemark + "\r\n").c_str());
         DeleteFileW(file);
+        if (!wrote) return 73;
+        if (switchedOff.rainWetness != 0.f) return 74;
         if (!fresh.outlineDistance || fresh.outlineScale != 1.f) return 68;
         if (off.outlineDistance || off.outlineScale != 2.5f) return 69;
         if (low.outlineScale != 0.1f || high.outlineScale != 10.f) return 70;

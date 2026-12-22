@@ -29,7 +29,7 @@ class HotReloadTest(unittest.TestCase):
         self.assertIsNone(re.search(r"\bopacity\.", live + asi + code_without_comments("vtoon_overlay_pipelines.hpp")))
         self.assertIn("opacityRing[4]", live)
         self.assertIn("std::memory_order_release", live)
-        self.assertIn("const auto& cfg = CurrentOpacity();", live)
+        self.assertIn("const auto cfg = CurrentOpacity();", live)
 
     def test_reload_ignores_other_windows_and_half_saved_files(self):
         text = code_without_comments("vtoon_asi.cpp")

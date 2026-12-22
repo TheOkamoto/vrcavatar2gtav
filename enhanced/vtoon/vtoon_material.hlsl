@@ -18,6 +18,12 @@ Texture2D<float4> diffuseAtlas : register(t0, space1);
 // Confirmed on GTA5_Enhanced.exe 1.0.1158.16 via probe-cb:
 // b5[12] = globalScalars2 (.y interior weight, .z outdoor weight);
 // b6 = Legacy lighting_globals layout (b6[00] = -sunDir, b6[01] = HDR sun/moon RGB, b6[43..49] = ambient).
+#ifdef VTOON_FORWARD
+#include "vtoon_wet_core_gen9.hlsli"
+cbuffer Gen9DrawMatrices : register(b2, space0) { float4 g9DrawMtx[16]; };
+cbuffer Gen9PedConstants : register(b7, space0) { float4 g9PedConst[16]; };
+cbuffer Gen9PedWater     : register(b9, space0) { float4 g9PedWater[16]; };
+#endif
 cbuffer Gen9MiscGlobals : register(b5, space0) {
     float4 g9Misc[16];
 };
@@ -291,6 +297,13 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     vtoonActivePanelBase = panelBase;
     float4 texel = diffuseAtlas.SampleGrad(atlasSampler,uv,deriv.xy,deriv.zw);
     float3 base = texel.rgb;
+#ifdef VTOON_FORWARD
+    // wet like the opaque parts: rain_wetness rides in reservedTwo bits 11..15 (31 steps of 0.05 up to 1.5); the height above the
+    // feet is the world position against the ped origin, as in the Legacy translucent pass
+    const float rainStrength = float((reservedTwo >> 11) & 31u) * (1.5 / 31.0);
+    const float wet = VToonWetFrom(g9PedConst[3].z, g9PedWater[0], worldPos.z - g9DrawMtx[3].z + kVToonPedOriginAboveFeet, rainStrength);
+    base = VToonWetAlbedo(base, wet);
+#endif
     float4 mask = Panel(panelBase,1536,int2(512,512),uv);
     // Select the discrete profile without interpolating slot numbers at seams.
     uint2 pixel = min(uint2(saturate(uv)*512),511u);
