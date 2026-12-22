@@ -212,6 +212,9 @@ def main(job_path: str) -> None:
     ped, out = job["ped"], Path(job["out"])
     enhanced = Path(job["enhanced_dir"])
     sources = {rel: Path(source) for rel, source in job["sources"].items()}
+    # A rebuild into the same work folder finds the previous conversion here; conversion is nondeterministic, so
+    # stale files must not mix with the new ones.
+    shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
 
     # Conversion is nondeterministic. Reuse one result per content so RPF deduplication still works.
