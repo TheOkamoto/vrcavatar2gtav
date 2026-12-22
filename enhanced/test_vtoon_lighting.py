@@ -49,6 +49,17 @@ class InteriorAmbientTest(unittest.TestCase):
         self.assertIn("lerp(natScale, natScale * natScale, isIndoors)", overlay)
 
 
+class LightTransferSmoothingTest(unittest.TestCase):
+    def test_translucent_hair_transfer_searches_more_directions_with_wider_block(self):
+        # 12 directions and a 3 px block left blotches in the middle of the bangs at low sun (roughness 11.9 against
+        # 8.8 in Legacy at 18h); 24 directions and a 4 px block brought it to 8.7 without changing the mean light.
+        material = shader_code("vtoon_material.hlsl")
+        self.assertIn("dirIdx < 24", material)
+        self.assertIn("6.28318530718 / 24.0", material)
+        self.assertIn("round(4.0 * pixelScale)", material)
+        self.assertNotIn("dirIdx < 12", material)
+
+
 class TangentFrameInputsTest(unittest.TestCase):
     def test_tangent_variants_declare_the_registers_before_the_tangent(self):
         # pixel shaders link by register: without TEXCOORD3 and TEXCOORD4 the tangent lands on register 3, the

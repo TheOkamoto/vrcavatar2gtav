@@ -144,8 +144,8 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
     float confidence = 0.0;
     float nearestDist = 1e6;
     const float ownLum = dot(ownAlbedo, kLum);
-    [loop] for (int dirIdx = 0; dirIdx < 12; ++dirIdx) {
-        float angle = (float(dirIdx) + 0.5) * (6.28318530718 / 12.0);
+    [loop] for (int dirIdx = 0; dirIdx < 24; ++dirIdx) {
+        float angle = (float(dirIdx) + 0.5) * (6.28318530718 / 24.0);
         float2 dirVec = float2(cos(angle), sin(angle));
         float3 tapAlbedo;
         float tapPreLum;
@@ -189,7 +189,7 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
             [unroll] for (int oy = -1; oy <= 1; ++oy) {
                 [unroll] for (int ox = -1; ox <= 1; ++ox) {
                     // strided block: a wider footprint smooths the strand detail that each search direction copies
-                    int2 sp = clamp(samplePos + int2(ox, oy) * max(int(round(3.0 * pixelScale)), 1), int2(0, 0),
+                    int2 sp = clamp(samplePos + int2(ox, oy) * max(int(round(4.0 * pixelScale)), 1), int2(0, 0),
                                     int2(int(scrW) - 1, int(scrH) - 1));
                     uint4 sm = opaqueMask.Load4(MaskEntryOffset(sp, reservedTwo >> 16));
                     if ((sm.z & 0xFFFFu) != frameTag || ((sm.z >> 16) & 0xFFu) != (charBank & 0xFFu)) continue;
