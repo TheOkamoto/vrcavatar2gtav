@@ -239,6 +239,13 @@ int main() {
         // infinities are not lenses, and the smallest lens the camera range can give (fov 170, near 10, scale 0.1) must survive
         const float infinity = std::numeric_limits<float>::infinity();
         if (vtoon_gen9::HalfBitsFromFloat(infinity) != 0u || vtoon_gen9::HalfBitsFromFloat(-infinity) != 0u) return 66;
+        // the camera depth under water rides as half bits in bits 8..22 of layer: the fade is steep near the surface (e^-4.5 per metre),
+        // so 3.1 cm and 3.2 cm must stay apart and every step stay within 0.11% of the depth
+        for (float depth : {0.001f, 0.031f, 0.032f, 0.5f, 3.f, 15.f, 200.f}) {
+            const UINT packed = (vtoon_gen9::HalfBitsFromFloat(depth) & 0x7FFFu) << 8;
+            if ((packed & 0xFFu) != 0u || (packed >> 23) != 0u) return 79;   // the hair layer byte and the bits above stay free
+            if (std::fabs(decode(vtoon_gen9::HalfBitsFromFloat(depth)) - depth) > depth * 0.0011f) return 79;
+        }
         if (std::fabs(decode(vtoon_gen9::HalfBitsFromFloat(0.000437f)) - 0.000437f) > 0.000437f * 0.0011f) return 67;
         std::puts("PASS outline lens: half packing round-trips within 0.1%, odd values pack to zero");
     }

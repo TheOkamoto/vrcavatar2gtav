@@ -759,9 +759,10 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 // rain_wetness for the translucent pass: 5 bits (steps of 0.05 up to 1.5) in the free bits 11..15 of reservedTwo
                 const float rain = (std::min)(1.5f, (std::max)(0.f, cfg.rainWetness));
                 lighting.reservedTwo |= UINT(std::lround(rain * (31.f / 1.5f))) << 11;
-                // camera depth under the water in steps of 1/16 m (up to 15.9 m) in bits 8..15 of layer (bits 0..7: the hair layer)
+                // camera depth under the water as the value bits of a half (0.1% steps, it fades fast near the surface) in bits 8..22
+                // of layer (bits 0..7: the hair layer); the half packer drops negatives, NaN and what does not fit
                 const float underwater = vtoon_gen9::cameraDepth.load(std::memory_order_relaxed);
-                lighting.layer |= (std::min)(255u, UINT(std::lround(underwater * 16.f))) << 8;
+                lighting.layer |= (vtoon_gen9::HalfBitsFromFloat(underwater) & 0x7FFFu) << 8;
             }
             list->SetGraphicsRootShaderResourceView(3, vtoon_gen9::masks->GetGPUVirtualAddress());
             list->SetGraphicsRoot32BitConstants(4,UINT(sizeof(lighting)/4),&lighting,0);

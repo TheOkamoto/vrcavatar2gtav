@@ -342,7 +342,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     if (hair) n = normalize(float3(n.xy,lerp(n.z,max(n.z,0.20),0.80)));
 #endif
 #ifdef VTOON_FORWARD
-    // Same two layer IDs as Legacy. Shinano's HIGH vertex alpha is 255. (bits 8..15 of layer carry the camera depth under water)
+    // Same two layer IDs as Legacy. Shinano's HIGH vertex alpha is 255. (bits 8..22 of layer carry the camera depth under water)
     const uint layerId = layer & 0xFFu;
     if ((layerId == 1 && !hair) || (layerId == 2 && hair)) discard;
     float opacity = saturate(texel.a * alphaBoost);
@@ -447,8 +447,8 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         1.0,natAo,charLight0.x,charLight0.y,charLight0.z,charLight0.w,charLight1.x,charLight1.y,
         mask,shadow,m,diffuseAtlas,atlasSampler,3.0,camRight,up,0.0,uv,deriv);
 #ifdef VTOON_FORWARD
-    // camera under the water: the lit colour fades with the depth (bits 8..15 of layer, steps of 1/16 m), the emission below does not
-    lit *= VToonUnderwaterLight(float((layer >> 8) & 0xFFu) * (1.0 / 16.0));
+    // camera under the water: the lit colour fades with the depth (half value bits in bits 8..22 of layer), the emission below does not
+    lit *= VToonUnderwaterLight(f16tof32((layer >> 8) & 0x7FFFu));
     // emission is light of its own, added unlit like the Legacy MainForwardAlpha; bumpMode carries the clock (see Draw)
     lit += VToonAnimEmission(uv, charBank, asfloat(bumpMode));
 #endif

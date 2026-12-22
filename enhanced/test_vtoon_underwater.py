@@ -29,7 +29,7 @@ class UnderwaterTest(unittest.TestCase):
         self.assertIn("shaded *= VToonUnderwaterLight(asfloat(cameraDepthBits));", overlay)
         material = code_without_comments("vtoon_material.hlsl")
         self.assertIn('#include "vtoon_underwater_gen9.hlsli"', material)
-        self.assertIn("lit *= VToonUnderwaterLight(float((layer >> 8) & 0xFFu) * (1.0 / 16.0));", material)
+        self.assertIn("lit *= VToonUnderwaterLight(f16tof32((layer >> 8) & 0x7FFFu));", material)
 
     def test_emission_stays_after_the_fade(self):
         # emission is the avatar's own light: it must not be dimmed by the water
@@ -42,8 +42,8 @@ class UnderwaterTest(unittest.TestCase):
         live = code_without_comments("vtoon_live.hpp")
         # the overlay never reads a bump mode: the field carries the depth as float bits
         self.assertIn("std::memcpy(&lighting.bumpMode, &underwater, sizeof(lighting.bumpMode));", live)
-        # the translucent pass keeps the hair layer in bits 0..7 and takes the depth in bits 8..15
-        self.assertIn("lighting.layer |= (std::min)(255u, UINT(std::lround(underwater * 16.f))) << 8;", live)
+        # the translucent pass keeps the hair layer in bits 0..7 and takes the depth as half bits in bits 8..22
+        self.assertIn("lighting.layer |= (vtoon_gen9::HalfBitsFromFloat(underwater) & 0x7FFFu) << 8;", live)
         self.assertIn("(lighting.layer & ~0xFFu) | 2u", live)          # the second hair pass keeps the depth bits
         material = code_without_comments("vtoon_material.hlsl")
         self.assertIn("const uint layerId = layer & 0xFFu;", material)
@@ -53,7 +53,7 @@ class UnderwaterTest(unittest.TestCase):
 
     def test_offline_test_covers_the_depth_numbers(self):
         text = code_without_comments("vtoon_trace_test.cpp")
-        for code in ("return 75;", "return 76;", "return 77;", "return 78;"):
+        for code in ("return 75;", "return 76;", "return 77;", "return 78;", "return 79;"):
             self.assertIn(code, text)
 
 
