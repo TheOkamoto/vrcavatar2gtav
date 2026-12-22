@@ -142,26 +142,49 @@ void Report(FILE* log) {
     }
 }
 
-// F10 reloads VToonTrace.ini while the game runs, like GTAVVToon.ini in the Legacy. Only values read at every draw take
-// effect (outline, overlay gain, alpha boost, bump mode, hair flags); deferred_overlay and deferred_pass shape the pipelines
-// at start-up and need a restart. Each reload is appended to VToonTrace_reload.log.
+// F10 reloads VToonTrace.ini while the game runs, like GTAVVToon.ini in the Legacy. Values read at every draw take effect
+// (outline, overlay gain, alpha boost, bump mode, hair alpha). The ones that shape pipelines, hooks or probes at start-up keep
+// their start-up value and need a restart: deferred_overlay, deferred_pass, hair_zwrite, def_cb_probe, dump_native. Each reload
+// is appended to VToonTrace_reload.log.
 struct HotReloadPaths {
     std::wstring ini;
     std::wstring log;
+    vtoon_gen9::Opacity startup;
 };
+
+// F10 is also a debugger and menu key: only react while the game window is the foreground one.
+bool GameHasFocus() {
+    DWORD owner = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+    return owner == GetCurrentProcessId();
+}
+
+// An editor that is saving can leave the file empty for a moment, and an empty file reads as all defaults.
+bool IniReadable(const std::wstring& ini) {
+    wchar_t section[8]{};
+    return GetPrivateProfileSectionW(L"Global", section, 8, ini.c_str()) > 0;
+}
 
 DWORD WINAPI HotReloadLoop(void* argument) {
     const HotReloadPaths* paths = static_cast<const HotReloadPaths*>(argument);
     bool wasDown = false;
     for (unsigned count = 1;; Sleep(30)) {
-        const bool isDown = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+        const bool isDown = (GetAsyncKeyState(VK_F10) & 0x8000) != 0 && GameHasFocus();
         if (isDown && !wasDown) {
-            opacity = vtoon_gen9::Opacity::Load(paths->ini);
+            const bool readable = IniReadable(paths->ini);
+            vtoon_gen9::Opacity fresh = readable ? vtoon_gen9::Opacity::Load(paths->ini) : CurrentOpacity();
+            fresh.writeHair = paths->startup.writeHair;
+            fresh.deferredOverlay = paths->startup.deferredOverlay;
+            fresh.deferredPass = paths->startup.deferredPass;
+            fresh.defCbProbe = paths->startup.defCbProbe;
+            fresh.dumpNative = paths->startup.dumpNative;
+            PublishOpacity(fresh);
             FILE* out = _wfsopen(paths->log.c_str(), L"a", _SH_DENYNO);
             if (out) {
-                std::fprintf(out, "F10 #%u reloaded: alpha_boost=%.4f hair_unity_alpha=%d hair_zwrite=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f)\n",
-                             count, opacity.boost, opacity.unityHair, opacity.writeHair, opacity.bumpMode,
-                             opacity.deferredGain, int(opacity.outline), opacity.outlinePx, opacity.outlineDepth);
+                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f) restart-only: hair_zwrite=%d deferred_pass=%u\n",
+                             count, readable ? "reloaded" : "INI unreadable, kept the current values", fresh.boost, fresh.unityHair,
+                             fresh.bumpMode, fresh.deferredGain, int(fresh.outline), fresh.outlinePx, fresh.outlineDepth,
+                             fresh.writeHair, fresh.deferredPass);
                 std::fclose(out);
             }
             ++count;
@@ -212,14 +235,15 @@ DWORD WINAPI Run(void* module) {
     if (!log) return 0;
     setvbuf(log, nullptr, _IONBF, 0);
     std::fprintf(log, "VToon DX12 native trace, %u candidate counts\n", countSize);
+    vtoon_gen9::Opacity startup{};
     if (forwardEnabled) {
-        opacity = vtoon_gen9::Opacity::Load(folder + L"VToonTrace.ini");
-        CreateThread(nullptr, 0, HotReloadLoop, new HotReloadPaths{folder + L"VToonTrace.ini", folder + L"VToonTrace_reload.log"}, 0, nullptr);
-        dumpNative = opacity.dumpNative;
-        deferredEnabled = !cbProbeEnabled && !vtoon_gen9::g_defProbeEnabled && opacity.deferredOverlay;
+        startup = vtoon_gen9::Opacity::Load(folder + L"VToonTrace.ini");
+        PublishOpacity(startup);
+        dumpNative = startup.dumpNative;
+        deferredEnabled = !cbProbeEnabled && !vtoon_gen9::g_defProbeEnabled && startup.deferredOverlay;
         std::fprintf(log,"alpha_boost=%.4f hair_unity_alpha=%d hair_zwrite=%d bump_mode=%u deferred_overlay=%d deferred_pass=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f)\n",
-                     opacity.boost,opacity.unityHair,opacity.writeHair,opacity.bumpMode,
-                     int(deferredEnabled),opacity.deferredPass,opacity.deferredGain,int(opacity.outline),opacity.outlinePx,opacity.outlineDepth);
+                     startup.boost,startup.unityHair,startup.writeHair,startup.bumpMode,
+                     int(deferredEnabled),startup.deferredPass,startup.deferredGain,int(startup.outline),startup.outlinePx,startup.outlineDepth);
     }
     HMODULE shv{};
     for (int tries = 0; tries < 600 && !(shv = GetModuleHandleW(L"ScriptHookV.dll")); ++tries) Sleep(100);
@@ -275,7 +299,7 @@ DWORD WINAPI Run(void* module) {
         std::fprintf(log,"Light transfer buffers HRESULT=%08lX cap=%ux%u pitch=%u\n",
             xferStatus, vtoon_gen9::g_transfer.capacityW, vtoon_gen9::g_transfer.capacityH, vtoon_gen9::g_transfer.litPitch);
         if (SUCCEEDED(xferStatus) && deferredEnabled) {
-            if (opacity.defCbProbe) {
+            if (startup.defCbProbe) {
                 HRESULT dcbHr = vtoon_gen9::InitDefCbProbe(device.Get());
                 std::fprintf(log, "Def CB probe HRESULT=%08lX\n", dcbHr);
             }
@@ -285,6 +309,15 @@ DWORD WINAPI Run(void* module) {
         ComPtr<ID3D12RootSignature> signature;
         HRESULT rootStatus = vtoon_dx12::CreateRoot(device.Get(), &signature);
         std::fprintf(log, "trace started, VToon root HRESULT=%08lX\n", rootStatus);
+        if (forwardEnabled) {
+            // Started only now that the hooks are in, and pinned so FreeLibrary can never unmap the code under the polling thread.
+            HMODULE pinned{};
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                               reinterpret_cast<LPCWSTR>(&HotReloadLoop), &pinned);
+            const HANDLE reloader = CreateThread(nullptr, 0, HotReloadLoop,
+                new HotReloadPaths{folder + L"VToonTrace.ini", folder + L"VToonTrace_reload.log", startup}, 0, nullptr);
+            if (reloader) CloseHandle(reloader);
+        }
         std::fprintf(log, "root=%d library=%d cached-stream=%d createCmdList=%d\n",
             !!methods[6].address, !!methods[7].address, !!methods[8].address, !!methods[15].address);
         {

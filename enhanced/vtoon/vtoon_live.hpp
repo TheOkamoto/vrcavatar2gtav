@@ -218,7 +218,19 @@ inline HRESULT ExtendProbeFor(Device*, uintptr_t, ID3D12RootSignature**);
 inline std::atomic<UINT> missedTables{}, alphaDraws{}, splitDraws{};
 inline std::atomic<UINT> tbnPipelines{}, tbnFallbacks{}; // normal-map pipelines created / refused
 inline bool forwardEnabled{};
-inline vtoon_gen9::Opacity opacity{};
+// F10 reloads the INI while the command lists are being recorded on other threads. A reader takes ONE snapshot per draw and
+// the reload thread fills the next slot of a small ring and publishes it with a release store, so a draw never sees a half
+// written struct or a mix of the old and the new values.
+inline vtoon_gen9::Opacity opacityRing[4]{};
+inline std::atomic<unsigned> opacityHead{};
+inline const vtoon_gen9::Opacity& CurrentOpacity() {
+    return opacityRing[opacityHead.load(std::memory_order_acquire) & 3u];
+}
+inline void PublishOpacity(const vtoon_gen9::Opacity& value) {
+    const unsigned next = opacityHead.load(std::memory_order_relaxed) + 1u;
+    opacityRing[next & 3u] = value;
+    opacityHead.store(next, std::memory_order_release);
+}
 inline bool CompatibleAlpha(const Graphics& d) {
     const auto& rt = d.BlendState.RenderTarget[0];
     const auto& z = d.DepthStencilState;
@@ -235,7 +247,7 @@ inline HRESULT BuildForward(Device* device, Graphics copy, Preview& entry) {
     entry.stage = "layout";
     if (!CompatibleAlpha(copy)) return E_NOTIMPL;
     auto& z = copy.DepthStencilState;
-    const bool split = opacity.writeHair && z.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL;
+    const bool split = CurrentOpacity().writeHair && z.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL;
     auto& rt = copy.BlendState.RenderTarget[0];
     rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALPHA;
     z.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
@@ -689,11 +701,12 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             vtoon_gen9::Rebind(list,preview->extended.Get(),tables);
             auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
             lighting.allowUntagged = allowUntagged ? 1u : 0u;
-            lighting.alphaBoost = opacity.boost;
-            lighting.unityHair = opacity.unityHair ? 1u : 0u;
+            const auto& cfg = CurrentOpacity();
+            lighting.alphaBoost = cfg.boost;
+            lighting.unityHair = cfg.unityHair ? 1u : 0u;
             lighting.layer = preview->hair ? 1u : 0u;
-            lighting.bumpiness = preview->forward ? opacity.deferredGain : 1.f;
-            lighting.bumpMode = opacity.bumpMode;
+            lighting.bumpiness = preview->forward ? cfg.deferredGain : 1.f;
+            lighting.bumpMode = cfg.bumpMode;
             const bool xferReady = vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire);
             ID3D12Resource* hdrRt0 = nullptr;
             ID3D12Resource* maskRes = nullptr;
@@ -705,14 +718,14 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 litRes = vtoon_gen9::g_transfer.litCopyBuf.Get();
                 list->SetGraphicsRootShaderResourceView(7, litRes->GetGPUVirtualAddress());
                 list->SetGraphicsRootUnorderedAccessView(8, maskRes->GetGPUVirtualAddress());
-                if (preview->forward && opacity.alphaLightTransfer) {
+                if (preview->forward && cfg.alphaLightTransfer) {
                     const auto* curInfo = Current(list);
                     const SIZE_T rt0Ptr = curInfo ? curInfo->rt0Handle : 0;
                     if (vtoon_gen9::LookupHdrRt0(rt0Ptr, hdrRt0, xferW, xferH)) {
                         lighting.reservedOne = (xferW & 0xFFFFu) | ((xferH & 0xFFFFu) << 16);
                         // bits 16..31: mask row width (the buffer), which can be wider than the render target
                         lighting.reservedTwo = ((vtoon_gen9::g_transfer.litPitch >> 8) & 0xFFu) |
-                                               (1u << 8) | (opacity.xferDebug ? (1u << 9) : 0u) |
+                                               (1u << 8) | (cfg.xferDebug ? (1u << 9) : 0u) |
                                                ((vtoon_gen9::g_transfer.capacityW & 0xFFFFu) << 16);
                         vtoon_gen9::RecordBeginForwardXfer(list, maskRes, litRes, hdrRt0, xferW, xferH);
                         doForwardXfer = true;
@@ -835,20 +848,21 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     vtoon_gen9::RebindDeferred(list, defPreview->extended.Get(), tables);
     auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
     lighting.allowUntagged = allowUntagged ? 1u : 0u;
-    lighting.alphaBoost = opacity.boost;
-    lighting.unityHair = opacity.unityHair ? 1u : 0u;
+    const auto& cfg = CurrentOpacity();
+    lighting.alphaBoost = cfg.boost;
+    lighting.unityHair = cfg.unityHair ? 1u : 0u;
     {
         static const ULONGLONG emissionStart = GetTickCount64();
         const float emissionSeconds = static_cast<float>(static_cast<double>(GetTickCount64() - emissionStart) * 0.001);
         std::memcpy(&lighting.layer, &emissionSeconds, sizeof(lighting.layer)); // the overlay reads asfloat(layer)
     }
-    lighting.bumpiness = opacity.deferredGain;
-    lighting.bumpMode = opacity.bumpMode;
+    lighting.bumpiness = cfg.deferredGain;
+    lighting.bumpMode = cfg.bumpMode;
     lighting.reservedOne = (vtoon_gen9::g_transfer.capacityW & 0xFFFFu) |
                            ((vtoon_gen9::g_transfer.capacityH & 0xFFFFu) << 16);
-    const UINT px10 = (std::min)(63u, UINT(std::round(opacity.outlinePx * 10.f)));
-    const UINT depth200 = (std::min)(511u, UINT(std::round(opacity.outlineDepth * 200.f)));
-    lighting.reservedTwo = (opacity.outline ? 1u : 0u) | (px10 << 1) | (depth200 << 7) | (opacity.tagDebug ? 1u << 16 : 0u);
+    const UINT px10 = (std::min)(63u, UINT(std::round(cfg.outlinePx * 10.f)));
+    const UINT depth200 = (std::min)(511u, UINT(std::round(cfg.outlineDepth * 200.f)));
+    lighting.reservedTwo = (cfg.outline ? 1u : 0u) | (px10 << 1) | (depth200 << 7) | (cfg.tagDebug ? 1u << 16 : 0u);
     list->SetGraphicsRootShaderResourceView(2, vtoon_gen9::masks->GetGPUVirtualAddress());
     list->SetGraphicsRoot32BitConstants(3, UINT(sizeof(lighting) / 4), &lighting, 0);
     list->SetGraphicsRootShaderResourceView(4, maskRes->GetGPUVirtualAddress());

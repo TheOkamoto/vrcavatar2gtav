@@ -7,8 +7,9 @@ inline bool IsDeferredLightingMatch(const Pipeline& p) {
     const bool isDayA = (p.vertexKey == 0x121BCED1198B3D66ull && p.pixelKey == 0x827A3A77CD287E5Bull);
     const bool isNightC = (p.vertexKey == 0xBDD4504DF2D08601ull && p.pixelKey == 0xDEDC7E2F4BF9F163ull);
     const bool isAltB = (p.vertexKey == 0x3DDCC4523345FB7Dull && p.pixelKey == 0xEF350B078FF9A934ull);
-    if (opacity.deferredPass == 1u) return isDayA || isNightC;
-    if (opacity.deferredPass == 2u) return isAltB;
+    const UINT pass = CurrentOpacity().deferredPass;
+    if (pass == 1u) return isDayA || isNightC;
+    if (pass == 2u) return isAltB;
     return isDayA || isNightC || isAltB;
 }
 // Diagnostic (dump_native = 1): copy the game's sun lighting shaders so the worker can save them.
