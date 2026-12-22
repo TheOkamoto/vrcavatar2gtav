@@ -1,3 +1,4 @@
 101 RCDATA "vtoon_panels.bin"
 102 RCDATA "vtoon_normal.bin"
 103 RCDATA "vtoon_bump2nd.bin"
+104 RCDATA "vtoon_emission.bin"

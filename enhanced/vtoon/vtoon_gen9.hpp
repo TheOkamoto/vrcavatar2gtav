@@ -148,7 +148,7 @@ inline HRESULT ExtendDeferred(ID3D12Device* device, const void* blob, SIZE_T siz
     auto expanded = *source;
     auto& d = expanded.Desc_1_1;
     if (d.NumParameters != 2) return E_INVALIDARG;
-    D3D12_ROOT_PARAMETER1 params[6]{};
+    D3D12_ROOT_PARAMETER1 params[7]{};
     for (UINT i = 0; i < 2; ++i) {
         if (d.pParameters[i].ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return E_INVALIDARG;
         params[i] = d.pParameters[i];
@@ -159,13 +159,15 @@ inline HRESULT ExtendDeferred(ID3D12Device* device, const void* blob, SIZE_T siz
     params[3].Constants = {0, 3, UINT(sizeof(Lighting) / 4)};
     params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     params[4].Descriptor = {3, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-    for (UINT i = 2; i < 5; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    d.NumParameters = 5;
+    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // blinking / scrolling emission (vtoon_emission_gen9.hlsli)
+    params[5].Descriptor = {4, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+    for (UINT i = 2; i < 6; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    d.NumParameters = 6;
     if (withProbeUav) {
-        params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-        params[5].Descriptor = {0, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-        params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        d.NumParameters = 6;
+        params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[6].Descriptor = {0, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+        params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        d.NumParameters = 7;
     }
     d.pParameters = params;
     D3D12_STATIC_SAMPLER_DESC samplers[9]{};

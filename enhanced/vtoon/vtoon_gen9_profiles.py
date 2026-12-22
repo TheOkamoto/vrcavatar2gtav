@@ -198,6 +198,56 @@ def write_bump2nd_bin(output_path, package, ini, char_section="Char_1"):
     output_path.write_bytes(struct.pack("<II", 4, 1) + bytes(4 * 4 * 4))
 
 
+MAX_EMISSION_EFFECTS = 8  # kMaxVToonEmisAnim in the Legacy
+EMISSION_FLOATS = 16      # atlas rect, tiling + offset, scroll + rotation, blink
+
+
+def resolve_emission_path(package, ini, char_section="Char_1"):
+    if char_section not in ini:
+        return None
+    rel_raw = ini[char_section].get("emis_png", "").strip().replace("\\", "/")
+    candidate = package / rel_raw if rel_raw else None
+    return candidate if candidate and candidate.is_file() else None
+
+
+def read_emission_effects(ini, char_section="Char_1"):
+    """The `emis_anim<n>` lines of one character: up to eight effects of sixteen numbers each (Legacy format)."""
+    effects = []
+    if char_section not in ini:
+        return effects
+    for number in range(MAX_EMISSION_EFFECTS):
+        raw = ini[char_section].get(f"emis_anim{number}", "").strip()
+        values = [float(part) for part in raw.split(",")] if raw else []
+        if len(values) == EMISSION_FLOATS:
+            effects.extend([[0.0] * EMISSION_FLOATS] * (number - len(effects)))
+            effects.append(values)
+    return effects
+
+
+def write_emission_bin(output_path, package, ini, char_section="Char_1"):
+    """Blinking / scrolling emission of one character: header, the numbers of every effect, then the strip slices.
+
+    Layout (little endian): u32 effects, u32 slices, u32 slice size, u32 reserved; 8 x 16 float32 effect numbers; RGBA8
+    slices stacked top to bottom (slice 0: R = effect number + 1, G = blend mask; 1..N: the emission maps).
+    No effect, or a strip that does not fit, writes the 16 byte header with zeros."""
+    effects = read_emission_effects(ini, char_section)
+    strip_path = resolve_emission_path(package, ini, char_section)
+    if effects and strip_path:
+        with Image.open(strip_path) as strip_img:
+            rgba = strip_img.convert("RGBA")
+            slice_size = rgba.width
+            valid_size = 4 <= slice_size <= 1024 and (slice_size & (slice_size - 1)) == 0
+            if valid_size and rgba.height % slice_size == 0 and rgba.height // slice_size >= 2:
+                slices = rgba.height // slice_size
+                numbers = [value for effect in effects for value in effect]
+                numbers += [0.0] * (MAX_EMISSION_EFFECTS * EMISSION_FLOATS - len(numbers))
+                payload = struct.pack("<IIII", len(effects), slices, slice_size, 0)
+                payload += struct.pack(f"<{MAX_EMISSION_EFFECTS * EMISSION_FLOATS}f", *numbers) + rgba.tobytes()
+                output_path.write_bytes(payload)
+                return
+    output_path.write_bytes(struct.pack("<IIII", 0, 0, 0, 0))
+
+
 def _emit_char_block(ped, ped_name):
     manifest = json.loads((ped / "3_textures_gtav/atlas_manifest.json").read_text(encoding="utf-8-sig"))
     package = profile_folder(ped)
@@ -362,21 +412,27 @@ if __name__ == "__main__":
             _append_panel_bank(output, package_dir, resolved_ped)
         write_normal_bin(args.output.with_name("vtoon_normal.bin"), args.ped, manifest_data)
         write_bump2nd_bin(args.output.with_name("vtoon_bump2nd.bin"), package_dir, ini_cfg, char_section)
+        write_emission_bin(args.output.with_name("vtoon_emission.bin"), package_dir, ini_cfg, char_section)
     else:
         multi_text, blocks = generate_multi(entries)
         args.output.write_text(multi_text, encoding="utf-8")
         with args.output.with_name("vtoon_panels.bin").open("wb") as output:
             for blk in blocks:
                 _append_panel_bank(output, blk["package"], blk["ped_name"])
-        normal_blobs, bump2nd_blobs = [], []
+        normal_blobs, bump2nd_blobs, emission_blobs = [], [], []
         for idx, blk in enumerate(blocks):
             tmp_norm = args.output.with_name(f"_norm_{idx}.tmp")
             tmp_b2 = args.output.with_name(f"_b2_{idx}.tmp")
             write_normal_bin(tmp_norm, blk["ped"], blk["manifest"])
             write_bump2nd_bin(tmp_b2, blk["package"], blk["ini"], blk["char_section"])
+            tmp_emis = args.output.with_name(f"_emis_{idx}.tmp")
+            write_emission_bin(tmp_emis, blk["package"], blk["ini"], blk["char_section"])
+            emission_blobs.append(tmp_emis.read_bytes())
+            tmp_emis.unlink(missing_ok=True)
             normal_blobs.append(tmp_norm.read_bytes())
             bump2nd_blobs.append(tmp_b2.read_bytes())
             tmp_norm.unlink(missing_ok=True)
             tmp_b2.unlink(missing_ok=True)
         _write_vmc2_container(args.output.with_name("vtoon_normal.bin"), normal_blobs)
         _write_vmc2_container(args.output.with_name("vtoon_bump2nd.bin"), bump2nd_blobs)
+        _write_vmc2_container(args.output.with_name("vtoon_emission.bin"), emission_blobs)

@@ -23,6 +23,7 @@ struct BumpResources {
 };
 
 inline BumpResources bumpMaps{};
+inline ComPtr<ID3D12Resource> emissionBuffer{}; // blinking / scrolling emission, one blob per character (resource 104)
 
 inline std::vector<uint8_t> HalveRgbaBox(const uint8_t* srcData, UINT srcWidth, UINT srcHeight, bool wrapMode) {
     const UINT dstWidth = (srcWidth > 1u) ? (srcWidth >> 1u) : 1u;
@@ -236,6 +237,13 @@ inline std::vector<uint8_t> PackMultiCharBuffer(
         cursorWords += static_cast<UINT>(banks[idx].size() / 4u);
     }
     return merged;
+}
+
+// A missing or empty resource uploads a header with zero effects, so the root SRV is always valid.
+inline HRESULT UploadEmission(ID3D12Device* device, const void* raw, SIZE_T size) {
+    std::vector<uint8_t> bytes(size >= 16u ? size : 16u, 0u);
+    if (raw && size >= 16u) std::memcpy(bytes.data(), raw, size);
+    return UploadBytesBuffer(device, bytes, emissionBuffer);
 }
 
 inline HRESULT UploadBumpMaps(

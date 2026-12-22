@@ -266,6 +266,11 @@ DWORD WINAPI Run(void* module) {
             vtoon_gen9::bumpMaps.mainWidth, vtoon_gen9::bumpMaps.mainHeight, int(vtoon_gen9::bumpMaps.hasMainNormal),
             vtoon_gen9::bumpMaps.secondSize, vtoon_gen9::bumpMaps.secondSlices, int(vtoon_gen9::bumpMaps.hasBumpSecond));
         if (FAILED(bumpStatus)) { fclose(log); return 0; }
+        auto emisRes = FindResourceW(self,MAKEINTRESOURCEW(104),MAKEINTRESOURCEW(10));
+        auto emisLoad = emisRes ? LoadResource(self,emisRes) : nullptr;
+        HRESULT emisStatus = vtoon_gen9::UploadEmission(device.Get(), emisLoad ? LockResource(emisLoad) : nullptr, emisRes ? SizeofResource(self,emisRes) : 0);
+        std::fprintf(log,"Emission HRESULT=%08lX bytes=%lu\n", emisStatus, emisRes ? SizeofResource(self,emisRes) : 0ul);
+        if (FAILED(emisStatus)) { fclose(log); return 0; }
         HRESULT xferStatus = vtoon_gen9::InitTransferBuffers(device.Get(), 3840, 2160); // 4K: a smaller buffer cut the character
         std::fprintf(log,"Light transfer buffers HRESULT=%08lX cap=%ux%u pitch=%u\n",
             xferStatus, vtoon_gen9::g_transfer.capacityW, vtoon_gen9::g_transfer.capacityH, vtoon_gen9::g_transfer.litPitch);

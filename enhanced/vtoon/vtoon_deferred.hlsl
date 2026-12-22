@@ -2,6 +2,7 @@
 #include "vtoon_mask_layout.hlsli"
 #include "vtoon_camera_gen9.hlsli"
 #include "vtoon_gbuffer_gen9.hlsli"
+#include "vtoon_emission_gen9.hlsli"
 // Generic DX12 VToon deferred directional overlay (matches Legacy MainDeferredOverlay).
 // Zero hardcoded avatar, material, slot, or scene IDs.
 ByteAddressBuffer panels : register(t0, space3);
@@ -319,6 +320,8 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
 #endif
         discard;
     }
+    // Emission is light of its own, added unlit (Legacy MainDeferredOverlay). `layer` carries the seconds as float bits.
+    if (!onOutline) shaded += VToonAnimEmission(uv, charBank, asfloat(layer));
 
 #ifdef DEF_CB_PROBE
     int dbgSlot = -1;

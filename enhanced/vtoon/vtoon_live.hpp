@@ -837,7 +837,11 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     lighting.allowUntagged = allowUntagged ? 1u : 0u;
     lighting.alphaBoost = opacity.boost;
     lighting.unityHair = opacity.unityHair ? 1u : 0u;
-    lighting.layer = 0u;
+    {
+        static const ULONGLONG emissionStart = GetTickCount64();
+        const float emissionSeconds = static_cast<float>(static_cast<double>(GetTickCount64() - emissionStart) * 0.001);
+        std::memcpy(&lighting.layer, &emissionSeconds, sizeof(lighting.layer)); // the overlay reads asfloat(layer)
+    }
     lighting.bumpiness = opacity.deferredGain;
     lighting.bumpMode = opacity.bumpMode;
     lighting.reservedOne = (vtoon_gen9::g_transfer.capacityW & 0xFFFFu) |
@@ -848,9 +852,10 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     list->SetGraphicsRootShaderResourceView(2, vtoon_gen9::masks->GetGPUVirtualAddress());
     list->SetGraphicsRoot32BitConstants(3, UINT(sizeof(lighting) / 4), &lighting, 0);
     list->SetGraphicsRootShaderResourceView(4, maskRes->GetGPUVirtualAddress());
+    if (vtoon_gen9::emissionBuffer) list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::emissionBuffer->GetGPUVirtualAddress());
     const bool defCbOn = defPreview->probe && vtoon_gen9::g_defCbProbe.gpuBuffer;
     if (defCbOn) {
-        list->SetGraphicsRootUnorderedAccessView(5, vtoon_gen9::g_defCbProbe.gpuBuffer->GetGPUVirtualAddress());
+        list->SetGraphicsRootUnorderedAccessView(6, vtoon_gen9::g_defCbProbe.gpuBuffer->GetGPUVirtualAddress());
     }
     originalState(list, defPreview->replacement.Get());
     originalDrawInstanced(list, verts, instances, startV, startI);
