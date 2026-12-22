@@ -65,6 +65,34 @@ class ArtificialAmbientGateTest(unittest.TestCase):
         self.assertLess(overlay.index(gate), overlay.index("lerp(extAmb, intAmb, isIndoors) * (artOcc * artOcc)"))
 
 
+class GbufferAlbedoTest(unittest.TestCase):
+    def test_gbuffer_albedo_is_unscaled_outdoors_for_the_local_lights(self):
+        # With the overlay on, the G-buffer albedo only feeds the game's local lights. The Legacy writes it unscaled; the parity scale left
+        # the avatar about 25% too dark at night. Indoors the scale stays until the interior ambient is derived like the Legacy.
+        material = shader_code("vtoon_material.hlsl")
+        self.assertIn("float3 scaledGbuf = ApplyParityGbufScale(gbufSrc, cloth, skin, hair, face, base, n, key, gbufDay);", material)
+        self.assertIn("float3 gbufLinear = defOverlayOn ? lerp(scaledGbuf, saturate(gbufSrc), direct) : scaledGbuf;", material)
+
+
+class TranslucentAmbientTest(unittest.TestCase):
+    def test_translucent_pass_takes_the_legacy_ambient_from_the_game_constants(self):
+        # Outdoors the game's artificial scale (b5[12].y) is 0 and 0.75 in a room; the old fixed factors (0.45 of the exterior ambient,
+        # 12 times the interior one) lit bangs with the lamp colour at night while the opaque hair was lit the Legacy way.
+        material = shader_code("vtoon_material.hlsl")
+        for text in ("g9Misc[12].y * (ambientZ + 0.3) * max(artGate, 0.25)",
+                     "saturate(portalFlag + g9DirAmbColour.w)",
+                     "smoothstep(0.32, 0.16, natRaw)",
+                     "saturate(vertexAo * natScale * hemiNat + g9IntAmb0.w)",
+                     "hair ? 0.975 : 0.89",
+                     "lerp(extAmb, intAmb, intWeight) * (artRaw * artRaw * occlusionMod) + skyAmb * (naturalAoFwd * occlusionMod)",
+                     "float natAo = hasRealG9Light ? naturalAoFwd : 1.0;"):
+            self.assertIn(text, material)
+        # only the opaque parity pass (deferred overlay off) keeps the old factors; the translucent branch must not have them
+        forward = material[material.index("const float ambientZ = saturate(lightNormal.z"):material.index("#else", material.index("const float ambientZ"))]
+        self.assertNotIn("0.45", forward)
+        self.assertNotIn("12.00", forward)
+
+
 class LightTransferSmoothingTest(unittest.TestCase):
     def test_translucent_hair_transfer_searches_more_directions_with_wider_block(self):
         # 12 directions and a 3 px block left blotches in the middle of the bangs at low sun (roughness 11.9 against

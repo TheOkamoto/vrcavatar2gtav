@@ -107,7 +107,7 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
     auto expanded = *source;
     auto& d = expanded.Desc_1_1;
     if (d.NumParameters != 3) return E_INVALIDARG;
-    D3D12_ROOT_PARAMETER1 params[9]{};
+    D3D12_ROOT_PARAMETER1 params[10]{};
     for (UINT i = 0; i < 3; ++i) {
         if (d.pParameters[i].ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return E_INVALIDARG;
         params[i] = d.pParameters[i];
@@ -124,10 +124,12 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
     params[7].Descriptor = {3,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
     params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     params[8].Descriptor = {0,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+    params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // blinking / scrolling emission for the translucent pass (vtoon_emission_gen9.hlsli)
+    params[9].Descriptor = {4,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
     params[3].ShaderVisibility = params[4].ShaderVisibility =
         params[5].ShaderVisibility = params[6].ShaderVisibility =
-        params[7].ShaderVisibility = params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    d.NumParameters = 9;
+        params[7].ShaderVisibility = params[8].ShaderVisibility = params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    d.NumParameters = 10;
     d.pParameters = params;
     // The Gen9 sampler table is bindless. Use a private static sampler for atlas mips.
     D3D12_STATIC_SAMPLER_DESC samplers[9]{};

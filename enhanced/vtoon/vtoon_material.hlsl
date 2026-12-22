@@ -19,6 +19,7 @@ Texture2D<float4> diffuseAtlas : register(t0, space1);
 // b5[12] = globalScalars2 (.y interior weight, .z outdoor weight);
 // b6 = Legacy lighting_globals layout (b6[00] = -sunDir, b6[01] = HDR sun/moon RGB, b6[43..49] = ambient).
 #ifdef VTOON_FORWARD
+#include "vtoon_emission_gen9.hlsli"
 #include "vtoon_wet_core_gen9.hlsli"
 cbuffer Gen9DrawMatrices : register(b2, space0) { float4 g9DrawMtx[16]; };
 cbuffer Gen9PedConstants : register(b7, space0) { float4 g9PedConst[16]; };
@@ -349,6 +350,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
                            dot(g9IntAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6 ||
                            dot(g9ExtAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6);
     float rawAmbLum = 1.0;
+    float naturalAoFwd = 1.0;
     if (hasRealG9Light) {
         // EXACT 1:1 parity with VToonDeferredOverlay & Legacy MainForwardAlpha:
         // real physical ambient + real GTA V sun colour, zero fake normalization!
@@ -364,6 +366,29 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         float3 extAmb = g9ExtAmb0.xyz * ambFactor + g9ExtAmb1.xyz;
         float3 dirAxis = float3(g9IntAmb1.w, g9ExtAmb0.w, g9ExtAmb1.w);
         float3 skyAmb = g9DirAmbColour.xyz * saturate(dot(dirAxis, lightNormal)) + natBase;
+#ifdef VTOON_FORWARD
+        // The translucent pass lights like the Legacy MainForwardAlpha, from the game's own constants: b5[12] = globalScalars (.y the
+        // artificial scale, 0 outdoors and 0.75 in a room; .z the natural one) and b5[13].z = the portal flag (globalScalars2.z), with the
+        // vertex colour as ambient occlusion. The factors this pass used before (a fixed 0.45 of the exterior artificial ambient, 12
+        // times the interior one) gave bangs the lamp colour at night while the opaque part of the hair was already lit the Legacy way.
+        const float ambientZ = saturate(lightNormal.z * 0.5 + 0.5);
+        const float vertexAo = (dot(vertColor0, vertColor0) > 1e-4) ? max(vertColor0.r, 0.25) : 1.0;
+        const float hemiNat = (abs(g9PedConst[3].x) + abs(g9PedConst[3].y) > 0.001)
+            ? saturate(ambientZ * g9PedConst[3].y + g9PedConst[3].x)
+            : saturate(ambientZ * 0.65 + 0.35);
+        const float natRaw = saturate(vertexAo * natScale * hemiNat + g9IntAmb0.w);
+        const float intWeight = (portalFlag > 0.5) ? smoothstep(0.32, 0.16, natRaw) : 0.0;
+        const float artGate = saturate(portalFlag + g9DirAmbColour.w);
+        const float artRaw = saturate(vertexAo * g9Misc[12].y * (ambientZ + 0.3) * max(artGate, 0.25));
+        const float occlusionMod = hair ? 0.975 : 0.89;
+        direct = 1.0 - intWeight;
+        naturalAoFwd = natRaw * natRaw;
+        ambRgb = max(lerp(extAmb, intAmb, intWeight) * (artRaw * artRaw * occlusionMod) + skyAmb * (naturalAoFwd * occlusionMod), 0.001);
+        rawAmbLum = dot(ambRgb, lumaWeights);
+        float sunGate = direct * saturate(natRaw * 3.0);
+        float fwdGain = (bumpiness > 0.01 && bumpiness <= 4.0) ? bumpiness : 1.0;
+        sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain);
+#else
         // Match Legacy combinedAmbient indoors using native outdoor flag (0 indoors, 1 outdoors/patio).
         // Remove natScale^2 crush and match VToonDeferredOverlay outdoor sun-to-sky bounce.
         float natAoSky = natScale;
@@ -378,6 +403,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         float sunGate = direct * saturate(natScale * 3.0);
         float fwdGain = (bumpiness > 0.01 && bumpiness <= 4.0) ? bumpiness : 1.0;
         sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain);
+#endif
     } else {
         float phase = (hour-12.0) * (3.14159265/12.0);
         float daylight = saturate(cos(phase)*2.0);
@@ -404,14 +430,17 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     float4 charLight0 = VToonLighting0(charBank);
     float4 charLight1 = VToonLighting1(charBank);
 #ifdef VTOON_FORWARD
-    float vertAo = (dot(vertColor0, vertColor0) > 1e-4) ? max(vertColor0.r, 0.25) : 1.0;
-    float natAo = vertAo * vertAo;
+    float natAo = hasRealG9Light ? naturalAoFwd : 1.0; // the Legacy hands the natural occlusion it computed (natRaw squared) to the core
 #else
     float natAo = 1.0;
 #endif
     float3 lit = EvaluateLilToonSurface(base*base,n,view,key,sunRgb,ambRgb,
         1.0,natAo,charLight0.x,charLight0.y,charLight0.z,charLight0.w,charLight1.x,charLight1.y,
         mask,shadow,m,diffuseAtlas,atlasSampler,3.0,camRight,up,0.0,uv,deriv);
+#ifdef VTOON_FORWARD
+    // emission is light of its own, added unlit like the Legacy MainForwardAlpha; bumpMode carries the clock (see Draw)
+    lit += VToonAnimEmission(uv, charBank, asfloat(bumpMode));
+#endif
 #if defined(VTOON_PARITY) && !defined(VTOON_FORWARD)
     if (!all(isfinite(lit))) lit = base * base;
 #else
@@ -477,7 +506,13 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     // double-light into a bright white flash.
     bool defOverlayOn = ((reservedTwo >> 10) & 1u) != 0u;
     float3 gbufSrc = defOverlayOn ? max(base * base, 0.0) : lit;
-    float3 gbufLinear = ApplyParityGbufScale(gbufSrc, cloth, skin, hair, face, base, n, key, gbufDay);
+    // With the overlay on, the G-buffer albedo only feeds the game's local lights (street lamps, apron lights, car lights); the Legacy
+    // MainPedGBuffer writes it unscaled and so does this path outdoors: the parity scale left the avatar about 25% too dark at night,
+    // where only those lights are left (NiS cheek 71 72 99 against 87 99 133, 81 95 134 unscaled). Indoors the scale stays: unscaled the
+    // face came out 14% too bright (179 163 142 against 157 142 123) because the interior ambient of the overlay is still above the
+    // Legacy's, which derives its own artificial occlusion; `direct` is the outdoor weight of this pixel.
+    float3 scaledGbuf = ApplyParityGbufScale(gbufSrc, cloth, skin, hair, face, base, n, key, gbufDay);
+    float3 gbufLinear = defOverlayOn ? lerp(scaledGbuf, saturate(gbufSrc), direct) : scaledGbuf;
     // opaqueMask is written by dedicated [earlydepthstencil] MainMaskOnly (vtoon_mask.hlsl)
     // so hardware DepthFunc=EQUAL rejects occluded teeth, tongue, and body skin BEFORE Store4.
     lit = gbufLinear;

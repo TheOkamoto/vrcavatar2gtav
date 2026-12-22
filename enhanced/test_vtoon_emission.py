@@ -89,6 +89,20 @@ class EmissionWiringTest(unittest.TestCase):
         self.assertIn("UploadEmission", asi)
         self.assertIn("MAKEINTRESOURCEW(104)", asi)
 
+    def test_translucent_pass_draws_the_emission_too(self):
+        # The Legacy MainForwardAlpha adds the emission as well; a translucent emissive part (a visor, a lace edge) went dark in the Enhanced
+        material = self.read("vtoon_material.hlsl")
+        self.assertIn('#include "vtoon_emission_gen9.hlsli"', material)
+        self.assertIn("lit += VToonAnimEmission(uv, charBank, asfloat(bumpMode));", material)
+        signature = self.read("vtoon_gen9.hpp")
+        self.assertIn("params[9].Descriptor = {4,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};", signature)
+        self.assertIn("d.NumParameters = 10;", signature)
+        live = self.read("vtoon_live.hpp")
+        self.assertIn("SetGraphicsRootShaderResourceView(9, vtoon_gen9::emissionBuffer->GetGPUVirtualAddress())", live)
+        # both passes use one clock, and the translucent pass hands it over where it reads no normal map
+        self.assertEqual(live.count("EmissionSeconds()"), 3)
+        self.assertIn("std::memcpy(&lighting.bumpMode, &seconds, sizeof(lighting.bumpMode));", live)
+
     def test_edge_texels_are_clamped_like_the_legacy_sampler(self):
         # The uv is wrapped with frac before the fetch; masking the texel index instead of clamping it blended the opposite edge
         # into the border, a moving line of light while the effect scrolled.

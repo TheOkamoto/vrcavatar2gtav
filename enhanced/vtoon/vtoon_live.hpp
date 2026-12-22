@@ -223,6 +223,11 @@ inline bool forwardEnabled{};
 // written struct or a mix of the old and the new values.
 inline vtoon_gen9::Opacity opacityRing[4]{};
 inline std::atomic<unsigned> opacityHead{};
+// Seconds since the first overlay or translucent draw: the clock of the blinking and scrolling emission (the same in both passes)
+inline float EmissionSeconds() {
+    static const ULONGLONG emissionStart = GetTickCount64();
+    return static_cast<float>(static_cast<double>(GetTickCount64() - emissionStart) * 0.001);
+}
 inline const vtoon_gen9::Opacity& CurrentOpacity() {
     return opacityRing[opacityHead.load(std::memory_order_acquire) & 3u];
 }
@@ -708,6 +713,11 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             lighting.layer = preview->hair ? 1u : 0u;
             lighting.bumpiness = preview->forward ? cfg.deferredGain : 1.f;
             lighting.bumpMode = cfg.bumpMode;
+            if (preview->forward) {
+                // the translucent pass reads no normal map, so bumpMode carries the clock of the emission as float bits
+                const float seconds = EmissionSeconds();
+                std::memcpy(&lighting.bumpMode, &seconds, sizeof(lighting.bumpMode));
+            }
             const bool xferReady = vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire);
             ID3D12Resource* hdrRt0 = nullptr;
             ID3D12Resource* maskRes = nullptr;
@@ -747,6 +757,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             list->SetGraphicsRoot32BitConstants(4,UINT(sizeof(lighting)/4),&lighting,0);
             list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::bumpMaps.mainNormal->GetGPUVirtualAddress());
             list->SetGraphicsRootShaderResourceView(6, vtoon_gen9::bumpMaps.bumpSecond->GetGPUVirtualAddress());
+            if (vtoon_gen9::emissionBuffer) list->SetGraphicsRootShaderResourceView(9, vtoon_gen9::emissionBuffer->GetGPUVirtualAddress());
             if (preview->forward) {
                 alphaDraws.fetch_add(1,std::memory_order_relaxed);
                 if (preview->hair) {
@@ -858,8 +869,7 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     lighting.alphaBoost = cfg.boost;
     lighting.unityHair = cfg.unityHair ? 1u : 0u;
     {
-        static const ULONGLONG emissionStart = GetTickCount64();
-        const float emissionSeconds = static_cast<float>(static_cast<double>(GetTickCount64() - emissionStart) * 0.001);
+        const float emissionSeconds = EmissionSeconds();
         std::memcpy(&lighting.layer, &emissionSeconds, sizeof(lighting.layer)); // the overlay reads asfloat(layer)
     }
     lighting.bumpiness = cfg.deferredGain;
