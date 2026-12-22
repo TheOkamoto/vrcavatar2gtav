@@ -43,6 +43,7 @@ FIELDS = dict(
     glitterParams1="glitter_tiling glitter_size glitter_contrast",
     glitterParams2="glitter_shadow_mask glitter_angle glitter_light_direction glitter_random_color",
     glitterExtra="glitter_sensitivity glitter_post_contrast glitter_main_strength glitter_enable_lighting",
+    outlineColor="outline_color outline_width",
     flagsMisc="slot_type double_sided matcap_lod anisotropy",
 )
 

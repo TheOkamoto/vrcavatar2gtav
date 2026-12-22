@@ -97,5 +97,16 @@ class EnhancedBumpPackingTest(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
+class EnhancedOutlineProfileTest(unittest.TestCase):
+    def test_outline_colour_and_width_reach_the_material_profile(self):
+        # The overlay only draws the outline where outlineColor.w (the lilToon width) is above zero. outline_color was
+        # not read, so the outline never drew in the Enhanced game.
+        profiles = load_profiles_module()
+        self.assertEqual(profiles.FIELDS["outlineColor"], "outline_color outline_width")
+        section = {"outline_color": "0.4270, 0.1432, 0.1723", "outline_width": "0.0600"}
+        literal = profiles.vector(section, profiles.FIELDS["outlineColor"])
+        self.assertEqual(literal, "float4(0.4270000, 0.1432000, 0.1723000, 0.0600000)")
+
+
 if __name__ == "__main__":
     unittest.main()
