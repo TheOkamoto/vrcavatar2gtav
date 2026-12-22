@@ -142,6 +142,34 @@ void Report(FILE* log) {
     }
 }
 
+// F10 reloads VToonTrace.ini while the game runs, like GTAVVToon.ini in the Legacy. Only values read at every draw take
+// effect (outline, overlay gain, alpha boost, bump mode, hair flags); deferred_overlay and deferred_pass shape the pipelines
+// at start-up and need a restart. Each reload is appended to VToonTrace_reload.log.
+struct HotReloadPaths {
+    std::wstring ini;
+    std::wstring log;
+};
+
+DWORD WINAPI HotReloadLoop(void* argument) {
+    const HotReloadPaths* paths = static_cast<const HotReloadPaths*>(argument);
+    bool wasDown = false;
+    for (unsigned count = 1;; Sleep(30)) {
+        const bool isDown = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+        if (isDown && !wasDown) {
+            opacity = vtoon_gen9::Opacity::Load(paths->ini);
+            FILE* out = _wfsopen(paths->log.c_str(), L"a", _SH_DENYNO);
+            if (out) {
+                std::fprintf(out, "F10 #%u reloaded: alpha_boost=%.4f hair_unity_alpha=%d hair_zwrite=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f)\n",
+                             count, opacity.boost, opacity.unityHair, opacity.writeHair, opacity.bumpMode,
+                             opacity.deferredGain, int(opacity.outline), opacity.outlinePx, opacity.outlineDepth);
+                std::fclose(out);
+            }
+            ++count;
+        }
+        wasDown = isDown;
+    }
+}
+
 DWORD WINAPI Run(void* module) {
     wchar_t path[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(module), path, MAX_PATH);
@@ -186,6 +214,7 @@ DWORD WINAPI Run(void* module) {
     std::fprintf(log, "VToon DX12 native trace, %u candidate counts\n", countSize);
     if (forwardEnabled) {
         opacity = vtoon_gen9::Opacity::Load(folder + L"VToonTrace.ini");
+        CreateThread(nullptr, 0, HotReloadLoop, new HotReloadPaths{folder + L"VToonTrace.ini", folder + L"VToonTrace_reload.log"}, 0, nullptr);
         dumpNative = opacity.dumpNative;
         deferredEnabled = !cbProbeEnabled && !vtoon_gen9::g_defProbeEnabled && opacity.deferredOverlay;
         std::fprintf(log,"alpha_boost=%.4f hair_unity_alpha=%d hair_zwrite=%d bump_mode=%u deferred_overlay=%d deferred_pass=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f)\n",
