@@ -57,8 +57,10 @@ class ArtificialAmbientGateTest(unittest.TestCase):
         # gate the exterior lamp ambient reached the face in full: at night the cheek had R 116 / B 115 where Legacy has 87 / 133,
         # and at 18h in front of the house it was 6% too dark.
         overlay = shader_code("vtoon_deferred.hlsl")
-        gate = "artOcc *= max(saturate(isIndoors + g9DirAmbColour.w), 0.25);"
+        gate = "artOcc *= max(saturate((1.0 - saturate(outdoor)) + g9DirAmbColour.w), 0.25);"
         self.assertIn(gate, overlay)
+        # the Legacy gate reads the player's interior flag (globalScalars2.z), not the stencil of the pixel
+        self.assertNotIn("isIndoors + g9DirAmbColour.w", overlay)
         # the gate acts before the occlusion is squared into the ambient, as in the Legacy
         self.assertLess(overlay.index(gate), overlay.index("lerp(extAmb, intAmb, isIndoors) * (artOcc * artOcc)"))
 

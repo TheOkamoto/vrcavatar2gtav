@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <cstring>
+#include <limits>
 #include <dxgi1_4.h>
 #include <thread>
 #include "vtoon_live.hpp"
@@ -189,6 +190,30 @@ int main() {
         std::puts("PASS emission blob: valid headers and directories fit, truncated or out-of-range ones are refused");
     }
     {
+        // The two outline keys: defaults, out-of-range values brought to the limit, a long inline comment, a missing file.
+        wchar_t folder[MAX_PATH]{}, file[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, folder);
+        GetTempFileNameW(folder, L"vtn", 0, file);
+        auto load = [&](const char* body) {
+            FILE* out = nullptr;
+            _wfopen_s(&out, file, L"wb");
+            std::fputs(body, out);
+            std::fclose(out);
+            return Opacity::Load(file);
+        };
+        const Opacity fresh = load("[Global]\r\nalpha_boost = 1\r\n");
+        const Opacity off = load("[Global]\r\noutline_distance = 0\r\noutline_scale = 2.5\r\n");
+        const Opacity low = load("[Global]\r\noutline_scale = 0.05\r\n");
+        const Opacity high = load("[Global]\r\noutline_scale = 12\r\n");
+        const Opacity commented = load("[Global]\r\noutline_scale = 0.5 ; multiplies the lilToon width in distance mode, a comment that is much longer than sixty-three characters\r\n");
+        DeleteFileW(file);
+        if (!fresh.outlineDistance || fresh.outlineScale != 1.f) return 68;
+        if (off.outlineDistance || off.outlineScale != 2.5f) return 69;
+        if (low.outlineScale != 0.1f || high.outlineScale != 10.f) return 70;
+        if (commented.outlineScale != 0.5f) return 71;
+        std::puts("PASS outline keys: defaults, off switch, clamped scale, long inline comment");
+    }
+    {
         // The lens factor travels in the upper bits of the overlay flags as the value bits of a half.
         auto decode = [](UINT bits) { return std::ldexp(1.f + float(bits & 0x3FFu) / 1024.f, int((bits >> 10) & 0x1Fu) - 15); };
         for (float lens : {0.5f, 21.4f, 107.0f, 1234.5f, 60000.f}) {
@@ -198,6 +223,10 @@ int main() {
         if (vtoon_gen9::HalfBitsFromFloat(0.f) != 0u || vtoon_gen9::HalfBitsFromFloat(-3.f) != 0u ||
             vtoon_gen9::HalfBitsFromFloat(std::nanf("")) != 0u || vtoon_gen9::HalfBitsFromFloat(1e-9f) != 0u) return 63;
         if (vtoon_gen9::HalfBitsFromFloat(1e9f) != 0x7BFFu || (vtoon_gen9::HalfBitsFromFloat(107.f) & ~0x7FFFu) != 0u) return 65;
+        // infinities are not lenses, and the smallest lens the camera range can give (fov 170, near 10, scale 0.1) must survive
+        const float infinity = std::numeric_limits<float>::infinity();
+        if (vtoon_gen9::HalfBitsFromFloat(infinity) != 0u || vtoon_gen9::HalfBitsFromFloat(-infinity) != 0u) return 66;
+        if (std::fabs(decode(vtoon_gen9::HalfBitsFromFloat(0.000437f)) - 0.000437f) > 0.000437f * 0.0011f) return 67;
         std::puts("PASS outline lens: half packing round-trips within 0.1%, odd values pack to zero");
     }
     // Optional: set VTOON_D3D12_DEBUG=1 to run every WARP check under the D3D12 debug layer.

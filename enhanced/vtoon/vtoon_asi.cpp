@@ -181,10 +181,10 @@ DWORD WINAPI HotReloadLoop(void* argument) {
             PublishOpacity(fresh);
             FILE* out = _wfsopen(paths->log.c_str(), L"a", _SH_DENYNO);
             if (out) {
-                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f) restart-only: hair_zwrite=%d deferred_pass=%u\n",
+                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) restart-only: hair_zwrite=%d deferred_pass=%u\n",
                              count, readable ? "reloaded" : "INI unreadable, kept the current values", fresh.boost, fresh.unityHair,
                              fresh.bumpMode, fresh.deferredGain, int(fresh.outline), fresh.outlinePx, fresh.outlineDepth,
-                             fresh.writeHair, fresh.deferredPass);
+                             int(fresh.outlineDistance), fresh.outlineScale, fresh.writeHair, fresh.deferredPass);
                 std::fclose(out);
             }
             ++count;
@@ -241,9 +241,10 @@ DWORD WINAPI Run(void* module) {
         PublishOpacity(startup);
         dumpNative = startup.dumpNative;
         deferredEnabled = !cbProbeEnabled && !vtoon_gen9::g_defProbeEnabled && startup.deferredOverlay;
-        std::fprintf(log,"alpha_boost=%.4f hair_unity_alpha=%d hair_zwrite=%d bump_mode=%u deferred_overlay=%d deferred_pass=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f)\n",
+        std::fprintf(log,"alpha_boost=%.4f hair_unity_alpha=%d hair_zwrite=%d bump_mode=%u deferred_overlay=%d deferred_pass=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f)\n",
                      startup.boost,startup.unityHair,startup.writeHair,startup.bumpMode,
-                     int(deferredEnabled),startup.deferredPass,startup.deferredGain,int(startup.outline),startup.outlinePx,startup.outlineDepth);
+                     int(deferredEnabled),startup.deferredPass,startup.deferredGain,int(startup.outline),startup.outlinePx,startup.outlineDepth,
+                     int(startup.outlineDistance),startup.outlineScale);
     }
     HMODULE shv{};
     for (int tries = 0; tries < 600 && !(shv = GetModuleHandleW(L"ScriptHookV.dll")); ++tries) Sleep(100);

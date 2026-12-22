@@ -260,7 +260,8 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         // Legacy writes its own artificial AO: vertAo * ... * max(saturate(indoorFlag + dirAmbientColour.w), 0.25). Outdoors the
         // artificial (street lamp) ambient is cut to a quarter unless the directional ambient says otherwise; without it the
         // night face took the full lamp colour (R 116 against 87 in Legacy, B 115 against 133) and the 18h face was too dark.
-        artOcc *= max(saturate(isIndoors + g9DirAmbColour.w), 0.25);
+        // the gate takes the player's own interior flag (the Legacy's globalScalars2.z, here from the script), not the pixel stencil
+        artOcc *= max(saturate((1.0 - saturate(outdoor)) + g9DirAmbColour.w), 0.25);
         // Legacy: artificial ambient (exterior or interior) times the artificial occlusion squared; a fixed 0.45 of the
         // exterior term made night skin warm and bright (street-lamp colour) where Legacy is cold moonlight.
         float3 artAmb = lerp(extAmb, intAmb, isIndoors) * (artOcc * artOcc);
