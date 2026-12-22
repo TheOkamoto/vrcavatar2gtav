@@ -108,5 +108,29 @@ class EnhancedOutlineProfileTest(unittest.TestCase):
         self.assertEqual(literal, "float4(0.4270000, 0.1432000, 0.1723000, 0.0600000)")
 
 
+class EnhancedProfileFolderTest(unittest.TestCase):
+    def test_profile_folder_prefers_the_newest_export(self):
+        # A full build wrote the new INI to 5_rpf_package while 3_textures_gtav still held the previous avatar of the
+        # same ped slot; the profile of Lolly Dolly was compiled for the Milltina Eresia.
+        import os
+        profiles = load_profiles_module()
+        with tempfile.TemporaryDirectory() as raw:
+            ped = Path(raw)
+            for name, stamp in (("3_textures_gtav", 1_000_000_000), ("5_rpf_package", 2_000_000_000)):
+                (ped / name / "vtoon_profiles").mkdir(parents=True)
+                ini = ped / name / "GTAVVToon.ini"
+                ini.write_text("[Char_1]\n", encoding="utf-8")
+                os.utime(ini, (stamp, stamp))
+            self.assertEqual(profiles.profile_folder(ped).name, "5_rpf_package")
+            os.utime(ped / "3_textures_gtav" / "GTAVVToon.ini", (3_000_000_000, 3_000_000_000))
+            self.assertEqual(profiles.profile_folder(ped).name, "3_textures_gtav")
+
+    def test_profile_folder_without_export_raises(self):
+        profiles = load_profiles_module()
+        with tempfile.TemporaryDirectory() as raw:
+            with self.assertRaises(FileNotFoundError):
+                profiles.profile_folder(Path(raw))
+
+
 if __name__ == "__main__":
     unittest.main()

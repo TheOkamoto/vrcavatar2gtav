@@ -56,12 +56,18 @@ def vector(section, fields):
 
 
 def profile_folder(ped):
-    # --no-deploy leaves the matching INI and masks beside the atlas.
+    # --no-deploy leaves the matching INI and masks beside the atlas; a full build writes them to the package folder.
+    # Both can exist after rebuilding another avatar into the same ped slot, so the newest INI wins: taking the first
+    # folder that has the files compiled the previous avatar's materials for the new one.
+    found = []
     for name in ("3_textures_gtav", "5_rpf_package"):
         candidate = ped / name
         if (candidate / "GTAVVToon.ini").is_file() and (candidate / "vtoon_profiles").is_dir():
-            return candidate
-    raise FileNotFoundError(f"Missing VToon export for {ped}")
+            found.append((candidate / "GTAVVToon.ini").stat().st_mtime_ns)
+            found[-1] = (found[-1], candidate)
+    if not found:
+        raise FileNotFoundError(f"Missing VToon export for {ped}")
+    return max(found, key=lambda entry: entry[0])[1]
 
 
 def resolve_char_section(ini, ped_name):
