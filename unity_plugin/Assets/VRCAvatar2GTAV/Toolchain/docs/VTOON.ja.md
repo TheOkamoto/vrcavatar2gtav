@@ -6,6 +6,9 @@
 
 [README](../README.ja.md) に戻る · [デプロイ & 技術ガイド](DEPLOYMENT_GUIDE.ja.md)
 
+
+関連：[Legacy（DX11）と Enhanced（DX12）での VToon](VTOON_DX11_VS_DX12.ja.md) — 同じシェーダーを各ゲームでどう適用するか。
+
 ---
 
 ## 1. 仕組み

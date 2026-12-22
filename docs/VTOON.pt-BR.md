@@ -6,6 +6,9 @@
 
 Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEPLOYMENT_GUIDE.pt-BR.md)
 
+
+Veja também: [VToon no Legacy (DX11) e no Enhanced (DX12)](VTOON_DX11_VS_DX12.pt-BR.md) — como o mesmo shader é aplicado em cada jogo.
+
 ---
 
 ## 1. Como funciona

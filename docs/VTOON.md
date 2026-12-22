@@ -6,6 +6,8 @@
 
 Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_GUIDE.md)
 
+See also: [VToon on Legacy (DX11) and Enhanced (DX12)](VTOON_DX11_VS_DX12.md) — how the same shader is applied in each game.
+
 ---
 
 ## 1. How it works
