@@ -24,6 +24,8 @@ struct Opacity {
     bool defCbProbe{false};
     bool dumpNative{false};
     bool tagDebug{false};
+    bool outlineDistance{true}; // lilToon width in metres, thinner with distance; outline_px is then the cap (x2)
+    float outlineScale{1.f};    // multiplies the lilToon width in distance mode
 
     static float ParseBoost(const wchar_t* text) {
         wchar_t* end{};
@@ -51,6 +53,8 @@ struct Opacity {
         const DWORD outPxLen = GetPrivateProfileStringW(L"Global",L"outline_px",L"1.5",outPxBuf,64,ini.c_str());
         wchar_t outDepthBuf[64]{};
         const DWORD outDepthLen = GetPrivateProfileStringW(L"Global",L"outline_depth",L"0.04",outDepthBuf,64,ini.c_str());
+        wchar_t outScaleBuf[64]{};
+        const DWORD outScaleLen = GetPrivateProfileStringW(L"Global",L"outline_scale",L"1",outScaleBuf,64,ini.c_str());
         const int rawBump = GetPrivateProfileIntW(L"Global",L"bump_mode",3,ini.c_str());
         const UINT clampedBump = (rawBump >= 0 && rawBump <= 3) ? static_cast<UINT>(rawBump) : 3u;
         const int rawDefPass = GetPrivateProfileIntW(L"Global", L"deferred_pass", 1, ini.c_str());
@@ -69,7 +73,9 @@ struct Opacity {
                 clampedDefPass,
                 GetPrivateProfileIntW(L"Global", L"def_cb_probe", 0, ini.c_str()) != 0,
                 GetPrivateProfileIntW(L"Global", L"dump_native", 0, ini.c_str()) != 0,
-                GetPrivateProfileIntW(L"Global", L"view_debug", 0, ini.c_str()) != 0};
+                GetPrivateProfileIntW(L"Global", L"view_debug", 0, ini.c_str()) != 0,
+                GetPrivateProfileIntW(L"Global", L"outline_distance", 1, ini.c_str()) != 0,
+                outScaleLen < 63 ? ParseFloat(outScaleBuf, 1.f, 0.1f, 10.f) : 1.f};
     }
 };
 } // namespace vtoon_gen9

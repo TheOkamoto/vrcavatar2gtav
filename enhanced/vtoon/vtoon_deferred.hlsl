@@ -185,11 +185,16 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     bool outlineOn = (overlayFlags & 1u) != 0u;
     float outlinePx = float((overlayFlags >> 1) & 0x3Fu) * 0.1;
     float outlineDepth = float((overlayFlags >> 7) & 0x1FFu) * 0.005;
+    // Camera lens (bits 17..31, the value bits of a half): with it the width is lilToon's, _OutlineWidth in cm at this pixel's
+    // distance (reversed-Z depth = near / view depth), so it thins far away and fades out below one pixel; 0 = use outline_px.
+    float outlineLens = f16tof32((overlayFlags >> 17) & 0x7FFFu);
     bool onOutline = false;
     float outlineCover = 0.0;
     if (outlineOn && matSlot.outlineColor.w > 0.0001 && outlinePx > 0.05) {
         float heightScale = g9Misc[15].y / 1080.0;
-        float widthPx = outlinePx * clamp(matSlot.outlineColor.w / 0.05, 0.5, 1.5) * heightScale;
+        float widthPx = (outlineLens > 0.0)
+            ? matSlot.outlineColor.w * 0.01 * outlineLens * g9Misc[15].y * pxDepth
+            : outlinePx * clamp(matSlot.outlineColor.w / 0.05, 0.5, 1.5) * heightScale;
         outlineCover = saturate(widthPx);
         float tapPx = clamp(round(widthPx), 1.0, max(1.0, round(outlinePx * 2.0 * heightScale)));
         float farLimit = pxDepth / (1.0 + max(outlineDepth, 0.005));

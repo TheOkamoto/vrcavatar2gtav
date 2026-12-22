@@ -42,6 +42,21 @@ static_assert(sizeof(Lighting) == 16 * sizeof(float));
 // Camera angles and clock are sampled in the script, never from a render callback.
 // Store a single consistent packet to avoid tearing across threads.
 inline std::atomic<UINT64> frame{};
+// Lens of the camera that rendered the last frame, sampled by the script thread like the angles above: screen heights per metre
+// of view depth per unit of reversed-Z depth, 0.5 / (tan(fov / 2) * near). 0 while the lens is unknown or odd.
+inline std::atomic<float> outlineLens{};
+// Positive float as the 15 value bits of a half (sign bit dropped), for the free upper bits of the overlay flags; 0 when it does not fit.
+inline UINT HalfBitsFromFloat(float value) {
+    if (!(value > 0.f) || !std::isfinite(value)) return 0u;
+    if (value >= 65504.f) return 0x7BFFu;
+    UINT bits{};
+    std::memcpy(&bits, &value, sizeof(bits));
+    const int exponent = int((bits >> 23) & 0xFFu) - 127 + 15;
+    if (exponent <= 0) return 0u;
+    UINT half = (UINT(exponent) << 10) | ((bits >> 13) & 0x3FFu);
+    if ((bits & 0x1000u) && half < 0x7BFFu) ++half; // round to nearest
+    return half;
+}
 inline UINT64 Pack(float pitch, float yaw, unsigned minutes, bool outside) {
     auto angle = [](float degrees) {
         return UINT64(int(std::round(std::remainder(degrees,360.f) * 100.f)) + 18000);

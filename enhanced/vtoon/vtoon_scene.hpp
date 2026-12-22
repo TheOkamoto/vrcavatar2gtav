@@ -11,8 +11,19 @@ inline UINT64 Read(UINT64 hash) {
     auto result = call();
     return result ? result[0] : 0;
 }
+// GET_FINAL_RENDERED_CAM_FOV and GET_FINAL_RENDERED_CAM_NEAR_CLIP, the same two natives the Legacy reads for its distance outline.
+inline void SampleLens() {
+    const UINT64 fovBits = Read(0x80EC114669DAEFF4ull);
+    const UINT64 nearBits = Read(0xD0082607100D7193ull);
+    float fov{}, nearClip{};
+    std::memcpy(&fov, &fovBits, 4);
+    std::memcpy(&nearClip, &nearBits, 4);
+    const bool sane = std::isfinite(fov) && std::isfinite(nearClip) && fov > 1.f && fov < 170.f && nearClip > 0.001f && nearClip < 10.f;
+    outlineLens.store(sane ? 0.5f / (std::tan(fov * 0.5f * 0.01745329f) * nearClip) : 0.f, std::memory_order_relaxed);
+}
 inline void Scene() {
     for (;;) {
+        SampleLens();
         // GET_FINAL_RENDERED_CAM_ROT(2), including scripted shot cameras.
         init(0x5B4E4C817FCC2DFBull);
         push(2);

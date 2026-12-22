@@ -862,7 +862,10 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
                            ((vtoon_gen9::g_transfer.capacityH & 0xFFFFu) << 16);
     const UINT px10 = (std::min)(63u, UINT(std::round(cfg.outlinePx * 10.f)));
     const UINT depth200 = (std::min)(511u, UINT(std::round(cfg.outlineDepth * 200.f)));
-    lighting.reservedTwo = (cfg.outline ? 1u : 0u) | (px10 << 1) | (depth200 << 7) | (cfg.tagDebug ? 1u << 16 : 0u);
+    // bits 17..31: the lens of the rendered camera as the value bits of a half (0 = unknown, the overlay then uses outline_px)
+    const UINT lensBits = cfg.outlineDistance
+        ? (vtoon_gen9::HalfBitsFromFloat(vtoon_gen9::outlineLens.load(std::memory_order_relaxed) * cfg.outlineScale) & 0x7FFFu) : 0u;
+    lighting.reservedTwo = (cfg.outline ? 1u : 0u) | (px10 << 1) | (depth200 << 7) | (cfg.tagDebug ? 1u << 16 : 0u) | (lensBits << 17);
     list->SetGraphicsRootShaderResourceView(2, vtoon_gen9::masks->GetGPUVirtualAddress());
     list->SetGraphicsRoot32BitConstants(3, UINT(sizeof(lighting) / 4), &lighting, 0);
     list->SetGraphicsRootShaderResourceView(4, maskRes->GetGPUVirtualAddress());

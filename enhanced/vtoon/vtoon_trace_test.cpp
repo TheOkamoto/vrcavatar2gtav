@@ -188,6 +188,18 @@ int main() {
             EmissionBlobFits(whole.data(), whole.size() - 1u)) return 61;
         std::puts("PASS emission blob: valid headers and directories fit, truncated or out-of-range ones are refused");
     }
+    {
+        // The lens factor travels in the upper bits of the overlay flags as the value bits of a half.
+        auto decode = [](UINT bits) { return std::ldexp(1.f + float(bits & 0x3FFu) / 1024.f, int((bits >> 10) & 0x1Fu) - 15); };
+        for (float lens : {0.5f, 21.4f, 107.0f, 1234.5f, 60000.f}) {
+            const float back = decode(vtoon_gen9::HalfBitsFromFloat(lens));
+            if (std::fabs(back - lens) > lens * 0.0011f) return 62;
+        }
+        if (vtoon_gen9::HalfBitsFromFloat(0.f) != 0u || vtoon_gen9::HalfBitsFromFloat(-3.f) != 0u ||
+            vtoon_gen9::HalfBitsFromFloat(std::nanf("")) != 0u || vtoon_gen9::HalfBitsFromFloat(1e-9f) != 0u) return 63;
+        if (vtoon_gen9::HalfBitsFromFloat(1e9f) != 0x7BFFu || (vtoon_gen9::HalfBitsFromFloat(107.f) & ~0x7FFFu) != 0u) return 65;
+        std::puts("PASS outline lens: half packing round-trips within 0.1%, odd values pack to zero");
+    }
     // Optional: set VTOON_D3D12_DEBUG=1 to run every WARP check under the D3D12 debug layer.
     ComPtr<ID3D12Debug> debugLayer;
     const bool debugOn = GetEnvironmentVariableW(L"VTOON_D3D12_DEBUG", nullptr, 0) != 0 &&
