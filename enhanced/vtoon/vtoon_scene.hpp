@@ -21,9 +21,24 @@ inline void SampleLens() {
     const bool sane = std::isfinite(fov) && std::isfinite(nearClip) && fov > 1.f && fov < 170.f && nearClip > 0.001f && nearClip < 10.f;
     outlineLens.store(sane ? 0.5f / (std::tan(fov * 0.5f * 0.01745329f) * nearClip) : 0.f, std::memory_order_relaxed);
 }
+// GET_FINAL_RENDERED_CAM_COORD and GET_WATER_HEIGHT at the camera: how deep under the surface the frame is drawn.
+inline void SampleWater() {
+    init(0xA200EB1EE790F448ull);
+    auto coord = call();
+    if (!coord) { cameraDepth.store(0.f, std::memory_order_relaxed); return; }
+    float where[3]{};
+    for (int axis = 0; axis < 3; ++axis) std::memcpy(&where[axis], coord + axis, 4);
+    float height{};
+    init(0xF6829842C06AE524ull);
+    for (float value : where) { UINT64 bits{}; std::memcpy(&bits, &value, 4); push(bits); }
+    push(reinterpret_cast<UINT64>(&height));
+    auto found = call();
+    cameraDepth.store(UnderwaterDepth(found && (*found & 0xFFu) != 0u, height, where[2]), std::memory_order_relaxed);
+}
 inline void Scene() {
     for (;;) {
         SampleLens();
+        SampleWater();
         // GET_FINAL_RENDERED_CAM_ROT(2), including scripted shot cameras.
         init(0x5B4E4C817FCC2DFBull);
         push(2);

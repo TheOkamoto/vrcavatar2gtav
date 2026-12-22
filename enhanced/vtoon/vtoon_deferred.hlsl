@@ -5,12 +5,13 @@
 #include "vtoon_emission_gen9.hlsli"
 // Generic DX12 VToon deferred directional overlay (matches Legacy MainDeferredOverlay).
 // Zero hardcoded avatar, material, slot, or scene IDs.
+#include "vtoon_underwater_gen9.hlsli"
 ByteAddressBuffer panels : register(t0, space3);
 cbuffer Scene : register(b0, space3) {
     float3 viewBack; float outdoor;
     float3 viewRight; float hour;
     uint allowUntagged; float alphaBoost; uint unityHair; uint layer;
-    float deferredGain; uint bumpMode; uint maskDims; uint overlayFlags;
+    float deferredGain; uint cameraDepthBits; uint maskDims; uint overlayFlags;  // cameraDepthBits: metres under water as float bits
 };
 ByteAddressBuffer opaqueMask : register(t3, space3);
 SamplerState atlasSampler : register(s0, space3);
@@ -336,6 +337,10 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
 #endif
         discard;
     }
+    // Under water the light does not reach the skin the way it does in the air; without this the avatar glowed white (upward faces took
+    // the full sun, and the reflection and rim light with it) while the Legacy, which keeps the game's own lighting, stays dark.
+    // It scales the whole lit colour, the emission below is the avatar's own light and stays.
+    shaded *= VToonUnderwaterLight(asfloat(cameraDepthBits));
     // Emission is light of its own, added unlit (Legacy MainDeferredOverlay). `layer` carries the seconds as float bits.
     if (!onOutline) shaded += VToonAnimEmission(uv, charBank, asfloat(layer));
 

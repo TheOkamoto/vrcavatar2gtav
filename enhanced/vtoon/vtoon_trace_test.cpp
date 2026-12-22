@@ -219,6 +219,11 @@ int main() {
         if (low.outlineScale != 0.1f || high.outlineScale != 10.f) return 70;
         if (commented.outlineScale != 0.5f) return 71;
         if (fresh.rainWetness != 1.f || soaked.rainWetness != 1.5f || dry.rainWetness != 0.f) return 72;
+        // camera under the water: depth below the surface, 0 for air, a failed native, nonsense and absurd depths
+        if (vtoon_gen9::UnderwaterDepth(true, 0.5f, -0.6f) < 1.0999f || vtoon_gen9::UnderwaterDepth(true, 0.5f, -0.6f) > 1.1001f) return 75;
+        if (vtoon_gen9::UnderwaterDepth(true, 0.5f, 2.f) != 0.f || vtoon_gen9::UnderwaterDepth(false, 0.5f, -3.f) != 0.f) return 76;
+        if (vtoon_gen9::UnderwaterDepth(true, std::nanf(""), 0.f) != 0.f || vtoon_gen9::UnderwaterDepth(true, 0.f, std::nanf("")) != 0.f) return 77;
+        if (vtoon_gen9::UnderwaterDepth(true, 0.f, -5000.f) != 200.f) return 78;
         std::puts("PASS outline keys: defaults, off switch, clamped scale, long inline comment, rain_wetness limits");
     }
     {

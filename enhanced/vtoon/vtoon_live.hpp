@@ -759,6 +759,9 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 // rain_wetness for the translucent pass: 5 bits (steps of 0.05 up to 1.5) in the free bits 11..15 of reservedTwo
                 const float rain = (std::min)(1.5f, (std::max)(0.f, cfg.rainWetness));
                 lighting.reservedTwo |= UINT(std::lround(rain * (31.f / 1.5f))) << 11;
+                // camera depth under the water in steps of 1/16 m (up to 15.9 m) in bits 8..15 of layer (bits 0..7: the hair layer)
+                const float underwater = vtoon_gen9::cameraDepth.load(std::memory_order_relaxed);
+                lighting.layer |= (std::min)(255u, UINT(std::lround(underwater * 16.f))) << 8;
             }
             list->SetGraphicsRootShaderResourceView(3, vtoon_gen9::masks->GetGPUVirtualAddress());
             list->SetGraphicsRoot32BitConstants(4,UINT(sizeof(lighting)/4),&lighting,0);
@@ -770,7 +773,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 if (preview->hair) {
                     originalState(list,preview->hair.Get());
                     originalDraw(list,indices,instances,start,base,first);
-                    list->SetGraphicsRoot32BitConstant(4,2,UINT(offsetof(vtoon_gen9::Lighting,layer)/4));
+                    list->SetGraphicsRoot32BitConstant(4,(lighting.layer & ~0xFFu) | 2u,UINT(offsetof(vtoon_gen9::Lighting,layer)/4)); // layer 2, the depth bits stay
                     splitDraws.fetch_add(1,std::memory_order_relaxed);
                 }
             }
@@ -880,7 +883,11 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
         std::memcpy(&lighting.layer, &emissionSeconds, sizeof(lighting.layer)); // the overlay reads asfloat(layer)
     }
     lighting.bumpiness = cfg.deferredGain;
-    lighting.bumpMode = cfg.bumpMode;
+    {
+        // the overlay shader reads no bump mode; the field carries the camera depth under water as float bits
+        const float underwater = vtoon_gen9::cameraDepth.load(std::memory_order_relaxed);
+        std::memcpy(&lighting.bumpMode, &underwater, sizeof(lighting.bumpMode));
+    }
     lighting.reservedOne = (vtoon_gen9::g_transfer.capacityW & 0xFFFFu) |
                            ((vtoon_gen9::g_transfer.capacityH & 0xFFFFu) << 16);
     const UINT px10 = (std::min)(63u, UINT(std::round(cfg.outlinePx * 10.f)));

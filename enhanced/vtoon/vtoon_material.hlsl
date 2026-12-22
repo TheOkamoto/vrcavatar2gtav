@@ -23,6 +23,7 @@ Texture2D<float4> diffuseAtlas : register(t0, space1);
 #endif
 #if defined(VTOON_FORWARD) || defined(VTOON_PARITY)
 #include "vtoon_wet_core_gen9.hlsli"
+#include "vtoon_underwater_gen9.hlsli"
 cbuffer Gen9DrawMatrices : register(b2, space0) { float4 g9DrawMtx[16]; };
 cbuffer Gen9PedConstants : register(b7, space0) { float4 g9PedConst[16]; };
 cbuffer Gen9PedWater     : register(b9, space0) { float4 g9PedWater[16]; };
@@ -341,8 +342,9 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     if (hair) n = normalize(float3(n.xy,lerp(n.z,max(n.z,0.20),0.80)));
 #endif
 #ifdef VTOON_FORWARD
-    // Same two layer IDs as Legacy. Shinano's HIGH vertex alpha is 255.
-    if ((layer == 1 && !hair) || (layer == 2 && hair)) discard;
+    // Same two layer IDs as Legacy. Shinano's HIGH vertex alpha is 255. (bits 8..15 of layer carry the camera depth under water)
+    const uint layerId = layer & 0xFFu;
+    if ((layerId == 1 && !hair) || (layerId == 2 && hair)) discard;
     float opacity = saturate(texel.a * alphaBoost);
     if (opacity < 0.008) discard;
 #endif
@@ -445,6 +447,8 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         1.0,natAo,charLight0.x,charLight0.y,charLight0.z,charLight0.w,charLight1.x,charLight1.y,
         mask,shadow,m,diffuseAtlas,atlasSampler,3.0,camRight,up,0.0,uv,deriv);
 #ifdef VTOON_FORWARD
+    // camera under the water: the lit colour fades with the depth (bits 8..15 of layer, steps of 1/16 m), the emission below does not
+    lit *= VToonUnderwaterLight(float((layer >> 8) & 0xFFu) * (1.0 / 16.0));
     // emission is light of its own, added unlit like the Legacy MainForwardAlpha; bumpMode carries the clock (see Draw)
     lit += VToonAnimEmission(uv, charBank, asfloat(bumpMode));
 #endif

@@ -45,6 +45,15 @@ inline std::atomic<UINT64> frame{};
 // Lens of the camera that rendered the last frame, sampled by the script thread like the angles above: screen heights per metre
 // of view depth per unit of reversed-Z depth, 0.5 / (tan(fov / 2) * near). 0 while the lens is unknown or odd.
 inline std::atomic<float> outlineLens{};
+// Metres the rendered camera sits below the water surface (0 above it or when unknown), sampled by the script thread. The overlay
+// scales the sun and the ambient down with it, the way the game's own lighting is dark under water.
+inline std::atomic<float> cameraDepth{};
+// Depth of the camera under the water from GET_WATER_HEIGHT: 0 unless the native found water and the numbers are sane; capped at 200 m.
+inline float UnderwaterDepth(bool foundWater, float waterHeight, float cameraZ) {
+    if (!foundWater || !std::isfinite(waterHeight) || !std::isfinite(cameraZ)) return 0.f;
+    const float depth = waterHeight - cameraZ;
+    return depth > 0.f ? (depth < 200.f ? depth : 200.f) : 0.f;
+}
 // Positive float as the 15 value bits of a half (sign bit dropped), for the free upper bits of the overlay flags; 0 when it does not fit.
 inline UINT HalfBitsFromFloat(float value) {
     if (!(value > 0.f) || !std::isfinite(value)) return 0u;
