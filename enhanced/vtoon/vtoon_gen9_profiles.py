@@ -48,6 +48,10 @@ FIELDS = dict(
 )
 
 
+# Older exports lack some keys: a missing key reads as "feature off" instead of a KeyError.
+INI_DEFAULTS = {"matcap_tile": "-1", "outline_color": "0, 0, 0", "outline_width": "0"}
+
+
 def vector(section, fields):
     vals = [float(component) for field in fields.split() for component in section[field].split(",")]
     if len(vals) > 4:
@@ -83,7 +87,7 @@ def resolve_char_section(ini, ped_name):
 def generate(ped, ped_name="player_zero"):
     manifest = json.loads((ped / "3_textures_gtav/atlas_manifest.json").read_text(encoding="utf-8-sig"))
     package = profile_folder(ped)
-    ini = configparser.ConfigParser(defaults={"matcap_tile": "-1"}, interpolation=None)
+    ini = configparser.ConfigParser(defaults=INI_DEFAULTS, interpolation=None)
     with (package / "GTAVVToon.ini").open(encoding="utf-8-sig") as stream:
         ini.read_file(stream)
     char_section, char_id = resolve_char_section(ini, ped_name)
@@ -216,9 +220,12 @@ def read_emission_effects(ini, char_section="Char_1"):
     if char_section not in ini:
         return effects
     for number in range(MAX_EMISSION_EFFECTS):
-        raw = ini[char_section].get(f"emis_anim{number}", "").strip()
-        values = [float(part) for part in raw.split(",")] if raw else []
-        if len(values) == EMISSION_FLOATS:
+        raw = ini[char_section].get(f"emis_anim{number}", "").split(";")[0].split("#")[0].strip()
+        try:
+            values = [float(part) for part in raw.split(",")] if raw else []
+        except ValueError:
+            values = []  # the Legacy ignores a malformed line too
+        if len(values) == EMISSION_FLOATS and all(math.isfinite(value) for value in values):
             effects.extend([[0.0] * EMISSION_FLOATS] * (number - len(effects)))
             effects.append(values)
     return effects
@@ -251,7 +258,7 @@ def write_emission_bin(output_path, package, ini, char_section="Char_1"):
 def _emit_char_block(ped, ped_name):
     manifest = json.loads((ped / "3_textures_gtav/atlas_manifest.json").read_text(encoding="utf-8-sig"))
     package = profile_folder(ped)
-    ini = configparser.ConfigParser(defaults={"matcap_tile": "-1"}, interpolation=None)
+    ini = configparser.ConfigParser(defaults=INI_DEFAULTS, interpolation=None)
     with (package / "GTAVVToon.ini").open(encoding="utf-8-sig") as stream:
         ini.read_file(stream)
     char_section, char_id = resolve_char_section(ini, ped_name)
@@ -393,7 +400,7 @@ if __name__ == "__main__":
         entries.append((Path(raw_path), raw_name.strip()))
     if len(entries) == 1:
         package_dir = profile_folder(args.ped)
-        ini_cfg = configparser.ConfigParser(defaults={"matcap_tile": "-1"}, interpolation=None)
+        ini_cfg = configparser.ConfigParser(defaults=INI_DEFAULTS, interpolation=None)
         with (package_dir / "GTAVVToon.ini").open(encoding="utf-8-sig") as stream:
             ini_cfg.read_file(stream)
         char_section, char_id = resolve_char_section(ini_cfg, resolved_ped)

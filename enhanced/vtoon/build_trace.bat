@@ -20,6 +20,10 @@ dxc.exe -T ps_6_0 -E MainInputs -WX "%src%vtoon_inputs.hlsl" -Fh vtoon_inputs.in
 set "flags=/I. /nologo /O2 /EHsc /std:c++17 /MT /W4 /utf-8"
 if not defined VTOON_PACKAGE set "VTOON_PACKAGE=%out%\..\..\npcs\player_zero"
 if not defined VTOON_PED_NAME set "VTOON_PED_NAME=player_zero"
+if defined VTOON_EXTRA_PED2 if not defined VTOON_EXTRA_PED (
+  echo VTOON_EXTRA_PED2 needs VTOON_EXTRA_PED to be set first
+  goto failed
+)
 if defined VTOON_EXTRA_PED2 (
   python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" || goto failed
 ) else if defined VTOON_EXTRA_PED (

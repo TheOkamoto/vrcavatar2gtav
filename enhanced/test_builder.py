@@ -69,6 +69,13 @@ class BuilderTest(unittest.TestCase):
             self.run_cli("--verbose", "--source", "scene.unity", "--target-ped", "player_zero", "--animator-ndmf-bake", "bake.json")
             self.assertEqual(builder.os.environ["VRC2GTAV_VERBOSE"], "1")
 
+    def test_quiet_wins_over_verbose_and_verbose_beats_the_environment(self):
+        # apply_verbosity writes its decision to the environment, so every case gets a fresh one
+        for arguments, expected in ((["--verbose", "--quiet"], False), (["--verbose"], True), ([], False)):
+            with patch.dict(builder.os.environ, {"VRC2GTAV_VERBOSE": "0"}):
+                with patch.object(sys, "argv", ["builder.py", *arguments]):
+                    self.assertEqual(builder.apply_verbosity(), expected, arguments)
+
     def test_verbosity_notice_exists_in_three_languages(self):
         from i18n_catalog_core_layer import CORE_TRANSLATION_CATALOG as catalog
         notice = catalog["builder.verbosity_notice"]

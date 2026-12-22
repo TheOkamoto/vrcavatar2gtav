@@ -125,6 +125,14 @@ class EnhancedProfileFolderTest(unittest.TestCase):
             os.utime(ped / "3_textures_gtav" / "GTAVVToon.ini", (3_000_000_000, 3_000_000_000))
             self.assertEqual(profiles.profile_folder(ped).name, "3_textures_gtav")
 
+    def test_export_without_outline_keys_means_outline_disabled(self):
+        # An export made before the outline keys existed gave a KeyError that stopped the whole profile build
+        profiles = load_profiles_module()
+        ini = configparser.ConfigParser(defaults=profiles.INI_DEFAULTS, interpolation=None)
+        ini.read_string("[Char_1]\nmatcap_tile = 1\n")
+        literal = profiles.vector(ini["Char_1"], profiles.FIELDS["outlineColor"])
+        self.assertEqual(literal, "float4(0.0000000, 0.0000000, 0.0000000, 0.0000000)")
+
     def test_profile_folder_without_export_raises(self):
         profiles = load_profiles_module()
         with tempfile.TemporaryDirectory() as raw:

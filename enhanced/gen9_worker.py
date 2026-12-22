@@ -214,7 +214,9 @@ def main(job_path: str) -> None:
     sources = {rel: Path(source) for rel, source in job["sources"].items()}
     # A rebuild into the same work folder finds the previous conversion here; conversion is nondeterministic, so
     # stale files must not mix with the new ones.
-    shutil.rmtree(out, ignore_errors=True)
+    # No ignore_errors: a file locked by an antivirus or Explorer must fail here with its own name, not later as FileExistsError.
+    if out.exists():
+        shutil.rmtree(out)
     out.mkdir(parents=True)
 
     # Conversion is nondeterministic. Reuse one result per content so RPF deduplication still works.

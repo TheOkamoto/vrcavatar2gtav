@@ -26,21 +26,24 @@ def destination(options, results):
 
 def apply_verbosity():
     """Verbose by default, like the Legacy manager and the Unity window: the pipeline logger prints every detail.
-    `--quiet` (or VRC2GTAV_VERBOSE=0) silences the detail; `--verbose` is accepted for parity. The progress bar stays
-    either way: it already prints every line above the pinned bar and only turns itself off when stdout is not a terminal."""
+    `--quiet` (or VRC2GTAV_VERBOSE=0) silences the detail and wins over `--verbose`, which overrides the environment. The
+    progress bar stays either way: it already prints every line above the pinned bar and only turns itself off when stdout
+    is not a terminal."""
     quiet = "--quiet" in sys.argv
     forced = "--verbose" in sys.argv
     sys.argv[:] = [arg for arg in sys.argv if arg not in ("--quiet", "--verbose")]
     setting = os.environ.get("VRC2GTAV_VERBOSE", "").strip().lower()
-    verbose = forced or not (quiet or setting in ("0", "false", "no"))
+    verbose = not quiet and (forced or setting not in ("0", "false", "no"))
     os.environ["VRC2GTAV_VERBOSE"] = "1" if verbose else "0"
     return verbose
 
 
 def main():
-    if apply_verbosity():
-        print(gen9.project_i18n.translate("builder.verbosity_notice"), flush=True)
+    verbose = apply_verbosity()
     with gen9.terminal_progress.progress_bar(lambda: gen9.project_i18n.translate("progress.bar_label")):
+        # inside the bar: the notice then reaches the mirrored log file too
+        if verbose and not {"-h", "--help"} & set(sys.argv):
+            print(gen9.project_i18n.translate("builder.verbosity_notice"), flush=True)
         # PipelineLogger appends stage diagnostics to the same path otherwise,
         # corrupting the live console mirror when the next progress line arrives.
         mirror = os.environ.pop("VRC2GTAV_LOG_FILE", None) if gen9.terminal_progress._active else None
