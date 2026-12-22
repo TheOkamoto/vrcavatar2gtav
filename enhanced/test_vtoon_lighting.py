@@ -51,6 +51,18 @@ class InteriorAmbientTest(unittest.TestCase):
         self.assertIn("lerp(natScale, natScale * natScale, isIndoors)", overlay)
 
 
+class ArtificialAmbientGateTest(unittest.TestCase):
+    def test_outdoor_artificial_ambient_is_gated_like_the_legacy_gbuffer(self):
+        # The Legacy writes its own artificial occlusion times max(saturate(indoorFlag + dirAmbientColour.w), 0.25). Without the
+        # gate the exterior lamp ambient reached the face in full: at night the cheek had R 116 / B 115 where Legacy has 87 / 133,
+        # and at 18h in front of the house it was 6% too dark.
+        overlay = shader_code("vtoon_deferred.hlsl")
+        gate = "artOcc *= max(saturate(isIndoors + g9DirAmbColour.w), 0.25);"
+        self.assertIn(gate, overlay)
+        # the gate acts before the occlusion is squared into the ambient, as in the Legacy
+        self.assertLess(overlay.index(gate), overlay.index("lerp(extAmb, intAmb, isIndoors) * (artOcc * artOcc)"))
+
+
 class LightTransferSmoothingTest(unittest.TestCase):
     def test_translucent_hair_transfer_searches_more_directions_with_wider_block(self):
         # 12 directions and a 3 px block left blotches in the middle of the bangs at low sun (roughness 11.9 against

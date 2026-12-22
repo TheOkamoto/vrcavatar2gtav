@@ -256,7 +256,11 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         float natAoSky = lerp(natScale, natScale * natScale, isIndoors);
         // Interior: Legacy scales the artificial ambient by the G-buffer artificial occlusion squared (t15.y, same
         // encoding as the natural one); without it every interior pixel got the full intAmb and the avatar glowed.
-        const float artOcc = VToonNaturalAo(g9Aux.Load(int3(px, 0)).y);
+        float artOcc = VToonNaturalAo(g9Aux.Load(int3(px, 0)).y);
+        // Legacy writes its own artificial AO: vertAo * ... * max(saturate(indoorFlag + dirAmbientColour.w), 0.25). Outdoors the
+        // artificial (street lamp) ambient is cut to a quarter unless the directional ambient says otherwise; without it the
+        // night face took the full lamp colour (R 116 against 87 in Legacy, B 115 against 133) and the 18h face was too dark.
+        artOcc *= max(saturate(isIndoors + g9DirAmbColour.w), 0.25);
         // Legacy: artificial ambient (exterior or interior) times the artificial occlusion squared; a fixed 0.45 of the
         // exterior term made night skin warm and bright (street-lamp colour) where Legacy is cold moonlight.
         float3 artAmb = lerp(extAmb, intAmb, isIndoors) * (artOcc * artOcc);
