@@ -32,6 +32,7 @@ static uint vtoonActivePanelBase = 0u;
 float4 PackedMatcap(float2 uv) {
     return Panel(vtoonActivePanelBase + 1536u * 512u + 2048u * 2048u, 1024u, int2(1024, 512), uv);
 }
+#include "vtoon_wet_gen9.hlsli"
 #include "vtoon_buffer_core.hlsli"
 #include "vtoon_profiles.hlsli"
 #ifdef VTOON_USE_TBN
@@ -70,7 +71,9 @@ void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal
     vtoonActivePanelBase = panelBase;
 
     float4 texel = diffuseAtlas.SampleGrad(atlasSampler, uv, uvAlongX, uvAlongY);
-    float3 base = texel.rgb;
+    // rain_wetness travels in alphaBoost, which only the translucent pass reads
+    const float wet = VToonPedWetness(pos.y, alphaBoost);
+    float3 base = VToonWetAlbedo(texel.rgb, wet);
     uint2 pixel = min(uint2(saturate(uv) * 512.0), 511u);
     uint id = (panels.Load(4u * (panelBase + pixel.y * 1536u + pixel.x)) & 255u);
     uint slotIdx = min((id + 8u) / 17u, 15u);
@@ -98,7 +101,8 @@ void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal
                       ((slotIdx & 0xFFu) << 24);
     uint meta = (maskTag & 0xFFFFu) | ((charBank & 0xFFu) << 16) |
                 (hair ? (1u << 24) : 0u) | (cloth ? (1u << 25) : 0u) |
-                (skin ? (1u << 26) : 0u) | (face ? (1u << 27) : 0u);
+                (skin ? (1u << 26) : 0u) | (face ? (1u << 27) : 0u) |
+                (uint(round(wet * 15.0)) << 28); // wetness in 4 bits for the overlay (gloss)
     const float3 lumaWeights = float3(0.2126, 0.7152, 0.0722);
     float preDeferredLum = dot(base * base, lumaWeights);
 

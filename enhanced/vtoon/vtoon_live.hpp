@@ -702,7 +702,8 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
             lighting.allowUntagged = allowUntagged ? 1u : 0u;
             const auto& cfg = CurrentOpacity();
-            lighting.alphaBoost = cfg.boost;
+            // alphaBoost is only read by the translucent pass; the mask-only pass takes rain_wetness through it
+            lighting.alphaBoost = preview->forward ? cfg.boost : cfg.rainWetness;
             lighting.unityHair = cfg.unityHair ? 1u : 0u;
             lighting.layer = preview->hair ? 1u : 0u;
             lighting.bumpiness = preview->forward ? cfg.deferredGain : 1.f;

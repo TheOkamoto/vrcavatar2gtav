@@ -205,13 +205,16 @@ int main() {
         const Opacity off = load("[Global]\r\noutline_distance = 0\r\noutline_scale = 2.5\r\n");
         const Opacity low = load("[Global]\r\noutline_scale = 0.05\r\n");
         const Opacity high = load("[Global]\r\noutline_scale = 12\r\n");
+        const Opacity soaked = load("[Global]\r\nrain_wetness = 3\r\n");
+        const Opacity dry = load("[Global]\r\nrain_wetness = 0\r\n");
         const Opacity commented = load("[Global]\r\noutline_scale = 0.5 ; multiplies the lilToon width in distance mode, a comment that is much longer than sixty-three characters\r\n");
         DeleteFileW(file);
         if (!fresh.outlineDistance || fresh.outlineScale != 1.f) return 68;
         if (off.outlineDistance || off.outlineScale != 2.5f) return 69;
         if (low.outlineScale != 0.1f || high.outlineScale != 10.f) return 70;
         if (commented.outlineScale != 0.5f) return 71;
-        std::puts("PASS outline keys: defaults, off switch, clamped scale, long inline comment");
+        if (fresh.rainWetness != 1.f || soaked.rainWetness != 1.5f || dry.rainWetness != 0.f) return 72;
+        std::puts("PASS outline keys: defaults, off switch, clamped scale, long inline comment, rain_wetness limits");
     }
     {
         // The lens factor travels in the upper bits of the overlay flags as the value bits of a half.

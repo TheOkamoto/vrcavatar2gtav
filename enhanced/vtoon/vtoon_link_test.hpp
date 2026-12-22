@@ -53,11 +53,13 @@ inline float HalfToFloat(UINT half) {
 }
 
 inline bool CheckNormalMaps(ID3D12Device* device) {
-    // the game's root signature has three descriptor tables; the shaders read the atlas and two game cbuffers
+    // the game's root signature has three descriptor tables; the shaders read the atlas and the game cbuffers: misc and lighting
+    // globals (b5, b6) and, for the wetness of the mask pass, the matrices (b2), ped constants (b7) and water (b9). One table
+    // holds b2..b9 like a ped draw does, the last one a spare cbuffer.
     D3D12_DESCRIPTOR_RANGE ranges[3]{};
     ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 5, 0, 0};
-    ranges[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 6, 0, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 8, 2, 0, 0};
+    ranges[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 10, 0, 0};
     D3D12_ROOT_PARAMETER params[3]{};
     for (UINT idx = 0; idx < 3; ++idx) {
         params[idx].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -124,7 +126,7 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     std::memset(cpu, 0, size_t(panelBytes));
     panels->Unmap(0, nullptr);
 
-    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
+    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 10,
                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     ComPtr<ID3D12DescriptorHeap> views;
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
@@ -138,6 +140,22 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
         FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
         FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return false;
     device->CreateShaderResourceView(atlas.Get(), nullptr, views->GetCPUDescriptorHandleForHeapStart());
+    // the mask shader reads the game's matrices, ped constants and water (b2, b7, b9): a zeroed buffer means a dry ped
+    auto gameConstants = Buffer(device, 256u, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!gameConstants) return false;
+    {
+        void* constants{};
+        if (FAILED(gameConstants->Map(0, nullptr, &constants))) return false;
+        std::memset(constants, 0, 256u);
+        gameConstants->Unmap(0, nullptr);
+    }
+    const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (UINT slot = 1; slot < 10; ++slot) {
+        D3D12_CONSTANT_BUFFER_VIEW_DESC view{gameConstants->GetGPUVirtualAddress(), 256u};
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr += SIZE_T(slot) * step;
+        device->CreateConstantBufferView(&view, handle);
+    }
 
     D3D12_TEXTURE_COPY_LOCATION source{}, target{};
     source.pResource = staging.Get();
@@ -167,6 +185,11 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     list->SetDescriptorHeaps(1, heaps);
     list->SetGraphicsRootSignature(root.Get());
     list->SetGraphicsRootDescriptorTable(0, views->GetGPUDescriptorHandleForHeapStart());
+    D3D12_GPU_DESCRIPTOR_HANDLE cbvTables = views->GetGPUDescriptorHandleForHeapStart();
+    cbvTables.ptr += UINT64(step);
+    list->SetGraphicsRootDescriptorTable(1, cbvTables);
+    cbvTables.ptr += UINT64(step) * 8u;
+    list->SetGraphicsRootDescriptorTable(2, cbvTables);
     list->SetGraphicsRootShaderResourceView(3, panels->GetGPUVirtualAddress());
     list->SetGraphicsRoot32BitConstants(4, 16, scene, 0);
     list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::bumpMaps.mainNormal->GetGPUVirtualAddress());
