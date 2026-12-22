@@ -39,6 +39,16 @@ class FlatLightAmbientTest(unittest.TestCase):
         self.assertNotIn("saturate(dot(dirAxis, n))", overlay)
 
 
+class InteriorAmbientTest(unittest.TestCase):
+    def test_interior_ambient_is_cut_by_the_occlusion_like_legacy(self):
+        # Legacy: artificial ambient * artAo^2 and sky ambient * naturalAo^2. Without them an avatar in a closed corridor
+        # got the full artificial ambient plus the blue sky term: bright and cold, 50% above Legacy at midday.
+        overlay = shader_code("vtoon_deferred.hlsl")
+        self.assertIn("VToonNaturalAo(g9Aux.Load(int3(px, 0)).y)", overlay)
+        self.assertIn("intAmb * (artOcc * artOcc)", overlay)
+        self.assertIn("lerp(natScale, natScale * natScale, isIndoors)", overlay)
+
+
 class TangentFrameInputsTest(unittest.TestCase):
     def test_tangent_variants_declare_the_registers_before_the_tangent(self):
         # pixel shaders link by register: without TEXCOORD3 and TEXCOORD4 the tangent lands on register 3, the

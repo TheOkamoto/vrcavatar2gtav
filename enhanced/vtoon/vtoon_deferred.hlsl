@@ -245,8 +245,13 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         // Remove natScale^2 crush (sunset/shade dipped too dark) and add gentle physically-based
         // outdoor sun-to-sky bounce so backlit golden hour (18h) stays balanced with the bright sky
         // while keeping night (22h) and interiors unchanged.
-        float natAoSky = natScale;
-        float3 artAmb = lerp(extAmb * 0.45, intAmb, isIndoors);
+        // Interior: Legacy squares the natural occlusion (naturalAo = natTmp^2). Outdoors it is ~1 and the square changes
+        // nothing; in a closed corridor it cuts the blue sky term that made the avatar cold and bright.
+        float natAoSky = lerp(natScale, natScale * natScale, isIndoors);
+        // Interior: Legacy scales the artificial ambient by the G-buffer artificial occlusion squared (t15.y, same
+        // encoding as the natural one); without it every interior pixel got the full intAmb and the avatar glowed.
+        const float artOcc = VToonNaturalAo(g9Aux.Load(int3(px, 0)).y);
+        float3 artAmb = lerp(extAmb * 0.45, intAmb * (artOcc * artOcc), isIndoors);
         ambRgb = max(skyAmb * natAoSky + artAmb, 0.001);
 
         // Exact Legacy MainDeferredOverlay sun scale (1.00x instead of crushed 0.14x!):
