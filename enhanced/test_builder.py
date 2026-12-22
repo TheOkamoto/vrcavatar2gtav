@@ -51,6 +51,42 @@ class BuilderTest(unittest.TestCase):
         self.assertEqual(selected, {0, 5})
         self.assertEqual(hair._whole_hair_strands(mesh, selected, set()), selected)
 
+    def test_verbose_is_the_default_and_the_progress_bar_stays(self):
+        with patch.object(builder.gen9.terminal_progress, "progress_bar",
+                          return_value=contextlib.nullcontext()) as bar:
+            with patch.dict(builder.os.environ, {"VRC2GTAV_VERBOSE": ""}):
+                self.run_cli("--source", "scene.unity", "--target-ped", "player_zero", "--animator-ndmf-bake", "bake.json")
+                self.assertEqual(builder.os.environ["VRC2GTAV_VERBOSE"], "1")
+        bar.assert_called_once()
+
+    def test_quiet_silences_the_detail(self):
+        with patch.dict(builder.os.environ, {"VRC2GTAV_VERBOSE": ""}):
+            self.run_cli("--quiet", "--source", "scene.unity", "--target-ped", "player_zero", "--animator-ndmf-bake", "bake.json")
+            self.assertEqual(builder.os.environ["VRC2GTAV_VERBOSE"], "0")
+
+    def test_verbose_flag_is_accepted_and_not_passed_to_the_parser(self):
+        with patch.dict(builder.os.environ, {"VRC2GTAV_VERBOSE": "0"}):
+            self.run_cli("--verbose", "--source", "scene.unity", "--target-ped", "player_zero", "--animator-ndmf-bake", "bake.json")
+            self.assertEqual(builder.os.environ["VRC2GTAV_VERBOSE"], "1")
+
+    def test_verbosity_notice_exists_in_three_languages(self):
+        from i18n_catalog_core_layer import CORE_TRANSLATION_CATALOG as catalog
+        notice = catalog["builder.verbosity_notice"]
+        for language in ("en", "ja", "pt"):
+            self.assertTrue(notice[language].strip(), language)
+            self.assertIn("--quiet", notice[language])
+
+    def test_verbose_run_prints_the_notice_and_quiet_does_not(self):
+        with patch.dict(builder.os.environ, {"VRC2GTAV_VERBOSE": ""}):
+            shown = io.StringIO()
+            with contextlib.redirect_stdout(shown):
+                self.run_cli("--source", "scene.unity", "--target-ped", "player_zero", "--animator-ndmf-bake", "bake.json")
+            self.assertIn("--quiet", shown.getvalue())
+            hidden = io.StringIO()
+            with contextlib.redirect_stdout(hidden):
+                self.run_cli("--quiet", "--source", "scene.unity", "--target-ped", "player_zero", "--animator-ndmf-bake", "bake.json")
+            self.assertNotIn("--quiet", hidden.getvalue())
+
     def test_single(self):
         for language in ("pt", "ja", "en"):
             self.run_cli("--source", "scene.unity", "--target-ped", "player_zero",

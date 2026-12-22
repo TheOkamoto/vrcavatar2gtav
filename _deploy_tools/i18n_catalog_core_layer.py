@@ -718,6 +718,11 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "Concluído",
         "ja": "完了",
     },
+    "builder.verbosity_notice": {
+        "en": "Detailed output is on. Use --quiet to hide the details.",
+        "ja": "詳細出力が有効です。詳細を隠すには --quiet を使用してください。",
+        "pt": "Saída detalhada ativada. Use --quiet para ocultar os detalhes.",
+    },
     "progress.bar_label": {
         "en": "Progress",
         "ja": "進行状況",
