@@ -80,7 +80,10 @@ class GbufferAlbedoTest(unittest.TestCase):
         # the avatar about 25% too dark at night. Indoors the scale stays until the interior ambient is derived like the Legacy.
         material = shader_code("vtoon_material.hlsl")
         self.assertIn("float3 scaledGbuf = ApplyParityGbufScale(gbufSrc, cloth, skin, hair, face, base, n, key, gbufDay);", material)
-        self.assertIn("float3 gbufLinear = defOverlayOn ? lerp(scaledGbuf, saturate(gbufSrc), direct) : scaledGbuf;", material)
+        self.assertIn("float3 gbufLinear = defOverlayOn ? lerp(scaledGbuf, saturate(gbufSrc), gbufOutdoor) : scaledGbuf;", material)
+        # without real light `direct` is a daylight estimate (0 at night): the outdoor flag must carry the weight then
+        self.assertIn("const float gbufOutdoor = hasRealG9Light ? direct : saturate(outdoor);", material)
+        self.assertIn("xferValid && m.flagsMisc.x <= 7.5", material)  # glass takes no transferred light, like the Legacy
 
 
 class TranslucentAmbientTest(unittest.TestCase):

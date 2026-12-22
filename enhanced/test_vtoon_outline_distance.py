@@ -46,6 +46,8 @@ class OutlineDistanceTest(unittest.TestCase):
         shader = code_without_comments("vtoon_deferred.hlsl")
         self.assertIn("float tapDepth = g9Depth.Load(int3(tapAt, 0)).x;", shader)
         self.assertNotIn("sameChar ? asfloat(tapM0.y) : 0.0", shader)
+        # the mask is allocated for 4K: a tap past the real screen reads depth 0 (background) and would draw a line along the edge
+        self.assertIn("min(int2(int(maskW) - 1, int(maskH) - 1), int2(g9Misc[15].xy) - 1)", shader)
 
     def test_ini_keys_default_to_distance_mode_and_reload_with_the_hotkey(self):
         opacity = code_without_comments("vtoon_opacity.hpp")

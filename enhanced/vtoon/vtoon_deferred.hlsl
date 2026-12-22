@@ -203,7 +203,8 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
             float2(0.7071, 0.7071), float2(-0.7071, 0.7071), float2(0.7071, -0.7071), float2(-0.7071, -0.7071)
         };
         [unroll] for (int tapIdx = 0; tapIdx < 8; ++tapIdx) {
-            int2 tapAt = clamp(px + int2(round(tapDirs[tapIdx] * tapPx)), int2(0, 0), int2(int(maskW) - 1, int(maskH) - 1));
+            // the mask is allocated for 4K: a tap past the real screen would read the scene depth as 0 (background) and draw a line along the edge
+            int2 tapAt = clamp(px + int2(round(tapDirs[tapIdx] * tapPx)), int2(0, 0), min(int2(int(maskW) - 1, int(maskH) - 1), int2(g9Misc[15].xy) - 1));
             // like the Legacy with a valid scene depth: the neighbour's own depth, so something drawn in front of the character
             // (a pillar, a prop) is not mistaken for background and gets no line; the background is far (reversed depth near 0)
             float tapDepth = g9Depth.Load(int3(tapAt, 0)).x;

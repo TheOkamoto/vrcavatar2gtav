@@ -30,6 +30,8 @@ class HotReloadTest(unittest.TestCase):
         self.assertIn("opacityRing[4]", live)
         self.assertIn("std::memory_order_release", live)
         self.assertIn("const auto cfg = CurrentOpacity();", live)
+        # the copy is checked: a slot is only rewritten after the head moved four steps
+        self.assertIn("opacityHead.load(std::memory_order_relaxed) - head < 3u", live)
 
     def test_reload_ignores_other_windows_and_half_saved_files(self):
         text = code_without_comments("vtoon_asi.cpp")

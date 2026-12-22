@@ -228,8 +228,15 @@ inline float EmissionSeconds() {
     static const ULONGLONG emissionStart = GetTickCount64();
     return static_cast<float>(static_cast<double>(GetTickCount64() - emissionStart) * 0.001);
 }
-inline const vtoon_gen9::Opacity& CurrentOpacity() {
-    return opacityRing[opacityHead.load(std::memory_order_acquire) & 3u];
+// A copy that is checked afterwards: the slot can only be rewritten after the head moved four steps (the writer fills slot head + k
+// before publishing it), so a copy taken while the head moved less than three steps is whole.
+inline vtoon_gen9::Opacity CurrentOpacity() {
+    for (;;) {
+        const unsigned head = opacityHead.load(std::memory_order_acquire);
+        const vtoon_gen9::Opacity copy = opacityRing[head & 3u];
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (opacityHead.load(std::memory_order_relaxed) - head < 3u) return copy;
+    }
 }
 inline void PublishOpacity(const vtoon_gen9::Opacity& value) {
     const unsigned next = opacityHead.load(std::memory_order_relaxed) + 1u;
@@ -706,7 +713,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             vtoon_gen9::Rebind(list,preview->extended.Get(),tables);
             auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
             lighting.allowUntagged = allowUntagged ? 1u : 0u;
-            const auto cfg = CurrentOpacity(); // a copy: the reload thread may reuse the slot
+            const auto cfg = CurrentOpacity(); // a checked copy: the reload thread may reuse the slot
             // alphaBoost is only read by the translucent pass; the mask-only pass takes rain_wetness through it
             lighting.alphaBoost = preview->forward ? cfg.boost : cfg.rainWetness;
             lighting.unityHair = cfg.unityHair ? 1u : 0u;
@@ -865,7 +872,7 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     vtoon_gen9::RebindDeferred(list, defPreview->extended.Get(), tables);
     auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
     lighting.allowUntagged = allowUntagged ? 1u : 0u;
-    const auto cfg = CurrentOpacity(); // a copy: the reload thread may reuse the slot
+    const auto cfg = CurrentOpacity(); // a checked copy: the reload thread may reuse the slot
     lighting.alphaBoost = cfg.boost;
     lighting.unityHair = cfg.unityHair ? 1u : 0u;
     {

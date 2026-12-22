@@ -20,6 +20,8 @@ Texture2D<float4> diffuseAtlas : register(t0, space1);
 // b6 = Legacy lighting_globals layout (b6[00] = -sunDir, b6[01] = HDR sun/moon RGB, b6[43..49] = ambient).
 #ifdef VTOON_FORWARD
 #include "vtoon_emission_gen9.hlsli"
+#endif
+#if defined(VTOON_FORWARD) || defined(VTOON_PARITY)
 #include "vtoon_wet_core_gen9.hlsli"
 cbuffer Gen9DrawMatrices : register(b2, space0) { float4 g9DrawMtx[16]; };
 cbuffer Gen9PedConstants : register(b7, space0) { float4 g9PedConst[16]; };
@@ -304,6 +306,11 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     const float rainStrength = float((reservedTwo >> 11) & 31u) * (1.5 / 31.0);
     const float wet = VToonWetFrom(g9PedConst[3].z, g9PedWater[0], worldPos.z - g9DrawMtx[3].z + kVToonPedOriginAboveFeet, rainStrength);
     base = VToonWetAlbedo(base, wet);
+#elif defined(VTOON_PARITY)
+    // The opaque pass writes the albedo the game's local lights read: wet like MainMaskOnly (height from the screen position,
+    // rain_wetness in alphaBoost, which only the translucent pass reads as an opacity boost)
+    base = VToonWetAlbedo(base, VToonWetFrom(g9PedConst[3].z, g9PedWater[0],
+        VToonHeightFromScreen(g9DrawMtx[11], g9DrawMtx[10], pos.y, g9Misc[15].y) + kVToonPedOriginAboveFeet, alphaBoost));
 #endif
     float4 mask = Panel(panelBase,1536,int2(512,512),uv);
     // Select the discrete profile without interpolating slot numbers at seams.
@@ -459,7 +466,8 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     const bool xferDebug = ((reservedTwo >> 9) & 1u) != 0u;
     // Pass raw EvaluateLilToonSurface HDR `lit` (NOT ApplyParityGbufScale 0.50^2) so
     // TransferDeferredLightGen9 matches MainDeferredOverlay luminance 1:1 without crushing bangs.
-    if (xferValid) {
+    // like the Legacy MainForwardAlpha, glass (slot type 8) takes no light from the opaque neighbours: its own emission would be wiped out
+    if (xferValid && m.flagsMisc.x <= 7.5) {
         // read only here: without the buffers nothing is bound to opaqueMask
         const uint xferTag = MaskTagOf(opaqueMask.Load(kMaskLitFrame));
         int2 pxPos = clamp(int2(pos.xy), int2(0, 0), int2(int(xferW) - 1, int(xferH) - 1));
@@ -512,7 +520,8 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     // face came out 14% too bright (179 163 142 against 157 142 123) because the interior ambient of the overlay is still above the
     // Legacy's, which derives its own artificial occlusion; `direct` is the outdoor weight of this pixel.
     float3 scaledGbuf = ApplyParityGbufScale(gbufSrc, cloth, skin, hair, face, base, n, key, gbufDay);
-    float3 gbufLinear = defOverlayOn ? lerp(scaledGbuf, saturate(gbufSrc), direct) : scaledGbuf;
+    const float gbufOutdoor = hasRealG9Light ? direct : saturate(outdoor); // without real light `direct` is the daylight estimate, not the outdoor weight
+    float3 gbufLinear = defOverlayOn ? lerp(scaledGbuf, saturate(gbufSrc), gbufOutdoor) : scaledGbuf;
     // opaqueMask is written by dedicated [earlydepthstencil] MainMaskOnly (vtoon_mask.hlsl)
     // so hardware DepthFunc=EQUAL rejects occluded teeth, tongue, and body skin BEFORE Store4.
     lit = gbufLinear;

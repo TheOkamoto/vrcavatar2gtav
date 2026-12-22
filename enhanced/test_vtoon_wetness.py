@@ -49,6 +49,12 @@ class WetnessTest(unittest.TestCase):
         self.assertIn("VToonWetFrom(g9PedConst[3].z, g9PedWater[0], worldPos.z - g9DrawMtx[3].z + kVToonPedOriginAboveFeet, rainStrength)", material)
         self.assertIn("base = VToonWetAlbedo(base, wet);", material)
 
+    def test_opaque_material_pass_is_wet_too(self):
+        # The albedo that the game's local lights read is written by the opaque MainMaterial: it was dry under rain while the mask was wet
+        material = code_without_comments("vtoon_material.hlsl")
+        self.assertIn("#if defined(VTOON_FORWARD) || defined(VTOON_PARITY)", material)
+        self.assertIn("VToonHeightFromScreen(g9DrawMtx[11], g9DrawMtx[10], pos.y, g9Misc[15].y) + kVToonPedOriginAboveFeet, alphaBoost));", material)
+
     def test_rain_strength_reaches_both_passes(self):
         live = code_without_comments("vtoon_live.hpp")
         self.assertIn("lighting.alphaBoost = preview->forward ? cfg.boost : cfg.rainWetness;", live)
