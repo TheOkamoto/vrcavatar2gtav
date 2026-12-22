@@ -28,6 +28,17 @@ class DeferredOverlayInputsTest(unittest.TestCase):
         self.assertIn("stencil & 8u", helpers)
 
 
+class FlatLightAmbientTest(unittest.TestCase):
+    def test_overlay_ambient_follows_the_flat_light_normal_like_legacy(self):
+        # Legacy lights an avatar with one colour (flat_light = 1): the sky ambient comes from the flat light normal.
+        # Using each pixel's own normal took ambient off vertical surfaces: the face went darker and orange at low sun.
+        overlay = shader_code("vtoon_deferred.hlsl")
+        self.assertIn("max(0.0, lightNormal.z + g9NatAmb0.w)", overlay)
+        self.assertIn("saturate(dot(dirAxis, lightNormal))", overlay)
+        self.assertNotIn("max(0.0, n.z + g9NatAmb0.w)", overlay)
+        self.assertNotIn("saturate(dot(dirAxis, n))", overlay)
+
+
 class TangentFrameInputsTest(unittest.TestCase):
     def test_tangent_variants_declare_the_registers_before_the_tangent(self):
         # pixel shaders link by register: without TEXCOORD3 and TEXCOORD4 the tangent lands on register 3, the

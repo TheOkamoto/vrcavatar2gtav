@@ -233,12 +233,13 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         direct = 1.0 - isIndoors;
         key = normalize(-g9DirLight.xyz);
 
-        float ambFactor = max(0.0, n.z + g9NatAmb0.w) * g9NatAmb1.w;
+        // Legacy: one light colour per avatar (flat_light = 1); the ambient follows the flat light normal, not each pixel's
+        float ambFactor = max(0.0, lightNormal.z + g9NatAmb0.w) * g9NatAmb1.w;
         float3 natBase = g9NatAmb0.xyz * ambFactor + g9NatAmb1.xyz;
         float3 intAmb = g9IntAmb0.xyz * ambFactor + g9IntAmb1.xyz;
         float3 extAmb = g9ExtAmb0.xyz * ambFactor + g9ExtAmb1.xyz;
         float3 dirAxis = float3(g9IntAmb1.w, g9ExtAmb0.w, g9ExtAmb1.w);
-        float3 skyAmb = g9DirAmbColour.xyz * saturate(dot(dirAxis, n)) + natBase;
+        float3 skyAmb = g9DirAmbColour.xyz * saturate(dot(dirAxis, lightNormal)) + natBase;
         // Match Legacy combinedAmbient indoors using native outdoor flag (0 indoors, 1 outdoors/patio),
         // leaving outdoor day (09h/13h/18h), night (22h), and family_1_int patio (22h) 100% unchanged.
         // Remove natScale^2 crush (sunset/shade dipped too dark) and add gentle physically-based
