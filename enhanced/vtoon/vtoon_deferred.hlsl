@@ -251,7 +251,9 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         // Interior: Legacy scales the artificial ambient by the G-buffer artificial occlusion squared (t15.y, same
         // encoding as the natural one); without it every interior pixel got the full intAmb and the avatar glowed.
         const float artOcc = VToonNaturalAo(g9Aux.Load(int3(px, 0)).y);
-        float3 artAmb = lerp(extAmb * 0.45, intAmb * (artOcc * artOcc), isIndoors);
+        // Legacy: artificial ambient (exterior or interior) times the artificial occlusion squared; a fixed 0.45 of the
+        // exterior term made night skin warm and bright (street-lamp colour) where Legacy is cold moonlight.
+        float3 artAmb = lerp(extAmb, intAmb, isIndoors) * (artOcc * artOcc);
         ambRgb = max(skyAmb * natAoSky + artAmb, 0.001);
 
         // Exact Legacy MainDeferredOverlay sun scale (1.00x instead of crushed 0.14x!):

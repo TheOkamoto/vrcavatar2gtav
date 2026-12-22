@@ -45,7 +45,9 @@ class InteriorAmbientTest(unittest.TestCase):
         # got the full artificial ambient plus the blue sky term: bright and cold, 50% above Legacy at midday.
         overlay = shader_code("vtoon_deferred.hlsl")
         self.assertIn("VToonNaturalAo(g9Aux.Load(int3(px, 0)).y)", overlay)
-        self.assertIn("intAmb * (artOcc * artOcc)", overlay)
+        self.assertIn("lerp(extAmb, intAmb, isIndoors) * (artOcc * artOcc)", overlay)
+        # a fixed 0.45 of the exterior artificial ambient made night skin warm where Legacy is cold moonlight
+        self.assertNotIn("extAmb * 0.45", overlay)
         self.assertIn("lerp(natScale, natScale * natScale, isIndoors)", overlay)
 
 
