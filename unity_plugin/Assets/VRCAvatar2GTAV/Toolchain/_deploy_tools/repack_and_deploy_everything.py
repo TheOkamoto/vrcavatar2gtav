@@ -29,7 +29,7 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 # Add current directory to sys.path so shared helpers import in both layouts.
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -489,10 +489,39 @@ def preflight_protagonist_guard() -> None:
     )
 
 
-def deploy_candidate_archives() -> Dict[Path, Optional[Path]]:
+def _normalized_peds(requested_peds: Optional[Sequence[str]]) -> List[str]:
+    names = [npc_registry_helper.normalize_ped_model_name(name) for name in (requested_peds or ()) if str(name).strip()]
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def estimate_extraction_bytes(requested_peds: Optional[Sequence[str]], forced_peds: Optional[Sequence[str]] = None) -> int:
+    """Room the staging extractions of the requested peds will take: about the size of the archive each one is extracted from,
+    for the peds whose staging does not exist yet (or that are re-extracted on purpose)."""
+    registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
+    forced = set(_normalized_peds(forced_peds))
+    seen_dirs: set = set()
+    total_bytes = 0
+    for ped_name in _normalized_peds(requested_peds):
+        try:
+            location = npc_registry_helper.resolve_ped_location(ped_name, registered.get(ped_name), ped_name in forced)
+            info = npc_registry_helper.get_npc_staging_paths(ped_name, location)
+            extracted_dir = Path(info["outer_extracted_dir"])
+            source = Path(info["outer_game_rpf"]) if Path(info["outer_game_rpf"]).is_file() else Path(info["vanilla_outer_rpf"])
+        except (KeyError, OSError, ValueError, RuntimeError):
+            continue
+        if (ped_name in forced or not extracted_dir.is_dir()) and str(extracted_dir) not in seen_dirs and source.is_file():
+            seen_dirs.add(str(extracted_dir))
+            total_bytes += source.stat().st_size
+    return total_bytes
+
+
+def deploy_candidate_archives(
+    requested_peds: Optional[Sequence[str]] = None, forced_peds: Optional[Sequence[str]] = None
+) -> Dict[Path, Optional[Path]]:
     """The game archives this tool can overwrite, each with the file the repack leaves in staging for it (None when unknown).
 
-    The archives named in the cfg plus those of the NPCs it has registered. Archives of other authors that happen to sit in
+    The archives named in the cfg, those of the NPCs it has registered and those of the peds this run is about to build
+    (their destination is looked up now, so a refusal comes before anything is written). Archives of other authors that happen to sit in
     `mods/` are never touched by the deploy, so they never count."""
     rpf_paths_cfg = project_paths.get_rpf_paths()
     candidates: Dict[Path, Optional[Path]] = {}
@@ -501,7 +530,13 @@ def deploy_candidate_archives() -> Dict[Path, Optional[Path]]:
             modded_key = key_name[: -len("_game_rpf")] + "_modded_rpf"
             modded_path = rpf_paths_cfg.get(modded_key)
             candidates[Path(path_value)] = Path(modded_path) if modded_path else None
-    registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
+    registered = dict(npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {}))
+    forced = set(_normalized_peds(forced_peds))
+    for ped_name in _normalized_peds(requested_peds):
+        try:  # the same choice the build makes (registered while valid, else found now, always found when re-extracting)
+            registered[ped_name] = {"location": npc_registry_helper.resolve_ped_location(ped_name, registered.get(ped_name), ped_name in forced)}
+        except (KeyError, OSError, ValueError, RuntimeError):
+            continue
     for ped_name, npc_entry in sorted(registered.items()):
         try:
             ped_info = npc_registry_helper.get_npc_staging_paths(ped_name, npc_entry["location"])
@@ -513,20 +548,86 @@ def deploy_candidate_archives() -> Dict[Path, Optional[Path]]:
     return candidates
 
 
-def preflight_deploy() -> None:
+def preflight_deploy(requested_peds: Optional[Sequence[str]] = None, forced_peds: Optional[Sequence[str]] = None) -> None:
     """Everything a deploy can refuse, checked once and up front: the protagonist guard and the worst-case backup space."""
     deploy_safety_helper.start_independent_operation()
     preflight_protagonist_guard()
     if not project_paths.has_project_config_file():
         return
-    candidates = deploy_candidate_archives()
-    deploy_safety_helper.assert_backup_space(
-        list(candidates),
-        project_paths.get_backups_dir(),
-        project_paths.get_gtav_root_dir(),
-        project_paths.get_staging_dir(),
-        staging_outputs=candidates,
-    )
+    if not deploy_safety_helper.space_already_checked():
+        candidates = deploy_candidate_archives(requested_peds, forced_peds)
+        deploy_safety_helper.assert_backup_space(
+            list(candidates),
+            project_paths.get_backups_dir(),
+            project_paths.get_gtav_root_dir(),
+            project_paths.get_staging_dir(),
+            staging_outputs=candidates,
+            staging_extra_bytes=estimate_extraction_bytes(requested_peds, forced_peds),
+        )
+        if deploy_safety_helper.is_operation_pinned() and len(_normalized_peds(requested_peds)) > 1:
+            deploy_safety_helper.mark_space_checked()  # a batch: its slots (and their processes) do not refuse halfway through
+    if requested_peds:
+        backup_requested_destinations(requested_peds, forced_peds)
+
+
+def _ped_destinations(ped_name: str, location: Dict[str, Any]) -> Dict[Path, Optional[Path]]:
+    """Game archives one ped overwrites, each with the file the repack leaves in staging for it."""
+    info = npc_registry_helper.get_npc_staging_paths(ped_name, location)
+    targets: Dict[Path, Optional[Path]] = {
+        Path(info["outer_game_rpf"]): Path(info["outer_modded_rpf"]) if info.get("outer_modded_rpf") else None
+    }
+    for spec in info.get("dlc_override_specs") or ():
+        targets[Path(spec["game_dlc_rpf"])] = Path(spec["modded_dlc_rpf"]) if spec.get("modded_dlc_rpf") else None
+    if npc_registry_helper.npc_touches_x64v(info, location):
+        rpf_paths_cfg = project_paths.get_rpf_paths()
+        targets[Path(rpf_paths_cfg["x64v_game_rpf"])] = Path(rpf_paths_cfg["x64v_modded_rpf"]) if rpf_paths_cfg.get("x64v_modded_rpf") else None
+    return targets
+
+
+def _backup_archives(targets: Sequence[Path]) -> None:
+    for target in dict.fromkeys(targets):
+        deploy_safety_helper.backup_before_install(
+            target, project_paths.get_backups_dir(), project_paths.get_gtav_root_dir(), copy_file_with_progress
+        )
+
+
+def backup_requested_destinations(requested_peds: Sequence[str], forced_peds: Optional[Sequence[str]] = None) -> None:
+    """Back up, once and in this process, every archive the requested peds will overwrite (before any slot starts).
+
+    The slots of a batch run in processes of their own: they find these copies already made (`_already_saved`) and copy nothing,
+    so one build never makes the same backup several times nor spends the retention on look-alike sets."""
+    if not project_paths.has_project_config_file() or not deploy_safety_helper.backup_enabled():
+        return
+    registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
+    targets: List[Path] = []
+    forced = set(_normalized_peds(forced_peds))
+    for ped_name in _normalized_peds(requested_peds):
+        try:
+            location = npc_registry_helper.resolve_ped_location(ped_name, registered.get(ped_name), ped_name in forced)
+            targets.extend(_ped_destinations(ped_name, location))
+        except (KeyError, OSError, ValueError, RuntimeError):
+            continue  # an unknown ped is reported by the build itself, as before
+    _backup_archives(targets)
+
+
+def backup_destinations_before_build(ped_name: str, location: Dict[str, Any]) -> None:
+    """Safety net inside the build: the destinations it really resolved, right after the staging was extracted.
+
+    Runs before the registry and the ini files are written. Whatever the up-front work guessed (re-discovery, extractions that
+    used the room), a refusal for lack of space comes before the first write: when no batch checked the room already, the full
+    per-disk check (backups, the repack output, the temporary copy) is made again here, now that the extractions are done."""
+    if not project_paths.has_project_config_file() or not deploy_safety_helper.backup_enabled():
+        return
+    destinations = _ped_destinations(ped_name, location)
+    if not deploy_safety_helper.space_already_checked():
+        deploy_safety_helper.assert_backup_space(
+            list(destinations),
+            project_paths.get_backups_dir(),
+            project_paths.get_gtav_root_dir(),
+            project_paths.get_staging_dir(),
+            staging_outputs=destinations,
+        )
+    _backup_archives(list(destinations))
 
 
 def install_archive_to_game(source_file_path: Path, game_file_path: Path, copy_label: str) -> None:

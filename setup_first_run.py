@@ -1022,6 +1022,7 @@ def extract_vanilla_gtav_assets(force_reextract: bool = False) -> bool:
     # A game that already has our mod-installed x64v.rpf and a staging without the protagonists must not be rebuilt from the
     # vanilla archive: the next deploy would put the vanilla protagonists back (see deploy_safety_helper).
     if not force_reextract:
+        deploy_safety_helper.start_independent_operation()  # the interactive menu may have installed something a moment ago
         try:
             deploy_safety_helper.assert_protagonists_safe(
                 rpf_paths_cfg["x64v_game_rpf"],

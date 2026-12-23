@@ -34,6 +34,7 @@ try:
 except ImportError:  # pragma: no cover - package-style import
     from common_tools import vrc2gtav_i18n as project_i18n
 
+SPACE_CHECKED_ENV = "VRC2GTAV_SPACE_CHECKED"
 NO_BACKUP_ENV = "VRC2GTAV_NO_BACKUP"
 BACKUP_KEEP_ENV = "VRC2GTAV_BACKUP_KEEP"
 DEFAULT_BACKUP_KEEP = 3
@@ -54,6 +55,10 @@ SET_MARKER_TEXT = "vrc2gtav deploy backup set v1"
 
 class ProtagonistRevertError(RuntimeError):
     """The deploy would replace the installed protagonists with the vanilla ones."""
+
+
+class BackupSpaceError(RuntimeError):
+    """The disks cannot hold the backup (or the new archives) this deploy needs; nothing has been changed."""
 
 
 def backup_enabled() -> bool:
@@ -290,6 +295,7 @@ def assert_backup_space(
     gtav_root: Optional[Path] = None,
     staging_dir: Optional[Path] = None,
     staging_outputs: Optional[Dict[Path, Optional[Path]]] = None,
+    staging_extra_bytes: int = 0,
 ) -> None:
     """Refuse up front when the disks cannot hold what the deploy is about to write (nothing is changed yet).
 
@@ -297,6 +303,7 @@ def assert_backup_space(
     - the backups: every archive that has no current backup yet (on the backups disk);
     - the new archives the repacks leave in staging: one per archive, backed up or not (on the staging disk), minus the
       file already there for it, which the repack deletes before it builds the new one;
+    - the extractions the batch still has to make into staging (`staging_extra_bytes`, on the staging disk);
     - one temporary copy at a time next to each target (on the game disk), about as big as the largest archive there.
     Every new archive is taken to be about as big as the one it replaces. Each disk also keeps a 1 GiB margin."""
     if not backup_enabled():
@@ -323,7 +330,10 @@ def assert_backup_space(
         previous = (staging_outputs or {}).get(archive)
         return max(0, sizes[archive] - (previous.stat().st_size if previous is not None and Path(previous).is_file() else 0))
 
-    _add(Path(staging_dir) if staging_dir is not None else Path(backups_root), sum(_staging_need(item) for item in sizes))
+    _add(
+        Path(staging_dir) if staging_dir is not None else Path(backups_root),
+        sum(_staging_need(item) for item in sizes) + max(0, int(staging_extra_bytes)),
+    )
     largest_by_disk: Dict[str, int] = {}
     for item, item_size in sizes.items():
         disk_key = _disk_key(item)
@@ -338,7 +348,7 @@ def assert_backup_space(
         sample_path = sample_by_disk[disk_key]
         free_bytes = shutil.disk_usage(_existing_ancestor(sample_path)).free
         if free_bytes < needed_bytes:
-            raise RuntimeError(
+            raise BackupSpaceError(
                 project_i18n.translate(
                     "deploy.backup_no_space",
                     name=", ".join(sorted({item.name for item in existing_files})),
@@ -391,7 +401,7 @@ def backup_before_install(
     if _same_volume(game_file, backups_root):
         needed_bytes += file_stat.st_size  # the install then writes a temporary copy of about the same size on this volume
     if free_bytes < needed_bytes:
-        raise RuntimeError(
+        raise BackupSpaceError(
             project_i18n.translate(
                 "deploy.backup_no_space",
                 name=game_file.name,
@@ -420,11 +430,34 @@ def backup_before_install(
     return backup_file
 
 
+def space_already_checked() -> bool:
+    """True inside a batch whose parent already checked the room for all of it (the slots must not refuse halfway through)."""
+    return os.environ.get(SPACE_CHECKED_ENV, "").strip() == "1"
+
+
+def mark_space_checked() -> None:
+    """The batch-wide space check passed: this process and every process it starts (parallel slots) skip their own."""
+    os.environ[SPACE_CHECKED_ENV] = "1"
+
+
+def is_operation_pinned() -> bool:
+    return _operation_pinned
+
+
 def begin_operation() -> None:
     """Start of a command-line run: its batch shares one backup set and one 'installed by this run' memory until the process ends."""
     global _operation_pinned
     reset_session_for_tests()
+    os.environ.pop(SPACE_CHECKED_ENV, None)
     _operation_pinned = True
+
+
+def end_operation() -> None:
+    """End of a pinned command-line run (before it hands over to the interactive menu): later operations start clean."""
+    global _operation_pinned
+    _operation_pinned = False
+    os.environ.pop(SPACE_CHECKED_ENV, None)
+    reset_session_for_tests()
 
 
 def start_independent_operation() -> None:

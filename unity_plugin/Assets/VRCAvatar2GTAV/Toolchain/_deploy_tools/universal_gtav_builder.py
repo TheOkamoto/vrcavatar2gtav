@@ -1637,7 +1637,7 @@ def build_and_deploy_npc_from_source(
         # before the registry, GTAVPhysBones.ini and GTAVView.ini are written: a refused deploy must leave them as they were
         import repack_and_deploy_everything as repack_guard
 
-        repack_guard.preflight_deploy()  # every deploy follows the same rule, whatever archive this ped lives in
+        repack_guard.preflight_deploy([target_ped], [target_ped] if force_reextract else None)  # same rule for every deploy, whatever archive the ped lives in
 
     eff_build_share = float(build_share) if build_share is not None else (0.82 if deploy else 0.98)
     manifest = prepare_universal_npc_build(

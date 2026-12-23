@@ -18,9 +18,11 @@ Ensures:
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -433,12 +435,12 @@ def restore_peds_to_vanilla(
     if deploy:
         import repack_and_deploy_everything as repack_guard
 
-        repack_guard.preflight_deploy()  # before the ini and registry entries are removed: nothing is written if it would be refused later
+        repack_guard.preflight_deploy(requested)  # before the ini and registry entries are removed: nothing is written if it would be refused later
 
     restored_details: List[Dict[str, Any]] = []
     temp_deploy_entries: Dict[str, Dict[str, Any]] = {}
     restored_plan: List[tuple] = []
-    undo_root = resolved_staging / "_undo_restore"
+    undo_root = resolved_staging / f"_undo_restore_{os.getpid()}_{int(time.time())}"  # one folder per operation: a kept copy is never swept by the next one
     undo_snapshots: List[tuple] = []
     try:
         for norm_ped in requested:
@@ -645,6 +647,14 @@ def run_multi_slot_builds(
             if slot_anim is not None:
                 kwargs["animator_options"] = slot_anim
         slot_kwargs.append(kwargs)
+
+    if deploy:  # every slot's destination (chosen as the build chooses) is in the space check and backed up before the first slot writes
+        import repack_and_deploy_everything as repack_batch_guard
+
+        repack_batch_guard.preflight_deploy(
+            [slot_arguments["target_ped"] for slot_arguments in slot_kwargs],
+            [slot_arguments["target_ped"] for slot_arguments in slot_kwargs if slot_arguments["force_reextract"]],
+        )
 
     def finish_slot(slot_idx: int, res_manifest: Dict[str, Any]) -> None:
         ped_name = str(res_manifest.get("ped_name") or slot_kwargs[slot_idx]["target_ped"])

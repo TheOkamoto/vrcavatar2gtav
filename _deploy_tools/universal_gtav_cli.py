@@ -19,6 +19,17 @@ from typing import Any, Dict, List, Optional
 
 def main(builder) -> int:
     """Run the builder CLI; `builder` is the universal_gtav_builder module that owns the build functions."""
+    import deploy_safety_helper
+
+    try:
+        return _run(builder)
+    except (deploy_safety_helper.ProtagonistRevertError, deploy_safety_helper.BackupSpaceError) as refusal:
+        print(refusal, flush=True)  # a refusal of the deploy protection is a message, not a traceback
+        return 1
+
+
+def _run(builder) -> int:
+    """Body of `main`."""
     build_and_deploy_npc_from_source = builder.build_and_deploy_npc_from_source
     run_in_blender_build = builder.run_in_blender_build
     emit_progress_status = builder.emit_progress_status
@@ -260,6 +271,15 @@ def main(builder) -> int:
     ]
     if not ped_targets:
         raise ValueError("--target-ped must specify at least one target")
+
+    if should_deploy:  # the peds of this run are known now: their archives enter the space check before anything is written
+        import repack_and_deploy_everything as repack_guard_peds
+
+        try:
+            repack_guard_peds.preflight_deploy(ped_targets, ped_targets[:1] if parsed.force_reextract else None)
+        except RuntimeError as guard_error:
+            print(guard_error, flush=True)
+            return 1
 
     built_peds: List[str] = []
     ped_total = max(1, len(ped_targets))

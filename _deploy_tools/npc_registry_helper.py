@@ -729,6 +729,15 @@ def _extract_archive(archive_path: Path, target_dir: Path, *, gtav_root: Optiona
     subprocess.run(cmd, stdin=subprocess.DEVNULL, check=True)
 
 
+def resolve_ped_location(ped_name: str, registered_entry: Optional[Dict[str, Any]], force_reextract: bool = False) -> Dict[str, Any]:
+    """The location a build uses for a ped: the registered one while it is still valid (its outer archive exists) and no
+    re-extraction was asked, otherwise the one found now. The build and the deploy preflight both call this."""
+    cached = registered_entry.get("location") if (not force_reextract and isinstance(registered_entry, dict)) else None
+    if isinstance(cached, dict) and cached.get("outer_rpf") and Path(str(cached["outer_rpf"])).is_file():
+        return cached
+    return discover_npc_location(ped_name)
+
+
 def sync_nested_players_archive(
     x64v_extracted_dir: Path, rage_cli: str, secondary_atlas_size: int = 0
 ) -> bool:

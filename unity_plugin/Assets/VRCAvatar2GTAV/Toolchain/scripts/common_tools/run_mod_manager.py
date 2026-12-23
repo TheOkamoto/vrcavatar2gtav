@@ -1426,6 +1426,9 @@ def main() -> None:
     ):
         if parsed_arguments.non_interactive:
             sys.exit(0)
+        import deploy_safety_helper
+
+        deploy_safety_helper.end_operation()  # a command-line run that falls into the menu hands over a clean memory
         run_interactive_menu()
         sys.exit(0)
 

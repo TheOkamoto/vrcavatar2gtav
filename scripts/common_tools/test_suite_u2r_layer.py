@@ -1213,6 +1213,9 @@ def _slot_build_checks(print_status_result) -> bool:
             patch("universal_atlas_builder.build_universal_avatar_atlas", return_value=atlas) as compile_atlas,
             patch("universal_atlas_builder.build_atlas_ytd"),
             patch.object(batch, "repack_and_deploy_built_peds") as repack,
+            patch("repack_and_deploy_everything.preflight_deploy", lambda *_args, **_kwargs: None),
+            patch("repack_and_deploy_everything.preflight_protagonist_guard", lambda: None),
+            patch("repack_and_deploy_everything.backup_destinations_before_build", lambda *_args, **_kwargs: None),
             patch("vrc2gtav_i18n.set_active_language"),
         ):
             for flags in (["--target-character", "michael"], ["--slots-json", str(slots_file)]):

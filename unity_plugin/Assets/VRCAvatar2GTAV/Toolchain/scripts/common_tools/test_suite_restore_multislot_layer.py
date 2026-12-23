@@ -542,6 +542,7 @@ def _test_restore_and_multislot_pipeline() -> bool:
             unittest.mock.patch.object(npc_registry_helper, "ensure_npc_staging_extracted"),
             unittest.mock.patch.object(restore_vanilla_helper, "restore_single_ped_in_staging", return_value={"ped_name": "player_zero", "files_restored": 3}),
             unittest.mock.patch.object(restore_vanilla_helper, "repack_and_deploy_built_peds", side_effect=lambda peds, **_kw: repack_calls.append(list(peds)) or []),
+            _quiet_deploy_preflight(),
         ):
             restore_vanilla_helper.restore_peds_to_vanilla(
                 ["player_zero"], gtav_root=gtav_root, staging_dir=staging_root, project_root=proj_root
@@ -570,7 +571,7 @@ def _test_restore_and_multislot_pipeline() -> bool:
             restore_vanilla_helper,
             "repack_and_deploy_built_peds",
             side_effect=lambda peds, **_kw: multislot_repack.append(list(peds)) or [],
-        ), contextlib.redirect_stdout(io.StringIO()):  # fake slots: their [DONE] lines would read as a real build
+        ), _quiet_deploy_preflight(), contextlib.redirect_stdout(io.StringIO()):  # fake slots: their [DONE] lines would read as a real build
             restore_vanilla_helper.run_multi_slot_builds(
                 [
                     {
@@ -1623,7 +1624,7 @@ def _test_vtoon_hash_sync_and_budget_tiers() -> bool:
 
         rvh_mod.repack_and_deploy_built_peds = _fake_repack_func
         try:
-            with contextlib.redirect_stdout(io.StringIO()):  # fake slot, kept out of the suite window
+            with _quiet_deploy_preflight(), contextlib.redirect_stdout(io.StringIO()):  # fake slot, kept out of the suite window
                 rvh_mod.run_multi_slot_builds(
                     slots_file,
                     shared_defaults={"secondary_atlas_size": None, "atlas_size": None},
@@ -1645,6 +1646,16 @@ def _test_vtoon_hash_sync_and_budget_tiers() -> bool:
             and "seenTable" in detour_src
         )
     return hash_sync_ok and auto_tier_ok and full_sec_ok and mips_vtable_ok
+
+
+def _quiet_deploy_preflight() -> Any:
+    """No-op guard, preflight and early backup for tests that mock the build (a real vrc2gtav.cfg must not make them read the game)."""
+    import repack_and_deploy_everything as preflight_mod
+
+    stack = contextlib.ExitStack()
+    for name in ("preflight_deploy", "preflight_protagonist_guard", "backup_destinations_before_build"):
+        stack.enter_context(unittest.mock.patch.object(preflight_mod, name, lambda *_args, **_kwargs: None))
+    return stack
 
 
 def _test_multislot_proportional_progress() -> bool:
@@ -1700,7 +1711,7 @@ def _test_multislot_proportional_progress() -> bool:
 
         rvh_mod.repack_and_deploy_built_peds = _fake_repack
         try:
-            with contextlib.redirect_stdout(captured):
+            with _quiet_deploy_preflight(), contextlib.redirect_stdout(captured):
                 rvh_mod.run_multi_slot_builds(
                     slots_file,
                     build_func=_fake_slot_build,

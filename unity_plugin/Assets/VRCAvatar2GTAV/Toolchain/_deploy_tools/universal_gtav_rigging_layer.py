@@ -587,16 +587,19 @@ def prepare_universal_npc_build(
     print(f"[2/4] Discovering target '{norm_ped}' in GTA V archives...", flush=True)
     with u2r_parallel_build.shared_files_lock():
         reg_existing = npc_registry_helper.load_npc_registry(project_root).get("npcs", {}).get(norm_ped)
-        cached_location = reg_existing.get("location") if (not force_reextract and isinstance(reg_existing, dict)) else None
-        if isinstance(cached_location, dict) and cached_location.get("outer_rpf") and Path(str(cached_location["outer_rpf"])).is_file():
-            npc_location = cached_location
-        else:
-            npc_location = npc_registry_helper.discover_npc_location(norm_ped)
+        npc_location = npc_registry_helper.resolve_ped_location(norm_ped, reg_existing, force_reextract)
         staging_info = npc_registry_helper.ensure_npc_staging_extracted(
             norm_ped,
             npc_location,
             force_reextract=force_reextract,
         )
+    if deploy:
+        # the real destinations are known now: their backup is made before any registry or ini entry is written, under the
+        # lock the parallel slots share (two slots never copy the same archive at the same time)
+        import repack_and_deploy_everything as repack_backup_helper
+
+        with u2r_parallel_build.shared_files_lock():
+            repack_backup_helper.backup_destinations_before_build(norm_ped, npc_location)
 
     skeleton_yft = Path(staging_info["blender_dir"]) / f"{norm_ped}.yft"
     vanilla_ped_ydd = ""
