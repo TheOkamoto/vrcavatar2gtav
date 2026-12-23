@@ -302,6 +302,9 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     // without the sun shadow). A wider blur does not change it (the shadow is larger than the disk). Half of the sun shadow on the face
     // gives 0.965; the body keeps all of it.
     if (isFace) csmShadow = lerp(1.0, csmShadow, 0.5);
+    // The hair prints the same patches (the leaf shadows turned the bangs and the side hair 12-17% darker than the Legacy at 13h): a weight of
+    // 0.65 leaves it at -5% at 13h and +6% at 18h (0.5 gave 0% and +10%, 1.0 gave -14% and -8%).
+    if (isHair) csmShadow = lerp(1.0, csmShadow, 0.65);
     float4 charLight0 = VToonLighting0(charBank);
     float4 charLight1 = VToonLighting1(charBank);
     float3 shaded = EvaluateLilToonSurface(

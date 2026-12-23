@@ -72,6 +72,10 @@ class FaceSunShadowTest(unittest.TestCase):
         overlay = shader_code("vtoon_deferred.hlsl")
         self.assertIn("if (isFace) csmShadow = lerp(1.0, csmShadow, 0.5);", overlay)
         self.assertLess(overlay.index("float csmShadow = SoftVToonCsm("), overlay.index("if (isFace) csmShadow = lerp"))
+        # the hair keeps 65% of the sun shadow: all of it left the hair 14% darker than the Legacy at 13h and 8% at 18h, half of it
+        # overshot at 18h (+10%); the numbers were measured on the NiS with leaf shadows
+        self.assertIn("if (isHair) csmShadow = lerp(1.0, csmShadow, 0.65);", overlay)
+        self.assertLess(overlay.index("float csmShadow = SoftVToonCsm("), overlay.index("if (isHair) csmShadow = lerp"))
 
 
 class GbufferAlbedoTest(unittest.TestCase):
