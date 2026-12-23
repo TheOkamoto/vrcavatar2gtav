@@ -364,8 +364,9 @@ DWORD WINAPI Run(void* module) {
                                  vtoon_gen9::g_transfer.litFrames.load(std::memory_order_relaxed));
                 if (materialEnabled) {
                     const UINT vp = materialViewport.load(std::memory_order_relaxed);
-                    std::fprintf(log," viewport=%ux%u underwater=%.2f", vp >> 16, vp & 65535u,
-                                 vtoon_gen9::cameraDepth.load(std::memory_order_relaxed));
+                    std::fprintf(log," viewport=%ux%u underwater=%.2f xferSkip=%u", vp >> 16, vp & 65535u,
+                                 vtoon_gen9::cameraDepth.load(std::memory_order_relaxed),
+                                 vtoon_gen9::g_transfer.skippedAbsentDraws.load(std::memory_order_relaxed));
                     auto frame = vtoon_gen9::Decode(vtoon_gen9::frame.load());
                     std::fprintf(log," skipped=%u defMiss=%u dSkip=(t:%u,m:%u,v:%u) cmd=%u/%u hour=%.2f outside=%.0f yawXY=%.2f,%.2f",
                                  missedTables.load(),

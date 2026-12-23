@@ -736,7 +736,13 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 litRes = vtoon_gen9::g_transfer.litCopyBuf.Get();
                 list->SetGraphicsRootShaderResourceView(7, litRes->GetGPUVirtualAddress());
                 list->SetGraphicsRootUnorderedAccessView(8, maskRes->GetGPUVirtualAddress());
-                if (preview->forward && cfg.alphaLightTransfer) {
+                // Without the overlay (switched off, or not running: under water the game lights the scene with another pipeline) there is
+                // nothing to take: its last lit frame is old, and the lit scene is the game's own dim light, not the toon light. Like the Legacy
+                // (gbufActiveThisPass_), the translucent part then keeps its own light.
+                const bool overlayAbsent = vtoon_gen9::OverlayAbsent(GetTickCount64(), vtoon_gen9::g_transfer.lastOverlayMs.load(std::memory_order_relaxed));
+                if (preview->forward && cfg.alphaLightTransfer && deferredEnabled && overlayAbsent)
+                    vtoon_gen9::g_transfer.skippedAbsentDraws.fetch_add(1u, std::memory_order_relaxed);
+                if (preview->forward && cfg.alphaLightTransfer && deferredEnabled && !overlayAbsent) {
                     const auto* curInfo = Current(list);
                     const SIZE_T rt0Ptr = curInfo ? curInfo->rt0Handle : 0;
                     if (vtoon_gen9::LookupHdrRt0(rt0Ptr, hdrRt0, xferW, xferH)) {

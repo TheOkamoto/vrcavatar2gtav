@@ -21,6 +21,10 @@ struct TransferState {
     UINT litPitch{};
     // Overlay draws recorded so far. Only feeds the GPU-side frame id written after each one.
     std::atomic<UINT> litFrames{0};
+    // GetTickCount64 of the last overlay draw recorded (0 = none yet): the translucent pass uses it to know that the overlay is not running
+    std::atomic<ULONGLONG> lastOverlayMs{0};
+    // translucent draws that kept their own light because the overlay was absent (diagnostic)
+    std::atomic<UINT> skippedAbsentDraws{0};
     std::atomic<bool> ready{false};
     std::atomic<bool> loggedFirst{false};
     std::atomic<UINT> copyCount{0};
@@ -220,8 +224,15 @@ inline void RecordMaskBeginRead(ID3D12GraphicsCommandList* list, ID3D12Resource*
 
 // Closes the overlay read and advances the frame id on the GPU timeline, so every mask write
 // executed after this point belongs to the next frame, whenever its list was recorded.
+// The overlay is absent when none was recorded for this long (under water the game lights the scene with another pipeline, the ini can
+// switch it off): the last frame it lit is then old, its mask entries sit where the character used to be, and the lit scene is the game's.
+constexpr ULONGLONG kOverlayAbsentMs = 250;  // 4 fps: a slow frame is not an absent overlay
+inline bool OverlayAbsent(ULONGLONG nowMs, ULONGLONG lastMs) {
+    return lastMs == 0 || nowMs < lastMs || nowMs - lastMs > kOverlayAbsentMs;
+}
 inline void RecordMaskEndRead(ID3D12GraphicsCommandList* list, ID3D12Resource* curMask) {
     if (!curMask) return;
+    g_transfer.lastOverlayMs.store(GetTickCount64(), std::memory_order_relaxed);
     ComPtr<ID3D12GraphicsCommandList2> immediate;
     const bool canAdvance = SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&immediate)));
     D3D12_RESOURCE_BARRIER back{};
