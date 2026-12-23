@@ -8,15 +8,16 @@ ByteAddressBuffer furBuf : register(t6, space3);
 static const uint kFurSize = 512u;
 static const uint kFurHeaderBytes = 512u;
 
-// the byte offset of the slices of the avatar whose id was read from the atlas; 0 = this avatar has no fur
-uint FurBankOffset(uint charId) {
+// x = the byte offset of the slices of the avatar whose id was read from the atlas, y = how many slices it has; (0, 0) = this avatar has no fur
+uint2 FurBank(uint charId) {
     uint banks = min(furBuf.Load(4u), 16u);
     for (uint bank = 0u; bank < banks; ++bank) {
         uint4 entry = furBuf.Load4(64u + 16u * bank);
-        if (entry.z == charId && entry.y != 0u) return entry.x;
+        if (entry.z == charId && entry.y != 0u) return entry.xy;
     }
-    return 0u;
+    return uint2(0u, 0u);
 }
+uint FurBankOffset(uint charId) { return FurBank(charId).x; }
 float4 FurTexel(uint bankOffset, uint slice, int2 texel) {
     uint raw = furBuf.Load(bankOffset + ((slice * kFurSize + uint(texel.y)) * kFurSize + uint(texel.x)) * 4u);
     return float4(raw & 255u, (raw >> 8u) & 255u, (raw >> 16u) & 255u, raw >> 24u) * (1.0 / 255.0);

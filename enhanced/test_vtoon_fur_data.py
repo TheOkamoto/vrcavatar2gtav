@@ -87,6 +87,11 @@ class FurWiringTest(unittest.TestCase):
         self.assertNotIn("NativePedA(", fur)
         self.assertNotIn("PedAvatarBody(", fur)
 
+    def test_noise_slice_read_stays_inside_the_bank(self):
+        shader = read_source("vtoon_fur_ps.hlsli")
+        self.assertIn("clamp(uint(round(regionTap.r * 255.0)), 4u, sliceCount - 1u)", shader)
+        self.assertIn("uint2 FurBank(uint charId)", read_source("vtoon_fur_data.hlsli"))
+
     def test_ini_key_gets_clamped_mode(self):
         self.assertRegex(read_source("vtoon_opacity.hpp"), r"L\"fur\", 1, ini\.c_str\(\)\)\), 0, 5\)")
 

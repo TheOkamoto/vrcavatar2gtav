@@ -599,13 +599,14 @@ GBufferOut MainPedGBuffer(PedInput i) {
     uint atlasWidth, atlasHeight;
     diffuseAtlas.GetDimensions(atlasWidth, atlasHeight);
     if ((atlasWidth != 2048 && atlasWidth != 4096 && atlasWidth != 8192) || atlasWidth != atlasHeight) discard;
-    const uint furBank = FurBankOffset(VToonCharacterId(diffuseAtlas));
+    const uint2 furBankInfo = FurBank(VToonCharacterId(diffuseAtlas));
+    const uint furBank = furBankInfo.x;
     if (furBank == 0u) discard;
     const float2 finUv = i.uvWet.xy;
     const float4 texel = diffuseAtlas.SampleGrad(atlasSampler, finUv, ddx(finUv), ddy(finUv));
     float3 furAlbedo = texel.rgb;
     if (furCamera.y > 4.5) return FinGBuffer(i, texel.rgb);  // probe 5: no cut, only the G-buffer write
-    if (!VToonFurPixel(furBank, finUv, i.furData, texel.a, furAlbedo)) discard;
+    if (!VToonFurPixel(furBank, furBankInfo.y, finUv, i.furData, texel.a, furAlbedo)) discard;
     if (furCamera.y > 3.5) discard;  // probe 4: the whole cut ran, nothing is written
     return FinGBuffer(i, furAlbedo);
 }
