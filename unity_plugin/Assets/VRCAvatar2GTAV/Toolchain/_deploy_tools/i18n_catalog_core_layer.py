@@ -94,9 +94,24 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "Chave '{option}' não encontrada na seção [{section}] de {path}.",
     },
     "paths.streamedpedprops_not_found": {
-        "en": "streamedpedprops.rpf not found for extraction at: {path}",
-        "ja": "展開用の streamedpedprops.rpf が見つかりません: {path}",
-        "pt": "streamedpedprops.rpf não encontrado para extração em: {path}",
+        "en": (
+            "streamedpedprops.rpf not found for extraction at: {path}\n"
+            "The staging folder x64v_extracted is missing or incomplete. On a clean game run the First-Run setup "
+            "(setup_first_run.py, or the install button in the Unity panel). If the game already has mods, do NOT use it: "
+            "extract mods/x64v.rpf instead, so the installed protagonists are kept (see docs/DEPLOYMENT_GUIDE.md)."
+        ),
+        "ja": (
+            "展開用の streamedpedprops.rpf が見つかりません: {path}\n"
+            "ステージングの x64v_extracted がないか不完全です。クリーンなゲームでは First-Run セットアップ"
+            " (setup_first_run.py、または Unity パネルのインストールボタン) を実行してください。すでに MOD が入っている場合は使わず、"
+            "導入済みの主人公を保つため mods/x64v.rpf を展開してください (docs/DEPLOYMENT_GUIDE.ja.md 参照)。"
+        ),
+        "pt": (
+            "streamedpedprops.rpf não encontrado para extração em: {path}\n"
+            "A pasta de staging x64v_extracted está ausente ou incompleta. Em um jogo limpo rode o First-Run "
+            "(setup_first_run.py, ou o botão de instalar do painel do Unity). Se o jogo já tem mods, NÃO use: "
+            "extraia o mods/x64v.rpf, para manter os protagonistas instalados (veja docs/DEPLOYMENT_GUIDE.pt-BR.md)."
+        ),
     },
     "paths.extracting_streamedpedprops": {
         "en": "[INFO] Extracting {source_path} -> {target_dir}...",

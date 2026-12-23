@@ -8,7 +8,7 @@
 [![Game: GTA V Legacy](https://img.shields.io/badge/Game-GTA%20V%20Legacy-2ea44f.svg)](docs/DEPLOYMENT_GUIDE.ja.md)
 [![Unity Plugin: VRCAvatar2GTAV](https://img.shields.io/badge/Unity%20Plugin-Tools%20%E2%86%92%20VRCAvatar2GTAV-5865F2.svg)](docs/DEPLOYMENT_GUIDE.ja.md)
 [![Blender: 4.0.2 + Sollumz v2.9.0](https://img.shields.io/badge/Blender-4.0.2%20%2B%20Sollumz%20v2.9.0-orange.svg)](https://docs.sollumz.org/)
-[![rage--cli: 0.28.1](https://img.shields.io/badge/rage--cli-0.28.1-blue.svg)](https://github.com/VIRUXE/rage-cli)
+[![rage--cli: 0.31.1](https://img.shields.io/badge/rage--cli-0.31.1-blue.svg)](https://github.com/VIRUXE/rage-cli)
 [![i18n: EN | JA | PT](https://img.shields.io/badge/i18n-EN%20%7C%20JA%20%7C%20PT-lightgrey.svg)](docs/DEPLOYMENT_GUIDE.ja.md)
 
 [English](README.md) · [Português (BR)](README.pt-BR.md) · **日本語**
@@ -32,7 +32,7 @@
 
 `vrcavatar2gtav` は、リグ付きの **VRChat (Unity / FBX)** アニメ系アバターを、**GTA V Legacy** のプレイアブル主人公（**マイケル・デ・サンタ `player_zero`**、**フランクリン・クリントン `player_one`**、**トレバー・フィリップス `player_two`**）および任意の **GTA V ストーリー/カットシーン NPC・街中歩行者** (`ig_*`、`cs_*`、`a_f_*`、`a_m_*` など — シーン内 GameObject / `.prefab` / `.unity` / `.zip` / `.unitypackage` から直接変換可能) として動作するように自動変換・導入するパイプラインです。
 
-**Blender 4.0.2**・**Sollumz v2.9.0**・**`rage-cli` 0.28.1** の自動連携に加え、このリポジトリには **完結型 Unity Editor エクスポーター UI**（[`VRCAvatar2GTAV.unitypackage`](VRCAvatar2GTAV.unitypackage) / 主人公別タブ切り替え対応）、リアルタイム **D3D11 lilToon シェーダー ASI (`GTAVVToon.asi`)**、**32 Ped 対応 VRChat PhysBones (`GTAVPhysBones.asi`)**、`2048px` 単一ミップ `.ytd` ロック、**選択的 Restore Vanilla**、RPF7 `4.00 GiB` 容量予算制御を備えています。
+**Blender 4.0.2**・**Sollumz v2.9.0**・**`rage-cli` 0.31.1** の自動連携に加え、このリポジトリには **完結型 Unity Editor エクスポーター UI**（[`VRCAvatar2GTAV.unitypackage`](VRCAvatar2GTAV.unitypackage) / 主人公別タブ切り替え対応）、リアルタイム **D3D11 lilToon シェーダー ASI (`GTAVVToon.asi`)**、**32 Ped 対応 VRChat PhysBones (`GTAVPhysBones.asi`)**、`2048px` 単一ミップ `.ytd` ロック、**選択的 Restore Vanilla**、RPF7 `4.00 GiB` 容量予算制御を備えています。
 
 ### サンプル動画
 
@@ -145,7 +145,7 @@
 - GTA V フォルダに **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)**（または `OpenIV.asi`）を導入済みであること（`mods/` 読み込みに必要）
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll` — `GTAVVToon.asi` のフレーム/`F10` フックおよび `GTAVPhysBones.asi` の Ped 追跡に推奨)
 - **[Blender 4.0.2](https://www.blender.org/)** + **[Sollumz v2.9.0](https://github.com/Sollumz/Sollumz)** *(未導入時は `--download-blender` または Unity UI のセットアップボタンで自動導入可能)*
-- RPF7 再梱包用の **`rage-cli` `0.28.1`** ([GitHub](https://github.com/VIRUXE/rage-cli)) *(`--download-rage` または Unity UI で自動取得可能)*
+- RPF7 再梱包用の **`rage-cli` `0.31.1`** ([GitHub](https://github.com/VIRUXE/rage-cli)) *(`--download-rage` または Unity UI で自動取得可能)*
 - [`requirements.txt`](requirements.txt)（`numpy`, `Pillow`）を導入した **Python 3.10+** 環境 — python.org 版・Microsoft Store 版（Python 3.x / Python Install Manager）のどちらでも動作し、Unity プラグインは Store 版を自動検出して Download & Setup ボタンから `requirements.txt` を導入します
 - *(GUI フロー利用時)* **Unity Editor 2022.3+**（VRChat Creator Companion プロジェクト）
 - 正当に入手したご自身の **BOOTH アバター／衣装ファイル**
@@ -378,7 +378,7 @@ Unity UI の詳細な操作手順、スケルトンボーンの軸合わせ、�
 | **Modular Avatar** | `v1.18.7` | `bd_` (Nadena) | [GitHub](https://github.com/bdunderscore/modular-avatar) · [公式サイト](https://modular-avatar.nadena.dev/) |
 | **Blender** | `4.0.2` | Blender Foundation | [公式サイト](https://www.blender.org/) |
 | **Sollumz** | `v2.9.0` | `Skylumz`, `Colton`, `alexguirre` | [GitHub](https://github.com/Sollumz/Sollumz) · [ドキュメント](https://docs.sollumz.org/) |
-| **rage-cli** | `0.28.1` | `VIRUXE` | [GitHub](https://github.com/VIRUXE/rage-cli) |
+| **rage-cli** | `0.31.1` | `VIRUXE` | [GitHub](https://github.com/VIRUXE/rage-cli) |
 | **RageOpenV** | — | `Chiheb-Bacha` | [GitHub](https://github.com/Chiheb-Bacha/RageOpenV) |
 | **ScriptHookV** | — | `Alexander Blade` | [公式サイト](https://www.dev-c.com/gtav/scripthookv/) |
 | **Ultimate ASI Loader** | — | `ThirteenAG` | [GitHub](https://github.com/ThirteenAG/Ultimate-ASI-Loader) |

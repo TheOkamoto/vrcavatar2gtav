@@ -37,11 +37,13 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 try:
+    import deploy_safety_helper
     import npc_registry_helper
     import ped_damage_helper
     import vrc2gtav_i18n as project_i18n
     import vrc2gtav_paths as project_paths
 except ImportError:
+    from common_tools import deploy_safety_helper
     from common_tools import npc_registry_helper
     from common_tools import ped_damage_helper
     from common_tools import vrc2gtav_i18n as project_i18n
@@ -474,6 +476,73 @@ def copy_file_with_progress(
     print(project_i18n.translate("repack.installed_ok", label=copy_label), flush=True)
 
 
+def preflight_protagonist_guard() -> None:
+    """Stop before any repack work when the deploy would put the vanilla protagonists back (see deploy_safety_helper)."""
+    if not project_paths.has_project_config_file():
+        return  # no vrc2gtav.cfg (a fresh clone, the source-only checks): there is no game folder to protect yet
+    rpf_paths_cfg = project_paths.get_rpf_paths()
+    deploy_safety_helper.assert_protagonists_safe(
+        rpf_paths_cfg["x64v_game_rpf"],
+        rpf_paths_cfg["streamedpeds_extracted"],
+        rpf_paths_cfg["x64v_extracted"],
+        str(project_paths.get_rage_cli()),
+    )
+
+
+def deploy_candidate_archives() -> Dict[Path, Optional[Path]]:
+    """The game archives this tool can overwrite, each with the file the repack leaves in staging for it (None when unknown).
+
+    The archives named in the cfg plus those of the NPCs it has registered. Archives of other authors that happen to sit in
+    `mods/` are never touched by the deploy, so they never count."""
+    rpf_paths_cfg = project_paths.get_rpf_paths()
+    candidates: Dict[Path, Optional[Path]] = {}
+    for key_name, path_value in rpf_paths_cfg.items():
+        if key_name.endswith("_game_rpf"):
+            modded_key = key_name[: -len("_game_rpf")] + "_modded_rpf"
+            modded_path = rpf_paths_cfg.get(modded_key)
+            candidates[Path(path_value)] = Path(modded_path) if modded_path else None
+    registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
+    for ped_name, npc_entry in sorted(registered.items()):
+        try:
+            ped_info = npc_registry_helper.get_npc_staging_paths(ped_name, npc_entry["location"])
+        except (KeyError, OSError, ValueError):
+            continue
+        candidates[Path(ped_info["outer_game_rpf"])] = Path(ped_info["outer_modded_rpf"]) if ped_info.get("outer_modded_rpf") else None
+        for spec in ped_info.get("dlc_override_specs") or ():
+            candidates[Path(spec["game_dlc_rpf"])] = Path(spec["modded_dlc_rpf"]) if spec.get("modded_dlc_rpf") else None
+    return candidates
+
+
+def preflight_deploy() -> None:
+    """Everything a deploy can refuse, checked once and up front: the protagonist guard and the worst-case backup space."""
+    deploy_safety_helper.start_independent_operation()
+    preflight_protagonist_guard()
+    if not project_paths.has_project_config_file():
+        return
+    candidates = deploy_candidate_archives()
+    deploy_safety_helper.assert_backup_space(
+        list(candidates),
+        project_paths.get_backups_dir(),
+        project_paths.get_gtav_root_dir(),
+        project_paths.get_staging_dir(),
+        staging_outputs=candidates,
+    )
+
+
+def install_archive_to_game(source_file_path: Path, game_file_path: Path, copy_label: str) -> None:
+    """Install a repacked archive into the game: protagonist guard (x64v only), backup of the old file, then the copy."""
+    if Path(game_file_path).name.lower() == "x64v.rpf":
+        preflight_protagonist_guard()
+    deploy_safety_helper.backup_before_install(
+        Path(game_file_path),
+        project_paths.get_backups_dir(),
+        project_paths.get_gtav_root_dir(),
+        copy_file_with_progress,
+    )
+    copy_file_with_progress(source_file_path, game_file_path, copy_label)
+    deploy_safety_helper.mark_installed(Path(game_file_path))  # a second install in this run is not a state worth saving
+
+
 def execute_rage_create_with_progress(
     command_arguments_list: list,
     output_rpf_path: Path,
@@ -690,6 +759,12 @@ def run_repack_and_deploy() -> None:
         print(project_i18n.translate("repack.staging_missing", path=staging_dir))
         sys.exit(1)
 
+    try:
+        preflight_deploy()
+    except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
+        print(project_i18n.translate("repack.fatal_error", error=guard_error))
+        sys.exit(1)
+
     active_patchday_specs = [
         pack_spec
         for pack_spec in patchday_specs
@@ -746,7 +821,7 @@ def run_repack_and_deploy() -> None:
         stage_tracker.begin_stage(
             project_i18n.translate("repack.stage_installing", name="mppatchesng/dlc.rpf")
         )
-        copy_file_with_progress(
+        install_archive_to_game(
             mppatchesng_dlc_rpf_file, target_dlc_rpf_path, "dlc.rpf"
         )
 
@@ -786,7 +861,7 @@ def run_repack_and_deploy() -> None:
                     "repack.stage_installing", name=f"{pack_name}/dlc.rpf"
                 )
             )
-            copy_file_with_progress(
+            install_archive_to_game(
                 pack_dlc_rpf,
                 pack_target_dlc,
                 f"{pack_name}/dlc.rpf",
@@ -854,7 +929,7 @@ def run_repack_and_deploy() -> None:
         stage_tracker.begin_stage(
             project_i18n.translate("repack.stage_installing", name="x64v.rpf")
         )
-        copy_file_with_progress(
+        install_archive_to_game(
             x64v_modded_rpf_file, target_x64v_rpf_path, "x64v.rpf"
         )
 
@@ -1716,8 +1791,15 @@ def main() -> None:
         default="auto",
         help=project_i18n.translate("common.language_option_help"),
     )
+    argument_parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        help=project_i18n.translate("deploy.cli_no_backup"),
+    )
     parsed_arguments = argument_parser.parse_args()
     project_i18n.set_active_language(parsed_arguments.lang)
+    if parsed_arguments.no_backup:
+        deploy_safety_helper.disable_backup()
     run_repack_and_deploy()
 
 

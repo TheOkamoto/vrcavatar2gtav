@@ -45,6 +45,7 @@ for tools_dir_candidate in (
 import blendshape_helper
 import error_handler_helper as err_helper
 import avatar_archive_helper
+import deploy_safety_helper
 import modular_avatar_helper
 import vrc2gtav_i18n as project_i18n
 import vrc2gtav_paths as project_paths
@@ -1018,6 +1019,21 @@ def extract_vanilla_gtav_assets(force_reextract: bool = False) -> bool:
     else:
         print(project_i18n.translate("setup.keys_ready", path=keys_output_dir))
 
+    # A game that already has our mod-installed x64v.rpf and a staging without the protagonists must not be rebuilt from the
+    # vanilla archive: the next deploy would put the vanilla protagonists back (see deploy_safety_helper).
+    if not force_reextract:
+        try:
+            deploy_safety_helper.assert_protagonists_safe(
+                rpf_paths_cfg["x64v_game_rpf"],
+                rpf_paths_cfg["streamedpeds_extracted"],
+                rpf_paths_cfg["x64v_extracted"],
+                rage_cli_binary,
+                repairing=True,  # the First-Run is what repairs an interrupted extraction; it only refuses to rebuild over an installed mod
+            )
+        except deploy_safety_helper.ProtagonistRevertError as guard_error:
+            print(guard_error)
+            return False
+
     # 2. Extract vanilla x64v.rpf -> staging/x64v_extracted
     x64v_extracted_dir = rpf_paths_cfg["x64v_extracted"]
     nested_streamedpeds_rpf = x64v_extracted_dir / rpf_paths_cfg["streamedpeds_rpf_relative"]
@@ -1038,10 +1054,7 @@ def extract_vanilla_gtav_assets(force_reextract: bool = False) -> bool:
 
     # 3. Extract streamedpeds_players.rpf -> staging/streamedpeds_players_extracted
     streamedpeds_dir = rpf_paths_cfg["streamedpeds_extracted"]
-    has_all_player_dirs = all(
-        (streamedpeds_dir / ped_slot).is_dir()
-        for ped_slot in ("player_zero", "player_one", "player_two")
-    )
+    has_all_player_dirs = not deploy_safety_helper.missing_player_folders(streamedpeds_dir)  # a half extraction is redone
     if force_reextract or not has_all_player_dirs:
         run_rage_extract(
             nested_streamedpeds_rpf,
@@ -1278,10 +1291,7 @@ def diagnose_setup_state() -> Dict[str, bool]:
     assets_ok = is_valid_unity_assets_dir(unity_assets_dir)
 
     x64v_ok = (rpf_paths_cfg["x64v_extracted"] / rpf_paths_cfg["streamedpeds_rpf_relative"]).is_file()
-    streamedpeds_ok = all(
-        (rpf_paths_cfg["streamedpeds_extracted"] / ped_slot).is_dir()
-        for ped_slot in ("player_zero", "player_one", "player_two")
-    )
+    streamedpeds_ok = not deploy_safety_helper.missing_player_folders(rpf_paths_cfg["streamedpeds_extracted"])
     props_ok = (
         rpf_paths_cfg["streamedpedprops_extracted"].is_dir()
         and any(rpf_paths_cfg["streamedpedprops_extracted"].iterdir())
@@ -1399,7 +1409,7 @@ def run_first_run_setup(
         import repack_and_deploy_everything as repack_helper
 
         host_gtav_dir = project_paths.get_gtav_root_dir()
-        if host_gtav_dir.is_dir():
+        if host_gtav_dir.is_dir() and extraction_ok:
             repack_helper.sync_gtav_runtime_mods(
                 PROJECT_ROOT_HINT, host_gtav_dir, overwrite_inis=False
             )

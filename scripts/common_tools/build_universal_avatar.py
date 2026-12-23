@@ -658,6 +658,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Re-extract NPC RPF staging even when cached files already exist",
     )
+    parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        help="Do not copy the game archives into backups/ before the deploy overwrites them (backup is on by default)",
+    )
     parser.add_argument("--interactive", action="store_true", help="Prompt paginated avatar menu & options")
     parser.add_argument("--non-interactive", action="store_true", help="Disable all stdin prompts and auto-select defaults")
     parser.add_argument(
@@ -763,6 +768,8 @@ def main(argv_list: Optional[Sequence[str]] = None) -> int:
     """Entrypoint for both external orchestration and Blender-internal execution."""
     raw_argv = _extract_in_blender_args(argv_list or sys.argv)
     args = build_arg_parser().parse_args(raw_argv)
+    if args.no_backup:
+        os.environ["VRC2GTAV_NO_BACKUP"] = "1"
 
     active_logger = err_helper.PipelineLogger(
         verbose=bool(args.verbose),

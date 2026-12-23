@@ -314,6 +314,18 @@ namespace Vrc2Gtav.Editor
                 "Forçar Re-extração dos Arquivos Originais",
                 "バニラ Ped データを強制再展開"
             },
+            ["opt.no_backup"] = new[]
+            {
+                "No backup",
+                "Sem backup",
+                "バックアップなし"
+            },
+            ["opt.no_backup.tip"] = new[]
+            {
+                "Skips the copy of the game archives (x64v.rpf, x64e.rpf, DLC) into backups/ before the deploy overwrites them. Saves several GB and time, but the previous files cannot be restored.",
+                "Não copia os arquivos do jogo (x64v.rpf, x64e.rpf, DLC) para backups/ antes de o deploy sobrescrevê-los. Poupa vários GB e tempo, mas os arquivos anteriores não poderão ser restaurados.",
+                "デプロイが上書きする前に、ゲームのアーカイブ (x64v.rpf、x64e.rpf、DLC) を backups/ にコピーしません。容量と時間は節約できますが、元のファイルは復元できません。"
+            },
             ["opt.build_jobs"] = new[]
             {
                 "Slots built at once",

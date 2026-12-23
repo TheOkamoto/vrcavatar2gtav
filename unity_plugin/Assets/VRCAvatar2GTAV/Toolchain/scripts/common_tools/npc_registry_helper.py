@@ -729,6 +729,39 @@ def _extract_archive(archive_path: Path, target_dir: Path, *, gtav_root: Optiona
     subprocess.run(cmd, stdin=subprocess.DEVNULL, check=True)
 
 
+def sync_nested_players_archive(
+    x64v_extracted_dir: Path, rage_cli: str, secondary_atlas_size: int = 0
+) -> bool:
+    """Remount the streamedpeds_players.rpf nested in x64v from staging (the full deploy does the same before the x64v).
+
+    Does nothing when the staging folders of the protagonists are missing or incomplete: a half extraction must never
+    replace the archive that is there. Returns True when the archive was remounted."""
+    import deploy_safety_helper
+
+    repack_paths_map = repack_helper._load_repack_paths()
+    players_dir = Path(repack_paths_map["streamedpeds_extracted_dir"])
+    if not players_dir.is_dir() or deploy_safety_helper.missing_player_folders(players_dir):
+        return False
+    repack_helper.ensure_x64v_streamed_budget(
+        Path(x64v_extracted_dir), players_dir, rage_cli, secondary_atlas_size=secondary_atlas_size
+    )
+    repack_helper.repack_single_rpf_stage(
+        Path(repack_paths_map["streamedpeds_rpf_file"]), players_dir, "NPC streamedpeds_players.rpf", rage_cli
+    )
+    return True
+
+
+def npc_touches_x64v(info: Dict[str, Any], location: Dict[str, Any], skip_shared_archives: bool = False) -> bool:
+    """True when deploying this ped rewrites x64v.rpf: it lives in it, or its props go into the shared streamedpedprops.rpf."""
+    if str(info["outer_rpf_name"]).lower() == "x64v.rpf":
+        return True
+    has_streamed_props = any(
+        "streamedpedprops" in str(prop_tgt.get("inner_rpf_rel", "")).lower()
+        for prop_tgt in (location.get("prop_targets") or ())
+    )
+    return has_streamed_props and not skip_shared_archives
+
+
 def ensure_npc_staging_extracted(
     ped_name: str,
     location: Dict[str, Any],
@@ -769,6 +802,13 @@ def ensure_npc_staging_extracted(
             else (inner_dir / f"{ped_name}.ydd").is_file()
         )
     )
+    if (
+        not force_reextract
+        and not has_ped_data
+        and str(paths_info["outer_rpf_name"]).lower() == "x64v.rpf"
+        and inner_rpf.name.lower() == "streamedpeds_players.rpf"
+    ):
+        repack_helper.preflight_protagonist_guard()  # never rebuild the protagonist folders from an archive that may be vanilla
     if force_reextract or not has_ped_data:
         print(f"[NPC Staging] Extracting {inner_rpf.name} -> {inner_dir} ...", flush=True)
         _extract_archive(inner_rpf, inner_dir, gtav_root=resolved_gtav, staging_dir=resolved_staging)
@@ -1084,6 +1124,8 @@ def repack_and_deploy_npc_entry(
         "streamedpedprops" in str(prop_tgt.get("inner_rpf_rel", "")).lower()
         for prop_tgt in prop_targets
     )
+    if npc_touches_x64v(info, location, skip_shared_archives):
+        repack_helper.preflight_protagonist_guard()  # before any repack: stops a deploy that would bring vanilla players back
     if has_streamed_props and not skip_shared_archives:
         repack_paths_map = repack_helper._load_repack_paths()
         streamed_props_rpf = Path(repack_paths_map["streamedpedprops_rpf_file"])
@@ -1092,6 +1134,8 @@ def repack_and_deploy_npc_entry(
         x64v_extracted_dir = Path(repack_paths_map["x64v_extracted_dir"])
         x64v_game_rpf = Path(repack_paths_map["target_x64v_rpf_path"])
         if streamed_props_dir.is_dir() and x64v_extracted_dir.is_dir():
+            # the x64v below embeds the protagonist archive: bring it in step with staging first, as the full deploy does
+            sync_nested_players_archive(x64v_extracted_dir, rage_cli, secondary_atlas_size)
             repack_helper.repack_single_rpf_stage(
                 streamed_props_rpf,
                 streamed_props_dir,
@@ -1105,10 +1149,13 @@ def repack_and_deploy_npc_entry(
                     "NPC props outer x64v.rpf",
                     rage_cli,
                 )
-                repack_helper.copy_file_with_progress(
+                repack_helper.install_archive_to_game(
                     x64v_modded_rpf, x64v_game_rpf, "Deploy x64v.rpf"
                 )
                 deployed_paths.append(x64v_game_rpf)
+
+    if outer_name_low == "x64v.rpf" and inner_rpf_dest.name.lower() != "streamedpeds_players.rpf" and not has_streamed_props:
+        sync_nested_players_archive(outer_src_dir, rage_cli, secondary_atlas_size)  # same upkeep as the full deploy
 
     if not skip_shared_archives or outer_name_low != "x64v.rpf":
         if (
@@ -1133,7 +1180,7 @@ def repack_and_deploy_npc_entry(
             f"NPC outer {outer_rpf_dest.name}",
             rage_cli,
         )
-        repack_helper.copy_file_with_progress(
+        repack_helper.install_archive_to_game(
             outer_rpf_dest, outer_game_rpf, f"Deploy {outer_game_rpf.name}"
         )
         deployed_paths.append(outer_game_rpf)
@@ -1159,7 +1206,7 @@ def repack_and_deploy_npc_entry(
             f"DLC outer {dlc_name}/dlc.rpf",
             rage_cli,
         )
-        repack_helper.copy_file_with_progress(
+        repack_helper.install_archive_to_game(
             dlc_outer_dest, dlc_game_rpf, f"Deploy {dlc_name}/dlc.rpf"
         )
         deployed_paths.append(dlc_game_rpf)

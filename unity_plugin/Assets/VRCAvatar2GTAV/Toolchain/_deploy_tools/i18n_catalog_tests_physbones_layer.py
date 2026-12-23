@@ -1228,6 +1228,31 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "コライダーによる押し出し後も PhysBone の角度制限が保たれ、髪が制限を超えて開かない",
         "pt": "O empurrão do colisor mantém o limite de ângulo do PhysBone, e o cabelo não abre além dele",
     },
+    "tests.deploy_protagonist_guard": {
+        "en": "The deploy stops before it brings the vanilla protagonists back, and never blocks a clean game",
+        "ja": "デプロイはバニラの主人公に戻る前に停止し、クリーンなゲームでは止まらない",
+        "pt": "O deploy para antes de trazer os protagonistas vanilla de volta, e nunca bloqueia um jogo limpo",
+    },
+    "tests.deploy_backup_copies_first": {
+        "en": "The archive the deploy overwrites is backed up first (with its SHA-256), once, and --no-backup skips it",
+        "ja": "デプロイが上書きするアーカイブは先に (SHA-256 付きで) 一度だけバックアップされ、--no-backup で省略できる",
+        "pt": "O arquivo que o deploy sobrescreve ganha backup antes (com SHA-256), uma vez só, e --no-backup pula",
+    },
+    "tests.deploy_no_backup_switch": {
+        "en": "--no-backup exists in every deploy command and in the Unity advanced options, in the three languages",
+        "ja": "--no-backup がすべてのデプロイコマンドと Unity の詳細オプションに、3 言語で存在する",
+        "pt": "--no-backup existe em todos os comandos de deploy e nas opções avançadas do Unity, nas três línguas",
+    },
+    "tests.deploy_restore_undo": {
+        "en": "A restore that fails halfway puts the already restored peds back as they were in staging",
+        "ja": "復元が途中で失敗した場合、復元済みの ped はステージングで元の状態に戻される",
+        "pt": "Uma restauração que falha no meio devolve ao staging os peds já restaurados como estavam",
+    },
+    "tests.deploy_restore_flow_candidates": {
+        "en": "A restore whose deploy fails leaves a freshly extracted staging intact, and the space check counts only archives this tool writes",
+        "ja": "デプロイに失敗した復元は展開直後のステージングをそのまま残し、容量チェックはこのツールが書き込むアーカイブだけを数える",
+        "pt": "Uma restauração cujo deploy falha deixa intacto o staging recém-extraído, e a conta de espaço só considera arquivos que a ferramenta grava",
+    },
     "tests.u2r_install_keeps_others": {
         "en": "Installing one character keeps the others' Immobile type and hair joint counts",
         "ja": "キャラクター1体のインストールで他の Immobile タイプと髪の関節数が保たれる",

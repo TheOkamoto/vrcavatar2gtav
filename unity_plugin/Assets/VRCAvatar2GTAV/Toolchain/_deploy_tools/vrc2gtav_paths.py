@@ -378,6 +378,17 @@ def get_staging_dir() -> Path:
     return Path(get_config_path("directories", "staging"))
 
 
+def get_backups_dir() -> Path:
+    """Return the backups directory of vrc2gtav.cfg (`[directories] backups`), `<project root>/backups` when it has none."""
+    try:
+        configured = get_config_value("directories", "backups")
+    except (KeyError, OSError, ValueError):
+        configured = ""
+    if not str(configured).strip():
+        return get_project_root() / "backups"
+    return Path(to_host_path(configured, project_root_dir=get_project_root()))
+
+
 def get_gtav_root_dir() -> Path:
     """Return the GTA V installation root directory configured in vrc2gtav.cfg."""
     return Path(get_config_path("directories", "gtav_root"))

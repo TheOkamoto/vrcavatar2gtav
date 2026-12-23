@@ -18,6 +18,7 @@ namespace Vrc2Gtav.Editor
         public bool UserDisabledPerSlotForMulti;
         public bool UserEnabledPerSlotForSingle;
         public bool DeployToMods = true;
+        public bool NoBackup;  // --no-backup: the deploy overwrites the game archives without copying them to backups/ first
         public string LastSingleTargetPed = "player_zero";
         public readonly Vrc2GtavSlotProfile Shared = new Vrc2GtavSlotProfile();
     }
@@ -112,11 +113,7 @@ namespace Vrc2Gtav.Editor
                 }
             }
             if (!deployToMods) args.Add("--no-deploy");
-            if (prof.EyeBlink && prof.EyeBlinkStrength > 0.01f)
-            {
-                args.Add("--eye-blink-strength");
-                args.Add(prof.EyeBlinkStrength.ToString("0.00", CultureInfo.InvariantCulture));
-            }
+            if (prof.EyeBlink && prof.EyeBlinkStrength > 0.01f) { args.Add("--eye-blink-strength"); args.Add(prof.EyeBlinkStrength.ToString("0.00", CultureInfo.InvariantCulture)); }
             args.Add("--mouth-open-strength");
             args.Add(Mathf.Clamp01(prof.MouthOpenStrength).ToString("0.00", CultureInfo.InvariantCulture));
             if (prof.IdleMouthChosen) args.Add(prof.DisableIdleMouthOpen ? "--disable-idle-mouth-open" : "--no-disable-idle-mouth-open");
@@ -181,6 +178,7 @@ namespace Vrc2Gtav.Editor
                 "--target-ped", BuildTargetPedCsv(opts)
             };
             AppendProfileExportFlags(args, paths, prof, opts.DeployToMods, langMode, textureOverrides);
+            if (opts.NoBackup) args.Add("--no-backup");
             bool singleWsl = Vrc2GtavConfigDiscovery.DetermineShouldUseWsl(paths, paths.BackendMode);
             AddOptionalPathFlag(args, "--animator-ndmf-bake", Vrc2GtavNdmfBake.BakeForExport(avatar, prof, false, runBake), singleWsl);
 
@@ -323,19 +321,17 @@ namespace Vrc2Gtav.Editor
                 "--slots-json", slotsJsonPath,
                 "--lang", Vrc2GtavLocalization.ToCliLanguageArg(langMode)
             };
-            if (sharedSecPx > 0)
-            {
-                args.Add("--secondary-atlas-size");
-                args.Add(sharedSecPx.ToString(CultureInfo.InvariantCulture));
-            }
+            if (sharedSecPx > 0) { args.Add("--secondary-atlas-size"); args.Add(sharedSecPx.ToString(CultureInfo.InvariantCulture)); }
             if (!opts.DeployToMods) args.Add("--no-deploy");
+            if (opts.NoBackup) args.Add("--no-backup");
             return BuildExecutionSpec(paths, paths.BackendMode, "scripts/common_tools/universal_gtav_builder.py", args);
         }
 
         public static ExecutionCommandSpec BuildRestoreCommand(
-            Vrc2GtavToolPaths paths, UiLanguageMode langMode, string pedCsvOrAll)
+            Vrc2GtavToolPaths paths, UiLanguageMode langMode, string pedCsvOrAll, bool noBackup = false)
         {
             var args = new List<string> { "--lang", Vrc2GtavLocalization.ToCliLanguageArg(langMode) };
+            if (noBackup) args.Add("--no-backup");
             if (string.Equals(pedCsvOrAll, "all", StringComparison.OrdinalIgnoreCase)) args.Add("--restore-all");
             else { args.Add("--restore-peds"); args.Add(pedCsvOrAll ?? string.Empty); }
             return BuildExecutionSpec(paths, paths.BackendMode, "scripts/common_tools/universal_gtav_builder.py", args);

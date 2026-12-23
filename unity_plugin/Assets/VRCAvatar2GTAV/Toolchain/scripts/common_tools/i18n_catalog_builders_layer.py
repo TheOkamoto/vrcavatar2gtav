@@ -143,6 +143,95 @@ BUILDERS_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "\n[致命的デプロイエラー] {error}",
         "pt": "\n[FALHA FATAL NO DEPLOY] {error}",
     },
+    "deploy.guard_protagonists": {
+        "en": (
+            "The deploy was stopped before changing anything: the game already has a mod-installed\n"
+            "  {game}\n"
+            "but the staging folder with the protagonists is incomplete ({folder}, missing: {missing}).\n"
+            "Installing now would bring the vanilla player_zero/player_one/player_two back.\n"
+            "Do NOT run the First-Run extraction for this: it extracts from the vanilla archive. Extract from the installed one instead:\n"
+            "{commands}\n"
+            "Then run the deploy again."
+        ),
+        "ja": (
+            "何も変更せずにデプロイを中止しました。ゲームには MOD 導入済みの\n"
+            "  {game}\n"
+            "がありますが、主人公用のステージングフォルダが不完全です ({folder}、不足: {missing})。\n"
+            "このままインストールすると player_zero/player_one/player_two がバニラに戻ります。\n"
+            "この場合 First-Run の展開は使わないでください(バニラのアーカイブから展開されます)。導入済みのアーカイブから展開してください:\n"
+            "{commands}\n"
+            "その後、もう一度デプロイを実行してください。"
+        ),
+        "pt": (
+            "O deploy foi interrompido antes de mudar qualquer coisa: o jogo já tem um\n"
+            "  {game}\n"
+            "com mods instalados, mas a pasta de staging dos protagonistas está incompleta ({folder}, faltam: {missing}).\n"
+            "Instalar agora traria de volta o player_zero/player_one/player_two do vanilla.\n"
+            "NÃO rode a extração do First-Run para isso: ela extrai do arquivo vanilla. Extraia do arquivo instalado:\n"
+            "{commands}\n"
+            "Depois rode o deploy de novo."
+        ),
+    },
+    "deploy.guard_incomplete_clean": {
+        "en": (
+            "The deploy was stopped before changing anything: the staging folder of the protagonists is incomplete\n"
+            "  {folder} (incomplete: {missing})\n"
+            "It looks like an extraction that was interrupted. Run the First-Run setup again (setup_first_run.py, or the install button "
+            "of the Unity panel): it extracts the missing protagonists. Then run the deploy again."
+        ),
+        "ja": (
+            "何も変更せずにデプロイを中止しました。主人公用のステージングフォルダが不完全です\n"
+            "  {folder} (不完全: {missing})\n"
+            "展開が途中で中断されたようです。First-Run セットアップ (setup_first_run.py、または Unity パネルのインストールボタン) を"
+            "もう一度実行して不足分を展開し、その後でデプロイを再実行してください。"
+        ),
+        "pt": (
+            "O deploy foi interrompido antes de mudar qualquer coisa: a pasta de staging dos protagonistas está incompleta\n"
+            "  {folder} (incompletos: {missing})\n"
+            "Parece uma extração interrompida. Rode o First-Run de novo (setup_first_run.py, ou o botão de instalar do painel do Unity): "
+            "ele extrai os protagonistas que faltam. Depois rode o deploy de novo."
+        ),
+    },
+    "deploy.backup_start": {
+        "en": "[Backup] {name} -> {path}",
+        "ja": "[バックアップ] {name} -> {path}",
+        "pt": "[Backup] {name} -> {path}",
+    },
+    "deploy.backup_skip_same": {
+        "en": "[Backup] {name} is unchanged since the backup in {path}; not copied again.",
+        "ja": "[バックアップ] {name} は {path} のバックアップから変更がないため、再コピーしません。",
+        "pt": "[Backup] {name} não mudou desde o backup em {path}; não foi copiado de novo.",
+    },
+    "deploy.backup_disabled": {
+        "en": "[Backup] Disabled (--no-backup): {name} will be overwritten without a copy.",
+        "ja": "[バックアップ] 無効 (--no-backup): {name} はコピーなしで上書きされます。",
+        "pt": "[Backup] Desligado (--no-backup): {name} será sobrescrito sem cópia.",
+    },
+    "deploy.backup_no_space": {
+        "en": "Not enough disk space for the deploy of {name} ({need} GiB needed, {free} GiB free) on the disk of {path}. Free some space, point `backups` in [directories] of vrc2gtav.cfg to another disk, or run with --no-backup (\"No backup\" in the Unity panel).",
+        "ja": "{path} のディスクに {name} のデプロイ (バックアップを含む) に必要な空き容量がありません (必要 {need} GiB、空き {free} GiB)。容量を空けるか、vrc2gtav.cfg の [directories] の `backups` を別のディスクにするか、--no-backup (Unity パネルの「バックアップなし」) で実行してください。",
+        "pt": "Sem espaço em disco para o deploy de {name} (precisa de {need} GiB, livres {free} GiB) no disco de {path}. Libere espaço, aponte `backups` em [directories] do vrc2gtav.cfg para outro disco, ou rode com --no-backup (\"Sem backup\" no painel do Unity).",
+    },
+    "deploy.backup_label": {
+        "en": "Backup {name}",
+        "ja": "{name} のバックアップ",
+        "pt": "Backup de {name}",
+    },
+    "deploy.backup_size_mismatch": {
+        "en": "The backup of {name} has a different size than the original, so it was not trusted: {path}",
+        "ja": "{name} のバックアップが元のファイルとサイズが違うため、信頼しませんでした: {path}",
+        "pt": "O backup de {name} tem tamanho diferente do original e não foi aceito: {path}",
+    },
+    "deploy.backup_pruned": {
+        "en": "[Backup] Removed the oldest backup set: {path}",
+        "ja": "[バックアップ] 最も古いバックアップセットを削除しました: {path}",
+        "pt": "[Backup] Removido o conjunto de backup mais antigo: {path}",
+    },
+    "deploy.cli_no_backup": {
+        "en": "Do not copy the game archives into backups/ before the deploy overwrites them (the backup is on by default)",
+        "ja": "デプロイが上書きする前にゲームのアーカイブを backups/ にコピーしない (バックアップは既定で有効)",
+        "pt": "Não copiar os arquivos do jogo para backups/ antes de o deploy sobrescrevê-los (o backup vem ligado por padrão)",
+    },
     "repack.cli_description": {
         "en": "Repack modded GTA V RPF archives with live progress bars and install into mods/",
         "ja": "改造済み GTA V RPF アーカイブを進捗バー付きで再パックし、mods/ にインストールします",

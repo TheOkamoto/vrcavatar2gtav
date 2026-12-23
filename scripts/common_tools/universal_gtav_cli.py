@@ -50,6 +50,7 @@ def main(builder) -> int:
     parser.add_argument("--avatar-name", default="", help="Avatar root GameObject to build when --source is a .unity scene or a prefab holding several avatars")
     parser.add_argument("--no-deploy", action="store_true", help="Build into the work folder only; leave the game files untouched")
     parser.add_argument("--no-repack", action="store_true", help="Deploy loose files but skip repacking the RPF7 archive")
+    parser.add_argument("--no-backup", action="store_true", help="Do not copy the game archives into backups/ before the deploy overwrites them (backup is on by default)")
     parser.add_argument("--atlas-only", action="store_true", help="Only build the texture atlas (.dds/.ytd), no Blender export")
     parser.add_argument("--skip-atlas", action="store_true", help="Reuse the atlas from the previous build and only redo the Blender export")
     parser.add_argument("--force-reextract", action="store_true", help="Re-extract the .zip/.unitypackage even if a previous extraction exists")
@@ -94,6 +95,10 @@ def main(builder) -> int:
     parser.add_argument("--restore-all", action="store_true", help="Restore all modded peds to Rockstar vanilla")
     parser.add_argument("--lang", choices=["auto", "en", "ja", "pt"], default="auto", help="Message language (auto follows the system)")
     parsed = parser.parse_args()
+    if parsed.no_backup:
+        import deploy_safety_helper
+
+        deploy_safety_helper.disable_backup()
 
     resolved_tex_overrides: Dict[str, str] = {}
     if parsed.texture_overrides:
@@ -165,6 +170,18 @@ def main(builder) -> int:
 
     should_deploy = not parsed.no_deploy and not parsed.atlas_only
     should_repack = should_deploy and (not parsed.no_repack)
+
+    if should_deploy:
+        # once, up front: nothing (registry, ini files, staging) is touched by a run whose deploy would be refused halfway
+        import deploy_safety_helper
+        import repack_and_deploy_everything as repack_guard
+
+        deploy_safety_helper.begin_operation()  # one command-line run = one operation, whatever the number of peds
+        try:
+            repack_guard.preflight_deploy()
+        except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
+            print(guard_error, flush=True)
+            return 1
 
     if parsed.restore_all or parsed.restore_peds:
         import restore_vanilla_helper

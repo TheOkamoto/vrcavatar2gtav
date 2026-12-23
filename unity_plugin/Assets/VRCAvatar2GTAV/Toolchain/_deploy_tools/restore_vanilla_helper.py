@@ -72,8 +72,11 @@ def _extract_optional_patterns(
     *,
     gtav_root: Optional[Path],
     staging_dir: Path,
+    strict: bool = False,
 ) -> bool:
-    """Run `rage extract` for optional patterns; return True if any files materialized."""
+    """Run `rage extract` for optional patterns; return True if any files materialized.
+
+    With `strict`, a failing `rage extract` raises instead of leaving a half extraction to replace good staging data."""
     import npc_registry_helper
 
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -86,7 +89,9 @@ def _extract_optional_patterns(
         gtav_root=gtav_root,
         staging_dir=staging_dir,
     )
-    subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    if strict and completed.returncode != 0:
+        raise RuntimeError(f"rage extract failed ({completed.returncode}) for {archive_path}: {(completed.stderr or completed.stdout or '').strip()[:300]}")
     return any(target_dir.rglob("*"))
 
 
@@ -129,6 +134,35 @@ def _copy_restored_ped_tree(
     return copied_count
 
 
+def _snapshot_ped_inner(inner_dir: Path, ped_token: str, undo_root: Path) -> Path:
+    """Copy aside the staging files of one ped (`<ped>.*` and the `<ped>/` folder) so a failed restore can put them back."""
+    snapshot_dir = Path(undo_root) / ped_token
+    shutil.rmtree(snapshot_dir, ignore_errors=True)
+    snapshot_dir.mkdir(parents=True)
+    if Path(inner_dir).is_dir():
+        for item in Path(inner_dir).glob(f"{ped_token}.*"):
+            if item.is_file():
+                shutil.copy2(item, snapshot_dir / item.name)
+        if (Path(inner_dir) / ped_token).is_dir():
+            shutil.copytree(Path(inner_dir) / ped_token, snapshot_dir / ped_token)
+    return snapshot_dir
+
+
+def _restore_ped_snapshot(snapshot_dir: Path, inner_dir: Path, ped_token: str) -> None:
+    """Undo `_snapshot_ped_inner`: the ped's staging files go back to what they were before the restore touched them."""
+    inner_dir = Path(inner_dir)
+    inner_dir.mkdir(parents=True, exist_ok=True)
+    for item in inner_dir.glob(f"{ped_token}.*"):
+        if item.is_file():
+            item.unlink()
+    shutil.rmtree(inner_dir / ped_token, ignore_errors=True)
+    for item in Path(snapshot_dir).iterdir():
+        if item.is_dir():
+            shutil.copytree(item, inner_dir / item.name)
+        else:
+            shutil.copy2(item, inner_dir / item.name)
+
+
 def restore_single_ped_in_staging(
     ped_name: str,
     location: Dict[str, Any],
@@ -167,6 +201,7 @@ def restore_single_ped_in_staging(
                 [f"{norm_ped}.*", f"{norm_ped}/*"],
                 gtav_root=gtav_root,
                 staging_dir=staging_dir,
+                strict=is_streamed,
             )
             files_restored += _copy_restored_ped_tree(
                 ped_tmp, inner_dir, norm_ped, is_streamed=is_streamed
@@ -265,6 +300,13 @@ def repack_and_deploy_built_peds(
         for key_ped, val_entry in registry_entries.items():
             reg_npcs.setdefault(key_ped, val_entry)
 
+    for batch_ped in unique_peds:  # stop before any archive of the batch is installed, not halfway through it
+        batch_location = reg_npcs[batch_ped]["location"]
+        batch_info = npc_registry_helper.get_npc_staging_paths(batch_ped, batch_location)
+        if npc_registry_helper.npc_touches_x64v(batch_info, batch_location):
+            repack_helper.preflight_protagonist_guard()
+            break
+
     try:
         import universal_gtav_rigging_layer as rigging_layer_mod
 
@@ -302,13 +344,19 @@ def repack_and_deploy_built_peds(
                     rage_cli,
                 )
                 repacked_inners.add(inner_key)
+            if (
+                str(info_earlier["outer_rpf_name"]).lower() == "x64v.rpf"
+                and Path(info_earlier["inner_rpf_file"]).name.lower() != "streamedpeds_players.rpf"
+            ):
+                # the x64v below embeds the protagonist archive: keep it in step with staging, whatever the order of the batch
+                npc_registry_helper.sync_nested_players_archive(Path(info_earlier["outer_extracted_dir"]), rage_cli)
             repack_helper.repack_single_rpf_stage(
                 Path(info_earlier["outer_modded_rpf"]),
                 Path(info_earlier["outer_extracted_dir"]),
                 f"NPC outer {Path(info_earlier['outer_modded_rpf']).name}",
                 rage_cli,
             )
-            repack_helper.copy_file_with_progress(
+            repack_helper.install_archive_to_game(
                 Path(info_earlier["outer_modded_rpf"]),
                 outer_game,
                 f"Deploy {outer_game.name}",
@@ -334,7 +382,7 @@ def repack_and_deploy_built_peds(
                 f"DLC outer {dlc_name}/dlc.rpf",
                 rage_cli,
             )
-            repack_helper.copy_file_with_progress(
+            repack_helper.install_archive_to_game(
                 Path(ovr_spec["modded_dlc_rpf"]), dlc_game, f"Deploy {dlc_name}/dlc.rpf"
             )
             deployed_list.append(dlc_game)
@@ -382,26 +430,68 @@ def restore_peds_to_vanilla(
     if not requested:
         raise ValueError("No ped model specified for vanilla restore")
 
+    if deploy:
+        import repack_and_deploy_everything as repack_guard
+
+        repack_guard.preflight_deploy()  # before the ini and registry entries are removed: nothing is written if it would be refused later
+
     restored_details: List[Dict[str, Any]] = []
     temp_deploy_entries: Dict[str, Dict[str, Any]] = {}
-    for norm_ped in requested:
-        existing_entry = reg_npcs.get(norm_ped) or {}
-        location = existing_entry.get("location") or npc_registry_helper.discover_npc_location(norm_ped)
-        info = npc_registry_helper.get_npc_staging_paths(
-            norm_ped, location, staging_dir=resolved_staging, project_root=resolved_project
-        )
-        npc_registry_helper.ensure_npc_staging_extracted(norm_ped, location)
+    restored_plan: List[tuple] = []
+    undo_root = resolved_staging / "_undo_restore"
+    undo_snapshots: List[tuple] = []
+    try:
+        for norm_ped in requested:
+            existing_entry = reg_npcs.get(norm_ped) or {}
+            location = existing_entry.get("location") or npc_registry_helper.discover_npc_location(norm_ped)
+            info = npc_registry_helper.get_npc_staging_paths(
+                norm_ped, location, staging_dir=resolved_staging, project_root=resolved_project
+            )
+            npc_registry_helper.ensure_npc_staging_extracted(norm_ped, location)
+            # the copy aside is taken AFTER the staging exists (a clean staging is extracted by the line above), so undoing
+            # never deletes a ped it has nothing to give back for
+            undo_snapshots.append(
+                (norm_ped, Path(info["inner_extracted_dir"]), _snapshot_ped_inner(Path(info["inner_extracted_dir"]), norm_ped, undo_root))
+            )
 
-        print(f"[Restore Vanilla] Restoring '{norm_ped}' from Rockstar vanilla RPFs...", flush=True)
-        res_info = restore_single_ped_in_staging(
-            norm_ped,
-            location,
-            info,
-            gtav_root=resolved_gtav,
-            staging_dir=resolved_staging,
-        )
-        temp_deploy_entries[norm_ped] = {"location": location}
+            print(f"[Restore Vanilla] Restoring '{norm_ped}' from Rockstar vanilla RPFs...", flush=True)
+            res_info = restore_single_ped_in_staging(
+                norm_ped,
+                location,
+                info,
+                gtav_root=resolved_gtav,
+                staging_dir=resolved_staging,
+            )
+            temp_deploy_entries[norm_ped] = {"location": location}
+            restored_plan.append((norm_ped, existing_entry, info, res_info))
 
+        if deploy:  # the staging of every ped is done: a failed extraction shows up here, before any ini or registry entry is removed
+            import repack_and_deploy_everything as repack_late_guard
+
+            repack_late_guard.preflight_protagonist_guard()
+
+        # the archives go to the game BEFORE any ini or registry entry is removed: a refusal (backup space, a failed repack) leaves
+        # the configuration of every ped as it was, and the staging goes back below
+        deployed_rpfs: List[Path] = []
+        if deploy and requested:
+            deployed_rpfs = repack_and_deploy_built_peds(requested, registry_entries=temp_deploy_entries)
+    except BaseException:
+        # one ped (or the deploy) failed: the peds restored before it go back to what they were, so a later deploy of another NPC
+        # cannot carry a half-restored staging (vanilla for some, modded for others) into the game. Covers each ped's own files;
+        # props and DLC extractions are not undone.
+        undo_failed = False
+        for undo_ped, undo_inner, undo_snapshot in reversed(undo_snapshots):
+            try:
+                _restore_ped_snapshot(undo_snapshot, undo_inner, undo_ped)
+            except OSError as undo_error:  # e.g. a full disk: say where the copy is instead of throwing it away, and go on with the others
+                undo_failed = True
+                print(f"[Restore Vanilla] Could not put {undo_ped} back ({undo_error}); its previous files are kept in {undo_snapshot}", flush=True)
+        if not undo_failed:
+            shutil.rmtree(undo_root, ignore_errors=True)
+        raise
+    shutil.rmtree(undo_root, ignore_errors=True)
+
+    for norm_ped, existing_entry, info, res_info in restored_plan:
         pb_inis, vtoon_inis = _collect_ini_sync_targets(
             resolved_gtav, resolved_project, Path(info["package_dir"])
         )
@@ -429,12 +519,6 @@ def restore_peds_to_vanilla(
 
     reg_data["npcs"] = reg_npcs
     npc_registry_helper.save_npc_registry(reg_data, resolved_project)
-
-    deployed_rpfs: List[Path] = []
-    if deploy and requested:
-        deployed_rpfs = repack_and_deploy_built_peds(
-            requested, registry_entries=temp_deploy_entries
-        )
 
     print(
         f"[Restore Vanilla] Completed cleanly for: {', '.join(requested)}",
