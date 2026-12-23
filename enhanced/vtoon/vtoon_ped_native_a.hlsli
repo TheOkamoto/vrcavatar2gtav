@@ -45,6 +45,9 @@ struct PedInput {
     float4 damage : TEXCOORD7;
     float3 colorTerms : TEXCOORD2;  // x rim, y bend towards the eye, z environment weight
     float4 prevClip : TEXCOORD10;
+#ifdef VTOON_FUR
+    float2 furData : TEXCOORD11;    // the fin pass only (vtoon_fur_gs.hlsl): x layer 0 root .. 1 tip, y rim fresnel
+#endif
     bool front : SV_IsFrontFace;
 };
 
@@ -232,3 +235,34 @@ GBufferOut NativePedA(PedInput i) {
     o.t4 = (i.prevClip.xy / i.prevClip.w) + gMisc[15].xy * 0.5f - i.pos.xy;
     return o;
 }
+
+#ifdef VTOON_FUR
+// The G-buffer of a fur fin: what NativePedA would write for an avatar pixel, without running it. The fin is an extra surface on top of
+// the garment, so there is no map to read: the colour is the atlas colour (with the fur AO and rim), the normal is the interpolated one, the
+// specular is off like on every avatar pixel, and the ambient terms follow the same hemisphere as the native shader. Costs a few
+// instructions where NativePedA reads seven textures, which is what makes thousands of overlapping fins affordable.
+GBufferOut FinGBuffer(PedInput i, float3 albedo) {
+    const float3 normal = normalize(i.normalTat.xyz);
+    const float halfZ = normal.z * 0.5f;
+    const float hemiBase = gMore[3].x;
+    const float hemiSlope = gMore[3].y;
+    const float artificialBoost = saturate(hemiBase - 0.5f) * 1.4f;
+    const float naturalAo = gMisc[12].z * i.vertex.x * (hemiSlope * (halfZ + 0.5f) + hemiBase);
+    const float artificialHemi = halfZ + 0.8f + artificialBoost;
+    const float artificialGate = saturate(gMisc[13].z + PED_LIGHT_DIR_AMB_W);
+    const uint flags = (asuint(gMisc[24].z) << 6) & 0xC0u;
+    const float3 scaled = normal * 128.0f + 128.0f;
+    const float3 whole = floor(scaled);
+    const float3 fraction = floor((scaled - whole) * float3(8.0f, 8.0f, 4.0f));
+    GBufferOut o;
+    o.t0 = float4(albedo, float(flags | 7u) * (1.0f / 255.0f));
+    o.t1 = float4(whole * (1.0f / 256.0f), dot(fraction, float3(32.0f, 4.0f, 1.0f)) * (1.0f / 255.0f));
+    o.t2 = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    o.t3 = float4(sqrt((naturalAo + PED_LIGHT_INT_AMB_W) * 0.5f),
+                  sqrt((i.vertex.x * 0.5f) * gMisc[12].y * artificialHemi * artificialGate),
+                  0.0f,
+                  (gPed[8].y + 260.0f / 255.0f) * (126.5f / 255.0f));
+    o.t4 = (i.prevClip.xy / i.prevClip.w) + gMisc[15].xy * 0.5f - i.pos.xy;
+    return o;
+}
+#endif

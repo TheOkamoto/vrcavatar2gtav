@@ -18,7 +18,9 @@ class PedReplicaTest(unittest.TestCase):
                             "t9, space1", "t10, space1", "t11, space1"):
             self.assertIn(f"register({declaration})", shader, declaration)
         # the inputs in the order of the vertex shader's registers, then the front-face flag
-        order = re.findall(r":\s*(SV_Position|TEXCOORD\d+|SV_IsFrontFace)", shader.split("struct GBufferOut")[0])
+        inputs = shader.split("struct GBufferOut")[0]
+        self.assertIn("#ifdef VTOON_FUR\n    float2 furData : TEXCOORD11;", inputs)  # only the fin pass has this input, the geometry shader writes it
+        order = re.findall(r":\s*(SV_Position|TEXCOORD\d+|SV_IsFrontFace)", re.sub(r"#ifdef VTOON_FUR.*?#endif", "", inputs, flags=re.S))
         self.assertEqual(order, ["SV_Position", "TEXCOORD0", "TEXCOORD1", "TEXCOORD3", "TEXCOORD4", "TEXCOORD5", "TEXCOORD6",
                                  "TEXCOORD7", "TEXCOORD2", "TEXCOORD10", "SV_IsFrontFace"])
         self.assertEqual(re.findall(r"SV_Target(\d)", shader), ["0", "1", "2", "3", "4"])

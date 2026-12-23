@@ -587,6 +587,29 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
 #ifdef VTOON_PED_GBUFFER
 // What replaces the game's opaque ped draw: its own algorithm for every pixel and, where the atlas is an avatar's, what the replay of
 // MainMaterial used to add on top (albedo RGB, no native specular, the two ambient terms blended over the native ones), in the same draw.
+#ifdef VTOON_FUR
+#include "vtoon_fur_data.hlsli"
+#include "vtoon_fur_ps.hlsli"
+cbuffer FurDraw : register(b1, space3) { float4 furCamera; }  // y = mode (3: draw the fins with an empty pixel shader, a cost probe)
+// The fin pass. A fin pixel is cut by the fur noise BEFORE anything expensive runs, and the pixels that stay take the atlas colour with the
+// fur AO and rim on top, written straight into the G-buffer (FinGBuffer): neither the native ped shader nor the avatar's lilToon evaluation
+// runs for a fin, the overlay shades the pixel from the G-buffer, the way the Legacy's cheap G-buffer pass leaves it to its overlay.
+GBufferOut MainPedGBuffer(PedInput i) {
+    if (furCamera.y > 2.5 && furCamera.y < 3.5) discard;  // probe 3
+    uint atlasWidth, atlasHeight;
+    diffuseAtlas.GetDimensions(atlasWidth, atlasHeight);
+    if ((atlasWidth != 2048 && atlasWidth != 4096 && atlasWidth != 8192) || atlasWidth != atlasHeight) discard;
+    const uint furBank = FurBankOffset(VToonCharacterId(diffuseAtlas));
+    if (furBank == 0u) discard;
+    const float2 finUv = i.uvWet.xy;
+    const float4 texel = diffuseAtlas.SampleGrad(atlasSampler, finUv, ddx(finUv), ddy(finUv));
+    float3 furAlbedo = texel.rgb;
+    if (furCamera.y > 4.5) return FinGBuffer(i, texel.rgb);  // probe 5: no cut, only the G-buffer write
+    if (!VToonFurPixel(furBank, finUv, i.furData, texel.a, furAlbedo)) discard;
+    if (furCamera.y > 3.5) discard;  // probe 4: the whole cut ran, nothing is written
+    return FinGBuffer(i, furAlbedo);
+}
+#else
 GBufferOut MainPedGBuffer(PedInput i) {
     GBufferOut o = NativePedA(i);
     bool avatar;
@@ -599,4 +622,5 @@ GBufferOut MainPedGBuffer(PedInput i) {
     }
     return o;
 }
+#endif
 #endif

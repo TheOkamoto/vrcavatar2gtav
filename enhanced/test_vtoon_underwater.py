@@ -39,7 +39,7 @@ class UnderwaterTest(unittest.TestCase):
         self.assertLess(material.index("lit *= VToonUnderwaterLight"), material.index("lit += VToonAnimEmission"))
 
     def test_depth_rides_in_fields_nothing_else_reads(self):
-        live = code_without_comments("vtoon_live.hpp")
+        live = code_without_comments("vtoon_live.hpp") + code_without_comments("vtoon_deferred_draw.hpp")
         # the overlay never reads a bump mode: the field carries the depth as float bits
         self.assertIn("std::memcpy(&lighting.bumpMode, &underwater, sizeof(lighting.bumpMode));", live)
         # the translucent pass keeps the hair layer in bits 0..7 and takes the depth as half bits in bits 8..22

@@ -45,6 +45,8 @@ inline std::atomic<UINT64> frame{};
 // Lens of the camera that rendered the last frame, sampled by the script thread like the angles above: screen heights per metre
 // of view depth per unit of reversed-Z depth, 0.5 / (tan(fov / 2) * near). 0 while the lens is unknown or odd.
 inline std::atomic<float> outlineLens{};
+// 1 / tan(fov / 2) of that same camera: the projection scale the fur fins are moved with in clip space. 0 while the lens is unknown or odd.
+inline std::atomic<float> cameraProjection{};
 // Metres the rendered camera sits below the water surface (0 above it or when unknown), sampled by the script thread. The overlay
 // scales the sun and the ambient down with it, the way the game's own lighting is dark under water.
 inline std::atomic<float> cameraDepth{};
@@ -81,6 +83,53 @@ inline Lighting Decode(UINT64 word) {
             {c,s,0.f}, float((word >> 32) & 65535) / 60.f};
 }
 inline ComPtr<ID3D12Resource> masks;
+// true when the last upload (UploadBytesBuffer, Upload of the panels) left its data in GPU memory (a failed copy keeps the upload heap copy, which still works)
+inline std::atomic<bool> lastUploadInGpuMemory{false};
+
+// Copies `staging` (an upload heap buffer) into a buffer of the default heap through a queue of its own and waits for it. The shaders read these
+// buffers per pixel, with scattered 2D accesses (the fur noise, the bump maps, the panels): out of an upload heap every read crosses the PCIe
+// bus, which made a fin pass cost 100+ ms a frame. Returns null when anything fails, so the caller keeps the staging buffer.
+inline ComPtr<ID3D12Resource> CopyToGpuMemory(ID3D12Device* device, ID3D12Resource* staging, UINT64 bytes) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = bytes;
+    desc.Height = desc.SampleDesc.Count = 1;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> gpuBuffer;
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&gpuBuffer)))) return {};
+    D3D12_COMMAND_QUEUE_DESC queueDesc{};
+    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    if (FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue))) ||
+        FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
+        FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
+        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return {};
+    list->CopyBufferRegion(gpuBuffer.Get(), 0, staging, 0, bytes);
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = gpuBuffer.Get();
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_GENERIC_READ;
+    list->ResourceBarrier(1, &barrier);
+    if (FAILED(list->Close())) return {};
+    ID3D12CommandList* lists[] = {list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!done) return {};
+    bool finished = SUCCEEDED(queue->Signal(fence.Get(), 1)) && SUCCEEDED(fence->SetEventOnCompletion(1, done)) &&
+                    WaitForSingleObject(done, 20000) == WAIT_OBJECT_0;
+    CloseHandle(done);
+    return finished ? gpuBuffer : ComPtr<ID3D12Resource>{};  // a copy still running keeps its own references alive until the GPU is done
+}
+
 inline constexpr SIZE_T kPanelBankBytes = 4ull * (1536 * 512 + 2048 * 2048 + 1024 * 512); // LUT + shadow mask + MatCap of one avatar
 inline HRESULT Upload(ID3D12Device* device, const void* data, SIZE_T bytes) {
     const SIZE_T bankBytes = kPanelBankBytes;
@@ -94,15 +143,19 @@ inline HRESULT Upload(ID3D12Device* device, const void* data, SIZE_T bytes) {
     d.Height = d.SampleDesc.Count = 1;
     d.DepthOrArraySize = d.MipLevels = 1;
     d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> staging;
     HRESULT result = device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,
-        D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&masks));
+        D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&staging));
     if (FAILED(result)) return result;
     D3D12_RANGE empty{};
     void* cpu{};
-    result = masks->Map(0,&empty,&cpu);
+    result = staging->Map(0,&empty,&cpu);
     if (FAILED(result)) return result;
     std::memcpy(cpu,data,bytes);
-    masks->Unmap(0,nullptr);
+    staging->Unmap(0,nullptr);
+    ComPtr<ID3D12Resource> gpuCopy = CopyToGpuMemory(device,staging.Get(),bytes);
+    lastUploadInGpuMemory.store(gpuCopy != nullptr);
+    masks = gpuCopy ? gpuCopy : staging;
     return S_OK;
 }
 
@@ -117,7 +170,7 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
     auto expanded = *source;
     auto& d = expanded.Desc_1_1;
     if (d.NumParameters != 3) return E_INVALIDARG;
-    D3D12_ROOT_PARAMETER1 params[11]{};
+    D3D12_ROOT_PARAMETER1 params[13]{};
     for (UINT i = 0; i < 3; ++i) {
         if (d.pParameters[i].ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return E_INVALIDARG;
         params[i] = d.pParameters[i];
@@ -142,7 +195,13 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
         params[5].ShaderVisibility = params[6].ShaderVisibility =
         params[7].ShaderVisibility = params[8].ShaderVisibility = params[9].ShaderVisibility =
         params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    d.NumParameters = 11;
+    params[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // lilToon Fur data (vtoon_fur_data.hlsli): read by the geometry shader too, so every stage sees it
+    params[11].Descriptor = {6,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+    params[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    params[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; // the camera projection of the fin pass (FurDraw in vtoon_fur_gs.hlsl)
+    params[12].Constants = {1,3,4};
+    params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    d.NumParameters = 13;
     d.pParameters = params;
     // The Gen9 sampler table is bindless. Use a private static sampler for atlas mips.
     D3D12_STATIC_SAMPLER_DESC samplers[9]{};

@@ -42,5 +42,17 @@ class MissingShadowTest(unittest.TestCase):
             self.assertEqual(data[lut_bytes + shadow_bytes - 4:lut_bytes + shadow_bytes], bytes([255, 255, 255, 255]))
 
 
+
+class CharSectionTest(unittest.TestCase):
+    def test_ped_built_twice_uses_last_char_section(self):
+        import configparser
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read_string("[Char_4]\nname = ig_denise\n[Char_5]\nname = ig_denise\n[Char_6]\nname = ig_other\n")
+        self.assertEqual(profiles.resolve_char_section(ini, "ig_denise"), ("Char_5", 5))
+        self.assertEqual(profiles.resolve_char_section(ini, "ig_other"), ("Char_6", 6))
+        with self.assertRaises(ValueError):
+            profiles.resolve_char_section(ini, "ig_nobody")
+
+
 if __name__ == "__main__":
     unittest.main()

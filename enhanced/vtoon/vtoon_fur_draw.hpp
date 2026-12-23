@@ -1,0 +1,43 @@
+#pragma once
+// lilToon Fur, the passes (included inside namespace vtoon_live by vtoon_live.hpp, after Preview and before BuildPreview is called).
+// For an avatar draw of the standard ped pipeline two more pipelines are built, derived from the game's own state with the game's vertex
+// shader: the fins (our geometry shader, the G-buffer pixel shader with the fur noise cut, cull off) and the fins' share of the overlay mask
+// (the mask pixel shader behind the same geometry shader, depth equal). A draw that has them is drawn twice more after the avatar itself:
+// the fins into the G-buffer (they write depth like the native draw), then, after the base mask, the fins into the mask. The geometry
+// shader decides per triangle: no fur in the material, or an avatar that has none, emits nothing.
+#include "vtoon_fur_gs.inc"
+#include "vtoon_ped_gbuffer_fur.inc"
+
+inline void BuildPedFur(Device* device, const Graphics& original, const Pipeline& p, Preview& entry, const Graphics& maskCopy) {
+    // the ped pipeline the avatar passes use (same gate as BuildPedMain) and only when some avatar brought fur data
+    if (!entry.extended || p.lossy || !vtoon_gen9::furBankMask.load() ||
+        !(p.vertexKey == 0x65358D10FECB8982ull && p.pixelKey == 0x8569A4BA5A0C9DEEull)) return;
+    Graphics fins = original;
+    fins.CachedPSO = {};
+    fins.pRootSignature = entry.extended.Get();
+    fins.GS = {g_furGs, sizeof(g_furGs)};
+    fins.PS = {g_pedGBufferFur, sizeof(g_pedGBufferFur)};
+    fins.RasterizerState.CullMode = D3D12_CULL_MODE_NONE; // a fin is seen from both sides
+    if (FAILED(originalCreate(device, &fins, IID_PPV_ARGS(&entry.furFins)))) { entry.furFins.Reset(); return; }
+    Graphics mask = maskCopy;
+    mask.GS = {g_furGs, sizeof(g_furGs)};
+    mask.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    if (FAILED(originalCreate(device, &mask, IID_PPV_ARGS(&entry.furMask)))) entry.furMask.Reset();
+}
+// root 11 is the fur data, root 12 the camera projection; both are visible to the geometry shader
+inline bool DrawFurFins(List* list, const Preview& preview, UINT indices, UINT instances, UINT start, INT base, UINT first) {
+    const float projection = vtoon_gen9::cameraProjection.load(std::memory_order_relaxed);
+    if (!preview.furFins || !preview.furMask || !vtoon_gen9::furBuffer || !(projection > 0.f)) return false;
+    const UINT mode = CurrentOpacity().furMode;  // 0 off, 1 on, 2..5 cost probes
+    if (mode == 0u) return false;
+    const float camera[4] = {projection, float(mode), 0.f, 0.f};
+    list->SetGraphicsRootShaderResourceView(11, vtoon_gen9::furBuffer->GetGPUVirtualAddress());
+    list->SetGraphicsRoot32BitConstants(12, 4, camera, 0);
+    originalState(list, preview.furFins.Get());
+    originalDraw(list, indices, instances, start, base, first);
+    return true;
+}
+inline void DrawFurMask(List* list, const Preview& preview, UINT indices, UINT instances, UINT start, INT base, UINT first) {
+    originalState(list, preview.furMask.Get());
+    originalDraw(list, indices, instances, start, base, first);
+}

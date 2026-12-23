@@ -28,7 +28,13 @@ if defined VTOON_EXTRA_PED3 if not defined VTOON_EXTRA_PED2 (
   echo VTOON_EXTRA_PED3 needs VTOON_EXTRA_PED2 to be set first
   goto failed
 )
-if defined VTOON_EXTRA_PED3 (
+if defined VTOON_EXTRA_PED4 if not defined VTOON_EXTRA_PED3 (
+  echo VTOON_EXTRA_PED4 needs VTOON_EXTRA_PED3 to be set first
+  goto failed
+)
+if defined VTOON_EXTRA_PED4 (
+  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_lit_profile.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" --extra-ped "%VTOON_EXTRA_PED3%" --extra-ped "%VTOON_EXTRA_PED4%" || goto failed
+) else if defined VTOON_EXTRA_PED3 (
   python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_lit_profile.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" --extra-ped "%VTOON_EXTRA_PED3%" || goto failed
 ) else if defined VTOON_EXTRA_PED2 (
   python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_lit_profile.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" || goto failed
@@ -40,6 +46,8 @@ if defined VTOON_EXTRA_PED3 (
 cl.exe %flags% /I"%src%..\..\scripts\vtoon_asi" "%src%vtoon_core_export.cpp" || goto failed
 vtoon_core_export.exe || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_USE_TBN=1 -D VTOON_PED_GBUFFER=1 -E MainPedGBuffer -WX "%src%vtoon_material.hlsl" -Fh vtoon_ped_gbuffer_a.inc -Vn g_pedGBufferA || goto failed
+dxc.exe -T gs_6_0 -HV 2018 -I . -E MainFurGs -WX "%src%vtoon_fur_gs.hlsl" -Fh vtoon_fur_gs.inc -Vn g_furGs || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_USE_TBN=1 -D VTOON_PED_GBUFFER=1 -D VTOON_FUR=1 -E MainPedGBuffer -WX "%src%vtoon_material.hlsl" -Fh vtoon_ped_gbuffer_fur.inc -Vn g_pedGBufferFur || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -E MainPedReplicaA -WX "%src%vtoon_ped_replica_a.hlsl" -Fh vtoon_ped_replica_a.inc -Vn g_pedReplicaA || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainLit -WX "%src%vtoon_lit.hlsl" -Fh vtoon_lit.inc -Vn g_lit || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_material.inc -Vn g_material || goto failed
@@ -64,6 +72,7 @@ copy /y vtoon_normal.bin VToonTrace_normal.bin >nul || goto failed
 copy /y vtoon_bump2nd.bin VToonTrace_bump2nd.bin >nul || goto failed
 copy /y vtoon_emission.bin VToonTrace_emission.bin >nul || goto failed
 copy /y vtoon_profiles.bin VToonTrace_profiles.bin >nul || goto failed
+if exist vtoon_fur.bin (copy /y vtoon_fur.bin VToonTrace_fur.bin >nul || goto failed) else (del VToonTrace_fur.bin 2>nul)
 cl.exe %flags% "%src%vtoon_trace_test.cpp" d3d12.lib dxgi.lib user32.lib || goto failed
 vtoon_trace_test.exe || goto failed
 rem Optional, needs the game's native shaders dumped by dump_native (they are not in the repository): the replica of the ped pixel shader

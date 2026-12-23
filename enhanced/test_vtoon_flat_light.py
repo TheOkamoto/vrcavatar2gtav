@@ -18,7 +18,8 @@ class FlatLightTest(unittest.TestCase):
 
     def test_value_rides_in_the_high_bits_of_unity_hair_on_both_paths(self):
         live = self.read("vtoon_live.hpp")
-        self.assertEqual(live.count("(UINT(std::round(cfg.flatLight * 255.f)) << 8)"), 2)
+        both = live + self.read("vtoon_deferred_draw.hpp")  # the overlay draw lives in its own header
+        self.assertEqual(both.count("(UINT(std::round(cfg.flatLight * 255.f)) << 8)"), 2)
         self.assertLess(len(live.splitlines()), 1000)
         material = self.read("vtoon_material.hlsl")
         self.assertIn("(unityHair & 1u) != 0u", material)  # the hair flag is bit 0 only

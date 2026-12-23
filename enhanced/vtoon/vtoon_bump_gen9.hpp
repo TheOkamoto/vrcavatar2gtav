@@ -3,6 +3,7 @@
 // and lilToon Normal Map 2nd (t2, space3) packed as immutable RGBA8 ByteAddressBuffers.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -173,15 +174,19 @@ inline HRESULT UploadBytesBuffer(ID3D12Device* device, const std::vector<uint8_t
     desc.Height = desc.SampleDesc.Count = 1;
     desc.DepthOrArraySize = desc.MipLevels = 1;
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> staging;
     HRESULT status = device->CreateCommittedResource(
-        &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&outRes));
+        &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&staging));
     if (FAILED(status)) return status;
     D3D12_RANGE empty{};
     void* mapped{};
-    status = outRes->Map(0, &empty, &mapped);
+    status = staging->Map(0, &empty, &mapped);
     if (FAILED(status)) return status;
     std::memcpy(mapped, bytes.data(), bytes.size());
-    outRes->Unmap(0, nullptr);
+    staging->Unmap(0, nullptr);
+    ComPtr<ID3D12Resource> gpuCopy = CopyToGpuMemory(device, staging.Get(), bytes.size());
+    lastUploadInGpuMemory.store(gpuCopy != nullptr);
+    outRes = gpuCopy ? gpuCopy : staging;
     return S_OK;
 }
 
@@ -197,6 +202,8 @@ struct ProfileInfo {
     uint32_t banks{};
     uint32_t sizes[4]{};  // panels, normal, bump2nd, emission
     uint32_t crcs[4]{};
+    uint32_t furSize{};   // VToonTrace_fur.bin (header words 12, 13): 0 when no avatar has fur
+    uint32_t furCrc{};
 };
 // CRC-32 (zlib's), eight bytes per step: the files are about 140 MB and this runs before the hooks go in. Little-endian only (x64).
 inline uint32_t Crc32(const uint8_t* data, size_t size) {
@@ -241,8 +248,11 @@ inline bool ParseProfiles(const uint8_t* data, size_t size, ProfileInfo& info) {
     // every blob must exist: an empty one (size 0, CRC 0) would pass the check below with the file missing
     for (int part = 0; part < 4; ++part)
         if (head[4 + part] == 0u || head[4 + part] > kProfileMaxBlobBytes) return false;
+    if (head[12] > kProfileMaxBlobBytes || (head[12] == 0u && head[13] != 0u)) return false;
     info.banks = head[1];
     for (int part = 0; part < 4; ++part) { info.sizes[part] = head[4 + part]; info.crcs[part] = head[8 + part]; }
+    info.furSize = head[12];
+    info.furCrc = head[13];
     return true;
 }
 inline HRESULT UploadProfiles(ID3D12Device* device, const uint8_t* data, size_t size) {

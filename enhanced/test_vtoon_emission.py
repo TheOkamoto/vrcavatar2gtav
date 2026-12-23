@@ -82,7 +82,7 @@ class EmissionWiringTest(unittest.TestCase):
         self.assertIn("d.NumParameters = 7;", signature)
         self.assertIn("d.NumParameters = 8;", signature)
         self.assertIn("for (UINT i = 2; i < 7; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;", signature)
-        live = self.read("vtoon_live.hpp")
+        live = self.read("vtoon_live.hpp") + self.read("vtoon_deferred_draw.hpp")
         self.assertIn("SetGraphicsRootShaderResourceView(5, vtoon_gen9::emissionBuffer", live)
         self.assertIn("SetGraphicsRootUnorderedAccessView(7, vtoon_gen9::g_defCbProbe", live)
         asi = self.read("vtoon_asi.cpp")
@@ -111,8 +111,8 @@ class EmissionWiringTest(unittest.TestCase):
         self.assertIn("lit += VToonAnimEmission(uv, charBank, asfloat(bumpMode));", material)
         signature = self.read("vtoon_gen9.hpp")
         self.assertIn("params[9].Descriptor = {4,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};", signature)
-        self.assertIn("d.NumParameters = 11;", signature)
-        live = self.read("vtoon_live.hpp")
+        self.assertIn("d.NumParameters = 13;", signature)  # 11 plus the fur data and the fur camera
+        live = self.read("vtoon_live.hpp") + self.read("vtoon_deferred_draw.hpp")
         self.assertIn("SetGraphicsRootShaderResourceView(9, vtoon_gen9::emissionBuffer->GetGPUVirtualAddress())", live)
         # both passes use one clock, and the translucent pass hands it over where it reads no normal map
         self.assertEqual(live.count("EmissionSeconds()"), 3)

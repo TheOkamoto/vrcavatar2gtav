@@ -159,9 +159,9 @@ class AsiLoadsAvatarsAsDataTest(unittest.TestCase):
     def test_profile_buffer_is_bound_wherever_the_profile_shaders_run(self):
         roots = self.read("vtoon_gen9.hpp")
         self.assertIn("params[10].Descriptor = {5,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};", roots)
-        self.assertIn("d.NumParameters = 11;", roots)
+        self.assertIn("d.NumParameters = 13;", roots)
         self.assertIn("params[6].Descriptor = {5, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};", roots)
-        live = self.read("vtoon_live.hpp")
+        live = self.read("vtoon_live.hpp") + self.read("vtoon_deferred_draw.hpp")
         self.assertIn("SetGraphicsRootShaderResourceView(10, vtoon_gen9::profileBuffer->GetGPUVirtualAddress())", live)
         self.assertIn("SetGraphicsRootShaderResourceView(6, vtoon_gen9::profileBuffer->GetGPUVirtualAddress())", live)
         self.assertIn("SetGraphicsRootUnorderedAccessView(7, vtoon_gen9::g_defCbProbe", live)

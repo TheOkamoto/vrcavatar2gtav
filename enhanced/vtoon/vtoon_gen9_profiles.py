@@ -95,13 +95,17 @@ def profile_folder(ped):
 
 
 def resolve_char_section(ini, ped_name):
+    """The Char_ section of `ped_name`. A package built again with another character id keeps the section of the earlier build above the new
+    one (the builder appends), so when a ped has several sections the last one wins: it is the one the atlas watermark was written for."""
+    found = None
     for section in ini.sections():
         if not section.startswith("Char_"):
             continue
         if ini[section].get("name", "").strip() == ped_name:
-            char_id = int(section.split("_", 1)[1])
-            return section, char_id
-    raise ValueError(f"character {ped_name!r} not found in GTAVVToon.ini")
+            found = (section, int(section.split("_", 1)[1]))
+    if found is None:
+        raise ValueError(f"character {ped_name!r} not found in GTAVVToon.ini")
+    return found
 
 
 def generate(ped, ped_name="player_zero"):
@@ -361,12 +365,58 @@ def check_char_ids(char_ids):
         raise ValueError(f"two avatars share a character id: {char_ids}")
 
 
+# VToonTrace_fur.bin: the lilToon Fur parameter and noise slices of every avatar that has them (vtoon_fur.py writes one strip PNG per avatar).
+# 512-byte header (0 magic "VFR1", 1 banks, 2 slice size, 3 reserved, then per bank from word 16: byte offset, slice count, character id, reserved) and then
+# the slices as raw RGBA8, slice after slice. A bank with no fur has slice count 0. Size and CRC32 of the file ride in profile header words 12, 13.
+FUR_MAGIC = 0x31524656
+FUR_SLICE_SIZE = 512
+FUR_HEADER_BYTES = 512
+FUR_PARAM_SLICES = 4
+FUR_MAX_SLICES = 254
+
+
+def fur_strip_path(package, ped_name):
+    return Path(package) / "vtoon_profiles" / f"vtoon_fur_{ped_name}.png"
+
+
+def fur_slices(strip_path):
+    """The strip of one avatar as raw RGBA8 slices, or (b"", 0) when it has none."""
+    strip_path = Path(strip_path)
+    if not strip_path.is_file():
+        return b"", 0
+    image = Image.open(strip_path).convert("RGBA")
+    if image.width != FUR_SLICE_SIZE or image.height % FUR_SLICE_SIZE:
+        raise ValueError(f"fur strip {strip_path.name} is {image.size}, expected {FUR_SLICE_SIZE} wide and a whole number of slices")
+    slices = image.height // FUR_SLICE_SIZE
+    if not FUR_PARAM_SLICES < slices <= FUR_MAX_SLICES:
+        raise ValueError(f"fur strip {strip_path.name} has {slices} slices, expected {FUR_PARAM_SLICES + 1} to {FUR_MAX_SLICES}")
+    return image.tobytes(), slices
+
+
+def fur_blob(blocks):
+    """VToonTrace_fur.bin for the avatars of `blocks` (in bank order), or b"" when none of them has fur."""
+    if len(blocks) > MAX_PROFILE_BANKS:
+        raise ValueError(f"1 to {MAX_PROFILE_BANKS} avatars per build, got {len(blocks)}")
+    entries, payload = [], bytearray()
+    for blk in blocks:
+        raw, slices = fur_slices(fur_strip_path(blk["package"], blk["ped_name"]))
+        entries.append((FUR_HEADER_BYTES + len(payload) if slices else 0, slices, int(blk["char_id"]) if slices else 0))
+        payload += raw
+    if not payload:
+        return b""
+    head = bytearray(FUR_HEADER_BYTES)
+    struct.pack_into("<4I", head, 0, FUR_MAGIC, len(blocks), FUR_SLICE_SIZE, 0)
+    for bank, (offset, slices, char_id) in enumerate(entries):
+        struct.pack_into("<4I", head, 64 + 16 * bank, offset, slices, char_id, 0)
+    return bytes(head) + bytes(payload)
+
+
 def profile_block_words():
     """One avatar: light0, light1, bumpiness (4 floats each) then, slot by slot, every preset field (a slot's 29 vectors are contiguous)."""
     return 12 + len(FIELDS) * PROFILE_SLOTS * 4
 
 
-def profiles_blob(blocks, data):
+def profiles_blob(blocks, data, fur=b""):
     """The runtime profile file the ASI reads (vtoon_profile_data.hlsli reads it from the GPU): everything that used to be baked into the
     shaders per avatar. `data` holds the bytes of the four panel files in DATA_FILES order; their size and CRC32 go in the header so the ASI
     refuses a set of files that do not belong together."""
@@ -376,7 +426,8 @@ def profiles_blob(blocks, data):
         raise ValueError(f"expected the {len(DATA_FILES)} panel files {DATA_FILES}, got {len(data)}")
     check_char_ids([int(blk["char_id"]) for blk in blocks])
     header = [PROFILE_MAGIC, len(blocks), len(FIELDS), PROFILE_SLOTS]
-    header += [len(blob) for blob in data] + [zlib.crc32(blob) & 0xFFFFFFFF for blob in data] + [0, 0, 0, 0]
+    header += [len(blob) for blob in data] + [zlib.crc32(blob) & 0xFFFFFFFF for blob in data]
+    header += [len(fur), (zlib.crc32(fur) & 0xFFFFFFFF) if fur else 0, 0, 0]  # words 12, 13: the optional fur file
     out = bytearray(struct.pack("<16I", *header))
     char_ids = [int(blk["char_id"]) for blk in blocks]
     out += struct.pack(f"<{len(char_ids)}I", *char_ids) + bytes(4 * (-len(char_ids) % 4))
@@ -396,7 +447,8 @@ def profiles_blob(blocks, data):
 def write_profiles_bin(output, blocks):
     """Writes vtoon_profiles.bin beside the four panel files it describes (they must exist already)."""
     data = [output.with_name(name).read_bytes() for name in DATA_FILES]
-    blob = profiles_blob(blocks, data)
+    fur_file = output.with_name("vtoon_fur.bin")
+    blob = profiles_blob(blocks, data, fur_file.read_bytes() if fur_file.is_file() else b"")
     output.with_name("vtoon_profiles.bin").write_bytes(blob)
     return blob
 
@@ -445,4 +497,10 @@ if __name__ == "__main__":
     _write_vmc2_container(args.output.with_name("vtoon_normal.bin"), normal_blobs)
     _write_vmc2_container(args.output.with_name("vtoon_bump2nd.bin"), bump2nd_blobs)
     _write_vmc2_container(args.output.with_name("vtoon_emission.bin"), emission_blobs)
+    fur_data = fur_blob(blocks)
+    fur_target = args.output.with_name("vtoon_fur.bin")
+    if fur_data:
+        fur_target.write_bytes(fur_data)
+    else:
+        fur_target.unlink(missing_ok=True)  # a stale file of an earlier build would not match the profile header
     write_profiles_bin(args.output, blocks)

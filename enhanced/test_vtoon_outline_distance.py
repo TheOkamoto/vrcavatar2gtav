@@ -25,7 +25,7 @@ class OutlineDistanceTest(unittest.TestCase):
         self.assertIn("std::memcpy(&nearClip, &nearBits, 4);", scene)
 
     def test_lens_reaches_the_overlay_in_the_free_upper_flag_bits(self):
-        live = code_without_comments("vtoon_live.hpp")
+        live = code_without_comments("vtoon_live.hpp") + code_without_comments("vtoon_deferred_draw.hpp")
         self.assertIn("HalfBitsFromFloat(vtoon_gen9::outlineLens.load(std::memory_order_relaxed) * cfg.outlineScale) & 0x7FFFu", live)
         self.assertIn("(lensBits << 17)", live)
         self.assertIn("const UINT lensBits = cfg.outlineDistance", live)
