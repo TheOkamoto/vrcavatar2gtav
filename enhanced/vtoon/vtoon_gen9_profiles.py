@@ -34,8 +34,10 @@ FIELDS = dict(
     backlightExtra="backlight_main_strength backlight_receive_shadow matcap_main_strength",
     reflectionColor="reflection_color",
     reflectionParams="reflection_smoothness reflection_metallic reflection_reflectance reflection_blend_mode",
-    reflectionToon="reflection_specular_toon reflection_specular_border reflection_specular_blur",
-    reflectionApply="reflection_apply_specular",
+    # the 4th value is the lilToon Gem switch (_GemEnvContrast, 0 = not a gem) and reflectionApply.yzw its loop, chromatic aberration and glint
+    # strength: the same packing the Legacy reads from the gem_* keys (vtoon_config.hpp), the shading is ApplyLilGem in the shared core
+    reflectionToon="reflection_specular_toon reflection_specular_border reflection_specular_blur gem_env_contrast",
+    reflectionApply="reflection_apply_specular gem_particle_loop gem_chromatic gem_particle_strength",
     matcap2ndColor="matcap2nd_color",
     matcap2ndParams="matcap2nd_blend matcap2nd_blend_mode matcap2nd_enable_lighting matcap2nd_shadow_mask",
     matcap2ndExtra="matcap2nd_main_strength matcap2nd_tile matcap_tile",
@@ -49,7 +51,8 @@ FIELDS = dict(
 
 
 # Older exports lack some keys: a missing key reads as "feature off" instead of a KeyError.
-INI_DEFAULTS = {"matcap_tile": "-1", "outline_color": "0, 0, 0", "outline_width": "0"}
+INI_DEFAULTS = {"matcap_tile": "-1", "outline_color": "0, 0, 0", "outline_width": "0",
+                "gem_env_contrast": "0", "gem_particle_loop": "0", "gem_chromatic": "0", "gem_particle_strength": "0"}
 
 
 def vector(section, fields):
