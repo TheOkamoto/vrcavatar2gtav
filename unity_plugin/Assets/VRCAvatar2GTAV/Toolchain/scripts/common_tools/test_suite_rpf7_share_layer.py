@@ -439,7 +439,19 @@ def check_location_and_extraction_estimate(tmp_root: Path) -> bool:
     registered_valid = {"location": {"outer_rpf": str(valid_outer)}}
     registered_gone = {"location": {"outer_rpf": str(scope_root / "gone.rpf")}}
     extracted_dir = scope_root / "x64e_extracted"
-    info = {"outer_extracted_dir": extracted_dir, "outer_game_rpf": valid_outer, "vanilla_outer_rpf": valid_outer}
+    inner_dir = scope_root / "x64e_inner"
+    dlc_dir, models_dir = scope_root / "dlc_extracted", scope_root / "dlc_models"
+    inner_rpf, dlc_inner = extracted_dir / "inner.rpf", dlc_dir / "models.rpf"
+    dlc_game = scope_root / "dlc_game.rpf"
+    dlc_game.write_bytes(b"D" * 600)
+    info = {
+        "outer_extracted_dir": extracted_dir, "inner_extracted_dir": inner_dir, "inner_rpf_file": inner_rpf,
+        "outer_game_rpf": valid_outer, "vanilla_outer_rpf": valid_outer,
+        "dlc_override_specs": [{
+            "dlc_extracted_dir": dlc_dir, "models_extracted_dir": models_dir, "inner_rpf_file": dlc_inner,
+            "game_dlc_rpf": dlc_game, "vanilla_dlc_rpf": dlc_game,
+        }],
+    }
     saved = _patch_attributes([
         (npc_registry_helper, "discover_npc_location", lambda *_args, **_kwargs: found_now),
         (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": {}}),
@@ -454,14 +466,28 @@ def check_location_and_extraction_estimate(tmp_root: Path) -> bool:
             and resolve("ig_a", registered_valid, force_reextract=True) == found_now
             and resolve("ig_a", None) == found_now
         )
-        missing_staging = repack_helper.estimate_extraction_bytes(["ig_a", "IG_A"])  # same ped twice: one extraction
-        extracted_dir.mkdir(exist_ok=True)
-        present_staging = repack_helper.estimate_extraction_bytes(["ig_a"])
-        forced_staging = repack_helper.estimate_extraction_bytes(["ig_a"], ["ig_a"])
+        estimate = repack_helper.estimate_extraction_bytes
+        nothing_extracted = estimate(["ig_a", "IG_A"])  # outer 1000 + inner 1000 (at most the outer) + DLC 600 + its models 600; one ped
+        extracted_dir.mkdir()  # an empty folder is what an interrupted extraction leaves: the extractor looks at the inner archive
+        empty_outer_folder = estimate(["ig_a"])
+        inner_rpf.write_bytes(b"I" * 400)  # the outer is done; the ped's files and the DLC still are not
+        outer_done = estimate(["ig_a"])
+        inner_dir.mkdir()
+        (inner_dir / "ig_a.yft").write_bytes(b"y")
+        (inner_dir / "ig_a.ydd").write_bytes(b"d")
+        dlc_dir.mkdir()
+        dlc_inner.write_bytes(b"M" * 300)
+        models_dir.mkdir()
+        (models_dir / "model.bin").write_bytes(b"m")
+        everything_extracted = estimate(["ig_a"])
+        forced_again = estimate(["ig_a"], ["ig_a"])  # outer 1000 + inner 400 + DLC 600 + models 300
     finally:
         for target, name, original in reversed(saved):
             setattr(target, name, original)
-    estimate_ok = missing_staging == 1000 and present_staging == 0 and forced_staging == 1000
+    estimate_ok = (
+        nothing_extracted == 3200 and empty_outer_folder == 3200 and outer_done == 400 + 600 + 600
+        and everything_extracted == 0 and forced_again == 1000 + 400 + 600 + 300
+    )
     source = Path(repack_helper.__file__).read_text(encoding="utf-8")
     rigging_source = Path(npc_registry_helper.__file__).parent.joinpath("universal_gtav_rigging_layer.py").read_text(encoding="utf-8")
     both_use_the_resolver = "resolve_ped_location(" in source and "resolve_ped_location(norm_ped, reg_existing, force_reextract)" in rigging_source

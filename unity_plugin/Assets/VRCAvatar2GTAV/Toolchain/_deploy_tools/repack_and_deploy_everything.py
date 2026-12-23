@@ -495,23 +495,50 @@ def _normalized_peds(requested_peds: Optional[Sequence[str]]) -> List[str]:
 
 
 def estimate_extraction_bytes(requested_peds: Optional[Sequence[str]], forced_peds: Optional[Sequence[str]] = None) -> int:
-    """Room the staging extractions of the requested peds will take: about the size of the archive each one is extracted from,
-    for the peds whose staging does not exist yet (or that are re-extracted on purpose)."""
+    """Room the staging extractions of the requested peds will take, by the same conditions `ensure_npc_staging_extracted` uses.
+
+    Per ped: the outer archive (when the inner archive was not extracted from it yet), the inner archive (when the ped's files
+    are not in its folder yet) and, for each DLC override, the DLC archive and the models archive inside it. Each is about the
+    size of the file it is extracted from (an inner archive not extracted yet is taken to be at most as big as its outer one).
+    Every folder is counted once, however many peds share it; `forced_peds` are extracted again whatever is there."""
     registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
     forced = set(_normalized_peds(forced_peds))
     seen_dirs: set = set()
     total_bytes = 0
+
+    def _count(folder: Path, source_size: int) -> int:
+        if str(folder) in seen_dirs:
+            return 0
+        seen_dirs.add(str(folder))
+        return source_size
+
+    def _size(path: Path) -> int:
+        return Path(path).stat().st_size if Path(path).is_file() else 0
+
     for ped_name in _normalized_peds(requested_peds):
         try:
             location = npc_registry_helper.resolve_ped_location(ped_name, registered.get(ped_name), ped_name in forced)
             info = npc_registry_helper.get_npc_staging_paths(ped_name, location)
-            extracted_dir = Path(info["outer_extracted_dir"])
-            source = Path(info["outer_game_rpf"]) if Path(info["outer_game_rpf"]).is_file() else Path(info["vanilla_outer_rpf"])
+            force = ped_name in forced
+            outer_size = _size(info["outer_game_rpf"]) or _size(info["vanilla_outer_rpf"])
+            inner_rpf, inner_dir = Path(info["inner_rpf_file"]), Path(info["inner_extracted_dir"])
+            if force or not inner_rpf.is_file():
+                total_bytes += _count(Path(info["outer_extracted_dir"]), outer_size)
+            streamed = str(location.get("ped_format", "")) == "streamed"
+            has_ped_data = (inner_dir / f"{ped_name}.yft").is_file() and (
+                (inner_dir / ped_name).is_dir() if streamed else (inner_dir / f"{ped_name}.ydd").is_file()
+            )
+            if force or not has_ped_data:
+                total_bytes += _count(inner_dir, _size(inner_rpf) or outer_size)
+            for spec in info.get("dlc_override_specs") or ():
+                dlc_seed_size = _size(spec["game_dlc_rpf"]) or _size(spec["vanilla_dlc_rpf"])
+                models_dir = Path(spec["models_extracted_dir"])
+                if force or not Path(spec["inner_rpf_file"]).is_file():
+                    total_bytes += _count(Path(spec["dlc_extracted_dir"]), dlc_seed_size)
+                if force or not models_dir.is_dir() or not any(models_dir.iterdir()):
+                    total_bytes += _count(models_dir, _size(spec["inner_rpf_file"]) or dlc_seed_size)
         except (KeyError, OSError, ValueError, RuntimeError):
             continue
-        if (ped_name in forced or not extracted_dir.is_dir()) and str(extracted_dir) not in seen_dirs and source.is_file():
-            seen_dirs.add(str(extracted_dir))
-            total_bytes += source.stat().st_size
     return total_bytes
 
 
