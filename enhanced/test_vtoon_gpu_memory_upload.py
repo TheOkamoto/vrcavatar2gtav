@@ -31,6 +31,12 @@ class GpuMemoryUploadTest(unittest.TestCase):
         body = body[:body.index("\n}\n")]
         self.assertRegex(body, r"outRes\s*=\s*gpuCopy\s*\?\s*gpuCopy\s*:\s*staging")
 
+    def test_copy_that_may_still_run_is_never_released(self):
+        body = self.panels[self.panels.index("CopyToGpuMemory("):self.panels.index("inline constexpr SIZE_T kPanelBankBytes")]
+        self.assertLess(body.index("CreateEventW"), body.index("ExecuteCommandLists"))  # nothing can fail unrecoverably after the submit
+        for name in ("queue", "allocator", "list", "fence", "gpuBuffer"):
+            self.assertIn(name + ".Detach();", body)
+
     def test_panels_and_masks_also_take_the_gpu_copy(self):
         body = self.panels[self.panels.index("inline HRESULT Upload("):self.panels.index("inline char lastExtendErr")]
         self.assertIn("CopyToGpuMemory(device", body)

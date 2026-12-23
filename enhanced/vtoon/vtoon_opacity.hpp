@@ -28,7 +28,7 @@ struct Opacity {
     float outlineScale{1.f};    // multiplies the lilToon width in distance mode
     float rainWetness{1.f};     // 0 = nothing gets wet, 1 = as wet as the game says, up to 1.5
     float flatLight{1.f};       // 1 = ambient and occlusion from one direction per view (lilToon), 0 = from each pixel's normal like the game
-    UINT furMode{1u};           // lilToon Fur: 0 off, 1 on; 2..5 are cost probes (2: the geometry shader emits nothing, 3: the fins are drawn with a pixel shader that discards at once, 4: every read of the cut runs, then the pixel is discarded, 5: no cut, a constant G-buffer write)
+    UINT furMode{1u};           // lilToon Fur: 0 off, 1 on; 2..7 are probes (2: the geometry shader emits nothing, 3: the fins are drawn with a pixel shader that discards at once, 4: every read of the cut runs, then the pixel is discarded, 5: no cut, a constant G-buffer write, 6: like 1 without the fins' share of the mask, 7: like 1 without the ped fade in the fins, 8: like 1 but the fins' mask shader does not run the fur function)
 
     static float ParseBoost(const wchar_t* text) {
         wchar_t* end{};
@@ -95,7 +95,7 @@ struct Opacity {
                 ParseClamped(outScaleBuf, 1.f, 0.1f, 10.f),
                 ParseClamped(rainBuf, 1.f, 0.f, 1.5f),
                 ParseClamped(flatBuf, 1.f, 0.f, 1.f),
-                UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"fur", 1, ini.c_str())), 0, 5))};
+                UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"fur", 1, ini.c_str())), 0, 8))};
     }
 };
 } // namespace vtoon_gen9

@@ -59,8 +59,8 @@ struct GBufferOut {
     float2 t4 : SV_Target4;
 };
 
-GBufferOut NativePedA(PedInput i) {
-    // fade / LOD cross-fade by dither: the only discard
+// fade / LOD cross-fade by dither: the native draw's only discard, shared with the fur fins so a fading ped takes its fur along
+bool PedFadeDropped(PedInput i) {
     bool dropped;
     if ((asuint(gMisc[22].z) & 0x40000u) != 0u) {
         const uint frame = asuint(gMisc[22].y) & 15u;
@@ -73,7 +73,11 @@ GBufferOut NativePedA(PedInput i) {
         const uint cell = (uint(i.pos.x) & 1u) | ((uint(i.pos.y) & 1u) << 1);
         dropped = gMisc[0][cell] < 1.0f;
     }
-    if (dropped) discard;
+    return dropped;
+}
+
+GBufferOut NativePedA(PedInput i) {
+    if (PedFadeDropped(i)) discard;
 
     SamplerState bumpSampler = gSamplers[gDynSamp[3].w];
     SamplerState specSampler = gSamplers[gDynSamp[1].w];
@@ -241,8 +245,9 @@ GBufferOut NativePedA(PedInput i) {
 // the garment, so there is no map to read: the colour is the atlas colour (with the fur AO and rim), the normal is the interpolated one, the
 // specular is off like on every avatar pixel, and the ambient terms follow the same hemisphere as the native shader. Costs a few
 // instructions where NativePedA reads seven textures, which is what makes thousands of overlapping fins affordable.
-GBufferOut FinGBuffer(PedInput i, float3 albedo) {
-    const float3 normal = normalize(i.normalTat.xyz);
+GBufferOut FinGBuffer(PedInput i, float3 albedo, bool followFade) {
+    if (followFade && PedFadeDropped(i)) discard;
+    const float3 normal = normalize(lerp(normalize(i.normalTat.xyz), normalize(i.toEye), saturate(i.colorTerms.y)));  // the bend towards the eye of the native shader
     const float halfZ = normal.z * 0.5f;
     const float hemiBase = gMore[3].x;
     const float hemiSlope = gMore[3].y;
@@ -261,7 +266,7 @@ GBufferOut FinGBuffer(PedInput i, float3 albedo) {
     o.t3 = float4(sqrt((naturalAo + PED_LIGHT_INT_AMB_W) * 0.5f),
                   sqrt((i.vertex.x * 0.5f) * gMisc[12].y * artificialHemi * artificialGate),
                   0.0f,
-                  (gPed[8].y + 260.0f / 255.0f) * (126.5f / 255.0f));
+                  (saturate(i.colorTerms.z) + 260.0f / 255.0f) * (126.5f / 255.0f));  // the environment weight of an undamaged, non-skin pixel
     o.t4 = (i.prevClip.xy / i.prevClip.w) + gMisc[15].xy * 0.5f - i.pos.xy;
     return o;
 }

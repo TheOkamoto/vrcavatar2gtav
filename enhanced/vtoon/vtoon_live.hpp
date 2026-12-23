@@ -195,6 +195,7 @@ struct Preview {
     Pipeline* pipeline{};
     ComPtr<ID3D12RootSignature> extended;
     ComPtr<State> keepSource, replacement, ancillary, hair, maskOnly, pedCompare, pedMain, furFins, furMask;
+    HRESULT furFinsStatus{S_OK}, furMaskStatus{S_OK}; // what creating the fur pipelines answered (S_OK too when they were never tried)
     bool forward{};
     char inputs[384]{};
     const char* stage{"extend"};
@@ -804,7 +805,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             if (!preview->forward && preview->maskOnly && maskRes) {
                 originalState(list, preview->maskOnly.Get());
                 originalDraw(list, indices, instances, start, base, first);
-                if (furDrawn) DrawFurMask(list, *preview, indices, instances, start, base, first);
+                if (furDrawn && CurrentOpacity().furMode != 6u) DrawFurMask(list, *preview, indices, instances, start, base, first);
                 D3D12_RESOURCE_BARRIER uavBarrier{};
                 uavBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
                 uavBarrier.UAV.pResource = maskRes;

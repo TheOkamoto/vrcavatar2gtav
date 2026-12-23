@@ -111,6 +111,8 @@ inline ComPtr<ID3D12Resource> CopyToGpuMemory(ID3D12Device* device, ID3D12Resour
         FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
         FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
         FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return {};
+    HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // before anything is submitted: a failure after the submit cannot be undone
+    if (!done) return {};
     list->CopyBufferRegion(gpuBuffer.Get(), 0, staging, 0, bytes);
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -119,15 +121,23 @@ inline ComPtr<ID3D12Resource> CopyToGpuMemory(ID3D12Device* device, ID3D12Resour
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_GENERIC_READ;
     list->ResourceBarrier(1, &barrier);
-    if (FAILED(list->Close())) return {};
+    if (FAILED(list->Close())) { CloseHandle(done); return {}; }
     ID3D12CommandList* lists[] = {list.Get()};
     queue->ExecuteCommandLists(1, lists);
-    HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!done) return {};
-    bool finished = SUCCEEDED(queue->Signal(fence.Get(), 1)) && SUCCEEDED(fence->SetEventOnCompletion(1, done)) &&
-                    WaitForSingleObject(done, 20000) == WAIT_OBJECT_0;
+    const bool finished = SUCCEEDED(queue->Signal(fence.Get(), 1)) && SUCCEEDED(fence->SetEventOnCompletion(1, done)) &&
+                          WaitForSingleObject(done, 20000) == WAIT_OBJECT_0 && fence->GetCompletedValue() == 1;  // a removed device completes with UINT64_MAX
     CloseHandle(done);
-    return finished ? gpuBuffer : ComPtr<ID3D12Resource>{};  // a copy still running keeps its own references alive until the GPU is done
+    if (!finished) {
+        // The copy may still be running and D3D12 holds no references for work in flight, so nothing it touches may be released: the objects
+        // are leaked on purpose (a few objects, once, on a path that should never run). The staging buffer outlives the copy as the fallback.
+        queue.Detach();
+        allocator.Detach();
+        list.Detach();
+        fence.Detach();
+        gpuBuffer.Detach();
+        return {};
+    }
+    return gpuBuffer;
 }
 
 inline constexpr SIZE_T kPanelBankBytes = 4ull * (1536 * 512 + 2048 * 2048 + 1024 * 512); // LUT + shadow mask + MatCap of one avatar

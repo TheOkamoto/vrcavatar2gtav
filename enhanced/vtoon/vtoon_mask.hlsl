@@ -39,13 +39,35 @@ float4 PackedMatcap(float2 uv) {
 #include "vtoon_bump_gen9.hlsli"
 #include "vtoon_tbn_inputs.hlsli"
 #endif
+#ifdef VTOON_FUR
+// the fins' share of the mask (behind the fur geometry shader): the overlay shades from the mask colour, so the fur AO and rim of the fin go in it
+#include "vtoon_fur_data.hlsli"
+#include "vtoon_fur_ps.hlsli"
+// The pixel shader must take the geometry shader's outputs on the same hardware registers or the pipeline is refused (E_INVALIDARG, "Semantic
+// 'TEXCOORD' is defined for mismatched hardware registers"): registers follow the order and the types of the declared inputs, so the whole
+// output of vtoon_fur_gs.hlsl is declared here, in its order and with its types, whether this shader reads the element or not.
+#ifdef VTOON_USE_TBN
+#define VTOON_FUR_MID   // VTOON_TBN_INPUTS declares TEXCOORD3 to TEXCOORD6 with the same types
+#else
+#define VTOON_FUR_MID , float4 vertexIn : TEXCOORD3, float3 toEyeIn : TEXCOORD4, float3 tangentIn : TEXCOORD5, float3 bitangentIn : TEXCOORD6
+#endif
+#define VTOON_FUR_INPUT VTOON_FUR_MID , float4 damageIn : TEXCOORD7, float3 colorTermsIn : TEXCOORD2, float4 prevClipIn : TEXCOORD10, float2 furData : TEXCOORD11
+#define VTOON_UV_NORMAL float4 uvFull : TEXCOORD0, float4 normalFull : TEXCOORD1
+#else
+#define VTOON_FUR_INPUT
+#define VTOON_UV_NORMAL float2 uv : TEXCOORD0, float3 normal : TEXCOORD1
+#endif
 
 [earlydepthstencil]
 #ifdef VTOON_USE_TBN
-void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
-                  VTOON_TBN_INPUTS) {
+void MainMaskOnly(float4 pos : SV_Position, VTOON_UV_NORMAL,
+                  VTOON_TBN_INPUTS VTOON_FUR_INPUT) {
 #else
-void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1) {
+void MainMaskOnly(float4 pos : SV_Position, VTOON_UV_NORMAL VTOON_FUR_INPUT) {
+#endif
+#ifdef VTOON_FUR
+    const float2 uv = uvFull.xy;
+    const float3 normal = normalFull.xyz;
 #endif
     // derivatives before any early return: the overlay shades the mip the screen size asks for, not mip 0
     const float2 uvAlongX = ddx(uv), uvAlongY = ddy(uv);
@@ -74,6 +96,12 @@ void MainMaskOnly(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal
     // rain_wetness travels in alphaBoost, which only the translucent pass reads
     const float wet = VToonPedWetness(pos.y, alphaBoost);
     float3 base = VToonWetAlbedo(texel.rgb, wet);
+#ifdef VTOON_FUR
+    {
+        const uint4 furBankInfo = FurBank(character);  // the depth test already kept only the fin pixels the noise did not cut
+        if (furBankInfo.x != 0u && (layer & (1u << 24)) == 0u) VToonFurPixel(furBankInfo.x, furBankInfo.y, furBankInfo.w, uv, furData, texel.a, base);
+    }
+#endif
     uint2 pixel = min(uint2(saturate(uv) * 512.0), 511u);
     uint id = (panels.Load(4u * (panelBase + pixel.y * 1536u + pixel.x)) & 255u);
     uint slotIdx = min((id + 8u) / 17u, 15u);

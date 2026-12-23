@@ -36,7 +36,8 @@ class PedReplicaTest(unittest.TestCase):
         self.assertIn("gLocals2.y, 1.0f)", shader)                          # fresnel and the sun-shadow slot at 1
         self.assertIn("126.5f / 255.0f", shader)                            # skin flag and environment weight
         self.assertIn("gMisc[15].xy * 0.5f - i.pos.xy", shader)             # motion in pixels, previous minus current
-        self.assertEqual(len(re.findall(r"\bdiscard;", shader)), 1)  # only the fade discard
+        self.assertEqual(len(re.findall(r"\bdiscard;", shader)), 2)  # only the fade discard: in the avatar's pass and in the fur fin
+        self.assertEqual(shader.count("PedFadeDropped(i)) discard;"), 2)
 
     def test_build_compiles_the_replica_and_the_optional_differential_check(self):
         batch = self.read("build_trace.bat")

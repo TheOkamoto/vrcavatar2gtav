@@ -1,13 +1,16 @@
 // lilToon Fur, pixel side (lil_common_frag.hlsl OVERRIDE_FUR): the fin pixel is cut by the tiled noise, and the fur AO and rim go into the
 // albedo of the G-buffer. Needs vtoon_fur_data.hlsli. `furData` is what the geometry shader wrote (x = furLayer 0 root .. 1 tip, y = rim
 // fresnel). Returns false when the noise cuts the pixel; otherwise `albedoGamma` (gamma-2 encoded, like the G-buffer reads it) is updated.
-bool VToonFurPixel(uint bankOffset, uint sliceCount, float2 atlasUv, float2 furData, float texAlpha, inout float3 albedoGamma) {
+bool VToonFurPixel(uint bankOffset, uint sliceCount, uint mipArea, float2 atlasUv, float2 furData, float texAlpha, inout float3 albedoGamma) {
     const float4 regionTap = FurMapTap(bankOffset, 0u, atlasUv);
     const float4 shapeTap = FurMapTap(bankOffset, 1u, atlasUv);
     const float4 maskTap = FurMapTap(bankOffset, 3u, atlasUv);
     const float layerWidth = fwidth(furData.x);
     const float2 noiseTiling = exp2(regionTap.ga * 13.0);
-    const float noiseVal = FurNoise(bankOffset, clamp(uint(round(regionTap.r * 255.0)), 4u, sliceCount - 1u), atlasUv * noiseTiling); // the region map holds the absolute slice index; the file is data, so the read is kept inside the bank
+    const float2 noiseUv = atlasUv * noiseTiling;
+    const float2 noiseAlongX = ddx(noiseUv) * float(kFurSize), noiseAlongY = ddy(noiseUv) * float(kFurSize);  // the footprint in texels of the noise
+    const float noiseLod = 0.5 * log2(max(max(dot(noiseAlongX, noiseAlongX), dot(noiseAlongY, noiseAlongY)), 1e-12));
+    const float noiseVal = FurNoiseLod(bankOffset, mipArea, clamp(uint(round(regionTap.r * 255.0)), 4u, sliceCount - 1u), noiseUv, noiseLod); // the region map holds the absolute slice index; the file is data, so the read is kept inside the bank
     const float furLayer = saturate(furData.x);
     const float rootOffset = -shapeTap.b;
     const float layerShift = furLayer - furLayer * rootOffset + rootOffset;

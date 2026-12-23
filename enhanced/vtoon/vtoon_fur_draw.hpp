@@ -7,6 +7,8 @@
 // shader decides per triangle: no fur in the material, or an avatar that has none, emits nothing.
 #include "vtoon_fur_gs.inc"
 #include "vtoon_ped_gbuffer_fur.inc"
+#include "vtoon_mask_fur.inc"
+#include "vtoon_mask_tbn_fur.inc"
 
 inline void BuildPedFur(Device* device, const Graphics& original, const Pipeline& p, Preview& entry, const Graphics& maskCopy) {
     // the ped pipeline the avatar passes use (same gate as BuildPedMain) and only when some avatar brought fur data
@@ -18,11 +20,16 @@ inline void BuildPedFur(Device* device, const Graphics& original, const Pipeline
     fins.GS = {g_furGs, sizeof(g_furGs)};
     fins.PS = {g_pedGBufferFur, sizeof(g_pedGBufferFur)};
     fins.RasterizerState.CullMode = D3D12_CULL_MODE_NONE; // a fin is seen from both sides
-    if (FAILED(originalCreate(device, &fins, IID_PPV_ARGS(&entry.furFins)))) { entry.furFins.Reset(); return; }
+    entry.furFinsStatus = originalCreate(device, &fins, IID_PPV_ARGS(&entry.furFins));
+    if (FAILED(entry.furFinsStatus)) { entry.furFins.Reset(); return; }
     Graphics mask = maskCopy;
     mask.GS = {g_furGs, sizeof(g_furGs)};
+    // the mask pixel shader of the avatar's pass with the fur AO and rim of the fin added (its TBN variant when the base mask has the normal maps)
+    mask.PS = (maskCopy.PS.pShaderBytecode == static_cast<const void*>(g_maskOnlyTbn)) ? D3D12_SHADER_BYTECODE{g_maskOnlyTbnFur, sizeof(g_maskOnlyTbnFur)}
+                                                                                    : D3D12_SHADER_BYTECODE{g_maskOnlyFur, sizeof(g_maskOnlyFur)};
     mask.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    if (FAILED(originalCreate(device, &mask, IID_PPV_ARGS(&entry.furMask)))) entry.furMask.Reset();
+    entry.furMaskStatus = originalCreate(device, &mask, IID_PPV_ARGS(&entry.furMask));
+    if (FAILED(entry.furMaskStatus)) entry.furMask.Reset();
 }
 // root 11 is the fur data, root 12 the camera projection; both are visible to the geometry shader
 inline bool DrawFurFins(List* list, const Preview& preview, UINT indices, UINT instances, UINT start, INT base, UINT first) {
@@ -38,6 +45,8 @@ inline bool DrawFurFins(List* list, const Preview& preview, UINT indices, UINT i
     return true;
 }
 inline void DrawFurMask(List* list, const Preview& preview, UINT indices, UINT instances, UINT start, INT base, UINT first) {
+    if (CurrentOpacity().furMode == 8u)  // probe 8: bit 24 of the layer word tells the fur mask shader to skip the fur function
+        list->SetGraphicsRoot32BitConstant(4, (1u << 24), UINT(offsetof(vtoon_gen9::Lighting, layer) / 4));
     originalState(list, preview.furMask.Get());
     originalDraw(list, indices, instances, start, base, first);
 }

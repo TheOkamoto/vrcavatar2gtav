@@ -373,6 +373,9 @@ FUR_SLICE_SIZE = 512
 FUR_HEADER_BYTES = 512
 FUR_PARAM_SLICES = 4
 FUR_MAX_SLICES = 254
+FUR_MIP_LEVELS = 9        # the noise slices also carry levels 1..9 (512 down to 1), R only kept as RGBA8, so far fur stays an average
+FUR_MIP_BYTES = 4 * sum((FUR_SLICE_SIZE >> level) ** 2 for level in range(1, FUR_MIP_LEVELS + 1))  # 349524
+FUR_MAX_BYTES = 512 << 20  # the ASI refuses a profile file whose fur size is above this, which would switch the whole VToon off
 
 
 def fur_strip_path(package, ped_name):
@@ -393,6 +396,19 @@ def fur_slices(strip_path):
     return image.tobytes(), slices
 
 
+def fur_noise_mips(raw, slices):
+    """The mip chains (levels 1..9, box filtered like the GPU would) of the noise slices of one avatar, one chain after the other."""
+    out = bytearray()
+    slice_bytes = FUR_SLICE_SIZE * FUR_SLICE_SIZE * 4
+    for index in range(FUR_PARAM_SLICES, slices):
+        # only R is read; averaging it alone keeps a transparent alpha from zeroing the colour channel the way RGBA reduction would
+        level = Image.frombytes("RGBA", (FUR_SLICE_SIZE, FUR_SLICE_SIZE), raw[index * slice_bytes:(index + 1) * slice_bytes]).getchannel("R")
+        for _ in range(FUR_MIP_LEVELS):
+            level = level.reduce(2)
+            out += level.convert("RGBA").tobytes()
+    return bytes(out)
+
+
 def fur_blob(blocks):
     """VToonTrace_fur.bin for the avatars of `blocks` (in bank order), or b"" when none of them has fur."""
     if len(blocks) > MAX_PROFILE_BANKS:
@@ -400,14 +416,19 @@ def fur_blob(blocks):
     entries, payload = [], bytearray()
     for blk in blocks:
         raw, slices = fur_slices(fur_strip_path(blk["package"], blk["ped_name"]))
-        entries.append((FUR_HEADER_BYTES + len(payload) if slices else 0, slices, int(blk["char_id"]) if slices else 0))
+        start = FUR_HEADER_BYTES + len(payload)
+        entries.append((start if slices else 0, slices, int(blk["char_id"]) if slices else 0, start + len(raw) if slices else 0))
         payload += raw
+        if slices:
+            payload += fur_noise_mips(raw, slices)
+    if FUR_HEADER_BYTES + len(payload) > FUR_MAX_BYTES:
+        raise ValueError(f"the fur of these avatars is {(FUR_HEADER_BYTES + len(payload)) >> 20} MiB, the limit is {FUR_MAX_BYTES >> 20} MiB: use fewer fur avatars per build")
     if not payload:
         return b""
     head = bytearray(FUR_HEADER_BYTES)
     struct.pack_into("<4I", head, 0, FUR_MAGIC, len(blocks), FUR_SLICE_SIZE, 0)
-    for bank, (offset, slices, char_id) in enumerate(entries):
-        struct.pack_into("<4I", head, 64 + 16 * bank, offset, slices, char_id, 0)
+    for bank, (offset, slices, char_id, mip_offset) in enumerate(entries):
+        struct.pack_into("<4I", head, 64 + 16 * bank, offset, slices, char_id, mip_offset)
     return bytes(head) + bytes(payload)
 
 

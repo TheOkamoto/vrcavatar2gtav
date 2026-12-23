@@ -40,10 +40,26 @@ class FurBlobTest(unittest.TestCase):
             magic, banks, slice_size, _ = struct.unpack_from("<4I", blob, 0)
             self.assertEqual((magic, banks, slice_size), (profiles.FUR_MAGIC, 2, 512))
             self.assertEqual(struct.unpack_from("<4I", blob, 64), (0, 0, 0, 0))  # no fur: no offset, no slices, no id
-            offset, slices, char_id, reserved = struct.unpack_from("<4I", blob, 80)
-            self.assertEqual((offset, slices, char_id, reserved), (profiles.FUR_HEADER_BYTES, 6, 5, 0))
-            self.assertEqual(len(blob), profiles.FUR_HEADER_BYTES + 6 * 512 * 512 * 4)
+            offset, slices, char_id, mip_offset = struct.unpack_from("<4I", blob, 80)
+            self.assertEqual((offset, slices, char_id), (profiles.FUR_HEADER_BYTES, 6, 5))
+            self.assertEqual(mip_offset, offset + 6 * 512 * 512 * 4)  # the mip chains of the two noise slices follow the slices
+            self.assertEqual(len(blob), mip_offset + 2 * profiles.FUR_MIP_BYTES)
             self.assertEqual(blob[offset:offset + 4], bytes((1, 0, 3, 255)))  # the first texel of slice 0 is the RGBA the strip had
+
+    def test_noise_mips_are_the_box_averages_and_fit_the_shader_layout(self):
+        self.assertEqual(profiles.FUR_MIP_BYTES, 349524)  # the constant the shader and the loader use
+        raw = bytearray(512 * 512 * 4 * 5)
+        for texel in range(512 * 512):  # noise slice 4: 0 and 255 in alternate columns, so every mip texel averages to about 127.5
+            raw[4 * 512 * 512 * 4 + texel * 4] = 255 if (texel & 1) else 0
+        mips = profiles.fur_noise_mips(bytes(raw), 5)
+        self.assertEqual(len(mips), profiles.FUR_MIP_BYTES)
+        self.assertIn(mips[0], (127, 128))  # level 1, first texel
+        self.assertIn(mips[-4], (127, 128))  # level 9 is a single texel
+
+    def test_oversized_fur_is_refused_by_the_generator(self):
+        self.assertEqual(profiles.FUR_MAX_BYTES, 512 << 20)
+        source = (HERE / "vtoon" / "vtoon_gen9_profiles.py").read_text(encoding="utf-8")
+        self.assertIn("FUR_HEADER_BYTES + len(payload) > FUR_MAX_BYTES", source)
 
     def test_missing_fur_gives_empty_file(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -83,17 +99,59 @@ class FurWiringTest(unittest.TestCase):
         source = read_source("vtoon_material.hlsl")
         fur = source[source.index("#ifdef VTOON_FUR\n#include \"vtoon_fur_data.hlsli\""):]
         fur = fur[:fur.index("#else")]
-        self.assertLess(fur.index("VToonFurPixel("), fur.index("return FinGBuffer(i, furAlbedo)"))
+        self.assertLess(fur.index("VToonFurPixel("), fur.index("return FinGBuffer(i, furAlbedo, followFade)"))
         self.assertNotIn("NativePedA(", fur)
         self.assertNotIn("PedAvatarBody(", fur)
+
+    def test_fins_follow_the_fade_motion_and_mask_of_the_avatar(self):
+        native = read_source("vtoon_ped_native_a.hlsli")
+        self.assertIn("bool PedFadeDropped(PedInput i)", native)
+        fin = native[native.index("GBufferOut FinGBuffer("):]
+        self.assertIn("if (followFade && PedFadeDropped(i)) discard;", fin)
+        self.assertIn("saturate(i.colorTerms.z) + 260.0f / 255.0f", fin)  # t3.w of an undamaged non-skin pixel, not gPed[8].y
+        self.assertNotIn("gPed[8]", fin)
+        geometry = read_source("vtoon_fur_gs.hlsl")
+        self.assertIn("fin.prevClip.xy +=", geometry)  # the tip's previous position moves with the tip
+        self.assertNotIn("normalize(tri[v]", geometry)
+        mask = read_source("vtoon_mask.hlsl")
+        self.assertIn("VToonFurPixel(furBankInfo.x, furBankInfo.y, furBankInfo.w, uv, furData, texel.a, base)", mask)
+        script = (HERE / "vtoon" / "build_trace.bat").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("-Vn g_maskOnlyFur", script)
+        self.assertIn("-Vn g_maskOnlyTbnFur", script)
+        self.assertIn("g_maskOnlyTbnFur", read_source("vtoon_fur_draw.hpp"))
+
+    def test_fur_mask_shader_inputs_are_typed_like_the_geometry_shader_outputs(self):
+        # registers follow the order and types of the declared inputs: a pixel shader that does not declare the whole output of the geometry
+        # shader gets TEXCOORD11 on another register and creating the pipeline answers E_INVALIDARG ("mismatched hardware registers"); the fur
+        # then vanishes, because the fin draw needs both pipelines (the WARP test CheckFurPipelines creates them with the debug layer on)
+        mask = read_source("vtoon_mask.hlsl")
+        self.assertIn("float4 uvFull : TEXCOORD0, float4 normalFull : TEXCOORD1", mask)
+        self.assertIn("float4 damageIn : TEXCOORD7, float3 colorTermsIn : TEXCOORD2, float4 prevClipIn : TEXCOORD10, float2 furData : TEXCOORD11", mask)
+        geometry = read_source("vtoon_fur_gs.hlsl")
+        self.assertIn("float4 uvWet : TEXCOORD0;", geometry)
+        self.assertIn("float4 normalTat : TEXCOORD1;", geometry)
+
+    def test_noise_is_read_with_the_mip_the_screen_footprint_asks_for(self):
+        shader = read_source("vtoon_fur_ps.hlsli")
+        self.assertIn("FurNoiseLod(", shader)
+        self.assertIn("ddx(noiseUv)", shader)
+        self.assertIn("FurNoiseMip(", read_source("vtoon_fur_data.hlsli"))
+
+    def test_noise_mip_index_is_safe_for_undefined_derivatives(self):
+        # derivatives of a pixel whose neighbours returned are undefined: a NaN lod became a huge level and a read far outside the buffer,
+        # a GPU fault in the mask shader (ERR_GFX_STATE in game)
+        data = read_source("vtoon_fur_data.hlsli")
+        self.assertIn("!(lod > 0.0) || !isfinite(lod)", data)
+        self.assertIn("min((uint)floor(lod), 8u)", data)
+        self.assertIn("level = clamp(level, 1u, 9u);", data)
 
     def test_noise_slice_read_stays_inside_the_bank(self):
         shader = read_source("vtoon_fur_ps.hlsli")
         self.assertIn("clamp(uint(round(regionTap.r * 255.0)), 4u, sliceCount - 1u)", shader)
-        self.assertIn("uint2 FurBank(uint charId)", read_source("vtoon_fur_data.hlsli"))
+        self.assertIn("uint4 FurBank(uint charId)", read_source("vtoon_fur_data.hlsli"))
 
     def test_ini_key_gets_clamped_mode(self):
-        self.assertRegex(read_source("vtoon_opacity.hpp"), r"L\"fur\", 1, ini\.c_str\(\)\)\), 0, 5\)")
+        self.assertRegex(read_source("vtoon_opacity.hpp"), r"L\"fur\", 1, ini\.c_str\(\)\)\), 0, 8\)")
 
     def test_fur_passes_exist_in_the_build_script(self):
         script = (HERE / "vtoon" / "build_trace.bat").read_text(encoding="utf-8", errors="replace")

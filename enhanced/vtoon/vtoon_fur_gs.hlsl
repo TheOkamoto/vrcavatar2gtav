@@ -50,6 +50,9 @@ static const float3 kFurFactors[12] = {
 };
 static const float3 kFurCorners[3] = {float3(1.0, 0.0, 0.0), float3(0.0, 1.0, 0.0), float3(0.0, 0.0, 1.0)};
 
+// a zero vector (a degenerate triangle, a vertex without tangent) stays zero instead of becoming NaN
+float3 SafeNormalize(float3 vec) { return vec * rsqrt(max(dot(vec, vec), 1e-12)); }
+
 // Stable per-vertex random direction (lilToon hashes the vertex id; the atlas uv is as stable here)
 float3 FurVertexNoise(float2 keyUv) {
     uint2 keyBits = asuint(keyUv);
@@ -99,10 +102,10 @@ void MainFurGs(triangle FurGsInput tri[3], inout TriangleStream<FurGsOutput> str
     [unroll] for (uint v = 0u; v < 3u; ++v) {
         const float4 vecTap = FurMapTap(bankOffset, 2u, tri[v].uvWet.xy);
         const float4 maskTap = FurMapTap(bankOffset, 3u, tri[v].uvWet.xy);
-        const float3 normalDir = normalize(tri[v].normalTat.xyz);
+        const float3 normalDir = SafeNormalize(tri[v].normalTat.xyz);
         const float3 tanSpace = vecTap.xyz * 2.0 - 1.0;
-        float3 furDir = tanSpace.x * normalize(tri[v].tangent) + tanSpace.y * normalize(tri[v].bitangent) + tanSpace.z * normalDir;
-        furDir = normalize(furDir) * furLength;
+        float3 furDir = tanSpace.x * SafeNormalize(tri[v].tangent) + tanSpace.y * SafeNormalize(tri[v].bitangent) + tanSpace.z * normalDir;
+        furDir = SafeNormalize(furDir) * furLength;
         furDir.z -= shapeTap.r * furLength;
         furDir += FurVertexNoise(tri[v].uvWet.xy) * furLength * vecTap.a * 2.0;
         furDir *= maskTap.g;
@@ -117,7 +120,12 @@ void MainFurGs(triangle FurGsInput tri[3], inout TriangleStream<FurGsOutput> str
         FurGsOutput fin = FurBlend(tri, factor);
         fin.furData = float2(0.0, rimFresnel[0] * factor.x + rimFresnel[1] * factor.y + rimFresnel[2] * factor.z);
         stream.Append(fin);
-        fin.pos += clipDir[0] * factor.x + clipDir[1] * factor.y + clipDir[2] * factor.z;
+        // the tip moves in clip space; its previous-frame position moves by the same number of pixels, or the motion vector of a still ped
+        // would be the length of the fur (the pixel shader writes prevClip.xy / prevClip.w - pos.xy as the motion)
+        const float4 tipClip = fin.pos + clipDir[0] * factor.x + clipDir[1] * factor.y + clipDir[2] * factor.z;
+        const float2 rootNdc = fin.pos.xy / max(fin.pos.w, 1e-4), tipNdc = tipClip.xy / max(tipClip.w, 1e-4);
+        fin.prevClip.xy += (tipNdc - rootNdc) * float2(0.5, -0.5) * gMisc[15].xy * fin.prevClip.w;
+        fin.pos = tipClip;
         fin.furData.x = 1.0;
         stream.Append(fin);
     }

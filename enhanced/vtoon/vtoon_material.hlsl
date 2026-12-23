@@ -599,16 +599,17 @@ GBufferOut MainPedGBuffer(PedInput i) {
     uint atlasWidth, atlasHeight;
     diffuseAtlas.GetDimensions(atlasWidth, atlasHeight);
     if ((atlasWidth != 2048 && atlasWidth != 4096 && atlasWidth != 8192) || atlasWidth != atlasHeight) discard;
-    const uint2 furBankInfo = FurBank(VToonCharacterId(diffuseAtlas));
+    const uint4 furBankInfo = FurBank(VToonCharacterId(diffuseAtlas));
     const uint furBank = furBankInfo.x;
     if (furBank == 0u) discard;
     const float2 finUv = i.uvWet.xy;
     const float4 texel = diffuseAtlas.SampleGrad(atlasSampler, finUv, ddx(finUv), ddy(finUv));
     float3 furAlbedo = texel.rgb;
-    if (furCamera.y > 4.5) return FinGBuffer(i, texel.rgb);  // probe 5: no cut, only the G-buffer write
-    if (!VToonFurPixel(furBank, furBankInfo.y, finUv, i.furData, texel.a, furAlbedo)) discard;
-    if (furCamera.y > 3.5) discard;  // probe 4: the whole cut ran, nothing is written
-    return FinGBuffer(i, furAlbedo);
+    const bool followFade = furCamera.y < 6.5 || furCamera.y > 7.5;  // probe 7: no ped fade in the fins
+    if (furCamera.y > 4.5 && furCamera.y < 5.5) return FinGBuffer(i, texel.rgb, followFade);  // probe 5: no cut, only the G-buffer write
+    if (!VToonFurPixel(furBank, furBankInfo.y, furBankInfo.w, finUv, i.furData, texel.a, furAlbedo)) discard;
+    if (furCamera.y > 3.5 && furCamera.y < 4.5) discard;  // probe 4: the whole cut ran, nothing is written
+    return FinGBuffer(i, furAlbedo, followFade);
 }
 #else
 GBufferOut MainPedGBuffer(PedInput i) {

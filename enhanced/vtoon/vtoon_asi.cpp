@@ -74,7 +74,7 @@ void Report(FILE* log) {
             if (pass == Gen9Pass::Opaque) {
                 for (auto& item : previews)
                     if (item.source.load() == info.state && !item.forward)
-                        std::fprintf(log, " hr=%08lX pedMain=%d fur=%d%d lossy=%d inputs=[%s]", item.status, int(item.pedMain != nullptr), int(item.furFins != nullptr), int(item.furMask != nullptr), int(record.lossy), item.inputs);
+                        std::fprintf(log, " hr=%08lX pedMain=%d fur=%d%d furHr=%08lX/%08lX lossy=%d inputs=[%s]", item.status, int(item.pedMain != nullptr), int(item.furFins != nullptr), int(item.furMask != nullptr), item.furFinsStatus, item.furMaskStatus, int(record.lossy), item.inputs);
             }
             if (pass == Gen9Pass::Alpha) {
                 for (auto& item : previews)
@@ -348,6 +348,7 @@ DWORD WINAPI RunBody(void* module) {
         if (info.furSize) { // optional: a fur file that does not belong with the profiles only leaves the avatars without fins
             const auto fur = ReadSidecar(folder + L"VToonTrace_fur.bin", static_cast<long long>(info.furSize) + 1);
             const bool furFits = fur.size() == info.furSize && vtoon_gen9::Crc32(fur.data(), fur.size()) == info.furCrc;
+            vtoon_gen9::lastUploadInGpuMemory.store(false);  // a refused file must not report the previous upload's answer
             const HRESULT furStatus = furFits ? vtoon_gen9::UploadFur(device.Get(), fur.data(), fur.size(), info.banks) : E_INVALIDARG;
             std::fprintf(log,"Fur HRESULT=%08lX bytes=%zu banks=%08X gpuMemory=%d%s\n", furStatus, fur.size(), vtoon_gen9::furBankMask.load(), int(vtoon_gen9::lastUploadInGpuMemory.load()),
                          furFits ? "" : " (VToonTrace_fur.bin does not belong with VToonTrace_profiles.bin)");

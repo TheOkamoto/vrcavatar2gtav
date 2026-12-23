@@ -167,9 +167,11 @@ same pymateria installation as the Gen9 converter to generate the matching filte
     python -I -B enhanced\vtoon\vtoon_geometry.py "path\to\converted\uppr_000_u.ydd" "path\to\VToonTrace.txt" --site "path\to\site-packages"
 
 Use only in offline Story Mode with ScriptHookV and the ASI loader. Keep the
-ASI, the TXT and the five data files (`VToonTrace_profiles.bin`,
+ASI, the TXT and the data files (`VToonTrace_profiles.bin`,
 `VToonTrace_panels.bin`, `VToonTrace_normal.bin`, `VToonTrace_bump2nd.bin`,
-`VToonTrace_emission.bin`) together next to the game executable for the test.
+`VToonTrace_emission.bin`, and `VToonTrace_fur.bin` when an avatar has lilToon
+Fur) together next to the game executable for the test. Without
+`VToonTrace_fur.bin` the avatar simply has no fur (one line in the log).
 The avatars are data, as in the Legacy: the ASI reads the files once at start
 (it refuses a set whose sizes and CRC32 do not match the profile file), so a new
 avatar is new files and the ASI is only rebuilt for a new feature. Remove them

@@ -9,6 +9,7 @@
 #include "vtoon_live.hpp"
 #include "vtoon_link_test.hpp"
 #include "vtoon_mask_layout_test.inc"
+#include "vtoon_fur_pso_test.hpp"
 
 // Regression for the 1-2 frame flicker: GTA V records command lists on several threads, so the
 // list that writes a frame's mask can be recorded before the previous frame's overlay list.
@@ -523,5 +524,6 @@ int main() {
     list->Close();
     if (hits != 1 || anyDraw.load()) return 4;
     std::puts("PASS WARP draw filter and duplicate suppression");
+    if (!CheckFurPipelines(device.Get())) return 90;
     return 0;
 }

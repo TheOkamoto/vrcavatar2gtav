@@ -60,6 +60,8 @@ dxc.exe -T ps_6_0 -HV 2018 -I . -D DEF_CB_PROBE=1 -E MainDeferredOverlay -WX "%s
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask.inc -Vn g_maskOnly || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn.inc -Vn g_maskOnlyTbn || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -D VTOON_TEST_BUMPINESS=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn_test.inc -Vn g_maskTbnTest || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_FUR=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_fur.inc -Vn g_maskOnlyFur || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -D VTOON_FUR=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn_fur.inc -Vn g_maskOnlyTbnFur || goto failed
 dxc.exe -T vs_6_0 -E MainLinkVertex -WX "%src%vtoon_link_test_vs.hlsl" -Fh vtoon_link_test_vs.inc -Vn g_linkVs || goto failed
 dxc.exe -T vs_6_0 -E MainLinkAlphaVertex -WX "%src%vtoon_link_test_vs.hlsl" -Fh vtoon_link_alpha_vs.inc -Vn g_linkAlphaVs || goto failed
 dxc.exe -T cs_6_0 -E MainMaskLayoutTest -WX "%src%vtoon_mask_layout_test.hlsl" -Fh vtoon_mask_layout_test.inc -Vn g_maskLayoutTest || goto failed
