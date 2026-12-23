@@ -203,6 +203,7 @@ int main() {
             return Opacity::Load(file);
         };
         const Opacity fresh = load("[Global]\r\nalpha_boost = 1\r\n");
+        const Opacity bare = load("[Global]\r\n");
         const Opacity off = load("[Global]\r\noutline_distance = 0\r\noutline_scale = 2.5\r\n");
         const Opacity low = load("[Global]\r\noutline_scale = 0.05\r\n");
         const Opacity high = load("[Global]\r\noutline_scale = 12\r\n");
@@ -219,6 +220,13 @@ int main() {
         if (low.outlineScale != 0.1f || high.outlineScale != 10.f) return 70;
         if (commented.outlineScale != 0.5f) return 71;
         if (fresh.rainWetness != 1.f || soaked.rainWetness != 1.5f || dry.rainWetness != 0.f) return 72;
+        // an ini without the keys means the configuration the parity was tuned with (the overlay sun at 1.00, the light taken from the
+        // opaque neighbour), and the struct defaults say the same
+        {
+            const Opacity declared;
+            if (bare.deferredGain != 1.f || !bare.alphaLightTransfer || bare.deferredPass != 1u || !bare.deferredOverlay) return 80;
+            if (declared.deferredGain != 1.f || !declared.alphaLightTransfer || declared.deferredPass != 1u) return 81;
+        }
         // camera under the water: depth below the surface, 0 for air, a failed native, nonsense and absurd depths
         if (vtoon_gen9::UnderwaterDepth(true, 0.5f, -0.6f) < 1.0999f || vtoon_gen9::UnderwaterDepth(true, 0.5f, -0.6f) > 1.1001f) return 75;
         if (vtoon_gen9::UnderwaterDepth(true, 0.5f, 2.f) != 0.f || vtoon_gen9::UnderwaterDepth(false, 0.5f, -3.f) != 0.f) return 76;

@@ -13,14 +13,14 @@ struct Opacity {
     bool unityHair{true};
     bool writeHair{true};
     UINT bumpMode{3u};
-    bool alphaLightTransfer{false};
+    bool alphaLightTransfer{true};   // like the Legacy and docs/VTOON.md; every parity measurement was made with it on
     bool xferDebug{false};
     bool deferredOverlay{true};
-    float deferredGain{0.55f};
+    float deferredGain{1.f};         // scales the sun of the overlay; all the parity tuning was done at 1.00
     bool outline{true};
     float outlinePx{1.5f};
     float outlineDepth{0.04f};
-    UINT deferredPass{2u};
+    UINT deferredPass{1u};
     bool defCbProbe{false};
     bool dumpNative{false};
     bool tagDebug{false};
@@ -59,7 +59,7 @@ struct Opacity {
         wchar_t buffer[256]{};
         GetPrivateProfileStringW(L"Global",L"alpha_boost",L"1",buffer,256,ini.c_str());
         wchar_t gainBuf[256]{};
-        GetPrivateProfileStringW(L"Global",L"deferred_gain",L"0.55",gainBuf,256,ini.c_str());
+        GetPrivateProfileStringW(L"Global",L"deferred_gain",L"1",gainBuf,256,ini.c_str());
         wchar_t outPxBuf[256]{};
         GetPrivateProfileStringW(L"Global",L"outline_px",L"1.5",outPxBuf,256,ini.c_str());
         wchar_t outDepthBuf[256]{};
@@ -76,10 +76,10 @@ struct Opacity {
                 GetPrivateProfileIntW(L"Global",L"hair_unity_alpha",1,ini.c_str()) != 0,
                 GetPrivateProfileIntW(L"Global",L"hair_zwrite",1,ini.c_str()) != 0,
                 clampedBump,
-                GetPrivateProfileIntW(L"Global",L"alpha_light_transfer",0,ini.c_str()) != 0,
+                GetPrivateProfileIntW(L"Global",L"alpha_light_transfer",1,ini.c_str()) != 0,
                 GetPrivateProfileIntW(L"Global",L"xfer_debug",0,ini.c_str()) != 0,
                 GetPrivateProfileIntW(L"Global",L"deferred_overlay",1,ini.c_str()) != 0,
-                ParseFloat(gainBuf, 0.55f, 0.05f, 4.0f),
+                ParseFloat(gainBuf, 1.f, 0.05f, 4.0f),
                 GetPrivateProfileIntW(L"Global",L"outline",1,ini.c_str()) != 0,
                 ParseFloat(outPxBuf, 1.5f, 0.5f, 6.0f),
                 ParseFloat(outDepthBuf, 0.04f, 0.005f, 0.5f),
