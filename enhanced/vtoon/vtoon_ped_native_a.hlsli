@@ -75,7 +75,6 @@ GBufferOut NativePedA(PedInput i) {
     SamplerState bumpSampler = gSamplers[gDynSamp[3].w];
     SamplerState specSampler = gSamplers[gDynSamp[1].w];
     SamplerState diffuseSampler = gSamplers[gDynSamp[0].x];
-    SamplerState damageSampler = gSamplers[gDynSamp[1].y];
 
     const float2 uv = i.uvWet.xy;
     const float4 diffuse = gDiffuse.Sample(diffuseSampler, uv);
@@ -115,6 +114,7 @@ GBufferOut NativePedA(PedInput i) {
         const float2 bloodUv = (frac(damageConfig.z) > 0.1f) ? float2(bloodV, 1.0f - u) : float2(u, bloodV);
         const float2 tattooUv = (damageConfig.z >= 1.0f) ? float2(tattooV, 1.0f - u) : float2(u, tattooV);
         const bool skin = skinFlag > 0.0f;
+        SamplerState damageSampler = gSamplers[gDynSamp[1].y];
         const float4 tattoo = gTattoo.SampleLevel(gTattooSampler, tattooUv, 0.0f);
         const float4 damage = gDamage.SampleLevel(damageSampler, bloodUv, 0.0f);
 

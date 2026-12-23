@@ -41,7 +41,10 @@ def compare(folder, shot=0):
     report = {"width": width, "height": height, "shot": shot, "covered": int(covered.sum()), "skin": int(skin.sum()),
               "wet": 0, "targets": []}
     for number in range(5):
-        diff = numpy.abs(numpy.nan_to_num(real[number]) - numpy.nan_to_num(repl[number]))[covered]  # uncovered motion pixels may hold NaN
+        # only the covered pixels count, and a NaN there is a difference (the native motion of an uncovered pixel may hold NaN, hence the mask first)
+        native_part, replica_part = real[number][covered], repl[number][covered]
+        diff = numpy.abs(native_part - replica_part)
+        diff = numpy.where(numpy.isnan(native_part) != numpy.isnan(replica_part), numpy.inf, numpy.nan_to_num(diff))
         rows = []
         for comp in range(diff.shape[1] if diff.size else 0):
             column = diff[:, comp]
@@ -84,8 +87,13 @@ if __name__ == "__main__":
     cli.add_argument("--summary", action="store_true", help="one line per shot instead of the full table")
     args = cli.parse_args()
     worst = 0.0
+    seen = 0
     for shot in shots_in(args.folder):
         result = compare(args.folder, shot)
+        if not result["covered"]:
+            print(f"shot {shot}: no pixel written by the replica, nothing was compared")
+            continue
+        seen += 1
         peak = max((row["max"] for target in result["targets"] for row in target["components"]), default=0.0)
         worst = max(worst, peak)
         if args.summary:
@@ -94,4 +102,7 @@ if __name__ == "__main__":
             print_report(result)
         if args.png:
             write_images(result, Path(args.png) / f"shot{shot}")
+    if not seen:
+        print("no shot compared any pixel: the result says nothing")
+        raise SystemExit(2)
     print(f"worst difference over all shots: {worst:g}")

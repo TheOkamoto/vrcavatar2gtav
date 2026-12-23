@@ -21,8 +21,10 @@ struct NativeShader {
 inline NativeShader nativeShaders[10]{};
 inline std::atomic<UINT> nativeCount{};
 inline bool dumpNative{};
+inline std::mutex nativeMutex;
 inline void KeepNativeShader(D3D12_SHADER_BYTECODE code, UINT64 key) {
     if (!dumpNative || !code.pShaderBytecode || code.BytecodeLength > sizeof(nativeShaders[0].bytes)) return;
+    std::lock_guard<std::mutex> lock(nativeMutex);  // the pipelines are created on several threads: one producer at a time
     for (UINT i = 0; i < _countof(nativeShaders) && i < nativeCount.load(std::memory_order_relaxed); ++i)
         if (nativeShaders[i].key == key) return; // the game creates the same pipeline many times
     const UINT slot = nativeCount.fetch_add(1u);

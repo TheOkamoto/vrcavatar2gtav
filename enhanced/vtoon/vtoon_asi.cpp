@@ -261,6 +261,11 @@ DWORD WINAPI RunBody(void* module) {
         pedCompareMode = GetPrivateProfileIntW(L"Global", L"ped_compare", 0, (folder + L"VToonTrace.ini").c_str());
         pedCompareOn = pedCompareMode == 1 || pedCompareMode == 2;
         pedReplaceOn = GetPrivateProfileIntW(L"Global", L"ped_replace", 0, (folder + L"VToonTrace.ini").c_str()) != 0;
+        if (pedReplaceOn && pedCompareOn) {  // the comparison needs the game's own draw as the reference
+            std::fprintf(log, "ped_compare ignored: ped_replace = 1 removes the draw it compares against\n");
+            pedCompareOn = false;
+            pedCompareMode = 0;
+        }
         vtoon_gen9::g_gbufTrack.store(pedCompareOn);
         PublishOpacity(startup);
         dumpNative = startup.dumpNative;

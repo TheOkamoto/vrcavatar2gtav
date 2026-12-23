@@ -168,6 +168,9 @@ bool XferProbeGen9(int2 tap, float pxDepth, float3 ownAlbedo, uint charBank, uin
 #ifndef VTOON_XFER_TAPS
 #define VTOON_XFER_TAPS 5       // reads per sample: 9 = 3x3 block, 5 = centre and the four corners
 #endif
+#if VTOON_XFER_TAPS != 5 && VTOON_XFER_TAPS != 9
+#error VTOON_XFER_TAPS is 5 (centre and corners) or 9 (3x3 block)
+#endif
 #ifndef VTOON_XFER_JITTER
 #define VTOON_XFER_JITTER 0     // 1: odd pixels start half a step later (cheaper, but blotches the bangs at low sun)
 #endif
@@ -266,7 +269,7 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
         float normDist = max(hitDist / (16.0 * pixelScale), 1.0);
         float normDistSq = normDist * normDist;
         // Match Legacy inverse-squared distance falloff (smooth spatial blend, zero 1/d^4 snow).
-        float w = (dirW / 3.0) / normDistSq;
+        float w = (dirW / float(VTOON_XFER_SAMPLES)) / normDistSq;
         nearestDist = min(nearestDist, hitDist);
         irradianceSum += (dirIrradiance / dirW) * w;
         gainSum += (dirGain / dirW) * w;
@@ -589,7 +592,8 @@ GBufferOut MainPedGBuffer(PedInput i) {
     if (avatar) {
         o.t0.rgb = m.albedo.rgb;
         o.t2.rgb = 0.0f;
-        o.t3.xy = lerp(o.t3.xy, m.ambientMix.xy, m.ambientMix.w);
+        // the replay blended over the value the render target kept, which the hardware had saturated (a NaN became 0)
+        o.t3.xy = lerp(saturate(o.t3.xy), saturate(m.ambientMix.xy), saturate(m.ambientMix.w));
     }
     return o;
 }

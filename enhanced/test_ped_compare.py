@@ -33,6 +33,24 @@ def write_set(folder, change=None):
 
 
 class PedCompareTest(unittest.TestCase):
+    def test_nan_in_covered_pixel_is_difference_and_empty_coverage_is_not_pass(self):
+        with tempfile.TemporaryDirectory() as folder:
+            write_set(folder)
+            path = Path(folder) / "ped_cmp_0_repl_4.bin"
+            motion = numpy.frombuffer(path.read_bytes(), dtype=numpy.float16).reshape(HEIGHT, WIDTH, 2).copy()
+            motion[1, 5, 0] = numpy.nan  # a pixel of the covered columns
+            path.write_bytes(motion.tobytes())
+            report = ped_compare.compare(folder)
+            peak = max(row["max"] for row in report["targets"][4]["components"])
+            self.assertTrue(numpy.isinf(peak))
+        with tempfile.TemporaryDirectory() as folder:
+            write_set(folder)
+            alpha = Path(folder) / "ped_cmp_0_repl_2.bin"
+            data = numpy.frombuffer(alpha.read_bytes(), dtype=numpy.uint8).reshape(HEIGHT, WIDTH, 4).copy()
+            data[..., 3] = 0
+            alpha.write_bytes(data.tobytes())
+            self.assertEqual(ped_compare.compare(folder)["covered"], 0)
+
     def test_identical_targets_have_no_difference(self):
         with tempfile.TemporaryDirectory() as folder:
             write_set(folder)

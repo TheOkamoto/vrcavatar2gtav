@@ -22,7 +22,7 @@
 #include "vtoon_ped_diff_vs.inc"
 
 using Microsoft::WRL::ComPtr;
-constexpr UINT kSize = 64, kSamplers = 8, kCases = 600;
+constexpr UINT kSize = 64, kSamplers = 8, kCases = 1100;  // every combination of the ten binary flags (1024) and then some
 
 static std::vector<uint8_t> ReadAll(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
@@ -260,17 +260,18 @@ int main(int argc, char** argv) {
         auto* b12 = reinterpret_cast<float*>(cbuffers[{1, 12}].cpu);
         for (int i = 0; i < 1024; ++i) { b5[i] = lr(0.0f, 1.0f); b6[i] = lr(0.0f, 1.0f); b7[i] = lr(0.0f, 1.0f); b9[i] = lr(0.0f, 1.0f); }
         for (int i = 0; i < 16; ++i) { b11[i] = lr(0.2f, 1.5f); b12[i] = lr(0.0f, 1.5f); }
+        if (n % 17 == 3) b12[0] = lr(0.0f, 0.0009f);  // under the 0.001 floor of the specular falloff
         auto u32 = [](float* base, int index) { return reinterpret_cast<uint32_t*>(base) + index; };
         // fade: blue-noise mode or 2x2 stipple, mostly opaque but sometimes dropping pixels
         for (int i = 0; i < 4; ++i) b5[i] = fadeStipple ? (local() & 1 ? 1.0f : 0.0f) : 1.0f;
         *u32(b5, 22 * 4 + 1) = local() % 64;
-        *u32(b5, 22 * 4 + 2) = fadeNoise ? 0x40000u : 0u;
+        *u32(b5, 22 * 4 + 2) = (fadeNoise ? 0x40000u : 0u) | (local() & 0x3FFFFu);  // only bit 18 is the noise flag
         b5[24 * 4 + 1] = fadeNoise ? lr(-1.0f, 1.0f) : 1.0f;
-        *u32(b5, 24 * 4 + 2) = local() % 4;
+        *u32(b5, 24 * 4 + 2) = local() & 0xFFu;  // the shader reads the top two bits and the low two
         b5[15 * 4 + 0] = kSize; b5[15 * 4 + 1] = kSize;
         b5[12 * 4 + 0] = lr(0.6f, 1.2f);
         // ped shared: damage / tattoo, detail, wet, scales
-        b9[16 * 4 + 0] = damage ? lr(0.2f, 1.0f) : 0.0f;
+        b9[16 * 4 + 0] = damage ? (n % 7 == 3 ? -lr(0.2f, 1.0f) : lr(0.2f, 1.0f)) : 0.0f;  // negative: damage on, tattoo off
         b9[16 * 4 + 1] = damageBump ? lr(0.2f, 1.5f) : 0.0f;
         b9[16 * 4 + 2] = (tattooRot ? 1.0f : 0.0f) + (bloodRot ? 0.5f : 0.0f);
         b9[16 * 4 + 3] = lr(0.001f, 0.02f) + (local() % 3);
@@ -295,7 +296,9 @@ int main(int argc, char** argv) {
             v[16] = lr(-1, 1); v[17] = lr(-1, 1); v[18] = lr(-1, 1); v[19] = 0;                        // to eye
             unit(v + 20); v[23] = 0; unit(v + 24); v[27] = 0;                                          // tangent, bitangent
             v[28] = lr(0, 3); v[29] = lr(0, 3);                                                         // damage uv
-            v[30] = damage ? (negDamage ? -lr(0.05f, 0.5f) : lr(0.05f, 0.5f)) : 0.0f; v[31] = negDamage ? -lr(0, 1) : lr(0, 1);
+            const bool negZ = negDamage != (n % 5 == 2), negW = negDamage != (n % 3 == 1);  // the two signs apart, all four pairs
+            v[30] = damage ? (n % 11 == 5 ? 0.0f : (negZ ? -lr(0.05f, 0.5f) : lr(0.05f, 0.5f))) : 0.0f;  // damage on with this corner's weight 0
+            v[31] = negW ? -lr(0, 1) : lr(0, 1);
             v[32] = lr(0, 1); v[33] = lr(0, 1); v[34] = lr(0, 1); v[35] = 0;                            // colour terms
             v[36] = lr(-200, 200); v[37] = lr(-200, 200); v[38] = lr(0, 1); v[39] = lr(0.5f, 2.0f);    // previous clip
         }
@@ -371,6 +374,7 @@ int main(int argc, char** argv) {
                     decodeNormal(nat + px * 4, da);
                     decodeNormal(rep + px * 4, db);
                     if (std::fabs(da[0] - db[0]) > 0.13f || std::fabs(da[1] - db[1]) > 0.13f || std::fabs(da[2] - db[2]) > 0.26f) worst = 2u;
+                    else if (da[0] != db[0] || da[1] != db[1] || da[2] != db[2]) ++oneStep[1];
                 } else if (k < 4) {
                     for (int c = 0; c < 4; ++c) worst = (std::max)(worst, unsigned(std::abs(int(nat[px * 4 + c]) - int(rep[px * 4 + c]))));
                     if (worst <= 1u) { oneStep[k] += worst; worst = 0; }  // one level of an 8-bit target: a value a hair either side of a step

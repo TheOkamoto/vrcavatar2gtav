@@ -21,7 +21,7 @@ inline void NoteTargets(PedRt& out, UINT count, const D3D12_CPU_DESCRIPTOR_HANDL
     out.count = count > 8u ? 8u : count;
     out.contiguous = contiguous != FALSE;
     if (colors) {
-        const UINT keep = out.contiguous ? 1u : out.count;  // one handle names the whole range when contiguous
+        const UINT keep = out.count == 0 ? 0u : (out.contiguous ? 1u : out.count);  // one handle names the whole range when contiguous
         for (UINT i = 0; i < keep; ++i) out.color[i] = colors[i];
     }
     out.hasDepth = depth != nullptr;
@@ -36,11 +36,18 @@ inline std::atomic<bool> g_gbufTrack{false};
 inline std::mutex g_gbufMutex;
 inline std::unordered_map<SIZE_T, GbufRtv> g_gbufRtv;
 inline void TrackGbufRtv(ID3D12Resource* resource, const D3D12_RENDER_TARGET_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
-    if (!resource || !handle.ptr) return;
+    if (!handle.ptr) return;
+    if (!resource) {  // a null view: whatever was remembered for the handle is stale
+        std::lock_guard<std::mutex> lock(g_gbufMutex);
+        g_gbufRtv.erase(handle.ptr);
+        return;
+    }
     const auto resDesc = resource->GetDesc();
     const DXGI_FORMAT format = (desc && desc->Format != DXGI_FORMAT_UNKNOWN) ? desc->Format : resDesc.Format;
     std::lock_guard<std::mutex> lock(g_gbufMutex);
-    if (resDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || resDesc.SampleDesc.Count != 1 ||
+    // the comparator copies subresource 0 whole: only typed, single-mip, single-slice, single-sample textures qualify
+    if (resDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || resDesc.SampleDesc.Count != 1 || resDesc.MipLevels != 1 ||
+        resDesc.DepthOrArraySize != 1 || resDesc.Format != format ||
         (format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_R16G16_FLOAT)) {
         g_gbufRtv.erase(handle.ptr);
         return;

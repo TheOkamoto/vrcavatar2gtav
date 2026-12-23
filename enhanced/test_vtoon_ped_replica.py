@@ -49,7 +49,7 @@ class PedReplicaTest(unittest.TestCase):
         self.assertIn("GBufferOut o = NativePedA(i);", entry)
         self.assertIn("o.t0.rgb = m.albedo.rgb;", entry)      # albedo, the alpha byte (coverage and flags) stays native
         self.assertIn("o.t2.rgb = 0.0f;", entry)              # no native specular on an avatar, as the replay did
-        self.assertIn("o.t3.xy = lerp(o.t3.xy, m.ambientMix.xy, m.ambientMix.w);", entry)  # the replay's blend, done in the shader
+        self.assertIn("o.t3.xy = lerp(saturate(o.t3.xy), saturate(m.ambientMix.xy), saturate(m.ambientMix.w));", entry)  # the replay's blend, done in the shader
         for untouched in ("o.t1", "o.t4"):
             self.assertNotIn(untouched, entry)                # normal and motion are the game's
         body = material[material.index("MaterialOutput PedAvatarBody"):material.index("GBufferOut MainPedGBuffer")]
@@ -94,9 +94,40 @@ class PedReplicaTest(unittest.TestCase):
     def test_compare_runs_before_any_replay_overwrites_the_native_targets(self):
         live = self.read("vtoon_live.hpp")
         record = live.index("RecordPedCompare(list, Current(list)")
-        replay = live.rindex("originalState(list, preview->replacement.Get());")  # the normal replay, after the probe path
+        replay = live.index("originalState(list, pedReplaced ? preview->pedMain.Get() : preview->replacement.Get());")
         self.assertLess(record, replay)
         self.assertLess(len(live.splitlines()), 1000)
+
+    def test_omitted_stream_states_get_the_d3d12_default_not_zero(self):
+        stream = self.read("vtoon_stream.hpp")
+        self.assertIn("desc.SampleMask = UINT_MAX;", stream)
+        self.assertIn("D3D12_COLOR_WRITE_ENABLE_ALL", stream)
+        self.assertIn("D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_BACK", stream)
+        self.assertIn("if (present != 15u) g_streamLossy = true;", stream)  # a guessed blend, rasterizer, depth or format blocks the replacement
+
+    def test_comparison_owned_by_the_list_that_started_the_shot(self):
+        compare = self.read("vtoon_ped_compare.hpp")
+        self.assertIn("c.owner.store(list);", compare)
+        self.assertIn("c.owner.load() != list", compare)
+        self.assertIn("inline void EndPedCompare()", compare)  # after the last shot no tracking and no references stay
+        asi = self.read("vtoon_asi.cpp")
+        self.assertIn("ped_compare ignored: ped_replace = 1", asi)
+
+    def test_only_typed_single_slice_targets_are_tracked_null_view_forgets_handle(self):
+        tracker = self.read("vtoon_ped_rt.hpp")
+        self.assertIn("resDesc.MipLevels != 1", tracker)
+        self.assertIn("resDesc.Format != format", tracker)
+        self.assertIn("g_gbufRtv.erase(handle.ptr);", tracker)
+
+    def test_shader_dump_has_one_producer_per_moment(self):
+        pipelines = self.read("vtoon_overlay_pipelines.hpp")
+        self.assertIn("std::lock_guard<std::mutex> lock(nativeMutex);", pipelines)
+
+    def test_the_differential_test_covers_the_flag_pairs_apart(self):
+        source = self.read("vtoon_ped_diff_test.cpp")
+        self.assertIn("kCases = 1100", source)
+        self.assertIn("negZ = negDamage != (n % 5 == 2), negW = negDamage != (n % 3 == 1)", source)
+        self.assertIn("++oneStep[1]", source)  # the normal's one-step count was never filled before
 
     def test_the_fourth_ped_pixel_shader_found_in_the_logs_is_captured(self):
         pipelines = self.read("vtoon_overlay_pipelines.hpp")

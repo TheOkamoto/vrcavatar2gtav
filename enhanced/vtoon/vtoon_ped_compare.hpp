@@ -10,7 +10,9 @@
 inline constexpr UINT kPedShots = 8;
 struct PedCompare {
     std::atomic<UINT> state{0};  // 0 idle, 1 recording, 2 waiting for the GPU, 4 gave up, 5 finished
-    ULONGLONG firstSeen{}, recordedAt{}, nextAt{};
+    std::atomic<ULONGLONG> firstSeen{0}, nextAt{0};
+    ULONGLONG recordedAt{};
+    std::atomic<List*> owner{nullptr};  // the command list that won this shot: only it may finish it
     UINT shot{};
     ID3D12Resource* real[5]{};  // mode 2: the native targets are copied after the replays, when the draw is over
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
@@ -20,6 +22,7 @@ struct PedCompare {
     UINT rows[10]{};
     DXGI_FORMAT format[5]{};
     UINT width{}, height{};
+    UINT realWidth[5]{}, realHeight[5]{};  // what the scratch set was built for: every target, not only the first
     char note[96]{};
 };
 inline PedCompare g_pedCompare;
@@ -58,7 +61,14 @@ inline void BuildPedCompare(Device* device, const Graphics& original, const Pipe
 inline bool EnsurePedScratch(Device* device, ID3D12Resource* const* real) {
     auto& c = g_pedCompare;
     const auto first = real[0]->GetDesc();
-    if (c.scratch[0] && c.width == first.Width && c.height == first.Height) return true;
+    bool same = c.scratch[0] && c.readback && c.rtvHeap;
+    for (UINT k = 0; k < 5 && same; ++k) {
+        const auto desc = real[k]->GetDesc();
+        same = c.scratch[k] && desc.Width == c.realWidth[k] && desc.Height == c.realHeight[k] && desc.Format == c.format[k];
+    }
+    if (same) return true;
+    // build the new set from scratch and publish the sizes only when all of it exists: a failure half way leaves nothing to reuse
+    c.width = c.height = 0;
     for (auto& r : c.scratch) r.Reset();
     c.readback.Reset();
     c.rtvHeap.Reset();
@@ -71,6 +81,8 @@ inline bool EnsurePedScratch(Device* device, ID3D12Resource* const* real) {
     for (UINT k = 0; k < 5; ++k) {
         auto desc = real[k]->GetDesc();
         c.format[k] = desc.Format;
+        c.realWidth[k] = UINT(desc.Width);
+        c.realHeight[k] = desc.Height;
         desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         desc.MipLevels = 1;
         desc.DepthOrArraySize = 1;
@@ -131,8 +143,10 @@ inline void CopyPedTargets(List* list, ID3D12Resource* const* items, UINT count,
 // Mode 2 only, after the replays: the real targets as the game's frame now has them.
 inline void FinishPedCompare(List* list) {
     auto& c = g_pedCompare;
-    if (pedCompareMode != 2 || c.state.load() != 1 || !c.real[0]) return;
+    if (pedCompareMode != 2 || c.state.load() != 1 || c.owner.load() != list || !c.real[0]) return;
     CopyPedTargets(list, c.real, 5, 0);
+    c.recordedAt = GetTickCount64();
+    c.owner.store(nullptr);
     c.state.store(2);
 }
 
@@ -142,10 +156,13 @@ inline void RecordPedCompare(List* list, const Stats* info, const Preview& previ
     auto& c = g_pedCompare;
     if (!pedCompareOn || !preview.pedCompare || !info || !device) return;
     const ULONGLONG now = GetTickCount64();
-    if (!c.firstSeen) c.firstSeen = now;
-    if (now - c.firstSeen < 12000 || now < c.nextAt) return;  // let the scene load, then one shot every few seconds
+    ULONGLONG unset = 0;
+    c.firstSeen.compare_exchange_strong(unset, now);
+    if (now - c.firstSeen.load() < 12000 || now < c.nextAt.load()) return;  // let the scene load, then one shot every few seconds
     UINT idle = 0;
     if (!c.state.compare_exchange_strong(idle, 1)) return;
+    c.owner.store(list);
+    for (auto& pending : c.real) pending = nullptr;
     const auto& rt = info->pedRt;
     ID3D12Resource* real[5]{};
     if (rt.count == 5 && rt.hasDepth) {
@@ -158,6 +175,7 @@ inline void RecordPedCompare(List* list, const Stats* info, const Preview& previ
     }
     if (!real[0] || !real[1] || !real[2] || !real[3] || !real[4] || !EnsurePedScratch(device, real)) {
         std::snprintf(c.note, sizeof(c.note), "targets or scratch unavailable (count=%u depth=%d)", rt.count, int(rt.hasDepth));
+        c.owner.store(nullptr);
         c.state.store(4);
         return;
     }
@@ -183,7 +201,22 @@ inline void RecordPedCompare(List* list, const Stats* info, const Preview& previ
     }
     CopyPedTargets(list, all, 10, 0);
     c.recordedAt = now;
+    c.owner.store(nullptr);
     c.state.store(2);
+}
+
+// After the last shot nothing of the diagnostic stays alive: no render-target tracking, no scratch targets, no references to the game's.
+inline void EndPedCompare() {
+    auto& c = g_pedCompare;
+    vtoon_gen9::g_gbufTrack.store(false);
+    {
+        std::lock_guard<std::mutex> lock(vtoon_gen9::g_gbufMutex);
+        vtoon_gen9::g_gbufRtv.clear();
+    }
+    for (auto& r : c.scratch) r.Reset();
+    c.readback.Reset();
+    c.rtvHeap.Reset();
+    c.width = c.height = 0;
 }
 
 // Worker thread: a few seconds later the GPU is long done, write the ten images as tightly packed rows next to the ASI.
@@ -191,8 +224,9 @@ inline void PollPedCompare(FILE* log, const std::wstring& folder) {
     auto& c = g_pedCompare;
     if (c.state.load() == 4) {
         std::fprintf(log, "ped_compare shot %u gave up: %s\n", c.shot, c.note);
-        c.nextAt = GetTickCount64() + 5000;
+        c.nextAt.store(GetTickCount64() + 5000);
         c.state.store(++c.shot < kPedShots ? 0u : 5u);  // the next avatar draw may have the targets
+        if (c.shot >= kPedShots) EndPedCompare();
         return;
     }
     if (c.state.load() != 2 || GetTickCount64() - c.recordedAt < 4000) return;
@@ -220,8 +254,9 @@ inline void PollPedCompare(FILE* log, const std::wstring& folder) {
         std::fclose(info);
     }
     std::fprintf(log, "ped_compare shot %u written: %ux%u\n", c.shot, c.width, c.height);
-    c.nextAt = GetTickCount64() + 5000;
+    c.nextAt.store(GetTickCount64() + 5000);
     c.state.store(++c.shot < kPedShots ? 0u : 5u);
+    if (c.shot >= kPedShots) EndPedCompare();
 }
 
 // E4: the avatar G-buffer shader (vtoon_ped_gbuffer_a) takes the place of the game's draw of the standard ped, with the game's own state:
