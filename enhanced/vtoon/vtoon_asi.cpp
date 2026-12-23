@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <dxgi1_4.h>
 #include <string>
+#include <vector>
 #include "vtoon_live.hpp"
 #include "vtoon_scene.hpp"
 #include "vtoon_pipeline.hpp"
@@ -193,6 +194,23 @@ DWORD WINAPI HotReloadLoop(void* argument) {
     }
 }
 
+// The panels, normal maps and emission banks (about 35 MB per avatar) are read once from files beside the ASI, here on the init
+// thread, never on a game or draw thread. Embedding them made the ASI 138 MB; the Legacy ASI reads its images from disk too.
+std::vector<uint8_t> ReadSidecar(const std::wstring& path) {
+    std::vector<uint8_t> bytes;
+    FILE* file{};
+    if (_wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) return bytes;
+    if (_fseeki64(file, 0, SEEK_END) == 0) {
+        const long long length = _ftelli64(file);
+        if (length > 0 && length < (1ll << 31) && _fseeki64(file, 0, SEEK_SET) == 0) {
+            bytes.resize(static_cast<size_t>(length));
+            if (std::fread(bytes.data(), 1, bytes.size(), file) != bytes.size()) bytes.clear();
+        }
+    }
+    fclose(file);
+    return bytes;
+}
+
 DWORD WINAPI Run(void* module) {
     wchar_t path[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(module), path, MAX_PATH);
@@ -271,30 +289,24 @@ DWORD WINAPI Run(void* module) {
         std::fprintf(log,"CB probe HRESULT=%08lX\n",probeStatus);
         if (FAILED(probeStatus)) { fclose(log); return 0; }
     } else if (device && materialEnabled) {
-        auto resource = FindResourceW(self,MAKEINTRESOURCEW(101),MAKEINTRESOURCEW(10));
-        auto loaded = resource ? LoadResource(self,resource) : nullptr;
-        HRESULT status = loaded ? vtoon_gen9::Upload(device.Get(),LockResource(loaded),SizeofResource(self,resource)) : E_FAIL;
-        std::fprintf(log,"Material panels HRESULT=%08lX\n",status);
+        const auto panels = ReadSidecar(folder + L"VToonTrace_panels.bin");
+        HRESULT status = panels.empty() ? E_FAIL : vtoon_gen9::Upload(device.Get(),panels.data(),panels.size());
+        std::fprintf(log,"Material panels HRESULT=%08lX bytes=%zu\n",status,panels.size());
         if (FAILED(status)) { fclose(log); return 0; }
-        auto mainRes = FindResourceW(self,MAKEINTRESOURCEW(102),MAKEINTRESOURCEW(10));
-        auto mainLoad = mainRes ? LoadResource(self,mainRes) : nullptr;
-        auto secRes = FindResourceW(self,MAKEINTRESOURCEW(103),MAKEINTRESOURCEW(10));
-        auto secLoad = secRes ? LoadResource(self,secRes) : nullptr;
+        const auto mainNormal = ReadSidecar(folder + L"VToonTrace_normal.bin");
+        const auto secondBump = ReadSidecar(folder + L"VToonTrace_bump2nd.bin");
         HRESULT bumpStatus = vtoon_gen9::UploadBumpMaps(
             device.Get(),
-            mainLoad ? LockResource(mainLoad) : nullptr,
-            mainRes ? SizeofResource(self,mainRes) : 0,
-            secLoad ? LockResource(secLoad) : nullptr,
-            secRes ? SizeofResource(self,secRes) : 0);
+            mainNormal.empty() ? nullptr : mainNormal.data(), mainNormal.size(),
+            secondBump.empty() ? nullptr : secondBump.data(), secondBump.size());
         std::fprintf(log,"Bump maps HRESULT=%08lX main=%ux%u(real=%d) bump2nd=%ux%u(real=%d)\n",
             bumpStatus,
             vtoon_gen9::bumpMaps.mainWidth, vtoon_gen9::bumpMaps.mainHeight, int(vtoon_gen9::bumpMaps.hasMainNormal),
             vtoon_gen9::bumpMaps.secondSize, vtoon_gen9::bumpMaps.secondSlices, int(vtoon_gen9::bumpMaps.hasBumpSecond));
         if (FAILED(bumpStatus)) { fclose(log); return 0; }
-        auto emisRes = FindResourceW(self,MAKEINTRESOURCEW(104),MAKEINTRESOURCEW(10));
-        auto emisLoad = emisRes ? LoadResource(self,emisRes) : nullptr;
-        HRESULT emisStatus = vtoon_gen9::UploadEmission(device.Get(), emisLoad ? LockResource(emisLoad) : nullptr, emisRes ? SizeofResource(self,emisRes) : 0);
-        std::fprintf(log,"Emission HRESULT=%08lX bytes=%lu\n", emisStatus, emisRes ? SizeofResource(self,emisRes) : 0ul);
+        const auto emission = ReadSidecar(folder + L"VToonTrace_emission.bin");
+        HRESULT emisStatus = vtoon_gen9::UploadEmission(device.Get(), emission.empty() ? nullptr : emission.data(), emission.size());
+        std::fprintf(log,"Emission HRESULT=%08lX bytes=%zu\n", emisStatus, emission.size());
         if (FAILED(emisStatus)) { fclose(log); return 0; }
         HRESULT xferStatus = vtoon_gen9::InitTransferBuffers(device.Get(), 3840, 2160); // 4K: a smaller buffer cut the character
         std::fprintf(log,"Light transfer buffers HRESULT=%08lX cap=%ux%u pitch=%u\n",

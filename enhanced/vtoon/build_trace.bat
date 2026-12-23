@@ -24,7 +24,13 @@ if defined VTOON_EXTRA_PED2 if not defined VTOON_EXTRA_PED (
   echo VTOON_EXTRA_PED2 needs VTOON_EXTRA_PED to be set first
   goto failed
 )
-if defined VTOON_EXTRA_PED2 (
+if defined VTOON_EXTRA_PED3 if not defined VTOON_EXTRA_PED2 (
+  echo VTOON_EXTRA_PED3 needs VTOON_EXTRA_PED2 to be set first
+  goto failed
+)
+if defined VTOON_EXTRA_PED3 (
+  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" --extra-ped "%VTOON_EXTRA_PED3%" || goto failed
+) else if defined VTOON_EXTRA_PED2 (
   python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" || goto failed
 ) else if defined VTOON_EXTRA_PED (
   python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" || goto failed
@@ -49,8 +55,12 @@ dxc.exe -T vs_6_0 -E MainLinkAlphaVertex -WX "%src%vtoon_link_test_vs.hlsl" -Fh 
 dxc.exe -T cs_6_0 -E MainMaskLayoutTest -WX "%src%vtoon_mask_layout_test.hlsl" -Fh vtoon_mask_layout_test.inc -Vn g_maskLayoutTest || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe.inc -Vn g_cbProbeOpaque || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D PROBE_ALPHA=1 -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe_alpha.inc -Vn g_cbProbeAlpha || goto failed
-rc.exe /nologo /i . /fo vtoon_panels.res "%src%vtoon_panels.rc" || goto failed
-cl.exe %flags% /LD "%src%vtoon_asi.cpp" vtoon_panels.res /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib || goto failed
+cl.exe %flags% /LD "%src%vtoon_asi.cpp" /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib || goto failed
+rem The ASI reads these four files from its own folder (see ReadSidecar), so they ship beside it and the ASI stays small.
+copy /y vtoon_panels.bin VToonTrace_panels.bin >nul || goto failed
+copy /y vtoon_normal.bin VToonTrace_normal.bin >nul || goto failed
+copy /y vtoon_bump2nd.bin VToonTrace_bump2nd.bin >nul || goto failed
+copy /y vtoon_emission.bin VToonTrace_emission.bin >nul || goto failed
 cl.exe %flags% "%src%vtoon_trace_test.cpp" d3d12.lib dxgi.lib user32.lib || goto failed
 vtoon_trace_test.exe || goto failed
 popd

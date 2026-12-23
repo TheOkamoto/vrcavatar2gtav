@@ -84,10 +84,22 @@ class EmissionWiringTest(unittest.TestCase):
         live = self.read("vtoon_live.hpp")
         self.assertIn("SetGraphicsRootShaderResourceView(5, vtoon_gen9::emissionBuffer", live)
         self.assertIn("SetGraphicsRootUnorderedAccessView(6, vtoon_gen9::g_defCbProbe", live)
-        self.assertIn('104 RCDATA "vtoon_emission.bin"', self.read("vtoon_panels.rc"))
         asi = self.read("vtoon_asi.cpp")
         self.assertIn("UploadEmission", asi)
-        self.assertIn("MAKEINTRESOURCEW(104)", asi)
+        self.assertIn('ReadSidecar(folder + L"VToonTrace_emission.bin")', asi)
+
+    def test_asi_reads_panels_from_files_beside_the_asi_not_embedded(self):
+        # embedded RCDATA made the ASI 138 MB with four avatars (Legacy: 1.4 MB); the data is about 35 MB per avatar
+        asi = self.read("vtoon_asi.cpp")
+        for name in ("panels", "normal", "bump2nd", "emission"):
+            self.assertIn(f'ReadSidecar(folder + L"VToonTrace_{name}.bin")', asi)
+        self.assertNotIn("FindResourceW", asi)
+        batch = self.read("build_trace.bat")
+        self.assertNotIn("rc.exe", batch)
+        self.assertNotIn("vtoon_panels.res", batch)
+        for name in ("panels", "normal", "bump2nd", "emission"):
+            self.assertIn(f"copy /y vtoon_{name}.bin VToonTrace_{name}.bin", batch)
+        self.assertFalse((VTOON / "vtoon_panels.rc").exists())
 
     def test_translucent_pass_draws_the_emission_too(self):
         # The Legacy MainForwardAlpha adds the emission as well; a translucent emissive part (a visor, a lace edge) went dark in the Enhanced
@@ -119,6 +131,12 @@ class EmissionWiringTest(unittest.TestCase):
     def test_third_ped_needs_the_second(self):
         batch = (VTOON / "build_trace.bat").read_text(encoding="utf-8")
         self.assertIn("if defined VTOON_EXTRA_PED2 if not defined VTOON_EXTRA_PED (", batch)
+
+    def test_fourth_ped_needs_the_third_and_passes_all_three_extras(self):
+        # a story NPC (ig_amandatownley) is the fourth profile bank after the three protagonists
+        batch = (VTOON / "build_trace.bat").read_text(encoding="utf-8")
+        self.assertIn("if defined VTOON_EXTRA_PED3 if not defined VTOON_EXTRA_PED2 (", batch)
+        self.assertIn('--extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" --extra-ped "%VTOON_EXTRA_PED3%"', batch)
 
 
 class EmissionRobustnessTest(unittest.TestCase):

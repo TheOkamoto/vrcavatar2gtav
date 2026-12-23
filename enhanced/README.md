@@ -167,8 +167,11 @@ same pymateria installation as the Gen9 converter to generate the matching filte
     python -I -B enhanced\vtoon\vtoon_geometry.py "path\to\converted\uppr_000_u.ydd" "path\to\VToonTrace.txt" --site "path\to\site-packages"
 
 Use only in offline Story Mode with ScriptHookV and the ASI loader. Keep the
-ASI and TXT together next to the game executable for the test. Remove both
-after closing the game. Inspect `VToonTrace.log` for panel upload, successful
+ASI, the TXT and the four panel files (`VToonTrace_panels.bin`,
+`VToonTrace_normal.bin`, `VToonTrace_bump2nd.bin`, `VToonTrace_emission.bin`)
+together next to the game executable for the test: the ASI reads them once at
+start, so it stays about 1 MB instead of growing about 35 MB per avatar. Remove
+them after closing the game. Inspect `VToonTrace.log` for panel upload, successful
 pipelines, draw count and skipped bindings. The first five minutes are logged.
 The material mode stays active for the session.
 
