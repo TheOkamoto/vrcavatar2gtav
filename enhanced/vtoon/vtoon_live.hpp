@@ -26,6 +26,7 @@
 #include "vtoon_bump_gen9.hpp"
 #include "vtoon_cb_probe.hpp"
 #include "vtoon_opacity.hpp"
+#include "vtoon_ped_rt.hpp"
 #include "vtoon_transfer.hpp"
 #include "vtoon_def_probe.hpp"
 #include "vtoon_def_cb_probe.hpp"
@@ -56,6 +57,7 @@ struct Stats {
     vtoon_gen9::Tables tables{};
     UINT viewport{};
     SIZE_T rt0Handle{};
+    vtoon_gen9::PedRt pedRt{};
 };
 #include "vtoon_recorder.hpp"
 struct Sample {
@@ -191,7 +193,7 @@ struct Preview {
     std::atomic<State*> source{};
     Pipeline* pipeline{};
     ComPtr<ID3D12RootSignature> extended;
-    ComPtr<State> keepSource, replacement, ancillary, hair, maskOnly;
+    ComPtr<State> keepSource, replacement, ancillary, hair, maskOnly, pedCompare;
     bool forward{};
     char inputs[384]{};
     const char* stage{"extend"};
@@ -298,6 +300,7 @@ inline HRESULT BuildForward(Device* device, Graphics copy, Preview& entry) {
     return hr;
 }
 #include "vtoon_overlay_pipelines.hpp"
+#include "vtoon_ped_compare.hpp"
 inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, State* state) {
     if (!previewEnabled || !desc.pRootSignature || !desc.VS.pShaderBytecode ||
         desc.PrimitiveTopologyType != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE ||
@@ -425,6 +428,7 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
     }
     if (SUCCEEDED(entry.status)) {
         entry.stage = "ready";
+        BuildPedCompare(device, desc, p, entry);
         if (materialEnabled && parityEnabled && deferredEnabled) {
             Graphics maskCopy = copy;
             // the overlay shades from the mask, so the mask needs the normal maps the replacement got
@@ -615,6 +619,7 @@ inline void STDMETHODCALLTYPE Targets(List* list, UINT count, const D3D12_CPU_DE
         info->targets = count;
         info->depth = depth != nullptr;
         info->rt0Handle = (count > 0 && colors) ? colors[0].ptr : 0;
+        if (vtoon_gen9::g_gbufTrack.load(std::memory_order_relaxed)) vtoon_gen9::NoteTargets(info->pedRt, count, colors, contiguous, depth);
     }
     originalTargets(list, count, colors, contiguous, depth);
 }
@@ -777,6 +782,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             list->SetGraphicsRootShaderResourceView(6, vtoon_gen9::bumpMaps.bumpSecond->GetGPUVirtualAddress());
             if (vtoon_gen9::emissionBuffer) list->SetGraphicsRootShaderResourceView(9, vtoon_gen9::emissionBuffer->GetGPUVirtualAddress());
             if (vtoon_gen9::profileBuffer) list->SetGraphicsRootShaderResourceView(10, vtoon_gen9::profileBuffer->GetGPUVirtualAddress());
+            if (preview->pedCompare) RecordPedCompare(list, Current(list), *preview, traceDevice, indices, instances, start, base, first);
             if (preview->forward) {
                 alphaDraws.fetch_add(1,std::memory_order_relaxed);
                 if (preview->hair) {

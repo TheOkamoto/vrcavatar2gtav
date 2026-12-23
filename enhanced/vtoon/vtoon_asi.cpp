@@ -58,8 +58,8 @@ void Report(FILE* log) {
         unsigned ready = 2;
         if (!slot.ready.compare_exchange_strong(ready, 3)) continue;
         const auto& info = slot.data;
-        std::fprintf(log, "indices=%u instances=%u stride=%u bytes=%u RT=%u depth=%d ",
-            slot.indices, slot.instances, info.stride, info.bytes, info.targets, info.depth);
+        std::fprintf(log, "indices=%u instances=%u stride=%u bytes=%u RT=%u depth=%d vp=%ux%u ",
+            slot.indices, slot.instances, info.stride, info.bytes, info.targets, info.depth, info.viewport >> 16, info.viewport & 65535u);
         bool found = false;
         for (UINT pos = (std::min)(created.load(), UINT(_countof(records))); pos > 0; --pos) {
             auto& record = records[pos - 1];
@@ -257,6 +257,9 @@ DWORD WINAPI RunBody(void* module) {
     vtoon_gen9::Opacity startup{};
     if (forwardEnabled) {
         startup = vtoon_gen9::Opacity::Load(folder + L"VToonTrace.ini");
+        // diagnostic: replica of the opaque ped pixel shader checked against the native one (E2); off unless the ini asks for it
+        pedCompareOn = GetPrivateProfileIntW(L"Global", L"ped_compare", 0, (folder + L"VToonTrace.ini").c_str()) != 0;
+        vtoon_gen9::g_gbufTrack.store(pedCompareOn);
         PublishOpacity(startup);
         dumpNative = startup.dumpNative;
         deferredEnabled = !cbProbeEnabled && !vtoon_gen9::g_defProbeEnabled && startup.deferredOverlay;
@@ -425,6 +428,7 @@ DWORD WINAPI RunBody(void* module) {
                 std::fprintf(log, "\n");
             }
             Report(log);
+            if (pedCompareOn) PollPedCompare(log, folder);
             for (UINT i = 0; i < _countof(nativeShaders); ++i) {
                 const UINT bytes = nativeShaders[i].size.exchange(0u, std::memory_order_acquire);
                 if (!bytes) continue;

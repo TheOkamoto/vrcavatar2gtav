@@ -65,6 +65,7 @@ inline void STDMETHODCALLTYPE HookCreateRtv(
     ID3D12Device* device, ID3D12Resource* resource,
     const D3D12_RENDER_TARGET_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
     originalCreateRtv(device, resource, desc, handle);
+    if (g_gbufTrack.load(std::memory_order_relaxed)) TrackGbufRtv(resource, desc, handle);
     if (!resource || !handle.ptr) return;
     const auto resDesc = resource->GetDesc();
     if (resDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||

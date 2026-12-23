@@ -37,7 +37,9 @@ inline void KeepPedShaders(const Graphics& desc, UINT64 vertexKey, UINT64 pixelK
     if (!dumpNative) return;
     const bool ped = (vertexKey == 0x65358D10FECB8982ull && pixelKey == 0x8569A4BA5A0C9DEEull) ||
                      (vertexKey == 0x22EA234663622D43ull && pixelKey == 0xD0BD1ED22D8C0CACull) ||
-                     (vertexKey == 0x99DE5F26AEA95A46ull && pixelKey == 0x095424E1903F4712ull);
+                     (vertexKey == 0x99DE5F26AEA95A46ull && pixelKey == 0x095424E1903F4712ull) ||
+                     // the ped vertex shader with a fourth pixel shader that Classify rejects (found in the logs of every run, same mesh)
+                     (vertexKey == 0x65358D10FECB8982ull && pixelKey == 0x630C747CFAEFD6C8ull);
     if (!ped) return;
     KeepNativeShader(desc.PS, pixelKey);
     KeepNativeShader(desc.VS, vertexKey);

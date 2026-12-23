@@ -39,6 +39,7 @@ if defined VTOON_EXTRA_PED3 (
 )
 cl.exe %flags% /I"%src%..\..\scripts\vtoon_asi" "%src%vtoon_core_export.cpp" || goto failed
 vtoon_core_export.exe || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -E MainPedReplicaA -WX "%src%vtoon_ped_replica_a.hlsl" -Fh vtoon_ped_replica_a.inc -Vn g_pedReplicaA || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainLit -WX "%src%vtoon_lit.hlsl" -Fh vtoon_lit.inc -Vn g_lit || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_material.inc -Vn g_material || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity.inc -Vn g_parity || goto failed
@@ -64,6 +65,13 @@ copy /y vtoon_emission.bin VToonTrace_emission.bin >nul || goto failed
 copy /y vtoon_profiles.bin VToonTrace_profiles.bin >nul || goto failed
 cl.exe %flags% "%src%vtoon_trace_test.cpp" d3d12.lib dxgi.lib user32.lib || goto failed
 vtoon_trace_test.exe || goto failed
+rem Optional, needs the game's native shaders dumped by dump_native (they are not in the repository): the replica of the ped pixel shader
+rem against the native one on WARP, every branch forced.
+if defined VTOON_NATIVE_DUMP (
+  dxc.exe -T vs_6_0 -HV 2018 -E MainPedDiffVs -WX "%src%vtoon_ped_diff_vs.hlsl" -Fh vtoon_ped_diff_vs.inc -Vn g_pedDiffVs || goto failed
+  cl.exe %flags% "%src%vtoon_ped_diff_test.cpp" d3d12.lib dxgi.lib || goto failed
+  vtoon_ped_diff_test.exe || goto failed
+)
 popd
 exit /b 0
 :failed
