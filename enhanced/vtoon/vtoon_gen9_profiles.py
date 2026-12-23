@@ -62,6 +62,18 @@ def vector(section, fields):
     return literal(vals + [0.0] * (4 - len(vals)))
 
 
+# An avatar without shadow-mask textures has no vtoon_shadow png: the Legacy writes it only when one exists and the shader then leaves the term
+# out, which is what a white map does here (ig_amandatownley, Shinra Urbis Vortex, is one of them).
+NEUTRAL_SHADOW = (255, 255, 255, 255)
+
+
+def shadow_image(profiles, ped_name, size=(4, 4)):
+    path = profiles / f"vtoon_shadow_{ped_name}.png"
+    if path.is_file():
+        return Image.open(path).convert("RGBA")
+    return Image.new("RGBA", size, NEUTRAL_SHADOW)
+
+
 def profile_folder(ped):
     # --no-deploy leaves the matching INI and masks beside the atlas; a full build writes them to the package folder.
     # Both can exist after rebuilding another avatar into the same ped slot, so the newest INI wins: taking the first
@@ -96,7 +108,7 @@ def generate(ped, ped_name="player_zero"):
     char_section, char_id = resolve_char_section(ini, ped_name)
     profiles = package / "vtoon_profiles"
     lut = Image.open(profiles / f"vtoon_lut_{ped_name}.png").convert("RGBA")
-    shadow = Image.open(profiles / f"vtoon_shadow_{ped_name}.png").convert("RGBA")
+    shadow = shadow_image(profiles, ped_name)
     if lut.width not in (2 * lut.height, 3 * lut.height):
         raise ValueError(f"expected two or three VToon LUT panels, got {lut.size}")
     lines = [f"// Generated from {ped_name} (ID {char_id}) Unity export.",
@@ -358,6 +370,12 @@ def generate_multi(entries):
 def _append_panel_bank(out_stream, package_dir, resolved_ped):
     panels = package_dir / "vtoon_profiles"
     for kind, size in (("lut", (1536, 512)), ("shadow", (2048, 2048)), ("matcap", (1024, 512))):
+        if kind == "shadow":
+            rgba = shadow_image(panels, resolved_ped, size)
+            if rgba.size != size:
+                raise ValueError(f"{kind}: expected {size}, got {rgba.size}")
+            out_stream.write(rgba.tobytes())
+            continue
         with Image.open(panels / f"vtoon_{kind}_{resolved_ped}.png") as img:
             rgba = img.convert("RGBA")
             if kind == "lut" and rgba.size == (1024, 512):

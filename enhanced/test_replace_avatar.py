@@ -118,6 +118,37 @@ class EnhancedInputsTest(unittest.TestCase):
         self.atlas.unlink()
         self.assertEqual(replacement.avatar_inputs(self.ped)[slot], packed)
 
+    def test_story_npc_with_other_component_names_keeps_its_own_slots(self):
+        # ig_amandatownley has uppr_000_r.ydd and uppr_diff_000_a_whi.ytd (ig_davenorton and ig_molly: uppr_000_u and _uni); the Legacy
+        # package holds exactly the drawable the game calls the torso, so the package and the game's own folder say which names to use
+        ped = "ig_amandatownley"
+        package = self.root / "npcs" / ped / "5_rpf_package"
+        package.mkdir(parents=True)
+        (package / f"{ped}.yft").touch()
+        (package / "uppr_000_r.ydd").touch()
+        atlas = self.root / "npcs" / ped / "3_textures_gtav" / f"{ped}_atlas.ytd"
+        atlas.parent.mkdir(parents=True)
+        atlas.touch()
+        game_files = self.root / "game_files"
+        (game_files / ped).mkdir(parents=True)
+        for name in ("uppr_000_r.ydd", "uppr_001_r.ydd", "uppr_diff_000_a_whi.ytd", "uppr_diff_000_b_whi.ytd", "hair_000_r.ydd"):
+            (game_files / ped / name).touch()
+        (game_files / f"{ped}.yft").touch()
+        self.assertEqual(replacement.body_name(ped), "uppr_000_r.ydd")
+        self.assertEqual(replacement.atlas_name(ped, game_files), "uppr_diff_000_a_whi.ytd")
+        sources = replacement.replacement_sources(
+            ped, game_files, {".ydd": self.root / "dummy.ydd", ".ytd": self.root / "dummy.ytd"})
+        self.assertEqual(sources[f"{ped}/uppr_000_r.ydd"], package / "uppr_000_r.ydd")
+        self.assertEqual(sources[f"{ped}/uppr_diff_000_a_whi.ytd"], atlas)
+        # every other torso slot shows the avatar, the second variant atlas too, and the hair is emptied
+        self.assertEqual(sources[f"{ped}/uppr_001_r.ydd"], package / "uppr_000_r.ydd")
+        self.assertEqual(sources[f"{ped}/uppr_diff_000_b_whi.ytd"], atlas)
+        self.assertEqual(sources[f"{ped}/hair_000_r.ydd"], self.root / "dummy.ydd")
+
+    def test_ped_without_torso_in_its_package_falls_back_to_the_old_name(self):
+        self.assertEqual(replacement.body_name("nobody"), replacement.BODY)
+        self.assertEqual(replacement.atlas_name("nobody", self.root), replacement.ATLAS)
+
     def test_missing_atlas_stops_before_extraction(self):
         self.atlas.unlink()
         with patch.object(replacement, "rage") as runner:

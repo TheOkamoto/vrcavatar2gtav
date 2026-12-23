@@ -73,7 +73,27 @@ def build_dummy_texture(target: Path) -> None:
     rage("textures", "build", "--mips", "1", "-o", target, image)
 
 
-def avatar_inputs(ped: str, packages=None) -> dict:
+def package_dir(ped: str, packages=None) -> Path:
+    return packages[ped][0] if packages is not None else NPCS / ped / "5_rpf_package"
+
+
+def body_name(ped: str, packages=None) -> str:
+    """The torso drawable the avatar was built as: ig_davenorton and ig_molly use uppr_000_u, ig_amandatownley uppr_000_r. The Legacy
+    package holds exactly the primary drawable, so its name is the game's own component name for this ped."""
+    names = sorted(path.name for path in package_dir(ped, packages).glob("uppr_*.ydd") if UPPER_BODY.match(path.name))
+    return names[0] if names else BODY
+
+
+def atlas_name(ped: str, enhanced_files: Path = None) -> str:
+    """The first torso atlas of the ped in the game (uppr_diff_000_a_uni for most, uppr_diff_000_a_whi for ig_amandatownley and ig_wade)."""
+    if enhanced_files is not None and (enhanced_files / ped).is_dir():
+        found = sorted(path.name for path in (enhanced_files / ped).glob("uppr_diff_000_a_*.ytd"))
+        if found:
+            return found[0]
+    return ATLAS
+
+
+def avatar_inputs(ped: str, packages=None, atlas_slot: str = None) -> dict:
     avatar = NPCS / ped
     package = avatar / "5_rpf_package"
     # Prefer the builder's live atlas over a potentially older copy in an exported package.
@@ -85,16 +105,18 @@ def avatar_inputs(ped: str, packages=None) -> dict:
         if not packed.is_file():
             raise SystemExit(f"missing build input: {atlas} or {packed}")
         atlas = packed
+    body = body_name(ped, packages)
     return {
         f"{ped}.yft": package / f"{ped}.yft",
-        f"{ped}/{BODY}": package / BODY,
-        f"{ped}/{ATLAS}": atlas,
+        f"{ped}/{body}": package / body,
+        f"{ped}/{atlas_slot or ATLAS}": atlas,
     }
 
 
 def replacement_sources(ped: str, enhanced_files: Path, dummies: dict, packages=None) -> dict:
     """Only replace slots present in the Enhanced archive. Preserve metadata and cloth."""
-    sources = avatar_inputs(ped, packages)
+    body, atlas_slot = body_name(ped, packages), atlas_name(ped, enhanced_files)
+    sources = avatar_inputs(ped, packages, atlas_slot)
     for rel in sources:
         if not (enhanced_files / rel).is_file():
             raise SystemExit(f"missing Enhanced slot: {rel}")
@@ -104,9 +126,9 @@ def replacement_sources(ped: str, enhanced_files: Path, dummies: dict, packages=
             continue
         # Every torso slot (alternate outfits too) shows the avatar, as the Legacy mod does; everything else is emptied.
         if UPPER_BODY.match(component.name):
-            sources[f"{ped}/{component.name}"] = sources[f"{ped}/{BODY}"]
+            sources[f"{ped}/{component.name}"] = sources[f"{ped}/{body}"]
         elif UPPER_ATLAS.match(component.name):
-            sources[f"{ped}/{component.name}"] = sources[f"{ped}/{ATLAS}"]
+            sources[f"{ped}/{component.name}"] = sources[f"{ped}/{atlas_slot}"]
         else:
             sources.setdefault(f"{ped}/{component.name}", dummies[suffix])
     return sources
@@ -314,7 +336,8 @@ def replace(peds, *, dry=False, packages=None, loose=False):
                         print(f"  {rel} <- {source.name}")
                     continue
                 out = base / "out" / ped
-                run_worker({"ped": ped, "out": str(out), "enhanced_dir": str(enhanced_files),
+                body = body_name(ped, packages)
+                run_worker({"ped": ped, "out": str(out), "enhanced_dir": str(enhanced_files), "body_name": body,
                             "draw_filter": str(packages[ped][0] / "VToonTrace.txt") if packages else None,
                             "sources": {rel: str(source) for rel, source in sources.items()},
                             "shrink": {"max_side": MAX_ATLAS_SIDE, "python": sys.executable, "rage": str(RAGE), "exe": str(ENHANCED_EXE),
@@ -322,8 +345,8 @@ def replace(peds, *, dry=False, packages=None, loose=False):
                 # A DLC must reuse a blank rebound to this ped's own skeleton,
                 # while keeping the converted avatar torso/atlas on DLC uppr_* overrides.
                 samples[ped] = {
-                    "body": str(out / ped / BODY),
-                    "atlas": str(out / ped / ATLAS),
+                    "body": str(out / ped / body),
+                    "atlas": str(out / ped / atlas_name(ped, enhanced_files)),
                 }
                 for rel, source in sources.items():
                     if source in dummies.values():

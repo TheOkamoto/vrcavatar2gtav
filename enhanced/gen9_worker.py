@@ -238,7 +238,7 @@ def main(job_path: str) -> None:
             shutil.copyfile(sources[rel], out / rel)
         else:
             convert(sources[rel], out / rel)
-        if rel.lower() == f"{ped}/uppr_000_u.ydd".lower():
+        if rel.lower() == f"{ped}/{job.get('body_name') or 'uppr_000_u.ydd'}".lower():
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from animator_gen9 import apply_startup_pose
             apply_startup_pose(gen9, out / rel, sources[rel], ped)
@@ -269,7 +269,7 @@ def main(job_path: str) -> None:
 
     for path in sorted(out.rglob("*.ydd")):
         check = gen9.DrawableDictionary.import_rsc(str(path)).result
-        if job.get("draw_filter") and path == out / ped / "uppr_000_u.ydd":
+        if job.get("draw_filter") and path == out / ped / (job.get("body_name") or "uppr_000_u.ydd"):
             # Recompute from final Gen9 buffers. Animator and Blender can change
             # vertex counts even when index counts and materials stay identical.
             from vtoon.vtoon_geometry import geometry, write_filter
