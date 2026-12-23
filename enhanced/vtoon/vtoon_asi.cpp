@@ -6,9 +6,9 @@
 #include <share.h>
 #include <algorithm>
 #include <dxgi1_4.h>
+#include <memory>
 #include <string>
 #include <vector>
-#include "vtoon_bank_info.hpp" // generated beside the profiles: how many avatars this ASI was built for, and the build id
 #include "vtoon_live.hpp"
 #include "vtoon_scene.hpp"
 #include "vtoon_pipeline.hpp"
@@ -199,16 +199,16 @@ DWORD WINAPI HotReloadLoop(void* argument) {
 // thread, never on a game or draw thread. Embedding them made the ASI 138 MB; the Legacy ASI reads its images from disk too.
 std::vector<uint8_t> ReadSidecar(const std::wstring& path, long long limit = 1ll << 31) {
     std::vector<uint8_t> bytes;
-    FILE* file{};
-    if (_wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) return bytes;
-    if (_fseeki64(file, 0, SEEK_END) == 0) {
-        const long long length = _ftelli64(file);
-        if (length > 0 && length < limit && _fseeki64(file, 0, SEEK_SET) == 0) {
+    FILE* raw{};
+    if (_wfopen_s(&raw, path.c_str(), L"rb") != 0 || !raw) return bytes;
+    const std::unique_ptr<FILE, int (*)(FILE*)> file(raw, &fclose); // closed even when resize throws
+    if (_fseeki64(file.get(), 0, SEEK_END) == 0) {
+        const long long length = _ftelli64(file.get());
+        if (length > 0 && length < limit && _fseeki64(file.get(), 0, SEEK_SET) == 0) {
             bytes.resize(static_cast<size_t>(length));
-            if (std::fread(bytes.data(), 1, bytes.size(), file) != bytes.size()) bytes.clear();
+            if (std::fread(bytes.data(), 1, bytes.size(), file.get()) != bytes.size()) bytes.clear();
         }
     }
-    fclose(file);
     return bytes;
 }
 
@@ -290,26 +290,38 @@ DWORD WINAPI RunBody(void* module) {
         std::fprintf(log,"CB probe HRESULT=%08lX\n",probeStatus);
         if (FAILED(probeStatus)) { fclose(log); return 0; }
     } else if (device && materialEnabled) {
-        // The shaders index the panel buffer by the avatar's bank with no bound, so the files must be exactly the set this ASI was built
-        // with: the same build id (the avatars and their order) and exactly one panel bank per avatar. Anything else stops the pass.
-        const auto idBytes = ReadSidecar(folder + L"VToonTrace_build.id", 256);
-        const std::string fileId(idBytes.begin(), idBytes.end());
-        const std::string builtId = vtoon_bank_info::kBuildId;
-        if (fileId != builtId) {
-            std::fprintf(log,"Panel files belong to another build (VToonTrace_build.id=%s, this ASI=%s): VToon stays off\n",
-                         fileId.empty() ? "missing" : fileId.c_str(), builtId.c_str());
+        // Every avatar is data: VToonTrace_profiles.bin names how many avatars there are and the size and CRC32 of the four blobs it was
+        // generated with. The shaders index all of them by avatar bank with no bound, so anything that does not match stops the pass.
+        const auto profiles = ReadSidecar(folder + L"VToonTrace_profiles.bin", 4ll << 20);
+        vtoon_gen9::ProfileInfo info;
+        if (!vtoon_gen9::ParseProfiles(profiles.data(), profiles.size(), info)) {
+            std::fprintf(log,"VToonTrace_profiles.bin is missing or malformed (bytes=%zu): VToon stays off\n",profiles.size());
             fclose(log);
             return 0;
         }
-        const long long panelBytes = static_cast<long long>(vtoon_gen9::kPanelBankBytes) * vtoon_bank_info::kExpectedBanks;
-        const auto panels = ReadSidecar(folder + L"VToonTrace_panels.bin", panelBytes + 1);
-        HRESULT status = panels.size() == static_cast<size_t>(panelBytes) ? vtoon_gen9::Upload(device.Get(),panels.data(),panels.size()) : E_FAIL;
-        std::fprintf(log,"Material panels HRESULT=%08lX bytes=%zu expected=%lld banks=%u\n",status,panels.size(),panelBytes,vtoon_bank_info::kExpectedBanks);
+        const std::wstring blobNames[4] = {L"VToonTrace_panels.bin", L"VToonTrace_normal.bin", L"VToonTrace_bump2nd.bin", L"VToonTrace_emission.bin"};
+        std::vector<uint8_t> blobs[4];
+        for (int part = 0; part < 4; ++part) {
+            // read exactly what the profile file declares (it is at most kProfileMaxBlobBytes), and a missing or empty file never fits
+            blobs[part] = ReadSidecar(folder + blobNames[part], static_cast<long long>(info.sizes[part]) + 1);
+            const bool fits = !blobs[part].empty() && blobs[part].size() == info.sizes[part] &&
+                              vtoon_gen9::Crc32(blobs[part].data(), blobs[part].size()) == info.crcs[part];
+            if (!fits || (part == 0 && blobs[0].size() != static_cast<size_t>(vtoon_gen9::kPanelBankBytes) * info.banks)) {
+                std::fprintf(log,"%ls does not belong with VToonTrace_profiles.bin (bytes=%zu, expected %u): VToon stays off\n",
+                             blobNames[part].c_str(),blobs[part].size(),info.sizes[part]);
+                fclose(log);
+                return 0;
+            }
+        }
+        HRESULT profileStatus = vtoon_gen9::UploadProfiles(device.Get(),profiles.data(),profiles.size());
+        std::fprintf(log,"Avatar profiles HRESULT=%08lX avatars=%u\n",profileStatus,info.banks);
+        if (FAILED(profileStatus)) { fclose(log); return 0; }
+        const auto& panels = blobs[0];
+        HRESULT status = vtoon_gen9::Upload(device.Get(),panels.data(),panels.size());
+        std::fprintf(log,"Material panels HRESULT=%08lX bytes=%zu banks=%u\n",status,panels.size(),info.banks);
         if (FAILED(status)) { fclose(log); return 0; }
-        // A normal, second-bump or emission blob larger than 64 MB per avatar is not ours: read nothing rather than allocate it.
-        const long long blobLimit = (64ll << 20) * vtoon_bank_info::kExpectedBanks;
-        const auto mainNormal = ReadSidecar(folder + L"VToonTrace_normal.bin", blobLimit);
-        const auto secondBump = ReadSidecar(folder + L"VToonTrace_bump2nd.bin", blobLimit);
+        const auto& mainNormal = blobs[1];
+        const auto& secondBump = blobs[2];
         HRESULT bumpStatus = vtoon_gen9::UploadBumpMaps(
             device.Get(),
             mainNormal.empty() ? nullptr : mainNormal.data(), mainNormal.size(),
@@ -319,7 +331,7 @@ DWORD WINAPI RunBody(void* module) {
             vtoon_gen9::bumpMaps.mainWidth, vtoon_gen9::bumpMaps.mainHeight, int(vtoon_gen9::bumpMaps.hasMainNormal),
             vtoon_gen9::bumpMaps.secondSize, vtoon_gen9::bumpMaps.secondSlices, int(vtoon_gen9::bumpMaps.hasBumpSecond));
         if (FAILED(bumpStatus)) { fclose(log); return 0; }
-        const auto emission = ReadSidecar(folder + L"VToonTrace_emission.bin", blobLimit);
+        const auto& emission = blobs[3];
         HRESULT emisStatus = vtoon_gen9::UploadEmission(device.Get(), emission.empty() ? nullptr : emission.data(), emission.size());
         std::fprintf(log,"Emission HRESULT=%08lX bytes=%zu\n", emisStatus, emission.size());
         if (FAILED(emisStatus)) { fclose(log); return 0; }

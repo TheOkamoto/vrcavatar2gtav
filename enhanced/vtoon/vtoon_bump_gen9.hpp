@@ -2,6 +2,7 @@
 // CPU mip-chain builder and upload helpers for Enhanced Main Normal (t1, space3)
 // and lilToon Normal Map 2nd (t2, space3) packed as immutable RGBA8 ByteAddressBuffers.
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -23,6 +24,7 @@ struct BumpResources {
 };
 
 inline BumpResources bumpMaps{};
+inline ComPtr<ID3D12Resource> profileBuffer{}; // per-avatar material profiles read at run time (vtoon_profile_data.hlsli, root SRV t5)
 inline ComPtr<ID3D12Resource> emissionBuffer{}; // blinking / scrolling emission, one blob per character (resource 104)
 
 inline std::vector<uint8_t> HalveRgbaBox(const uint8_t* srcData, UINT srcWidth, UINT srcHeight, bool wrapMode) {
@@ -184,6 +186,70 @@ inline HRESULT UploadBytesBuffer(ID3D12Device* device, const std::vector<uint8_t
 }
 
 inline constexpr UINT kVmc2Magic = 0x32434D56u; // "VMC2" multi-character container
+
+// VToonTrace_profiles.bin (vtoon_gen9_profiles.py, read by vtoon_profile_data.hlsli): 16 header words, one character id per avatar padded to
+// a multiple of 4, then one block per avatar. The shaders trust the counts, so a file that does not fit itself is refused here.
+inline constexpr uint32_t kProfileMagic = 0x31445056u; // "VPD1"
+inline constexpr uint32_t kProfileFields = 29u, kProfileSlots = 16u, kProfileHeaderWords = 16u, kProfileMaxBanks = 16u;
+inline constexpr uint32_t kProfileBlockWords = 12u + kProfileFields * kProfileSlots * 4u;
+inline constexpr uint32_t kProfileMaxBlobBytes = 512u << 20; // one panel / normal / bump2nd / emission file; 16 avatars of panels are 336 MB
+struct ProfileInfo {
+    uint32_t banks{};
+    uint32_t sizes[4]{};  // panels, normal, bump2nd, emission
+    uint32_t crcs[4]{};
+};
+// CRC-32 (zlib's), eight bytes per step: the files are about 140 MB and this runs before the hooks go in. Little-endian only (x64).
+inline uint32_t Crc32(const uint8_t* data, size_t size) {
+    static const auto table = [] {
+        std::array<std::array<uint32_t, 256>, 8> built{};
+        for (uint32_t n = 0; n < 256u; ++n) {
+            uint32_t c = n;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            built[0][n] = c;
+        }
+        for (uint32_t n = 0; n < 256u; ++n)
+            for (size_t k = 1; k < 8; ++k) built[k][n] = (built[k - 1][n] >> 8) ^ built[0][built[k - 1][n] & 0xFFu];
+        return built;
+    }();
+    uint32_t crc = 0xFFFFFFFFu;
+    for (; size >= 8; data += 8, size -= 8) {
+        uint32_t low = 0, high = 0;
+        std::memcpy(&low, data, 4);
+        std::memcpy(&high, data + 4, 4);
+        low ^= crc;
+        crc = table[7][low & 0xFFu] ^ table[6][(low >> 8) & 0xFFu] ^ table[5][(low >> 16) & 0xFFu] ^ table[4][low >> 24] ^
+              table[3][high & 0xFFu] ^ table[2][(high >> 8) & 0xFFu] ^ table[1][(high >> 16) & 0xFFu] ^ table[0][high >> 24];
+    }
+    for (; size; ++data, --size) crc = table[0][(crc ^ *data) & 0xFFu] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+inline bool ParseProfiles(const uint8_t* data, size_t size, ProfileInfo& info) {
+    if (!data || size < kProfileHeaderWords * 4u) return false;
+    uint32_t head[kProfileHeaderWords]{};
+    std::memcpy(head, data, sizeof(head));
+    if (head[0] != kProfileMagic || head[1] < 1u || head[1] > kProfileMaxBanks || head[2] != kProfileFields || head[3] != kProfileSlots) return false;
+    const uint64_t words = uint64_t(kProfileHeaderWords) + ((head[1] + 3u) & ~3u) + uint64_t(head[1]) * kProfileBlockWords;
+    if (words * 4u != size) return false;
+    // character ids 1..31 (the Legacy range), none twice: 0 would match every untagged ped, a repeat hides the second avatar
+    uint32_t seen = 0u;
+    for (uint32_t bank = 0; bank < head[1]; ++bank) {
+        uint32_t id = 0u;
+        std::memcpy(&id, data + (kProfileHeaderWords + bank) * 4u, 4);
+        if (id < 1u || id > 31u || (seen & (1u << id))) return false;
+        seen |= 1u << id;
+    }
+    // every blob must exist: an empty one (size 0, CRC 0) would pass the check below with the file missing
+    for (int part = 0; part < 4; ++part)
+        if (head[4 + part] == 0u || head[4 + part] > kProfileMaxBlobBytes) return false;
+    info.banks = head[1];
+    for (int part = 0; part < 4; ++part) { info.sizes[part] = head[4 + part]; info.crcs[part] = head[8 + part]; }
+    return true;
+}
+inline HRESULT UploadProfiles(ID3D12Device* device, const uint8_t* data, size_t size) {
+    ProfileInfo info;
+    if (!ParseProfiles(data, size, info)) return E_INVALIDARG;
+    return UploadBytesBuffer(device, std::vector<uint8_t>(data, data + size), profileBuffer);
+}
 
 inline std::vector<uint8_t> PackMultiCharBuffer(
     const uint8_t* rawData,

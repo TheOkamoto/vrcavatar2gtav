@@ -205,6 +205,51 @@ int main() {
         std::puts("PASS truncated normal containers: neutral maps, VToon keeps running");
     }
     {
+        // The profile file: CRC32 matches the zlib one, a file that fits itself parses, anything else is refused before a shader trusts it.
+        const uint8_t check[] = {'1','2','3','4','5','6','7','8','9'};
+        if (vtoon_gen9::Crc32(check, sizeof(check)) != 0xCBF43926u || vtoon_gen9::Crc32(check, 0) != 0u) return 92;
+        // the eight-bytes-per-step path and its byte tail against zlib's values for the same pattern (lengths around 8 and 16)
+        std::vector<uint8_t> pattern(1000u);
+        for (size_t i = 0; i < pattern.size(); ++i) pattern[i] = uint8_t(i * 131u + 7u);
+        const struct { size_t length; uint32_t crc; } zlibCrc[] = {
+            {1u, 0x4C667A2Eu}, {7u, 0xFF206B2Eu}, {8u, 0xF7921D46u}, {9u, 0xC04294C0u}, {15u, 0xA4762116u},
+            {16u, 0xEA7E5B68u}, {17u, 0x293CDDB3u}, {1000u, 0x1ED57BB9u}};
+        for (const auto& row : zlibCrc)
+            if (vtoon_gen9::Crc32(pattern.data(), row.length) != row.crc) return 95;
+        const uint32_t banks = 2u;
+        std::vector<uint8_t> file((16u + 4u + banks * vtoon_gen9::kProfileBlockWords) * 4u, 0u);
+        const uint32_t head[8] = {vtoon_gen9::kProfileMagic, banks, vtoon_gen9::kProfileFields, vtoon_gen9::kProfileSlots, 100u, 200u, 300u, 400u};
+        std::memcpy(file.data(), head, sizeof(head));
+        const uint32_t charIds[2] = {1u, 31u};
+        std::memcpy(file.data() + 16u * 4u, charIds, sizeof(charIds));
+        vtoon_gen9::ProfileInfo info;
+        if (!vtoon_gen9::ParseProfiles(file.data(), file.size(), info) || info.banks != banks || info.sizes[0] != 100u || info.sizes[3] != 400u) return 93;
+        auto broken = file;
+        broken.pop_back();
+        auto wrongMagic = file;
+        wrongMagic[0] ^= 1u;
+        auto tooMany = file;
+        const uint32_t seventeen = 17u;
+        std::memcpy(tooMany.data() + 4, &seventeen, 4);
+        auto wrongFields = file;
+        const uint32_t fewer = vtoon_gen9::kProfileFields - 1u;
+        std::memcpy(wrongFields.data() + 8, &fewer, 4);
+        auto zeroId = file, repeatedId = file, bigId = file, emptyBlob = file, hugeBlob = file;
+        const uint32_t zero = 0u, thirtyTwo = 32u, none = 0u, huge = vtoon_gen9::kProfileMaxBlobBytes + 1u;
+        std::memcpy(zeroId.data() + 16u * 4u, &zero, 4);
+        std::memcpy(repeatedId.data() + 17u * 4u, charIds, 4);
+        std::memcpy(bigId.data() + 17u * 4u, &thirtyTwo, 4);
+        std::memcpy(emptyBlob.data() + 7u * 4u, &none, 4);
+        std::memcpy(hugeBlob.data() + 5u * 4u, &huge, 4);
+        if (vtoon_gen9::ParseProfiles(zeroId.data(), zeroId.size(), info) || vtoon_gen9::ParseProfiles(repeatedId.data(), repeatedId.size(), info) ||
+            vtoon_gen9::ParseProfiles(bigId.data(), bigId.size(), info) || vtoon_gen9::ParseProfiles(emptyBlob.data(), emptyBlob.size(), info) ||
+            vtoon_gen9::ParseProfiles(hugeBlob.data(), hugeBlob.size(), info)) return 96;
+        if (vtoon_gen9::ParseProfiles(broken.data(), broken.size(), info) || vtoon_gen9::ParseProfiles(wrongMagic.data(), wrongMagic.size(), info) ||
+            vtoon_gen9::ParseProfiles(tooMany.data(), tooMany.size(), info) || vtoon_gen9::ParseProfiles(wrongFields.data(), wrongFields.size(), info) ||
+            vtoon_gen9::ParseProfiles(nullptr, 0, info) || vtoon_gen9::ParseProfiles(file.data(), 32u, info)) return 94;
+        std::puts("PASS profile file: CRC32, a fitting file parses, truncated or inconsistent ones are refused");
+    }
+    {
         // The two outline keys: defaults, out-of-range values brought to the limit, a long inline comment, a missing file.
         wchar_t folder[MAX_PATH]{}, file[MAX_PATH]{};
         if (!GetTempPathW(MAX_PATH, folder) || !GetTempFileNameW(folder, L"vtn", 0, file)) return 73;

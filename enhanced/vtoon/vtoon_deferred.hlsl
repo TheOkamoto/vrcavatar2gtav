@@ -62,7 +62,7 @@ float4 PackedMatcap(float2 uv) {
     return Panel(vtoonActivePanelBase + 1536u * 512u + 2048u * 2048u, 1024u, int2(1024, 512), uv);
 }
 #include "vtoon_buffer_core.hlsli"
-#include "vtoon_profiles.hlsli"
+#include "vtoon_profile_data.hlsli"
 
 // DirectionalLighting (827A3A77CD287E5B and DEDC7E2F4BF9F163) reads the resolved sun shadow from t14.w.
 Texture2D<float4> g9Spec : register(t14, space0);

@@ -77,22 +77,25 @@ class EmissionWiringTest(unittest.TestCase):
     def test_root_signature_and_binding_follow_the_new_slot(self):
         signature = self.read("vtoon_gen9.hpp")
         self.assertIn("params[5].Descriptor = {4, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};", signature)
-        self.assertIn("params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;", signature)
-        self.assertIn("d.NumParameters = 6;", signature)
+        # overlay root: ..., emission (5), avatar profiles (6), optional probe UAV (7)
+        self.assertIn("params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;", signature)
         self.assertIn("d.NumParameters = 7;", signature)
-        self.assertIn("for (UINT i = 2; i < 6; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;", signature)
+        self.assertIn("d.NumParameters = 8;", signature)
+        self.assertIn("for (UINT i = 2; i < 7; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;", signature)
         live = self.read("vtoon_live.hpp")
         self.assertIn("SetGraphicsRootShaderResourceView(5, vtoon_gen9::emissionBuffer", live)
-        self.assertIn("SetGraphicsRootUnorderedAccessView(6, vtoon_gen9::g_defCbProbe", live)
+        self.assertIn("SetGraphicsRootUnorderedAccessView(7, vtoon_gen9::g_defCbProbe", live)
         asi = self.read("vtoon_asi.cpp")
         self.assertIn("UploadEmission", asi)
-        self.assertIn('ReadSidecar(folder + L"VToonTrace_emission.bin"', asi)
+        self.assertIn('L"VToonTrace_emission.bin"', asi)
+        self.assertIn("const auto& emission = blobs[3];", asi)
 
     def test_asi_reads_panels_from_files_beside_the_asi_not_embedded(self):
         # embedded RCDATA made the ASI 138 MB with four avatars (Legacy: 1.4 MB); the data is about 35 MB per avatar
         asi = self.read("vtoon_asi.cpp")
+        self.assertIn('ReadSidecar(folder + L"VToonTrace_profiles.bin"', asi)
         for name in ("panels", "normal", "bump2nd", "emission"):
-            self.assertIn(f'ReadSidecar(folder + L"VToonTrace_{name}.bin"', asi)
+            self.assertIn(f'L"VToonTrace_{name}.bin"', asi)
         self.assertNotIn("FindResourceW", asi)
         batch = self.read("build_trace.bat")
         self.assertNotIn("rc.exe", batch)
@@ -108,7 +111,7 @@ class EmissionWiringTest(unittest.TestCase):
         self.assertIn("lit += VToonAnimEmission(uv, charBank, asfloat(bumpMode));", material)
         signature = self.read("vtoon_gen9.hpp")
         self.assertIn("params[9].Descriptor = {4,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};", signature)
-        self.assertIn("d.NumParameters = 10;", signature)
+        self.assertIn("d.NumParameters = 11;", signature)
         live = self.read("vtoon_live.hpp")
         self.assertIn("SetGraphicsRootShaderResourceView(9, vtoon_gen9::emissionBuffer->GetGPUVirtualAddress())", live)
         # both passes use one clock, and the translucent pass hands it over where it reads no normal map

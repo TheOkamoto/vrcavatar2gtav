@@ -1,7 +1,7 @@
 // Gen9 opaque replay. Keep the native lighting pass, depth, normals, AO
 // and motion target. Only the base colour receives the VToon response.
 #include "vtoon_core.hlsli"
-#include "vtoon_profiles.hlsli"
+#include "vtoon_lit_profile.hlsli"
 
 Texture2D<float4> diffuseAtlas : register(t0, space1);
 // The shared evaluator accepts a sampler even without a MatCap. With

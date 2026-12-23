@@ -117,7 +117,7 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
     auto expanded = *source;
     auto& d = expanded.Desc_1_1;
     if (d.NumParameters != 3) return E_INVALIDARG;
-    D3D12_ROOT_PARAMETER1 params[10]{};
+    D3D12_ROOT_PARAMETER1 params[11]{};
     for (UINT i = 0; i < 3; ++i) {
         if (d.pParameters[i].ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return E_INVALIDARG;
         params[i] = d.pParameters[i];
@@ -136,10 +136,13 @@ inline HRESULT Extend(ID3D12Device* device, const void* blob, SIZE_T size, Signa
     params[8].Descriptor = {0,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
     params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // blinking / scrolling emission for the translucent pass (vtoon_emission_gen9.hlsli)
     params[9].Descriptor = {4,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+    params[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // per-avatar material profiles (vtoon_profile_data.hlsli)
+    params[10].Descriptor = {5,3,D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
     params[3].ShaderVisibility = params[4].ShaderVisibility =
         params[5].ShaderVisibility = params[6].ShaderVisibility =
-        params[7].ShaderVisibility = params[8].ShaderVisibility = params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    d.NumParameters = 10;
+        params[7].ShaderVisibility = params[8].ShaderVisibility = params[9].ShaderVisibility =
+        params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    d.NumParameters = 11;
     d.pParameters = params;
     // The Gen9 sampler table is bindless. Use a private static sampler for atlas mips.
     D3D12_STATIC_SAMPLER_DESC samplers[9]{};
@@ -175,7 +178,7 @@ inline HRESULT ExtendDeferred(ID3D12Device* device, const void* blob, SIZE_T siz
     auto expanded = *source;
     auto& d = expanded.Desc_1_1;
     if (d.NumParameters != 2) return E_INVALIDARG;
-    D3D12_ROOT_PARAMETER1 params[7]{};
+    D3D12_ROOT_PARAMETER1 params[8]{};
     for (UINT i = 0; i < 2; ++i) {
         if (d.pParameters[i].ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) return E_INVALIDARG;
         params[i] = d.pParameters[i];
@@ -188,13 +191,15 @@ inline HRESULT ExtendDeferred(ID3D12Device* device, const void* blob, SIZE_T siz
     params[4].Descriptor = {3, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
     params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // blinking / scrolling emission (vtoon_emission_gen9.hlsli)
     params[5].Descriptor = {4, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
-    for (UINT i = 2; i < 6; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    d.NumParameters = 6;
+    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // per-avatar material profiles (vtoon_profile_data.hlsli)
+    params[6].Descriptor = {5, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+    for (UINT i = 2; i < 7; ++i) params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    d.NumParameters = 7;
     if (withProbeUav) {
-        params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-        params[6].Descriptor = {0, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-        params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        d.NumParameters = 7;
+        params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[7].Descriptor = {0, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
+        params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        d.NumParameters = 8;
     }
     d.pParameters = params;
     D3D12_STATIC_SAMPLER_DESC samplers[9]{};

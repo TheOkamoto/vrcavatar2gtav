@@ -666,7 +666,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                     !vtoon_gen9::frame.load() ||
                     (!cbProbeEnabled && (!vtoon_gen9::masks ||
                         !vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire) ||
-                        !vtoon_gen9::bumpMaps.mainNormal || !vtoon_gen9::bumpMaps.bumpSecond)) ||
+                        !vtoon_gen9::bumpMaps.mainNormal || !vtoon_gen9::bumpMaps.bumpSecond || !vtoon_gen9::profileBuffer)) ||
                     (cbProbeEnabled && !vtoon_gen9::cbProbe.gpuBuffer)) {
                     missedTables.fetch_add(1,std::memory_order_relaxed);
                     preview = nullptr;
@@ -775,6 +775,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::bumpMaps.mainNormal->GetGPUVirtualAddress());
             list->SetGraphicsRootShaderResourceView(6, vtoon_gen9::bumpMaps.bumpSecond->GetGPUVirtualAddress());
             if (vtoon_gen9::emissionBuffer) list->SetGraphicsRootShaderResourceView(9, vtoon_gen9::emissionBuffer->GetGPUVirtualAddress());
+            if (vtoon_gen9::profileBuffer) list->SetGraphicsRootShaderResourceView(10, vtoon_gen9::profileBuffer->GetGPUVirtualAddress());
             if (preview->forward) {
                 alphaDraws.fetch_add(1,std::memory_order_relaxed);
                 if (preview->hair) {
@@ -847,7 +848,7 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
         }
         if (deferredEnabled && verts == 4u && instances == 1u &&
             vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire) &&
-            vtoon_gen9::masks && vtoon_gen9::frame.load()) {
+            vtoon_gen9::masks && vtoon_gen9::profileBuffer && vtoon_gen9::frame.load()) {
             if (const auto* curD = Current(list)) {
                 defPreview = DeferredPreviewFor(*curD);
                 if (defPreview) {
@@ -907,9 +908,10 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     list->SetGraphicsRoot32BitConstants(3, UINT(sizeof(lighting) / 4), &lighting, 0);
     list->SetGraphicsRootShaderResourceView(4, maskRes->GetGPUVirtualAddress());
     if (vtoon_gen9::emissionBuffer) list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::emissionBuffer->GetGPUVirtualAddress());
+    if (vtoon_gen9::profileBuffer) list->SetGraphicsRootShaderResourceView(6, vtoon_gen9::profileBuffer->GetGPUVirtualAddress());
     const bool defCbOn = defPreview->probe && vtoon_gen9::g_defCbProbe.gpuBuffer;
     if (defCbOn) {
-        list->SetGraphicsRootUnorderedAccessView(6, vtoon_gen9::g_defCbProbe.gpuBuffer->GetGPUVirtualAddress());
+        list->SetGraphicsRootUnorderedAccessView(7, vtoon_gen9::g_defCbProbe.gpuBuffer->GetGPUVirtualAddress());
     }
     originalState(list, defPreview->replacement.Get());
     originalDrawInstanced(list, verts, instances, startV, startI);

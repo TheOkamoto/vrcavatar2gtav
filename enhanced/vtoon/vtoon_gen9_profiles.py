@@ -1,10 +1,10 @@
 """Bake the current Michael fixture into the Gen9 shader without a runtime INI dependency."""
 import argparse
 import configparser
-import hashlib
 import json
 import math
 import struct
+import zlib
 from pathlib import Path
 
 from PIL import Image
@@ -56,11 +56,15 @@ INI_DEFAULTS = {"matcap_tile": "-1", "outline_color": "0, 0, 0", "outline_width"
                 "gem_env_contrast": "0", "gem_particle_loop": "0", "gem_chromatic": "0", "gem_particle_strength": "0"}
 
 
-def vector(section, fields):
+def vector_values(section, fields):
     vals = [float(component) for field in fields.split() for component in section[field].split(",")]
     if len(vals) > 4:
         raise ValueError(fields)
-    return literal(vals + [0.0] * (4 - len(vals)))
+    return vals + [0.0] * (4 - len(vals))
+
+
+def vector(section, fields):
+    return literal(vector_values(section, fields))
 
 
 # An avatar without shadow-mask textures has no vtoon_shadow png: the Legacy writes it only when one exists and the shader then leaves the term
@@ -286,86 +290,26 @@ def _emit_char_block(ped, ped_name):
     normal_path = resolve_normal_path(ped, manifest)
     has_real_normal = is_non_flat_normal(normal_path) if (normal_path and bump_val > 0.01) else False
     bump2nd_path = resolve_bump2nd_path(package, ini, char_section)
-    light0 = vector(ini["Global"], "daylight_scale min_world_lum max_world_lum sun_soft_cap")
-    light1 = vector(ini["Global"], "ambient_boost shadow_scale")
-    presets = {}
+    light0_values = vector_values(ini["Global"], "daylight_scale min_world_lum max_world_lum sun_soft_cap")
+    light1_values = vector_values(ini["Global"], "ambient_boost shadow_scale")
+    light0, light1 = literal(light0_values), literal(light1_values)
+    presets, preset_values = {}, {}
     for field, keys in FIELDS.items():
-        presets[field] = [
-            vector(ini[f"Mat_{char_id}_{slot}"] if f"Mat_{char_id}_{slot}" in ini else ini[f"Mat_{char_id}_0"], keys)
-            for slot in range(16)
-        ]
+        rows = [vector_values(ini[f"Mat_{char_id}_{slot}"] if f"Mat_{char_id}_{slot}" in ini else ini[f"Mat_{char_id}_0"], keys)
+                for slot in range(16)]
+        preset_values[field] = rows
+        presets[field] = [literal(row) for row in rows]
     print(f"Ped {ped_name} (ID {char_id}) normal=", normal_path.name if has_real_normal else "flat",
           "bump2nd=", bump2nd_path.name if bump2nd_path else "none")
     return {
         "ped": ped, "ped_name": ped_name, "char_section": char_section, "char_id": char_id,
         "package": package, "ini": ini, "manifest": manifest,
-        "light0": light0, "light1": light1,
+        "light0": light0, "light1": light1, "light0_values": light0_values, "light1_values": light1_values,
+        "preset_values": preset_values,
         "main_bump": bump_val if has_real_normal else 0.0,
         "has_bump2nd": 1 if bump2nd_path else 0,
         "presets": presets,
     }
-
-
-def generate_multi(entries):
-    blocks = [_emit_char_block(ped, name) for ped, name in entries]
-    if len(blocks) == 1:
-        return generate(entries[0][0], entries[0][1])
-    lines = [f"// Generated multi-character Gen9 profiles ({len(blocks)} avatars)."]
-    lines.append(f"static const uint vtoonCharacterId = {blocks[0]['char_id']}u;")
-    lines.append(f"static const uint vtoonCharCount = {len(blocks)}u;")
-    lines.append(f"static const float4 lighting0 = {blocks[0]['light0']};")
-    lines.append(f"static const float4 lighting1 = {blocks[0]['light1']};")
-    lines.append(f"static const float vtoonMainBumpiness = {blocks[0]['main_bump']:.7f};")
-    lines.append(f"static const uint vtoonHasBump2nd = {blocks[0]['has_bump2nd']};")
-    # Keep bank-0 Region/materialMask/shadowMask/profileIndex for vtoon_lit.hlsl compatibility.
-    base_single = generate(entries[0][0], entries[0][1])
-    keep = False
-    for src_line in base_single.splitlines():
-        if src_line.startswith("uint Region("):
-            keep = True
-        elif src_line.startswith("static const float4 preset_"):
-            keep = False
-        if keep:
-            lines.append(src_line)
-    for idx, blk in enumerate(blocks):
-        for field in FIELDS:
-            lines.append(f"static const float4 preset_c{idx}_{field}[] = {{" + ",\n".join(blk["presets"][field]) + "};")
-    lines.append("bool VToonSupportsChar(uint charId) {")
-    cond = " || ".join(f"(charId == {blk['char_id']}u)" for blk in blocks)
-    lines.append(f"    return {cond};")
-    lines.append("}")
-    lines.append("uint VToonCharBank(uint charId) {")
-    for idx, blk in enumerate(blocks):
-        lines.append(f"    if (charId == {blk['char_id']}u) return {idx}u;")
-    lines.append("    return 0u;")
-    lines.append("}")
-    lines.append("float4 VToonLighting0(uint bank) {")
-    for idx, blk in enumerate(blocks):
-        lines.append(f"    if (bank == {idx}u) return {blk['light0']};")
-    lines.append(f"    return {blocks[0]['light0']};")
-    lines.append("}")
-    lines.append("float4 VToonLighting1(uint bank) {")
-    for idx, blk in enumerate(blocks):
-        lines.append(f"    if (bank == {idx}u) return {blk['light1']};")
-    lines.append(f"    return {blocks[0]['light1']};")
-    lines.append("}")
-    lines.append("float VToonMainBumpiness(uint bank) {")
-    for idx, blk in enumerate(blocks):
-        lines.append(f"    if (bank == {idx}u) return {blk['main_bump']:.7f};")
-    lines.append(f"    return {blocks[0]['main_bump']:.7f};")
-    lines.append("}")
-    lines.append("VToonMaterialData ProfileForBank(uint bank, uint slot) {")
-    lines.append("    VToonMaterialData m = (VToonMaterialData)0;")
-    for idx in range(len(blocks)):
-        lines.append(f"    if (bank == {idx}u) {{")
-        lines.extend(f"        m.{field} = preset_c{idx}_{field}[slot];" for field in FIELDS)
-        lines.append("        return m;")
-        lines.append("    }")
-    lines.extend(f"    m.{field} = preset_c0_{field}[slot];" for field in FIELDS)
-    lines.append("    return m;")
-    lines.append("}")
-    lines.append("VToonMaterialData Profile(uint slot) { return ProfileForBank(0u, slot); }")
-    return "\n".join(lines) + "\n", blocks
 
 
 def _append_panel_bank(out_stream, package_dir, resolved_ped):
@@ -401,38 +345,66 @@ def _write_vmc2_container(output_path, blobs):
             stream.write(blob)
 
 
-def build_id(profile_text, blobs):
-    """16 hex digits that name one build: the generated profiles (avatars, bank order, material values) and the four panel files."""
-    digest = hashlib.sha256(profile_text.encode("utf-8"))
-    for blob in blobs:
-        digest.update(hashlib.sha256(blob).digest())
-    return digest.hexdigest()[:16]
+PROFILE_MAGIC = 0x31445056  # "VPD1"
+PROFILE_SLOTS = 16
+PROFILE_HEADER_WORDS = 16
+MAX_PROFILE_BANKS = 16
+DATA_FILES = ("vtoon_panels.bin", "vtoon_normal.bin", "vtoon_bump2nd.bin", "vtoon_emission.bin")
 
 
-def bank_info_text(bank_count, ident):
-    return (
-        "// Generated by vtoon_gen9_profiles.py: what the ASI was built for. The panel files must carry the same id and exactly this many banks.\n"
-        "#pragma once\n"
-        "namespace vtoon_bank_info {\n"
-        f"inline constexpr unsigned kExpectedBanks = {int(bank_count)}u;\n"
-        f"inline constexpr char kBuildId[] = \"{ident}\";\n"
-        "}\n"
-    )
+def check_char_ids(char_ids):
+    """The ids the game tags avatars with are 1..31 (the Legacy range): 0 would match every untagged ped, a repeat hides the second bank."""
+    for char_id in char_ids:
+        if not 1 <= char_id <= 31:
+            raise ValueError(f"character id {char_id} is outside 1..31")
+    if len(set(char_ids)) != len(char_ids):
+        raise ValueError(f"two avatars share a character id: {char_ids}")
 
 
-def write_bank_info(output, bank_count):
-    """Writes vtoon_bank_info.hpp (compiled into the ASI) and vtoon_build.id (shipped beside the panel files) next to the profiles."""
-    names = ("vtoon_panels.bin", "vtoon_normal.bin", "vtoon_bump2nd.bin", "vtoon_emission.bin")
-    ident = build_id(output.read_text(encoding="utf-8"), [output.with_name(name).read_bytes() for name in names])
-    output.with_name("vtoon_bank_info.hpp").write_text(bank_info_text(bank_count, ident), encoding="utf-8")
-    output.with_name("vtoon_build.id").write_text(ident, encoding="ascii", newline="")
-    return ident
+def profile_block_words():
+    """One avatar: light0, light1, bumpiness (4 floats each) then, slot by slot, every preset field (a slot's 29 vectors are contiguous)."""
+    return 12 + len(FIELDS) * PROFILE_SLOTS * 4
+
+
+def profiles_blob(blocks, data):
+    """The runtime profile file the ASI reads (vtoon_profile_data.hlsli reads it from the GPU): everything that used to be baked into the
+    shaders per avatar. `data` holds the bytes of the four panel files in DATA_FILES order; their size and CRC32 go in the header so the ASI
+    refuses a set of files that do not belong together."""
+    if not 1 <= len(blocks) <= MAX_PROFILE_BANKS:
+        raise ValueError(f"1 to {MAX_PROFILE_BANKS} avatars per build, got {len(blocks)}")
+    if len(data) != len(DATA_FILES):
+        raise ValueError(f"expected the {len(DATA_FILES)} panel files {DATA_FILES}, got {len(data)}")
+    check_char_ids([int(blk["char_id"]) for blk in blocks])
+    header = [PROFILE_MAGIC, len(blocks), len(FIELDS), PROFILE_SLOTS]
+    header += [len(blob) for blob in data] + [zlib.crc32(blob) & 0xFFFFFFFF for blob in data] + [0, 0, 0, 0]
+    out = bytearray(struct.pack("<16I", *header))
+    char_ids = [int(blk["char_id"]) for blk in blocks]
+    out += struct.pack(f"<{len(char_ids)}I", *char_ids) + bytes(4 * (-len(char_ids) % 4))
+    for blk in blocks:
+        if not math.isfinite(float(blk["main_bump"])):
+            raise ValueError("non-finite bumpiness")
+        floats = list(blk["light0_values"]) + list(blk["light1_values"]) + [float(blk["main_bump"]), 0.0, 0.0, 0.0]
+        for slot in range(PROFILE_SLOTS):
+            for field in FIELDS:
+                floats += blk["preset_values"][field][slot]
+        if len(floats) != profile_block_words():
+            raise ValueError("profile block size mismatch")
+        out += struct.pack(f"<{len(floats)}f", *floats)
+    return bytes(out)
+
+
+def write_profiles_bin(output, blocks):
+    """Writes vtoon_profiles.bin beside the four panel files it describes (they must exist already)."""
+    data = [output.with_name(name).read_bytes() for name in DATA_FILES]
+    blob = profiles_blob(blocks, data)
+    output.with_name("vtoon_profiles.bin").write_bytes(blob)
+    return blob
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("ped", type=Path)
-    cli.add_argument("output", type=Path)
+    cli.add_argument("output", type=Path, help="the bank-0 preview profile (vtoon_lit.hlsl); the runtime files are written beside it")
     cli.add_argument("--ped-name", default="", help="GTA ped name (defaults to ped directory name or player_zero)")
     cli.add_argument("--extra-ped", action="append", default=[], help="Extra ped as <path>::<ped_name>")
     args = cli.parse_args()
@@ -448,50 +420,29 @@ if __name__ == "__main__":
             raise ValueError(f"--extra-ped expects <path>::<ped_name>, got {spec!r}")
         raw_path, raw_name = spec.rsplit("::", 1)
         entries.append((Path(raw_path), raw_name.strip()))
-    if len(entries) == 1:
-        package_dir = profile_folder(args.ped)
-        ini_cfg = configparser.ConfigParser(defaults=INI_DEFAULTS, interpolation=None)
-        with (package_dir / "GTAVVToon.ini").open(encoding="utf-8-sig") as stream:
-            ini_cfg.read_file(stream)
-        char_section, char_id = resolve_char_section(ini_cfg, resolved_ped)
-        single_text = generate(args.ped, resolved_ped)
-        single_text += (
-            f"\nbool VToonSupportsChar(uint charId) {{ return charId == {char_id}u; }}\n"
-            "uint VToonCharBank(uint charId) { return 0u; }\n"
-            "float4 VToonLighting0(uint bank) { return lighting0; }\n"
-            "float4 VToonLighting1(uint bank) { return lighting1; }\n"
-            "float VToonMainBumpiness(uint bank) { return vtoonMainBumpiness; }\n"
-            "VToonMaterialData ProfileForBank(uint bank, uint slot) { return Profile(slot); }\n"
-        )
-        args.output.write_text(single_text, encoding="utf-8")
-        manifest_data = json.loads((args.ped / "3_textures_gtav/atlas_manifest.json").read_text(encoding="utf-8-sig"))
-        with args.output.with_name("vtoon_panels.bin").open("wb") as output:
-            _append_panel_bank(output, package_dir, resolved_ped)
-        write_normal_bin(args.output.with_name("vtoon_normal.bin"), args.ped, manifest_data)
-        write_bump2nd_bin(args.output.with_name("vtoon_bump2nd.bin"), package_dir, ini_cfg, char_section)
-        write_emission_bin(args.output.with_name("vtoon_emission.bin"), package_dir, ini_cfg, char_section)
-        write_bank_info(args.output, 1)
-    else:
-        multi_text, blocks = generate_multi(entries)
-        args.output.write_text(multi_text, encoding="utf-8")
-        with args.output.with_name("vtoon_panels.bin").open("wb") as output:
-            for blk in blocks:
-                _append_panel_bank(output, blk["package"], blk["ped_name"])
-        normal_blobs, bump2nd_blobs, emission_blobs = [], [], []
-        for idx, blk in enumerate(blocks):
-            tmp_norm = args.output.with_name(f"_norm_{idx}.tmp")
-            tmp_b2 = args.output.with_name(f"_b2_{idx}.tmp")
-            write_normal_bin(tmp_norm, blk["ped"], blk["manifest"])
-            write_bump2nd_bin(tmp_b2, blk["package"], blk["ini"], blk["char_section"])
-            tmp_emis = args.output.with_name(f"_emis_{idx}.tmp")
-            write_emission_bin(tmp_emis, blk["package"], blk["ini"], blk["char_section"])
-            emission_blobs.append(tmp_emis.read_bytes())
-            tmp_emis.unlink(missing_ok=True)
-            normal_blobs.append(tmp_norm.read_bytes())
-            bump2nd_blobs.append(tmp_b2.read_bytes())
-            tmp_norm.unlink(missing_ok=True)
-            tmp_b2.unlink(missing_ok=True)
-        _write_vmc2_container(args.output.with_name("vtoon_normal.bin"), normal_blobs)
-        _write_vmc2_container(args.output.with_name("vtoon_bump2nd.bin"), bump2nd_blobs)
-        _write_vmc2_container(args.output.with_name("vtoon_emission.bin"), emission_blobs)
-        write_bank_info(args.output, len(blocks))
+    if len(entries) > MAX_PROFILE_BANKS:
+        raise ValueError(f"1 to {MAX_PROFILE_BANKS} avatars per build, got {len(entries)}")
+    blocks = [_emit_char_block(ped, name) for ped, name in entries]
+    check_char_ids([int(blk["char_id"]) for blk in blocks])  # before any output file is touched
+    # vtoon_lit.hlsl (a development preview mode) still bakes the first avatar; the shipped passes read vtoon_profiles.bin at run time
+    args.output.write_text(generate(entries[0][0], entries[0][1]), encoding="utf-8")
+    with args.output.with_name("vtoon_panels.bin").open("wb") as output:
+        for blk in blocks:
+            _append_panel_bank(output, blk["package"], blk["ped_name"])
+    normal_blobs, bump2nd_blobs, emission_blobs = [], [], []
+    for idx, blk in enumerate(blocks):
+        tmp_norm = args.output.with_name(f"_norm_{idx}.tmp")
+        tmp_b2 = args.output.with_name(f"_b2_{idx}.tmp")
+        tmp_emis = args.output.with_name(f"_emis_{idx}.tmp")
+        write_normal_bin(tmp_norm, blk["ped"], blk["manifest"])
+        write_bump2nd_bin(tmp_b2, blk["package"], blk["ini"], blk["char_section"])
+        write_emission_bin(tmp_emis, blk["package"], blk["ini"], blk["char_section"])
+        normal_blobs.append(tmp_norm.read_bytes())
+        bump2nd_blobs.append(tmp_b2.read_bytes())
+        emission_blobs.append(tmp_emis.read_bytes())
+        for tmp in (tmp_norm, tmp_b2, tmp_emis):
+            tmp.unlink(missing_ok=True)
+    _write_vmc2_container(args.output.with_name("vtoon_normal.bin"), normal_blobs)
+    _write_vmc2_container(args.output.with_name("vtoon_bump2nd.bin"), bump2nd_blobs)
+    _write_vmc2_container(args.output.with_name("vtoon_emission.bin"), emission_blobs)
+    write_profiles_bin(args.output, blocks)

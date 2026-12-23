@@ -29,13 +29,13 @@ if defined VTOON_EXTRA_PED3 if not defined VTOON_EXTRA_PED2 (
   goto failed
 )
 if defined VTOON_EXTRA_PED3 (
-  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" --extra-ped "%VTOON_EXTRA_PED3%" || goto failed
+  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_lit_profile.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" --extra-ped "%VTOON_EXTRA_PED3%" || goto failed
 ) else if defined VTOON_EXTRA_PED2 (
-  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" || goto failed
+  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_lit_profile.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" --extra-ped "%VTOON_EXTRA_PED2%" || goto failed
 ) else if defined VTOON_EXTRA_PED (
-  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" || goto failed
+  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_lit_profile.hlsli --ped-name "%VTOON_PED_NAME%" --extra-ped "%VTOON_EXTRA_PED%" || goto failed
 ) else (
-  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_profiles.hlsli --ped-name "%VTOON_PED_NAME%" || goto failed
+  python -B "%src%vtoon_gen9_profiles.py" "%VTOON_PACKAGE%" vtoon_lit_profile.hlsli --ped-name "%VTOON_PED_NAME%" || goto failed
 )
 cl.exe %flags% /I"%src%..\..\scripts\vtoon_asi" "%src%vtoon_core_export.cpp" || goto failed
 vtoon_core_export.exe || goto failed
@@ -61,7 +61,7 @@ copy /y vtoon_panels.bin VToonTrace_panels.bin >nul || goto failed
 copy /y vtoon_normal.bin VToonTrace_normal.bin >nul || goto failed
 copy /y vtoon_bump2nd.bin VToonTrace_bump2nd.bin >nul || goto failed
 copy /y vtoon_emission.bin VToonTrace_emission.bin >nul || goto failed
-copy /y vtoon_build.id VToonTrace_build.id >nul || goto failed
+copy /y vtoon_profiles.bin VToonTrace_profiles.bin >nul || goto failed
 cl.exe %flags% "%src%vtoon_trace_test.cpp" d3d12.lib dxgi.lib user32.lib || goto failed
 vtoon_trace_test.exe || goto failed
 popd

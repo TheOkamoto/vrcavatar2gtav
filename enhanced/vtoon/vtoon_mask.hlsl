@@ -34,7 +34,7 @@ float4 PackedMatcap(float2 uv) {
 }
 #include "vtoon_wet_gen9.hlsli"
 #include "vtoon_buffer_core.hlsli"
-#include "vtoon_profiles.hlsli"
+#include "vtoon_profile_data.hlsli"
 #ifdef VTOON_USE_TBN
 #include "vtoon_bump_gen9.hlsli"
 #include "vtoon_tbn_inputs.hlsli"

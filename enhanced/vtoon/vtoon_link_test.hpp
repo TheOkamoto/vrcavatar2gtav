@@ -195,6 +195,14 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::bumpMaps.mainNormal->GetGPUVirtualAddress());
     list->SetGraphicsRootShaderResourceView(6, vtoon_gen9::bumpMaps.bumpSecond->GetGPUVirtualAddress());
     list->SetGraphicsRootUnorderedAccessView(8, entries->GetGPUVirtualAddress());
+    // the mask shader reads the avatar profile (root SRV 10): one avatar with id 1 and all-zero material values, as the ASI uploads it
+    std::vector<uint8_t> profile((vtoon_gen9::kProfileHeaderWords + 4u + vtoon_gen9::kProfileBlockWords) * 4u, 0u);
+    const uint32_t profileHead[8] = {vtoon_gen9::kProfileMagic, 1u, vtoon_gen9::kProfileFields, vtoon_gen9::kProfileSlots, 16u, 16u, 16u, 16u};
+    std::memcpy(profile.data(), profileHead, sizeof(profileHead));
+    const uint32_t firstId = 1u;
+    std::memcpy(profile.data() + vtoon_gen9::kProfileHeaderWords * 4u, &firstId, 4u);
+    if (FAILED(vtoon_gen9::UploadProfiles(device, profile.data(), profile.size())) || !vtoon_gen9::profileBuffer) return false;
+    list->SetGraphicsRootShaderResourceView(10, vtoon_gen9::profileBuffer->GetGPUVirtualAddress());
     const D3D12_VIEWPORT viewport{0.0f, 0.0f, 4.0f, 4.0f, 0.0f, 1.0f};
     list->RSSetViewports(1, &viewport);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -228,6 +236,22 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     const bool ok = tiltX > 0.4f && tiltZ > 0.8f && tiltZ < 0.95f && std::fabs(flatX) < 0.01f && flatZ > 0.99f;
     std::printf("overlay mask normal follows the map=%d (x=%.3f z=%.3f, without map x=%.3f z=%.3f)\n",
                 int(ok), tiltX, tiltZ, flatX, flatZ);
+    // the draws above ran after the frame-id test counted the debug layer's errors: count again, with the profile bound
+    ComPtr<ID3D12InfoQueue> messages;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&messages)))) {
+        UINT64 errors = 0;
+        for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
+            SIZE_T length = 0;
+            messages->GetMessage(i, nullptr, &length);
+            std::vector<uint8_t> storage(length);
+            auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+            if (FAILED(messages->GetMessage(i, message, &length)) || message->Severity > D3D12_MESSAGE_SEVERITY_ERROR) continue;
+            std::printf("D3D12: %s\n", message->pDescription);
+            ++errors;
+        }
+        std::printf("debug layer errors after the normal-map draws=%llu\n", static_cast<unsigned long long>(errors));
+        if (errors) return false;
+    }
     return ok;
 }
 }  // namespace vtoon_link_test

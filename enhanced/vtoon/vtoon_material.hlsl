@@ -63,7 +63,7 @@ float4 PackedMatcap(float2 uv) {
     return Panel(vtoonActivePanelBase + 1536*512+2048*2048,1024,int2(1024,512),uv);
 }
 #include "vtoon_buffer_core.hlsli"
-#include "vtoon_profiles.hlsli"
+#include "vtoon_profile_data.hlsli"
 #include "vtoon_bump_gen9.hlsli"
 #include "vtoon_tbn_inputs.hlsli"
 
