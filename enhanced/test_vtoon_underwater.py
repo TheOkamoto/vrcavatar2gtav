@@ -55,9 +55,14 @@ class UnderwaterTest(unittest.TestCase):
         # measured in the game (NiS, 2.2 m): a 1% floor made the bangs black (luminance 60 against 134 in the Legacy), no fade made
         # them 165, and a floor of 0.55 gave 137; the face is lit through the bangs, so a low floor also darkens the face
         shared = code_without_comments("vtoon_underwater_gen9.hlsli")
-        floor = float(re.search(r"kVToonUnderwaterFloor = ([0-9.]+);", shared).group(1))
+        floor = float(re.search(r"kVToonUnderwaterFloor = ([0-9.]+)f?;", shared).group(1))
         self.assertGreaterEqual(floor, 0.4)
         self.assertLessEqual(floor, 0.8)
+        # the function really uses the declared constants (a lerp with a literal floor would pass the check above)
+        body = re.search(r"float VToonUnderwaterLight\(float depthMetres\) \{(.*?)\}", shared, re.S).group(1)
+        self.assertIn("lerp(kVToonUnderwaterFloor, 1.0, exp(-kVToonUnderwaterPerMetre * max(depthMetres, 0.0)))", body)
+        per_metre = float(re.search(r"kVToonUnderwaterPerMetre = ([0-9.]+)f?;", shared).group(1))
+        self.assertLessEqual(per_metre, 2.0)   # at 4.5 per metre the floor is reached within a metre, as in the black bangs
         # nothing in the opaque pass scales the albedo with the depth: that fixed the NiS arms and turned the Milltina's chest brown
         self.assertNotIn("VToonUnderwaterAlbedo", code_without_comments("vtoon_material.hlsl"))
 

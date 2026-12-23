@@ -239,7 +239,7 @@ int main() {
         // infinities are not lenses, and the smallest lens the camera range can give (fov 170, near 10, scale 0.1) must survive
         const float infinity = std::numeric_limits<float>::infinity();
         if (vtoon_gen9::HalfBitsFromFloat(infinity) != 0u || vtoon_gen9::HalfBitsFromFloat(-infinity) != 0u) return 66;
-        // the camera depth under water rides as half bits in bits 8..22 of layer: the fade is steep near the surface (e^-4.5 per metre),
+        // the camera depth under water rides as half bits in bits 8..22 of layer: the fade can be steep near the surface,
         // so 3.1 cm and 3.2 cm must stay apart and every step stay within 0.11% of the depth
         for (float depth : {0.001f, 0.031f, 0.032f, 0.5f, 3.f, 15.f, 200.f}) {
             const UINT packed = (vtoon_gen9::HalfBitsFromFloat(depth) & 0x7FFFu) << 8;
