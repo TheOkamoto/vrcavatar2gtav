@@ -86,13 +86,13 @@ class EmissionWiringTest(unittest.TestCase):
         self.assertIn("SetGraphicsRootUnorderedAccessView(6, vtoon_gen9::g_defCbProbe", live)
         asi = self.read("vtoon_asi.cpp")
         self.assertIn("UploadEmission", asi)
-        self.assertIn('ReadSidecar(folder + L"VToonTrace_emission.bin")', asi)
+        self.assertIn('ReadSidecar(folder + L"VToonTrace_emission.bin"', asi)
 
     def test_asi_reads_panels_from_files_beside_the_asi_not_embedded(self):
         # embedded RCDATA made the ASI 138 MB with four avatars (Legacy: 1.4 MB); the data is about 35 MB per avatar
         asi = self.read("vtoon_asi.cpp")
         for name in ("panels", "normal", "bump2nd", "emission"):
-            self.assertIn(f'ReadSidecar(folder + L"VToonTrace_{name}.bin")', asi)
+            self.assertIn(f'ReadSidecar(folder + L"VToonTrace_{name}.bin"', asi)
         self.assertNotIn("FindResourceW", asi)
         batch = self.read("build_trace.bat")
         self.assertNotIn("rc.exe", batch)

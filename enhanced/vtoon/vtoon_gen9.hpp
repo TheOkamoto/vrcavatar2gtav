@@ -81,8 +81,9 @@ inline Lighting Decode(UINT64 word) {
             {c,s,0.f}, float((word >> 32) & 65535) / 60.f};
 }
 inline ComPtr<ID3D12Resource> masks;
+inline constexpr SIZE_T kPanelBankBytes = 4ull * (1536 * 512 + 2048 * 2048 + 1024 * 512); // LUT + shadow mask + MatCap of one avatar
 inline HRESULT Upload(ID3D12Device* device, const void* data, SIZE_T bytes) {
-    const SIZE_T bankBytes = 4ull * (1536 * 512 + 2048 * 2048 + 1024 * 512);
+    const SIZE_T bankBytes = kPanelBankBytes;
     if (!data || bytes < bankBytes || (bytes % bankBytes) != 0) return E_INVALIDARG;
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_UPLOAD;

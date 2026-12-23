@@ -191,6 +191,20 @@ int main() {
         std::puts("PASS emission blob: valid headers and directories fit, truncated or out-of-range ones are refused");
     }
     {
+        // A normal / second-bump container whose last bank runs past the end of the file is the neutral map, not an empty (fatal) buffer.
+        std::vector<uint8_t> cut(8u + 2u * 8u + 4u, 0u);
+        const uint32_t head[6] = {0x32434D56u, 2u, 24u, 4096u, 28u, 4096u}; // two banks, each claiming 4096 bytes the file does not have
+        std::memcpy(cut.data(), head, sizeof(head));
+        UINT width = 0u, height = 0u;
+        bool real = true;
+        const auto neutralMain = vtoon_gen9::PackMultiCharBuffer(cut.data(), cut.size(), false, width, height, real);
+        if (neutralMain.empty() || real) return 90;
+        real = true;
+        const auto neutralSecond = vtoon_gen9::PackMultiCharBuffer(cut.data(), cut.size(), true, width, height, real);
+        if (neutralSecond.empty() || real) return 91;
+        std::puts("PASS truncated normal containers: neutral maps, VToon keeps running");
+    }
+    {
         // The two outline keys: defaults, out-of-range values brought to the limit, a long inline comment, a missing file.
         wchar_t folder[MAX_PATH]{}, file[MAX_PATH]{};
         if (!GetTempPathW(MAX_PATH, folder) || !GetTempFileNameW(folder, L"vtn", 0, file)) return 73;

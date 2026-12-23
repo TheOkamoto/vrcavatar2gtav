@@ -78,15 +78,19 @@ float4 SampleTrilinearBuffer(
     return lerp(sampleLow, sampleHigh, lodMix);
 }
 
+// 0xFFFFFFFF: this avatar has no bank here (a file from a build with fewer avatars, or a single-avatar file asked for another one),
+// and the callers return no detail instead of borrowing the first avatar's map.
+static const uint kNoBank = 0xFFFFFFFFu;
 uint VToonBankBaseWord(ByteAddressBuffer srcBuf, uint charBank) {
-    if (srcBuf.Load(0u) != 0x32434D56u) return 0u;
+    if (srcBuf.Load(0u) != 0x32434D56u) return (charBank == 0u) ? 0u : kNoBank;
     uint count = srcBuf.Load(4u);
-    uint safeBank = (charBank < count) ? charBank : 0u;
-    return srcBuf.Load((4u + safeBank) * 4u);
+    if (charBank >= count) return kNoBank;
+    return srcBuf.Load((4u + charBank) * 4u);
 }
 
 float2 VToonMainNormalXyBank(float2 atlasUv, float4 atlasDeriv, uint charBank) {
     uint baseWord = VToonBankBaseWord(mainNormalBuf, charBank);
+    if (baseWord == kNoBank) return float2(0.0, 0.0);
     uint widthVal = mainNormalBuf.Load((baseWord + 0u) * 4u);
     uint heightVal = mainNormalBuf.Load((baseWord + 1u) * 4u);
     uint mipCount = mainNormalBuf.Load((baseWord + 2u) * 4u);
@@ -102,6 +106,7 @@ float2 VToonMainNormalXy(float2 atlasUv, float4 atlasDeriv) {
 
 float2 VToonBump2ndXyBank(float2 atlasUv, float4 atlasDeriv, uint charBank) {
     uint baseWord = VToonBankBaseWord(bump2ndBuf, charBank);
+    if (baseWord == kNoBank) return float2(0.0, 0.0);
     uint sliceSize = bump2ndBuf.Load((baseWord + 0u) * 4u);
     uint sliceCount = bump2ndBuf.Load((baseWord + 1u) * 4u);
     uint mipCount = bump2ndBuf.Load((baseWord + 2u) * 4u);

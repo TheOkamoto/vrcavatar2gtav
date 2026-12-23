@@ -61,6 +61,7 @@ copy /y vtoon_panels.bin VToonTrace_panels.bin >nul || goto failed
 copy /y vtoon_normal.bin VToonTrace_normal.bin >nul || goto failed
 copy /y vtoon_bump2nd.bin VToonTrace_bump2nd.bin >nul || goto failed
 copy /y vtoon_emission.bin VToonTrace_emission.bin >nul || goto failed
+copy /y vtoon_build.id VToonTrace_build.id >nul || goto failed
 cl.exe %flags% "%src%vtoon_trace_test.cpp" d3d12.lib dxgi.lib user32.lib || goto failed
 vtoon_trace_test.exe || goto failed
 popd

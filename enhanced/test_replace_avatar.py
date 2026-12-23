@@ -149,6 +149,16 @@ class EnhancedInputsTest(unittest.TestCase):
         self.assertEqual(replacement.body_name("nobody"), replacement.BODY)
         self.assertEqual(replacement.atlas_name("nobody", self.root), replacement.ATLAS)
 
+    def test_package_with_two_torso_drawables_stops_instead_of_picking_the_first(self):
+        # a leftover uppr_000_r.ydd beside the real uppr_000_u.ydd used to win only because it sorts first
+        package = self.root / "npcs" / "ig_molly" / "5_rpf_package"
+        package.mkdir(parents=True)
+        (package / "uppr_000_u.ydd").touch()
+        (package / "uppr_000_r.ydd").touch()
+        with self.assertRaises(ValueError) as caught:
+            replacement.body_name("ig_molly")
+        self.assertIn("uppr_000_r.ydd, uppr_000_u.ydd", str(caught.exception))
+
     def test_missing_atlas_stops_before_extraction(self):
         self.atlas.unlink()
         with patch.object(replacement, "rage") as runner:

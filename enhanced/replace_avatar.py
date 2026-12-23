@@ -81,6 +81,9 @@ def body_name(ped: str, packages=None) -> str:
     """The torso drawable the avatar was built as: ig_davenorton and ig_molly use uppr_000_u, ig_amandatownley uppr_000_r. The Legacy
     package holds exactly the primary drawable, so its name is the game's own component name for this ped."""
     names = sorted(path.name for path in package_dir(ped, packages).glob("uppr_*.ydd") if UPPER_BODY.match(path.name))
+    if len(names) > 1:
+        # a leftover drawable from another build would silently become the body (pose, draw filter and every outfit copy follow it)
+        raise ValueError(f"{ped}: the package holds more than one torso drawable ({', '.join(names)}); keep only the one the builder exported")
     return names[0] if names else BODY
 
 

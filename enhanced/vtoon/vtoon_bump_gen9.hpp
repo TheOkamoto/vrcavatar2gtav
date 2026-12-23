@@ -213,7 +213,11 @@ inline std::vector<uint8_t> PackMultiCharBuffer(
         UINT offBytes = 0u, lenBytes = 0u;
         std::memcpy(&offBytes, rawData + 8u + idx * 8u, 4u);
         std::memcpy(&lenBytes, rawData + 12u + idx * 8u, 4u);
-        if (static_cast<SIZE_T>(offBytes) + lenBytes > rawSize) return {};
+        // A bank that runs past the end of the file (a truncated copy) is the same as no file: neutral maps, VToon keeps running.
+        if (static_cast<SIZE_T>(offBytes) + lenBytes > rawSize) {
+            return isSecond ? BuildBump2ndBufferBytes(nullptr, 0, outWidthOrSize, outHeightOrSlices, outHasReal)
+                            : BuildNormalBufferBytes(nullptr, 0, outWidthOrSize, outHeightOrSlices, outHasReal);
+        }
         UINT wVal = 0u, hVal = 0u;
         bool bankReal = false;
         auto packed = isSecond
