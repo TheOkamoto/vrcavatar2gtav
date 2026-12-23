@@ -51,6 +51,16 @@ class UnderwaterTest(unittest.TestCase):
         deferred = code_without_comments("vtoon_deferred.hlsl")
         self.assertNotIn("bumpMode", deferred)
 
+    def test_the_translucent_light_never_fades_to_black_under_water(self):
+        # measured in the game (NiS, 2.2 m): a 1% floor made the bangs black (luminance 60 against 134 in the Legacy), no fade made
+        # them 165, and a floor of 0.55 gave 137; the face is lit through the bangs, so a low floor also darkens the face
+        shared = code_without_comments("vtoon_underwater_gen9.hlsli")
+        floor = float(re.search(r"kVToonUnderwaterFloor = ([0-9.]+);", shared).group(1))
+        self.assertGreaterEqual(floor, 0.4)
+        self.assertLessEqual(floor, 0.8)
+        # nothing in the opaque pass scales the albedo with the depth: that fixed the NiS arms and turned the Milltina's chest brown
+        self.assertNotIn("VToonUnderwaterAlbedo", code_without_comments("vtoon_material.hlsl"))
+
     def test_offline_test_covers_the_depth_numbers(self):
         text = code_without_comments("vtoon_trace_test.cpp")
         for code in ("return 75;", "return 76;", "return 77;", "return 78;", "return 79;"):
