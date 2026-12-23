@@ -258,7 +258,8 @@ DWORD WINAPI RunBody(void* module) {
     if (forwardEnabled) {
         startup = vtoon_gen9::Opacity::Load(folder + L"VToonTrace.ini");
         // diagnostic: replica of the opaque ped pixel shader checked against the native one (E2); off unless the ini asks for it
-        pedCompareOn = GetPrivateProfileIntW(L"Global", L"ped_compare", 0, (folder + L"VToonTrace.ini").c_str()) != 0;
+        pedCompareMode = GetPrivateProfileIntW(L"Global", L"ped_compare", 0, (folder + L"VToonTrace.ini").c_str());
+        pedCompareOn = pedCompareMode == 1 || pedCompareMode == 2;
         vtoon_gen9::g_gbufTrack.store(pedCompareOn);
         PublishOpacity(startup);
         dumpNative = startup.dumpNative;

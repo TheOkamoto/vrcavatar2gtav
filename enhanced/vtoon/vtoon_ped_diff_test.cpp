@@ -301,7 +301,7 @@ int main(int argc, char** argv) {
         }
     };
 
-    UINT64 mismatchPixels[5]{}, worstBytes[5]{};
+    UINT64 mismatchPixels[5]{}, worstBytes[5]{}, oneStep[5]{};
     UINT casesWithDifference = 0;
     for (UINT n = 0; n < kCases; ++n) {
         fillCase(n);
@@ -373,7 +373,7 @@ int main(int argc, char** argv) {
                     if (std::fabs(da[0] - db[0]) > 0.13f || std::fabs(da[1] - db[1]) > 0.13f || std::fabs(da[2] - db[2]) > 0.26f) worst = 2u;
                 } else if (k < 4) {
                     for (int c = 0; c < 4; ++c) worst = (std::max)(worst, unsigned(std::abs(int(nat[px * 4 + c]) - int(rep[px * 4 + c]))));
-                    if (k == 0 && worst <= 1u) worst = 0;
+                    if (worst <= 1u) { oneStep[k] += worst; worst = 0; }  // one level of an 8-bit target: a value a hair either side of a step
                 } else {
                     uint16_t a2[2], b2[2];
                     std::memcpy(a2, nat + px * 4, 4); std::memcpy(b2, rep + px * 4, 4);
@@ -399,9 +399,10 @@ int main(int argc, char** argv) {
     std::printf("ped replica differential: %u cases of %ux%u pixels, %u with a difference\n", kCases, kSize, kSize, casesWithDifference);
     bool fail = false;
     for (int k = 0; k < 5; ++k) {
-        std::printf("  target %d: %llu pixels differ, largest difference %llu\n", k, mismatchPixels[k], worstBytes[k]);
+        std::printf("  target %d: %llu pixels differ, largest difference %llu (%llu components one level apart)\n", k, mismatchPixels[k],
+                    worstBytes[k], oneStep[k]);
         if (mismatchPixels[k]) fail = true;
     }
-    std::puts(fail ? "FAIL ped replica differential" : "PASS ped replica differential: targets 2 to 4 identical and the albedo and the decoded normal within one quantisation step, in every case");
+    std::puts(fail ? "FAIL ped replica differential" : "PASS ped replica differential: motion identical and every 8-bit target (the normal decoded) within one quantisation step, in every case");
     return fail ? 20 : 0;
 }

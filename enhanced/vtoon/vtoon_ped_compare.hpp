@@ -1,9 +1,10 @@
-// Diagnostic (ped_compare = 1): E2 of replacing the game's opaque ped pixel shader. Up to kPedShots times, a while after the first avatar draw
+// Diagnostic (ped_compare = 1 or 2): E2/E3 of replacing the game's opaque ped pixel shader. Up to kPedShots times, a while after the first avatar draw
 // and then every few seconds (the scene moves between avatars, body and face shots), the replica
 // pixel shader (vtoon_ped_replica_a.hlsl) draws the same mesh into five scratch render targets right after the game's native shader, and the
 // five native targets and the five replica targets are copied to a read-back buffer and written to files for ped_compare.py to measure.
 // Included inside namespace vtoon_live, after BuildPreview's types and before the draw hook.
 #include "vtoon_ped_replica_a.inc"
+#include "vtoon_ped_gbuffer_a.inc"
 #include <string>
 
 inline constexpr UINT kPedShots = 8;
@@ -11,6 +12,7 @@ struct PedCompare {
     std::atomic<UINT> state{0};  // 0 idle, 1 recording, 2 waiting for the GPU, 4 gave up, 5 finished
     ULONGLONG firstSeen{}, recordedAt{}, nextAt{};
     UINT shot{};
+    ID3D12Resource* real[5]{};  // mode 2: the native targets are copied after the replays, when the draw is over
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     ComPtr<ID3D12Resource> scratch[5], readback;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot[10]{};
@@ -22,6 +24,9 @@ struct PedCompare {
 };
 inline PedCompare g_pedCompare;
 inline bool pedCompareOn{};
+// 1: the standalone replica against the native targets right after the native draw (E2).
+// 2: the avatar G-buffer shader (replica + avatar) against the targets the replays leave at the end of the draw (E3).
+inline int pedCompareMode{};
 
 // The replica as a pipeline of the same draw: the game's own state, the extended root, depth EQUAL without writing, no blend, every channel.
 inline void BuildPedCompare(Device* device, const Graphics& original, const Pipeline& p, Preview& entry) {
@@ -29,7 +34,8 @@ inline void BuildPedCompare(Device* device, const Graphics& original, const Pipe
     Graphics copy = original;
     copy.CachedPSO = {};
     copy.pRootSignature = entry.extended.Get();
-    copy.PS = {g_pedReplicaA, sizeof(g_pedReplicaA)};
+    copy.PS = pedCompareMode == 2 ? D3D12_SHADER_BYTECODE{g_pedGBufferA, sizeof(g_pedGBufferA)}
+                                  : D3D12_SHADER_BYTECODE{g_pedReplicaA, sizeof(g_pedReplicaA)};
     copy.DepthStencilState = {};
     copy.DepthStencilState.DepthEnable = TRUE;
     copy.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
@@ -105,6 +111,31 @@ inline void BarrierStates(List* list, ID3D12Resource* const* items, UINT count, 
     list->ResourceBarrier(count, barriers);
 }
 
+// Copies images j0 .. j0+count-1 (0..4 native, 5..9 replica) into the read-back buffer, with the transitions around the copies.
+inline void CopyPedTargets(List* list, ID3D12Resource* const* items, UINT count, UINT first) {
+    auto& c = g_pedCompare;
+    BarrierStates(list, items, count, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    for (UINT n = 0; n < count; ++n) {
+        D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+        dst.pResource = c.readback.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = c.foot[first + n];
+        src.pResource = items[n];
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
+    BarrierStates(list, items, count, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+}
+
+// Mode 2 only, after the replays: the real targets as the game's frame now has them.
+inline void FinishPedCompare(List* list) {
+    auto& c = g_pedCompare;
+    if (pedCompareMode != 2 || c.state.load() != 1 || !c.real[0]) return;
+    CopyPedTargets(list, c.real, 5, 0);
+    c.state.store(2);
+}
+
 // Called from the draw hook right after the native draw and before any replay overwrites the native targets (extended root bound).
 inline void RecordPedCompare(List* list, const Stats* info, const Preview& preview, Device* device,
                              UINT indices, UINT instances, UINT start, INT base, UINT first) {
@@ -143,19 +174,14 @@ inline void RecordPedCompare(List* list, const Stats* info, const Preview& previ
     originalDraw(list, indices, instances, start, base, first);
     originalTargets(list, rt.count, rt.color, rt.contiguous, &rt.depth);
     ID3D12Resource* all[10];
-    for (UINT k = 0; k < 5; ++k) { all[k] = real[k]; all[k + 5] = c.scratch[k].Get(); }
-    BarrierStates(list, all, 10, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    for (UINT j = 0; j < 10; ++j) {
-        D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
-        dst.pResource = c.readback.Get();
-        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        dst.PlacedFootprint = c.foot[j];
-        src.pResource = all[j];
-        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        src.SubresourceIndex = 0;
-        list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    for (UINT k = 0; k < 5; ++k) { all[k] = real[k]; all[k + 5] = c.scratch[k].Get(); c.real[k] = real[k]; }
+    if (pedCompareMode == 2) {
+        // only the replica side now; FinishPedCompare copies the real targets once the replays are done
+        CopyPedTargets(list, all + 5, 5, 5);
+        c.recordedAt = now;
+        return;  // state stays 1 until FinishPedCompare
     }
-    BarrierStates(list, all, 10, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    CopyPedTargets(list, all, 10, 0);
     c.recordedAt = now;
     c.state.store(2);
 }

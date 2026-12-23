@@ -803,6 +803,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 list->ResourceBarrier(1, &uavBarrier);
             }
             if (doForwardXfer) vtoon_gen9::RecordEndForwardXfer(list, litRes);
+            if (preview->pedCompare) FinishPedCompare(list);
             vtoon_gen9::Rebind(list,tables.signature,tables);
             originalState(list, source);
             replayCount.fetch_add(1, std::memory_order_relaxed);

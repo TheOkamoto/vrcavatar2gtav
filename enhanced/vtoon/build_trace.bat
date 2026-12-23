@@ -39,6 +39,7 @@ if defined VTOON_EXTRA_PED3 (
 )
 cl.exe %flags% /I"%src%..\..\scripts\vtoon_asi" "%src%vtoon_core_export.cpp" || goto failed
 vtoon_core_export.exe || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_USE_TBN=1 -D VTOON_PED_GBUFFER=1 -E MainPedGBuffer -WX "%src%vtoon_material.hlsl" -Fh vtoon_ped_gbuffer_a.inc -Vn g_pedGBufferA || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -E MainPedReplicaA -WX "%src%vtoon_ped_replica_a.hlsl" -Fh vtoon_ped_replica_a.inc -Vn g_pedReplicaA || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainLit -WX "%src%vtoon_lit.hlsl" -Fh vtoon_lit.inc -Vn g_lit || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_material.inc -Vn g_material || goto failed

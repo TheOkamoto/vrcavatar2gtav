@@ -12,7 +12,7 @@ class PedReplicaTest(unittest.TestCase):
         return (VTOON / name).read_text(encoding="utf-8")
 
     def test_replica_declares_the_registers_of_the_native_shader(self):
-        shader = self.read("vtoon_ped_replica_a.hlsl")
+        shader = self.read("vtoon_ped_native_a.hlsli")
         for declaration in ("b3, space0", "b5, space0", "b6, space0", "b7, space0", "b9, space0", "b11, space1", "b12, space1",
                             "s0, space2", "s6, space1", "s7, space1", "t0, space1", "t2, space0", "t7, space0", "t8, space0",
                             "t9, space1", "t10, space1", "t11, space1"):
@@ -22,9 +22,11 @@ class PedReplicaTest(unittest.TestCase):
         self.assertEqual(order, ["SV_Position", "TEXCOORD0", "TEXCOORD1", "TEXCOORD3", "TEXCOORD4", "TEXCOORD5", "TEXCOORD6",
                                  "TEXCOORD7", "TEXCOORD2", "TEXCOORD10", "SV_IsFrontFace"])
         self.assertEqual(re.findall(r"SV_Target(\d)", shader), ["0", "1", "2", "3", "4"])
+        entry = self.read("vtoon_ped_replica_a.hlsl")
+        self.assertIn("GBufferOut MainPedReplicaA(PedInput i) { return NativePedA(i); }", entry)
 
     def test_replica_writes_the_encodings_the_game_reads(self):
-        shader = self.read("vtoon_ped_replica_a.hlsl")
+        shader = self.read("vtoon_ped_native_a.hlsli")
         self.assertIn("(asuint(gMisc[24].z) << 6) & 0xC0u", shader)          # coverage byte: flags above the 3-bit alpha
         self.assertIn("whole * (1.0f / 256.0f)", shader)                    # normal, whole part
         self.assertIn("float3(32.0f, 4.0f, 1.0f)", shader)                  # normal, fractions 3+3+2 bits
@@ -40,9 +42,26 @@ class PedReplicaTest(unittest.TestCase):
         self.assertIn("if defined VTOON_NATIVE_DUMP (", batch)
         self.assertIn("vtoon_ped_diff_test.exe", batch)
 
+    def test_avatar_gbuffer_shader_is_the_replica_plus_what_the_replay_added(self):
+        # E3: the draw that will replace the game's runs the native algorithm for every pixel and changes only the avatar's
+        material = self.read("vtoon_material.hlsl")
+        entry = material[material.index("GBufferOut MainPedGBuffer(PedInput i)"):]
+        self.assertIn("GBufferOut o = NativePedA(i);", entry)
+        self.assertIn("o.t0.rgb = m.albedo.rgb;", entry)      # albedo, the alpha byte (coverage and flags) stays native
+        self.assertIn("o.t2.rgb = 0.0f;", entry)              # no native specular on an avatar, as the replay did
+        self.assertIn("o.t3.xy = lerp(o.t3.xy, m.ambientMix.xy, m.ambientMix.w);", entry)  # the replay's blend, done in the shader
+        for untouched in ("o.t1", "o.t4"):
+            self.assertNotIn(untouched, entry)                # normal and motion are the game's
+        body = material[material.index("MaterialOutput PedAvatarBody"):material.index("GBufferOut MainPedGBuffer")]
+        # a ped that is not an avatar must never vanish: both atlas checks return "not an avatar" instead of discarding in this variant
+        self.assertEqual(body.count("{ avatar = false; return (MaterialOutput)0; }"), 2)
+        batch = self.read("build_trace.bat")
+        self.assertIn("-D VTOON_PED_GBUFFER=1 -E MainPedGBuffer", batch)
+
     def test_diagnostic_is_off_by_default_and_asks_for_the_ini_key(self):
         asi = self.read("vtoon_asi.cpp")
         self.assertIn('L"ped_compare", 0,', asi)
+        self.assertIn("pedCompareOn = pedCompareMode == 1 || pedCompareMode == 2;", asi)
         self.assertIn("if (pedCompareOn) PollPedCompare(log, folder);", asi)
         compare = self.read("vtoon_ped_compare.hpp")
         self.assertIn("inline bool pedCompareOn{};", compare)

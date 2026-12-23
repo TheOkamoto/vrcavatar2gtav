@@ -26,10 +26,10 @@ Texture2D<float4> diffuseAtlas : register(t0, space1);
 #include "vtoon_underwater_gen9.hlsli"
 cbuffer Gen9DrawMatrices : register(b2, space0) { float4 g9DrawMtx[16]; };
 cbuffer Gen9PedConstants : register(b7, space0) { float4 g9PedConst[16]; };
-cbuffer Gen9PedWater     : register(b9, space0) { float4 g9PedWater[16]; };
+cbuffer Gen9PedWater     : register(b9, space0) { float4 g9PedWater[18]; };
 #endif
 cbuffer Gen9MiscGlobals : register(b5, space0) {
-    float4 g9Misc[16];
+    float4 g9Misc[25];
 };
 cbuffer Gen9LightingGlobals : register(b6, space0) {
     float4 g9DirLight;
@@ -66,6 +66,18 @@ float4 PackedMatcap(float2 uv) {
 #include "vtoon_profile_data.hlsli"
 #include "vtoon_bump_gen9.hlsli"
 #include "vtoon_tbn_inputs.hlsli"
+
+#ifdef VTOON_PED_GBUFFER
+// The game's own opaque ped algorithm (E2) runs first in this shader; it reads the buffers declared above under their names here.
+#define VTOON_PED_SHARED
+#define gMisc g9Misc
+#define gMore g9PedConst
+#define gPed g9PedWater
+#define gDiffuse diffuseAtlas
+#define PED_LIGHT_INT_AMB_W g9IntAmb0.w
+#define PED_LIGHT_DIR_AMB_W g9DirAmbColour.w
+#include "vtoon_ped_native_a.hlsli"
+#endif
 
 #ifdef VTOON_PARITY
 // Identical GBuffer albedo scaling used on opaque pixels and matched on forward light transfer
@@ -290,6 +302,10 @@ MaterialOutput MainMaterial(float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
                             float4 worldPos : TEXCOORD2, float4 vertColor0 : TEXCOORD3,
                             float3 unused4 : TEXCOORD4, float3 tangent : TEXCOORD5,
                             float3 bitangent : TEXCOORD6, float4 pos : SV_Position) {
+#elif defined(VTOON_PED_GBUFFER)
+// The same opaque avatar body as a function: the shader that replaces the game's draws it only on avatar pixels.
+MaterialOutput PedAvatarBody(float4 pos, float2 uv, float3 normal, float3 tangent, float3 bitangent, out bool avatar) {
+    avatar = true;
 #else
 #ifdef VTOON_USE_TBN
 MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
@@ -311,10 +327,19 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
 #endif
     uint width,height;
     diffuseAtlas.GetDimensions(width,height);
+#ifdef VTOON_PED_GBUFFER
+    // not an avatar: the native output stays, nothing here may discard the ped
+    if ((width != 2048 && width != 4096 && width != 8192) || width != height) { avatar = false; return (MaterialOutput)0; }
+#else
     if ((width != 2048 && width != 4096 && width != 8192) || width != height) discard;
+#endif
     uint character = VToonCharacterId(diffuseAtlas);
     bool charSupported = VToonSupportsChar(character);
+#ifdef VTOON_PED_GBUFFER
+    if (!charSupported && !(character == 0 && allowUntagged)) { avatar = false; return (MaterialOutput)0; }
+#else
     if (!charSupported && !(character == 0 && allowUntagged)) discard;
+#endif
     uint charBank = charSupported ? VToonCharBank(character) : 0u;
     const uint kVToonPanelBankPixels = 1536u * 512u + 2048u * 2048u + 1024u * 512u;
     const uint panelBase = charBank * kVToonPanelBankPixels;
@@ -554,3 +579,18 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
 #endif
     return result;
 }
+#ifdef VTOON_PED_GBUFFER
+// What replaces the game's opaque ped draw: its own algorithm for every pixel and, where the atlas is an avatar's, what the replay of
+// MainMaterial used to add on top (albedo RGB, no native specular, the two ambient terms blended over the native ones), in the same draw.
+GBufferOut MainPedGBuffer(PedInput i) {
+    GBufferOut o = NativePedA(i);
+    bool avatar;
+    const MaterialOutput m = PedAvatarBody(i.pos, i.uvWet.xy, i.normalTat.xyz, i.tangent, i.bitangent, avatar);
+    if (avatar) {
+        o.t0.rgb = m.albedo.rgb;
+        o.t2.rgb = 0.0f;
+        o.t3.xy = lerp(o.t3.xy, m.ambientMix.xy, m.ambientMix.w);
+    }
+    return o;
+}
+#endif
