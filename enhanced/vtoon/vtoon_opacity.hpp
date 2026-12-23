@@ -27,6 +27,7 @@ struct Opacity {
     bool outlineDistance{true}; // lilToon width in metres, thinner with distance; outline_px is then the cap (x2)
     float outlineScale{1.f};    // multiplies the lilToon width in distance mode
     float rainWetness{1.f};     // 0 = nothing gets wet, 1 = as wet as the game says, up to 1.5
+    float flatLight{1.f};       // 1 = ambient and occlusion from one direction per view (lilToon), 0 = from each pixel's normal like the game
 
     static float ParseBoost(const wchar_t* text) {
         wchar_t* end{};
@@ -68,6 +69,8 @@ struct Opacity {
         GetPrivateProfileStringW(L"Global",L"outline_scale",L"1",outScaleBuf,256,ini.c_str());
         wchar_t rainBuf[256]{};
         GetPrivateProfileStringW(L"Global",L"rain_wetness",L"1",rainBuf,256,ini.c_str());
+        wchar_t flatBuf[256]{};
+        GetPrivateProfileStringW(L"Global",L"flat_light",L"1",flatBuf,256,ini.c_str());
         const int rawBump = GetPrivateProfileIntW(L"Global",L"bump_mode",3,ini.c_str());
         const UINT clampedBump = (rawBump >= 0 && rawBump <= 3) ? static_cast<UINT>(rawBump) : 3u;
         const int rawDefPass = GetPrivateProfileIntW(L"Global", L"deferred_pass", 1, ini.c_str());
@@ -89,7 +92,8 @@ struct Opacity {
                 GetPrivateProfileIntW(L"Global", L"view_debug", 0, ini.c_str()) != 0,
                 GetPrivateProfileIntW(L"Global", L"outline_distance", 1, ini.c_str()) != 0,
                 ParseClamped(outScaleBuf, 1.f, 0.1f, 10.f),
-                ParseClamped(rainBuf, 1.f, 0.f, 1.5f)};
+                ParseClamped(rainBuf, 1.f, 0.f, 1.5f),
+                ParseClamped(flatBuf, 1.f, 0.f, 1.f)};
     }
 };
 } // namespace vtoon_gen9

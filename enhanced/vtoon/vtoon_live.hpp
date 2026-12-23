@@ -725,7 +725,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             const auto cfg = CurrentOpacity(); // a checked copy: the reload thread may reuse the slot
             // alphaBoost is only read by the translucent pass; the mask-only pass takes rain_wetness through it
             lighting.alphaBoost = preview->forward ? cfg.boost : cfg.rainWetness;
-            lighting.unityHair = cfg.unityHair ? 1u : 0u;
+            lighting.unityHair = (cfg.unityHair ? 1u : 0u) | (UINT(std::round(cfg.flatLight * 255.f)) << 8);  // bit 0 hair alpha, bits 8..15 flat_light
             lighting.layer = preview->hair ? 1u : 0u;
             lighting.bumpiness = preview->forward ? cfg.deferredGain : 1.f;
             lighting.bumpMode = cfg.bumpMode;
@@ -896,7 +896,7 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     lighting.allowUntagged = allowUntagged ? 1u : 0u;
     const auto cfg = CurrentOpacity(); // a checked copy: the reload thread may reuse the slot
     lighting.alphaBoost = cfg.boost;
-    lighting.unityHair = cfg.unityHair ? 1u : 0u;
+    lighting.unityHair = (cfg.unityHair ? 1u : 0u) | (UINT(std::round(cfg.flatLight * 255.f)) << 8);  // bit 0 hair alpha, bits 8..15 flat_light
     {
         const float emissionSeconds = EmissionSeconds();
         std::memcpy(&lighting.layer, &emissionSeconds, sizeof(lighting.layer)); // the overlay reads asfloat(layer)

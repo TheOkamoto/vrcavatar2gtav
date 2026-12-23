@@ -416,7 +416,9 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         float isIndoors = max((portalFlag > 0.5) ? smoothstep(0.45, 0.16, natScale) : 0.0, 1.0 - saturate(outdoor));
         direct = 1.0 - isIndoors;
         key = normalize(-g9DirLight.xyz);
-        float3 lightNormal = normalize(float3(view.xy, length(view.xy) * 0.5 + 1e-4));
+        // flat_light (ini, bits 8..15 of unityHair): 1 = one light direction per view like lilToon, 0 = the pixel's own normal
+        const float flatLight = float((unityHair >> 8) & 255u) * (1.0 / 255.0);
+        float3 lightNormal = normalize(lerp(n, normalize(float3(view.xy, length(view.xy) * 0.5 + 1e-4)), flatLight) + float3(0.0, 0.0, 1e-4));
         float ambFactor = max(0.0, lightNormal.z + g9NatAmb0.w) * g9NatAmb1.w;
         float3 natBase = g9NatAmb0.xyz * ambFactor + g9NatAmb1.xyz;
         float3 intAmb = g9IntAmb0.xyz * ambFactor + g9IntAmb1.xyz;
@@ -537,7 +539,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     }
     float refLum = max(dot(ambRgb, lumaWeights) + 0.25 * dot(sunRgb, lumaWeights), 0.05);
     float alpha = LegacyOpacity(opacity, hair, m.flagsMisc.x > 7.5,
-                                unityHair != 0, lit, refLum);
+                                (unityHair & 1u) != 0u, lit, refLum);
     result.albedo = float4(max(lit,0.0),saturate(alpha));
 #else
 #ifdef VTOON_PARITY

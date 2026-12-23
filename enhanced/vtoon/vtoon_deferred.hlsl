@@ -165,6 +165,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     n = (nLenSq > 1e-6 && isfinite(nLenSq)) ? (n * rsqrt(nLenSq)) : normalize(camBack);
     float3 view = normalize(camBack);
     if (dot(n, view) < 0.0) n = -n;
+    const float worldNormalZ = n.z;  // the pixel's own height, before the hair tweak: the flat-light occlusion correction compares against it
     if (isHair) n = normalize(float3(n.xy, lerp(n.z, max(n.z, 0.20), 0.80)));
     if (dot(n, view) < 0.0) n = -n;
     float3 up = normalize(cross(view, camRight));
@@ -220,7 +221,10 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     float3 sunRgb;
     float3 ambRgb;
     float direct;
-    float3 lightNormal = normalize(float3(view.xy, length(view.xy) * 0.5 + 1e-4));
+    // flat_light (ini, 0..1, default 1): 1 lights the ambient and the occlusion from one direction per view like lilToon, 0 from each pixel's
+    // normal like the game. It rides in bits 8..15 of unityHair.
+    const float flatLight = float((unityHair >> 8) & 255u) * (1.0 / 255.0);
+    float3 lightNormal = normalize(lerp(n, normalize(float3(view.xy, length(view.xy) * 0.5 + 1e-4)), flatLight) + float3(0.0, 0.0, 1e-4));
     bool hasRealG9Light = (dot(g9DirLight.xyz, g9DirLight.xyz) > 1e-4) &&
                           (dot(g9NatAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6 ||
                            dot(g9IntAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6 ||
@@ -233,6 +237,13 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     float sunGainDbg = 0.0;
     if (hasRealG9Light) {
         float natScale = VToonNaturalAo(g9Aux.Load(int3(px, 0)).x);
+        {
+            // the G-buffer occlusion carries the hemisphere term of the pixel's own normal, which carves noses and mouths; with the flat
+            // light it is swapped for the flat normal's (Legacy: natFlat, from the 0.65/0.35 hemisphere of the forward pass)
+            const float hemiPixel = saturate((worldNormalZ * 0.5 + 0.5) * 0.65 + 0.35);
+            const float hemiFlat = saturate((lightNormal.z * 0.5 + 0.5) * 0.65 + 0.35);
+            natScale = lerp(natScale, saturate(natScale * hemiFlat / max(hemiPixel, 0.2)), flatLight);
+        }
         const uint pixelStencil = g9Stencil.Load(int3(px, 0)).y;
         float isIndoors = VToonIndoors(pixelStencil, outdoor);
         natScaleDbg = natScale;
@@ -259,6 +270,12 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         // Interior: Legacy scales the artificial ambient by the G-buffer artificial occlusion squared (t15.y, same
         // encoding as the natural one); without it every interior pixel got the full intAmb and the avatar glowed.
         float artOcc = VToonNaturalAo(g9Aux.Load(int3(px, 0)).y);
+        {
+            // the artificial occlusion is scaled by the normal's height plus 0.3 in the G-buffer pass; same swap
+            const float artPixel = saturate(worldNormalZ * 0.5 + 0.5) + 0.3;
+            const float artFlat = saturate(artOcc * (saturate(lightNormal.z * 0.5 + 0.5) + 0.3) / artPixel);
+            artOcc = lerp(artOcc, artFlat, flatLight);
+        }
         // Legacy writes its own artificial AO: vertAo * ... * max(saturate(indoorFlag + dirAmbientColour.w), 0.25). Outdoors the
         // artificial (street lamp) ambient is cut to a quarter unless the directional ambient says otherwise; without it the
         // night face took the full lamp colour (R 116 against 87 in Legacy, B 115 against 133) and the 18h face was too dark.
