@@ -229,7 +229,9 @@ int main() {
         }
         // the overlay counts as absent when none was recorded for 250 ms, never recorded, or the clock went backwards
         if (vtoon_gen9::OverlayAbsent(1000, 900) || vtoon_gen9::OverlayAbsent(1000, 750) || !vtoon_gen9::OverlayAbsent(1000, 749)) return 82;
-        if (!vtoon_gen9::OverlayAbsent(1000, 0) || !vtoon_gen9::OverlayAbsent(500, 900)) return 83;
+        // never recorded is absent even when the clock is young (100 - 0 is under the limit), and a stamp ahead of the clock sample is present
+        if (!vtoon_gen9::OverlayAbsent(1000, 0) || !vtoon_gen9::OverlayAbsent(100, 0)) return 83;
+        if (vtoon_gen9::OverlayAbsent(500, 900)) return 84;
         // camera under the water: depth below the surface, 0 for air, a failed native, nonsense and absurd depths
         if (vtoon_gen9::UnderwaterDepth(true, 0.5f, -0.6f) < 1.0999f || vtoon_gen9::UnderwaterDepth(true, 0.5f, -0.6f) > 1.1001f) return 75;
         if (vtoon_gen9::UnderwaterDepth(true, 0.5f, 2.f) != 0.f || vtoon_gen9::UnderwaterDepth(false, 0.5f, -3.f) != 0.f) return 76;

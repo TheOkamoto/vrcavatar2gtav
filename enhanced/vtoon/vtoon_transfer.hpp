@@ -227,12 +227,13 @@ inline void RecordMaskBeginRead(ID3D12GraphicsCommandList* list, ID3D12Resource*
 // The overlay is absent when none was recorded for this long (under water the game lights the scene with another pipeline, the ini can
 // switch it off): the last frame it lit is then old, its mask entries sit where the character used to be, and the lit scene is the game's.
 constexpr ULONGLONG kOverlayAbsentMs = 250;  // 4 fps: a slow frame is not an absent overlay
+// A stamp newer than the clock sample is another thread recording an overlay between the two reads: that overlay is as present as it gets.
 inline bool OverlayAbsent(ULONGLONG nowMs, ULONGLONG lastMs) {
-    return lastMs == 0 || nowMs < lastMs || nowMs - lastMs > kOverlayAbsentMs;
+    if (lastMs == 0) return true;
+    return nowMs >= lastMs && nowMs - lastMs > kOverlayAbsentMs;
 }
 inline void RecordMaskEndRead(ID3D12GraphicsCommandList* list, ID3D12Resource* curMask) {
     if (!curMask) return;
-    g_transfer.lastOverlayMs.store(GetTickCount64(), std::memory_order_relaxed);
     ComPtr<ID3D12GraphicsCommandList2> immediate;
     const bool canAdvance = SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&immediate)));
     D3D12_RESOURCE_BARRIER back{};
@@ -243,6 +244,8 @@ inline void RecordMaskEndRead(ID3D12GraphicsCommandList* list, ID3D12Resource* c
         canAdvance ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
     list->ResourceBarrier(1, &back);
     if (!canAdvance) return;
+    // stamped only when the header can advance: the stamp says "the last lit frame is recent", which is false if this overlay cannot write it
+    g_transfer.lastOverlayMs.store(GetTickCount64(), std::memory_order_relaxed);
     const UINT lit = g_transfer.litFrames.fetch_add(1u, std::memory_order_relaxed);
     const D3D12_GPU_VIRTUAL_ADDRESS header = curMask->GetGPUVirtualAddress();
     // { kMaskCurrentFrame, kMaskLitFrame }

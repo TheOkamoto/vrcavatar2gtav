@@ -16,10 +16,12 @@ class TransferValidityTest(unittest.TestCase):
         self.assertIn("std::atomic<ULONGLONG> lastOverlayMs{0};", transfer)
         self.assertIn("inline bool OverlayAbsent(ULONGLONG nowMs, ULONGLONG lastMs)", transfer)
         self.assertIn("g_transfer.lastOverlayMs.store(GetTickCount64(), std::memory_order_relaxed);", transfer)
-        # the stamp is taken as the overlay closes its read, before anything can return early without it
+        # the stamp is taken only once the header is known to advance: a list that cannot write the lit frame must not say it is recent
         stamp = transfer.index("g_transfer.lastOverlayMs.store")
-        self.assertGreater(stamp, transfer.index("inline void RecordMaskEndRead"))
-        self.assertLess(stamp, transfer.index("ComPtr<ID3D12GraphicsCommandList2> immediate;"))
+        self.assertGreater(stamp, transfer.index("if (!canAdvance) return;"))
+        self.assertLess(stamp, transfer.index("g_transfer.litFrames.fetch_add"))
+        # a stamp newer than the clock sample is a concurrent overlay, not a clock going back
+        self.assertIn("return nowMs >= lastMs && nowMs - lastMs > kOverlayAbsentMs;", transfer)
 
     def test_the_translucent_pass_keeps_its_own_light_when_the_overlay_is_absent(self):
         # reading the current frame of the mask instead made the bangs copy the game's dim light under water (the face under them went from
@@ -38,7 +40,7 @@ class TransferValidityTest(unittest.TestCase):
 
     def test_offline_test_covers_the_absence_rule(self):
         text = code_without_comments("vtoon_trace_test.cpp")
-        for code in ("return 82;", "return 83;"):
+        for code in ("return 82;", "return 83;", "return 84;"):
             self.assertIn(code, text)
 
 
