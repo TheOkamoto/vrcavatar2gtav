@@ -223,3 +223,15 @@ inline void PollPedCompare(FILE* log, const std::wstring& folder) {
     c.nextAt = GetTickCount64() + 5000;
     c.state.store(++c.shot < kPedShots ? 0u : 5u);
 }
+
+// E4: the avatar G-buffer shader (vtoon_ped_gbuffer_a) takes the place of the game's draw of the standard ped, with the game's own state:
+// depth, stencil, blend, rasterizer and formats untouched, only the pixel shader and the root signature changed. Off unless ped_replace = 1.
+inline bool pedReplaceOn{};
+inline void BuildPedMain(Device* device, const Graphics& original, const Pipeline& p, Preview& entry) {
+    if (!pedReplaceOn || !entry.extended || p.lossy || !(p.vertexKey == 0x65358D10FECB8982ull && p.pixelKey == 0x8569A4BA5A0C9DEEull)) return;
+    Graphics copy = original;
+    copy.CachedPSO = {};
+    copy.pRootSignature = entry.extended.Get();
+    copy.PS = {g_pedGBufferA, sizeof(g_pedGBufferA)};
+    if (FAILED(originalCreate(device, &copy, IID_PPV_ARGS(&entry.pedMain)))) entry.pedMain.Reset();
+}

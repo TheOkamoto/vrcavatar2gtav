@@ -58,6 +58,29 @@ class PedReplicaTest(unittest.TestCase):
         batch = self.read("build_trace.bat")
         self.assertIn("-D VTOON_PED_GBUFFER=1 -E MainPedGBuffer", batch)
 
+    def test_e4_replaces_the_native_draw_only_with_the_games_own_state(self):
+        # the shader that takes the draw keeps the game's depth, stencil, blend and rasterizer: only the pixel shader and the root change
+        compare = self.read("vtoon_ped_compare.hpp")
+        build = compare[compare.index("inline void BuildPedMain"):]
+        self.assertIn("p.lossy", build)                                    # state the descriptor cannot carry: keep the game's draw
+        self.assertIn("copy.PS = {g_pedGBufferA, sizeof(g_pedGBufferA)};", build)
+        for state in ("DepthStencilState", "BlendState", "RasterizerState"):
+            self.assertNotIn(f"copy.{state}", build)
+        self.assertIn("inline bool pedReplaceOn{};", compare)
+        live = self.read("vtoon_live.hpp")
+        self.assertIn("const bool pedReplaced = pedReplaceOn && preview && preview->pedMain && preview->extended && !preview->forward && !cbProbeEnabled;", live)
+        self.assertIn("if (!pedReplaced) originalDraw(list, indices, instances, start, base, first);", live)
+        self.assertIn("originalState(list, pedReplaced ? preview->pedMain.Get() : preview->replacement.Get());", live)
+        asi = self.read("vtoon_asi.cpp")
+        self.assertIn('L"ped_replace", 0,', asi)
+
+    def test_parser_flags_the_state_the_descriptor_cannot_carry(self):
+        stream = self.read("vtoon_stream.hpp")
+        self.assertIn("inline thread_local bool g_streamLossy{};", stream)
+        self.assertIn("g_streamLossy = false;", stream)
+        self.assertGreaterEqual(stream.count("g_streamLossy = true;"), 4)  # view instancing, both rasterizers, depth bounds, stencil faces
+        self.assertIn("record.lossy = g_streamLossy;", self.read("vtoon_live.hpp"))
+
     def test_diagnostic_is_off_by_default_and_asks_for_the_ini_key(self):
         asi = self.read("vtoon_asi.cpp")
         self.assertIn('L"ped_compare", 0,', asi)

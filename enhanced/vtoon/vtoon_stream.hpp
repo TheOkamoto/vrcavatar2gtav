@@ -22,7 +22,11 @@ struct alignas(void*) Field {
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
+// Set by ReadGraphics when the stream held state the legacy descriptor cannot carry (view instancing, the newer rasterizer and depth-stencil
+// subobjects): a pipeline rebuilt from that descriptor would not be the game's, so it is not used to replace the game's draw.
+inline thread_local bool g_streamLossy{};
 inline bool ReadGraphics(const Stream& stream, Graphics& desc) {
+    g_streamLossy = false;
     auto cursor = static_cast<const unsigned char*>(stream.pPipelineStateSubobjectStream);
     SIZE_T left = stream.SizeInBytes;
     if (!cursor) return false;
@@ -69,10 +73,10 @@ inline bool ReadGraphics(const Stream& stream, Graphics& desc) {
                 desc.DepthStencilState = {d.DepthEnable,d.DepthWriteMask,d.DepthFunc,d.StencilEnable,
                     d.StencilReadMask,d.StencilWriteMask,d.FrontFace,d.BackFace};
                 // The legacy PSO descriptor cannot represent depth bounds.
-                if (d.DepthBoundsTestEnable) desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC(0);
+                if (d.DepthBoundsTestEnable) { desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC(0); g_streamLossy = true; }
                 break;
             }
-            VTOON_SKIP(VIEW_INSTANCING, D3D12_VIEW_INSTANCING_DESC);
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING: g_streamLossy = true; if (!read(static_cast<D3D12_VIEW_INSTANCING_DESC*>(nullptr))) return false; break;
             case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2: {
                 D3D12_DEPTH_STENCIL_DESC2 d{};
                 if (!read(&d)) return false;
@@ -85,11 +89,11 @@ inline bool ReadGraphics(const Stream& stream, Graphics& desc) {
                     f.StencilReadMask,f.StencilWriteMask,face(f),face(b)};
                 if (d.DepthBoundsTestEnable || (d.StencilEnable &&
                     (f.StencilReadMask != b.StencilReadMask || f.StencilWriteMask != b.StencilWriteMask)))
-                    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC(0);
+                { desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC(0); g_streamLossy = true; }
                 break;
             }
-            VTOON_SKIP(RASTERIZER1, D3D12_RASTERIZER_DESC1);
-            VTOON_SKIP(RASTERIZER2, D3D12_RASTERIZER_DESC2);
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER1: g_streamLossy = true; if (!read(static_cast<D3D12_RASTERIZER_DESC1*>(nullptr))) return false; break;
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER2: g_streamLossy = true; if (!read(static_cast<D3D12_RASTERIZER_DESC2*>(nullptr))) return false; break;
             case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: {
                 D3D12_RT_FORMAT_ARRAY formats{};
                 if (!read(&formats) || formats.NumRenderTargets > 8) return false;

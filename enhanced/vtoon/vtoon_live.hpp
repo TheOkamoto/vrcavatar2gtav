@@ -97,7 +97,7 @@ struct Pipeline {
     std::atomic<State*> state{};
     DXGI_FORMAT targets[8]{}, depth{};
     UINT count{}, samples{};
-    bool blend{};
+    bool blend{}, lossy{};  // lossy: the stream had state the descriptor cannot carry (see ReadGraphics)
     SIZE_T vertexBytes{}, pixelBytes{};
     UINT64 vertexKey{}, pixelKey{};
     const char* origin{};
@@ -193,7 +193,7 @@ struct Preview {
     std::atomic<State*> source{};
     Pipeline* pipeline{};
     ComPtr<ID3D12RootSignature> extended;
-    ComPtr<State> keepSource, replacement, ancillary, hair, maskOnly, pedCompare;
+    ComPtr<State> keepSource, replacement, ancillary, hair, maskOnly, pedCompare, pedMain;
     bool forward{};
     char inputs[384]{};
     const char* stage{"extend"};
@@ -429,6 +429,7 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
     if (SUCCEEDED(entry.status)) {
         entry.stage = "ready";
         BuildPedCompare(device, desc, p, entry);
+        BuildPedMain(device, desc, p, entry);
         if (materialEnabled && parityEnabled && deferredEnabled) {
             Graphics maskCopy = copy;
             // the overlay shades from the mask, so the mask needs the normal maps the replacement got
@@ -497,6 +498,7 @@ inline HRESULT Observe(HRESULT result, const Graphics* desc, void** output, cons
             if (record.blend && record.count == 5) record.alpha.Read(*desc);
             record.vertexBytes = desc->VS.BytecodeLength;
             record.pixelBytes = desc->PS.BytecodeLength;
+            record.lossy = g_streamLossy;
             record.vertexKey = ShaderKey(desc->VS);
             record.pixelKey = ShaderKey(desc->PS);
             record.root = reinterpret_cast<uintptr_t>(desc->pRootSignature);
@@ -698,7 +700,8 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
     }
     if (preview && preview->forward && !cbProbeEnabled)
         originalState(list,preview->ancillary.Get());
-    originalDraw(list, indices, instances, start, base, first);
+    const bool pedReplaced = pedReplaceOn && preview && preview->pedMain && preview->extended && !preview->forward && !cbProbeEnabled;
+    if (!pedReplaced) originalDraw(list, indices, instances, start, base, first);
     if (preview) {
         if (cbProbeEnabled && preview->extended) {
             if (!vtoon_gen9::cbProbe.dumpedOpaque || !vtoon_gen9::cbProbe.dumpedAlpha) {
@@ -792,7 +795,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                     splitDraws.fetch_add(1,std::memory_order_relaxed);
                 }
             }
-            originalState(list, preview->replacement.Get());
+            originalState(list, pedReplaced ? preview->pedMain.Get() : preview->replacement.Get());
             originalDraw(list, indices, instances, start, base, first);
             if (!preview->forward && preview->maskOnly && maskRes) {
                 originalState(list, preview->maskOnly.Get());

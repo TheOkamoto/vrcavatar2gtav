@@ -74,7 +74,7 @@ void Report(FILE* log) {
             if (pass == Gen9Pass::Opaque) {
                 for (auto& item : previews)
                     if (item.source.load() == info.state && !item.forward)
-                        std::fprintf(log, " hr=%08lX inputs=[%s]", item.status, item.inputs);
+                        std::fprintf(log, " hr=%08lX pedMain=%d lossy=%d inputs=[%s]", item.status, int(item.pedMain != nullptr), int(record.lossy), item.inputs);
             }
             if (pass == Gen9Pass::Alpha) {
                 for (auto& item : previews)
@@ -260,6 +260,7 @@ DWORD WINAPI RunBody(void* module) {
         // diagnostic: replica of the opaque ped pixel shader checked against the native one (E2); off unless the ini asks for it
         pedCompareMode = GetPrivateProfileIntW(L"Global", L"ped_compare", 0, (folder + L"VToonTrace.ini").c_str());
         pedCompareOn = pedCompareMode == 1 || pedCompareMode == 2;
+        pedReplaceOn = GetPrivateProfileIntW(L"Global", L"ped_replace", 0, (folder + L"VToonTrace.ini").c_str()) != 0;
         vtoon_gen9::g_gbufTrack.store(pedCompareOn);
         PublishOpacity(startup);
         dumpNative = startup.dumpNative;
