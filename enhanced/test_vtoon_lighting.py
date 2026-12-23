@@ -110,14 +110,17 @@ class TranslucentAmbientTest(unittest.TestCase):
 
 
 class LightTransferSmoothingTest(unittest.TestCase):
-    def test_translucent_hair_transfer_searches_more_directions_with_wider_block(self):
+    def test_translucent_hair_transfer_keeps_the_wide_block_and_no_jitter(self):
         # 12 directions and a 3 px block left blotches in the middle of the bangs at low sun (roughness 11.9 against
-        # 8.8 in Legacy at 18h); 24 directions and a 4 px block brought it to 8.7 without changing the mean light.
+        # 8.8 in Legacy at 18h); the 4 px block brought it to 8.7 without changing the mean light. 24 directions were
+        # kept for that, but measured in game (23/12/2026) the 4 px block with 12 directions and 5 reads per sample is
+        # as smooth at 18h (Laplacian 7.27/7.23 against 7.27/6.99) for a third of the cost; what blotches is per-pixel jitter.
         material = shader_code("vtoon_material.hlsl")
-        self.assertIn("dirIdx < 24", material)
-        self.assertIn("6.28318530718 / 24.0", material)
+        self.assertIn("dirIdx < VTOON_XFER_DIRS", material)
+        self.assertIn("6.28318530718 / float(VTOON_XFER_DIRS)", material)
         self.assertIn("round(4.0 * pixelScale)", material)
-        self.assertNotIn("dirIdx < 12", material)
+        self.assertIn("#define VTOON_XFER_JITTER 0", material)
+        self.assertNotIn("dirIdx < 24", material)
 
 
 class TangentFrameInputsTest(unittest.TestCase):

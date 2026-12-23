@@ -43,8 +43,8 @@ dxc.exe -T ps_6_0 -HV 2018 -I . -E MainLit -WX "%src%vtoon_lit.hlsl" -Fh vtoon_l
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_material.inc -Vn g_material || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity.inc -Vn g_parity || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_USE_TBN=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity_tbn.inc -Vn g_parityTbn || goto failed
-dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward.inc -Vn g_forward || goto failed
-dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 -D VTOON_USE_TBN=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward_tbn.inc -Vn g_forwardTbn || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 %VTOON_XFER_DEFS% -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward.inc -Vn g_forward || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 -D VTOON_USE_TBN=1 %VTOON_XFER_DEFS% -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward_tbn.inc -Vn g_forwardTbn || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred.inc -Vn g_deferredOverlay || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D DEF_CB_PROBE=1 -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred_probe.inc -Vn g_deferredOverlayProbe || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask.inc -Vn g_maskOnly || goto failed

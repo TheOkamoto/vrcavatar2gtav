@@ -501,6 +501,7 @@ inline HRESULT Observe(HRESULT result, const Graphics* desc, void** output, cons
                 BuildPreview(traceDevice, record, *desc, static_cast<State*>(*output));
             if (deferredEnabled && IsDeferredLightingMatch(record))
                 BuildDeferredPreview(traceDevice, record, *desc, static_cast<State*>(*output));
+            KeepPedShaders(*desc, record.vertexKey, record.pixelKey);
         }
     }
     return result;

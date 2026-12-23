@@ -16,18 +16,31 @@ inline bool IsDeferredLightingMatch(const Pipeline& p) {
 struct NativeShader {
     std::atomic<UINT> size{};
     UINT64 key{};
-    unsigned char bytes[1u << 19]{};
+    unsigned char bytes[1u << 21]{}; // the game's ped pixel shaders are far bigger than its sun lighting ones
 };
-inline NativeShader nativeShaders[4]{};
+inline NativeShader nativeShaders[10]{};
 inline std::atomic<UINT> nativeCount{};
 inline bool dumpNative{};
 inline void KeepNativeShader(D3D12_SHADER_BYTECODE code, UINT64 key) {
     if (!dumpNative || !code.pShaderBytecode || code.BytecodeLength > sizeof(nativeShaders[0].bytes)) return;
+    for (UINT i = 0; i < _countof(nativeShaders) && i < nativeCount.load(std::memory_order_relaxed); ++i)
+        if (nativeShaders[i].key == key) return; // the game creates the same pipeline many times
     const UINT slot = nativeCount.fetch_add(1u);
     if (slot >= _countof(nativeShaders)) return;
     std::memcpy(nativeShaders[slot].bytes, code.pShaderBytecode, code.BytecodeLength);
     nativeShaders[slot].key = key;
     nativeShaders[slot].size.store(UINT(code.BytecodeLength), std::memory_order_release);
+}
+// The game's opaque ped G-buffer pipelines (the pairs Classify() accepts): keep their vertex and pixel shaders too, to read how each of the
+// five targets is written (dump_native = 1, the first step of replacing the pixel shader instead of drawing the ped again).
+inline void KeepPedShaders(const Graphics& desc, UINT64 vertexKey, UINT64 pixelKey) {
+    if (!dumpNative) return;
+    const bool ped = (vertexKey == 0x65358D10FECB8982ull && pixelKey == 0x8569A4BA5A0C9DEEull) ||
+                     (vertexKey == 0x22EA234663622D43ull && pixelKey == 0xD0BD1ED22D8C0CACull) ||
+                     (vertexKey == 0x99DE5F26AEA95A46ull && pixelKey == 0x095424E1903F4712ull);
+    if (!ped) return;
+    KeepNativeShader(desc.PS, pixelKey);
+    KeepNativeShader(desc.VS, vertexKey);
 }
 inline std::atomic<UINT> defMissCount{};
 inline std::atomic<UINT> defSkipTableCount{};

@@ -141,6 +141,24 @@ bool XferProbeGen9(int2 tap, float pxDepth, float3 ownAlbedo, uint charBank, uin
     depthW = 1.0 / (1.0 + depthTerm * depthTerm);
     return true;
 }
+// Cost / quality of the light a translucent pixel takes from its opaque neighbours. At 1080p with the avatar filling the screen the old
+// setting (24 directions, 3 samples of a 3x3 block) cost 9 to 14 ms of a frame, almost all of the VToon's cost. Measured in game on face
+// close-ups (FPS at 13h, old setting: 48/56/42): the directions and the block reads are what costs, and what keeps the bangs smooth at low
+// sun (18h) is NOT the 24 directions but the absence of per-pixel jitter: 12 directions, 3 samples and a 5-read block (centre and corners)
+// have the same roughness as the old setting at 18h and run at 71/78/85 FPS against 59/63/42; the jitter (or 6 or 4 directions) leaves
+// visible blotches and a chequer pattern. build_trace.bat takes -D overrides from VTOON_XFER_DEFS to try other settings.
+#ifndef VTOON_XFER_DIRS
+#define VTOON_XFER_DIRS 12      // search directions (the Legacy: 12)
+#endif
+#ifndef VTOON_XFER_SAMPLES
+#define VTOON_XFER_SAMPLES 3    // neighbour samples inside the boundary, per direction (the Legacy: 3)
+#endif
+#ifndef VTOON_XFER_TAPS
+#define VTOON_XFER_TAPS 5       // reads per sample: 9 = 3x3 block, 5 = centre and the four corners
+#endif
+#ifndef VTOON_XFER_JITTER
+#define VTOON_XFER_JITTER 0     // 1: odd pixels start half a step later (cheaper, but blotches the bangs at low sun)
+#endif
 float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bool hasWorldPos,
                                  float3 ownAlbedo, float3 ownGbufLit,
                                  uint charBank, uint slotIdx,
@@ -154,8 +172,9 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
     float confidence = 0.0;
     float nearestDist = 1e6;
     const float ownLum = dot(ownAlbedo, kLum);
-    [loop] for (int dirIdx = 0; dirIdx < 24; ++dirIdx) {
-        float angle = (float(dirIdx) + 0.5) * (6.28318530718 / 24.0);
+    const float dirPhase = VTOON_XFER_JITTER ? 0.5 * float((pxPos.x + pxPos.y) & 1) : 0.0;
+    [loop] for (int dirIdx = 0; dirIdx < VTOON_XFER_DIRS; ++dirIdx) {
+        float angle = (float(dirIdx) + 0.5 + dirPhase) * (6.28318530718 / float(VTOON_XFER_DIRS));
         float2 dirVec = float2(cos(angle), sin(angle));
         float3 tapAlbedo;
         float tapPreLum;
@@ -186,7 +205,7 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
         float3 dirIrradiance = float3(0.0, 0.0, 0.0);
         float dirGain = 0.0;
         float dirW = 0.0;
-        [loop] for (int sampleIdx = 0; sampleIdx < 3; ++sampleIdx) {
+        [loop] for (int sampleIdx = 0; sampleIdx < VTOON_XFER_SAMPLES; ++sampleIdx) {
             int2 samplePos = pxPos + int2(round(dirVec * (hitDist + float(sampleIdx) * 5.0 * pixelScale)));
             if (!XferProbeGen9(samplePos, pxDepth, ownAlbedo, charBank, slotIdx, scrW, scrH, frameTag, tapAlbedo, tapPreLum, depthW, chromaDist))
                 continue;
@@ -198,6 +217,7 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
             float tapLitCnt = 0.0;
             [unroll] for (int oy = -1; oy <= 1; ++oy) {
                 [unroll] for (int ox = -1; ox <= 1; ++ox) {
+                    if (VTOON_XFER_TAPS == 5 && ((ox == 0) != (oy == 0))) continue; // the cross is left out: centre and corners remain
                     // strided block: a wider footprint smooths the strand detail that each search direction copies
                     int2 sp = clamp(samplePos + int2(ox, oy) * max(int(round(4.0 * pixelScale)), 1), int2(0, 0),
                                     int2(int(scrW) - 1, int(scrH) - 1));
