@@ -23,6 +23,7 @@ REPO = Path(__file__).resolve().parents[1]
 ROOT = REPO.parent  # the work folder: tools/, staging/ and BlenderTools/ live next to the repo
 sys.path.insert(0, str(REPO / "scripts" / "common_tools"))
 
+import deploy_safety_helper  # noqa: E402
 import terminal_progress  # noqa: E402
 import vrc2gtav_i18n as project_i18n  # noqa: E402
 from npc_registry_helper import build_rpf7_open_streaming  # noqa: E402
@@ -194,13 +195,31 @@ def override_dlc_packs(peds: list, samples: dict, report=say) -> None:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def backups_dir():
+    """Where the mod archive a publish replaces is saved: the `backups` folder of vrc2gtav.cfg, `<work>/backups` without a config."""
+    try:
+        import vrc2gtav_paths
+        return vrc2gtav_paths.get_backups_dir()
+    except (ImportError, KeyError, OSError, ValueError, RuntimeError):
+        return WORK.parent / "backups"
+
+
+def save_previous_mod(target):
+    """Same safety net as the Legacy deploy (deploy_safety_helper): the archive about to be replaced goes into this run's backup set
+    (manifest with SHA-256, room checked first, `--no-backup` / VRC2GTAV_NO_BACKUP turn it off). A refusal for lack of room raises before
+    the old mod is touched."""
+    deploy_safety_helper.backup_before_install(
+        target, backups_dir(), ENHANCED, lambda source, copy, label: shutil.copy2(source, copy))
+
+
 def publish(target, folder):
-    """Keep the existing mod intact on a failed repack."""
+    """Keep the existing mod intact on a failed repack, and save it before the new one replaces it."""
     if target.resolve() == (ENHANCED / target.relative_to(MODS)).resolve():
         raise ValueError("Enhanced mods must be separate from the game archives")
     with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
         output = Path(scratch) / target.name
-        build_rpf7_open_streaming(output, folder)
+        build_rpf7_open_streaming(output, folder)  # a failed repack costs no backup and leaves the old mod alone
+        save_previous_mod(target)
         output.replace(target)
 
 

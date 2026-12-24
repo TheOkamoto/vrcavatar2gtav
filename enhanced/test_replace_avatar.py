@@ -262,3 +262,69 @@ class ReinstallTemplateTest(unittest.TestCase):
         source = (Path(__file__).resolve().parent / "replace_avatar.py").read_text(encoding="utf-8")
         self.assertIn('rage("extract", "-o", vanilla_outer, ENHANCED / outer, nested)', source)
         self.assertNotIn('rage("extract", "-o", enhanced_files, nested_path', source)
+
+
+class PublishBackupTest(unittest.TestCase):
+    """publish() saves the mod archive it replaces, like the Legacy deploy does for the game archives."""
+
+    def setUp(self):
+        import deploy_safety_helper
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.game = self.root / "Enhanced"
+        self.mods = self.game / "mods"
+        (self.mods / "x64e.rpf").parent.mkdir(parents=True)
+        self.target = self.mods / "x64e.rpf"
+        self.backups = self.root / "backups"
+        self.source = self.root / "unpacked"
+        self.source.mkdir()
+        self.helper = deploy_safety_helper
+        self.helper.reset_session_for_tests()
+        self.addCleanup(self.helper.reset_session_for_tests)
+        self.patches = contextlib.ExitStack()
+        self.addCleanup(self.patches.close)
+        self.patches.enter_context(patch.multiple(replacement, ENHANCED=self.game, MODS=self.mods, WORK=self.root / "work"))
+        self.patches.enter_context(patch.object(replacement, "backups_dir", lambda: self.backups))
+        self.patches.enter_context(patch.dict(os.environ, {"VRC2GTAV_NO_BACKUP": ""}))
+        self.patches.enter_context(patch.object(
+            replacement, "build_rpf7_open_streaming", lambda output, folder: Path(output).write_bytes(b"NEW MOD")))
+
+    def saved_copies(self):
+        return sorted(self.backups.rglob("*.rpf")) if self.backups.exists() else []
+
+    def test_archive_being_replaced_gets_saved_with_its_manifest(self):
+        self.target.write_bytes(b"OLD MOD")
+        replacement.publish(self.target, self.source)
+        self.assertEqual(self.target.read_bytes(), b"NEW MOD")
+        copies = self.saved_copies()
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_bytes(), b"OLD MOD")
+        self.assertTrue(any(self.backups.rglob("manifest.json")))
+
+    def test_first_install_has_nothing_to_save(self):
+        replacement.publish(self.target, self.source)
+        self.assertEqual(self.target.read_bytes(), b"NEW MOD")
+        self.assertEqual(self.saved_copies(), [])
+
+    def test_no_backup_switch_skips_the_copy(self):
+        self.target.write_bytes(b"OLD MOD")
+        with patch.dict(os.environ, {"VRC2GTAV_NO_BACKUP": "1"}), contextlib.redirect_stdout(StringIO()):
+            replacement.publish(self.target, self.source)
+        self.assertEqual(self.target.read_bytes(), b"NEW MOD")
+        self.assertEqual(self.saved_copies(), [])
+
+    def test_no_room_for_the_copy_leaves_the_old_mod_untouched(self):
+        self.target.write_bytes(b"OLD MOD")
+        with patch.object(self.helper, "backup_before_install", side_effect=self.helper.BackupSpaceError("no room")):
+            with self.assertRaises(self.helper.BackupSpaceError):
+                replacement.publish(self.target, self.source)
+        self.assertEqual(self.target.read_bytes(), b"OLD MOD")
+
+    def test_failed_repack_neither_saves_nor_replaces_anything(self):
+        self.target.write_bytes(b"OLD MOD")
+        with patch.object(replacement, "build_rpf7_open_streaming", side_effect=RuntimeError("repack failed")):
+            with self.assertRaises(RuntimeError):
+                replacement.publish(self.target, self.source)
+        self.assertEqual(self.target.read_bytes(), b"OLD MOD")
+        self.assertEqual(self.saved_copies(), [])
