@@ -72,7 +72,7 @@ class StreamingTest(unittest.TestCase):
 
 
 class KillTreeTest(unittest.TestCase):
-    def test_a_command_that_runs_out_of_time_takes_what_it_started_with_it(self):
+    def test_command_out_of_time_takes_its_children_along(self):
         """Codex 60 (22): only the process was killed and its children kept running (the workers of a mutation check, say)."""
         code = ("import subprocess, sys, time\nchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
                 "print(child.pid, flush=True)\ntime.sleep(60)\n")
