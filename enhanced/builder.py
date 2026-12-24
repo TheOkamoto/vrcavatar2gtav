@@ -38,7 +38,16 @@ def apply_verbosity():
     return verbose
 
 
+def enter_enhanced_mode():
+    """The common builder reads the edition from VRC2GTAV_BUILD_GEN9: it is set here, so an import of main() works like the script, and
+    the processes the builder starts (parallel slots, Blender) inherit it."""
+    os.environ["VRC2GTAV_BUILD_GEN9"] = str(gen9.ENHANCED.resolve())
+    import vrc2gtav_paths
+    vrc2gtav_paths.invalidate_config_cache()
+
+
 def main():
+    enter_enhanced_mode()
     verbose = apply_verbosity()
     with gen9.terminal_progress.progress_bar(lambda: gen9.project_i18n.translate("progress.bar_label")):
         # inside the bar: the notice then reaches the mirrored log file too
@@ -48,6 +57,8 @@ def main():
         # corrupting the live console mirror when the next progress line arrives.
         mirror = os.environ.pop("VRC2GTAV_LOG_FILE", None) if gen9.terminal_progress._active else None
         try:
+            if not {"-h", "--help"} & set(sys.argv):
+                gen9.early_preflight(sys.argv[1:])  # what already tells the install would be refused, before the long build
             return universal_gtav_cli.main(universal_gtav_builder, destination=destination)
         except Exception:
             # Record the traceback before the progress context closes its mirror.
@@ -60,9 +71,5 @@ def main():
 
 
 if __name__ == "__main__":
-    # Propagate the edition to Blender and parallel slot workers too.
-    os.environ["VRC2GTAV_BUILD_GEN9"] = str(gen9.ENHANCED.resolve())
-    import vrc2gtav_paths
-    vrc2gtav_paths.invalidate_config_cache()
     sys.exit(main())
 

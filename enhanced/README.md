@@ -43,11 +43,18 @@ The optional `animator_runtime/startup_parameters.txt` takes one NAME=VALUE per 
 This applies one initial pose to HIGH meshes. Live menu changes are still pending.
 For compatible meshes the Gen9 worker also writes a per-character draw filter in
 `5_rpf_package/VToonTrace.txt`. Regenerate it after changing the mesh or Animator.
-The builder leaves ASI installation and the selection of the active filter to the test launcher.
+After the archives are installed the builder also brings the run-time files to the game folder (the folder that holds `mods`, or
+`VRC2GTAV_ENHANCED_RUNTIME_DIR`), for EVERY avatar it has installed (`mods/vrc2gtav_peds.json`): the six `VToonTrace_*.bin` data files,
+`VToonTrace.txt` (draw filter), `GTAVPhysBones.ini` (chains) and `GTAVView.ini` (point of view), `VToonTrace.ini` (only the keys it lacks,
+yours are never changed) and the two plugins, copied from `staging\enhanced_vtoon` or `VRC2GTAV_ENHANCED_ASI_DIR` when they differ
+(`vtoon\build_trace.bat` builds `VToonTrace.asi`, `asi\build_physbones.bat` builds `GTAVPhysBones.asi`). The data of all avatars lives in the
+same files, so a build is refused, before anything is written, when it would leave out an avatar the installed data still speaks of: build the
+avatars together, in the same builder folder. The game must be closed. Every file the builder replaces is saved first (`backups/enhanced` for
+the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns it off) and a failure puts the old files back.
 
 `--no-deploy` stops before Gen9 conversion. `--no-repack` writes loose Gen9 files under
 `mods/loose` for inspection. Only packed deployments are tracked by `--restore-all`.
-For an isolated build, set VRC2GTAV_ENHANCED_MODS_DIR to a separate output folder.
+For an isolated build, set VRC2GTAV_ENHANCED_MODS_DIR to a separate folder named `mods` (the run-time files go to the folder above it), or to any name together with VRC2GTAV_ENHANCED_RUNTIME_DIR.
 Use the direct replacement commands below for existing packages.
 
 ## Replace a built avatar

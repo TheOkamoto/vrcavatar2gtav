@@ -748,15 +748,85 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "Os arquivos de execução já estavam atualizados",
         "ja": "実行時ファイルはすでに最新でした",
     },
-    "enhanced.runtime_missing_package": {
-        "en": "Run-time data NOT updated: the package of {peds} is not in {path}. Build those avatars again with this builder so every installed avatar goes into the data files.",
-        "pt": "Dados de execução NÃO atualizados: o pacote de {peds} não está em {path}. Gere esses avatares de novo com este builder para que todos os avatares instalados entrem nos arquivos de dados.",
-        "ja": "実行時データは更新されませんでした: {peds} のパッケージが {path} にありません。インストール済みの全アバターをデータファイルに含めるため、このビルダーでそれらを再ビルドしてください。",
-    },
     "enhanced.runtime_plugin_missing": {
-        "en": "{name} not found in {path}: copy the compiled plugin to the game folder by hand (enhanced/vtoon/build_trace.bat builds it)",
-        "pt": "{name} não encontrado em {path}: copie o plugin compilado para a pasta do jogo à mão (enhanced/vtoon/build_trace.bat o compila)",
-        "ja": "{path} に {name} が見つかりません。コンパイル済みのプラグインを手動でゲームフォルダにコピーしてください（enhanced/vtoon/build_trace.bat でビルドできます）",
+        "en": "{name} not found in {path}: copy the compiled plugin to the game folder by hand ({builder} builds it)",
+        "pt": "{name} não encontrado em {path}: copie o plugin compilado para a pasta do jogo à mão ({builder} o compila)",
+        "ja": "{path} に {name} が見つかりません。コンパイル済みのプラグインを手動でゲームフォルダにコピーしてください（{builder} でビルドできます）",
+    },
+    "enhanced.runtime_direct": {
+        "en": "This command does not touch the run-time files (data, draw filter, chains, plugins): use enhanced\\builder.bat to build and install together.",
+        "pt": "Este comando não mexe nos arquivos de execução (dados, filtro de desenho, cadeias, plugins): use enhanced\\builder.bat para construir e instalar juntos.",
+        "ja": "このコマンドは実行時ファイル（データ、描画フィルタ、チェーン、プラグイン）を変更しません。構築とインストールをまとめて行うには enhanced\\builder.bat を使用してください。",
+    },
+    "enhanced.runtime_invalid": {
+        "en": "The run-time data cannot be built: {reason}. Nothing was changed.",
+        "pt": "Os dados de execução não podem ser montados: {reason}. Nada foi alterado.",
+        "ja": "実行時データを作成できません: {reason}。何も変更されていません。",
+    },
+    "enhanced.runtime_unknown_installed": {
+        "en": "The run-time data in {path} speaks of avatars this build would leave out ({names}): they would lose their VToon and chains. Build them in the same batch, in this builder folder. Nothing was changed.",
+        "pt": "Os dados de execução em {path} falam de avatares que este build deixaria de fora ({names}): eles perderiam o VToon e as cadeias. Construa todos no mesmo lote, nesta pasta do builder. Nada foi alterado.",
+        "ja": "{path} の実行時データには、このビルドで除外されてしまうアバター（{names}）が含まれています。VToon とチェーンが失われます。同じバッチで、このビルダーフォルダ内で一緒に構築してください。何も変更されていません。",
+    },
+    "enhanced.runtime_incomplete": {
+        "en": "The run-time data cannot describe every installed avatar: {problems}. Build these avatars again, in the same batch and in this builder folder ({path}), so each one has its current package. Nothing was changed.",
+        "pt": "Os dados de execução não conseguem descrever todos os avatares instalados: {problems}. Construa esses avatares de novo, no mesmo lote e nesta pasta do builder ({path}), para que cada um tenha o pacote atual. Nada foi alterado.",
+        "ja": "インストール済みのすべてのアバターを実行時データに含められません: {problems}。それぞれが現在のパッケージを持つよう、同じバッチで、このビルダーフォルダ（{path}）内で再構築してください。何も変更されていません。",
+    },
+    "enhanced.runtime_problem_missing": {
+        "en": "no package: {peds}",
+        "pt": "sem pacote: {peds}",
+        "ja": "パッケージなし: {peds}",
+    },
+    "enhanced.runtime_problem_changed": {
+        "en": "package different from the installed one: {peds}",
+        "pt": "pacote diferente do instalado: {peds}",
+        "ja": "インストール済みと異なるパッケージ: {peds}",
+    },
+    "enhanced.runtime_problem_unusable": {
+        "en": "no draw filter (no mesh the VToon accepts): {peds}",
+        "pt": "sem filtro de desenho (nenhuma malha que o VToon aceite): {peds}",
+        "ja": "描画フィルタなし（VToon が受け付けるメッシュがありません）: {peds}",
+    },
+    "enhanced.runtime_failed": {
+        "en": "The archives are installed, but the run-time data in {path} could not be updated: {reason}. The VToon data, draw filter and chains there are the previous ones: fix the cause and build again.",
+        "pt": "Os arquivos estão instalados, mas os dados de execução em {path} não puderam ser atualizados: {reason}. Os dados do VToon, o filtro de desenho e as cadeias de lá são os anteriores: corrija a causa e construa de novo.",
+        "ja": "アーカイブはインストールされましたが、{path} の実行時データを更新できませんでした: {reason}。そこの VToon データ、描画フィルタ、チェーンは以前のままです。原因を修正して再度構築してください。",
+    },
+    "enhanced.runtime_removed": {
+        "en": "No avatar of the builder is installed any more: run-time data removed ({files})",
+        "pt": "Nenhum avatar do builder está mais instalado: dados de execução removidos ({files})",
+        "ja": "ビルダーのアバターがインストールされていないため、実行時データを削除しました（{files}）",
+    },
+    "enhanced.runtime_stripped": {
+        "en": "Restored {peds}: their chains and point of view were taken out of the run-time files ({files}); the data files are left as they are (the other avatars have no package here to rebuild them)",
+        "pt": "Restaurado {peds}: as cadeias e o ponto de vista foram retirados dos arquivos de execução ({files}); os arquivos de dados ficam como estão (os outros avatares não têm pacote aqui para refazê-los)",
+        "ja": "{peds} を復元しました。チェーンと視点を実行時ファイル（{files}）から削除しました。データファイルはそのままです（他のアバターのパッケージがここにないため再作成できません）",
+    },
+    "enhanced.game_running": {
+        "en": "GTA V Enhanced is running. Close it first: it locks the archives and the plugins this builder replaces. Nothing was changed.",
+        "pt": "O GTA V Enhanced está aberto. Feche-o primeiro: ele trava os arquivos e os plugins que este builder substitui. Nada foi alterado.",
+        "ja": "GTA V Enhanced が起動中です。先に終了してください。このビルダーが置き換えるアーカイブとプラグインがロックされます。何も変更されていません。",
+    },
+    "enhanced.runtime_root_ambiguous": {
+        "en": "The mods folder {mods} is not named 'mods', so the run-time files (plugins, data, chains) would go to {parent}, a folder it may share with other mods folders. Set VRC2GTAV_ENHANCED_RUNTIME_DIR to the folder that must receive them. Nothing was changed.",
+        "pt": "A pasta de mods {mods} não se chama 'mods', então os arquivos de execução (plugins, dados, cadeias) iriam para {parent}, uma pasta que ela pode dividir com outras pastas de mods. Defina VRC2GTAV_ENHANCED_RUNTIME_DIR com a pasta que deve recebê-los. Nada foi alterado.",
+        "ja": "mods フォルダ {mods} の名前が 'mods' ではないため、実行時ファイル（プラグイン、データ、チェーン）は他の mods フォルダと共有される可能性のある {parent} に置かれます。受け取るフォルダを VRC2GTAV_ENHANCED_RUNTIME_DIR に設定してください。何も変更されていません。",
+    },
+    "enhanced.installed_archive_missing": {
+        "en": "The installed {archive} is missing, but this builder's registry lists {peds} in it. Building {batch} alone would start from the original archive and send them back to the originals. Build them together or restore them first. Nothing was changed.",
+        "pt": "O {archive} instalado não existe, mas o registro deste builder lista {peds} nele. Construir só {batch} partiria do arquivo original e devolveria os outros aos originais. Construa todos juntos ou restaure-os antes. Nada foi alterado.",
+        "ja": "インストール済みの {archive} が見つかりませんが、このビルダーの登録には {peds} が含まれています。{batch} だけを構築すると元のアーカイブから始まり、他のアバターが元に戻ります。まとめて構築するか、先に復元してください。何も変更されていません。",
+    },
+    "enhanced.no_room": {
+        "en": "Not enough room for {what} on {path}: about {need} GB needed, {free} GB free. Nothing was changed.",
+        "pt": "Sem espaço para {what} em {path}: cerca de {need} GB necessários, {free} GB livres. Nada foi alterado.",
+        "ja": "{path} に {what} の空き容量が足りません。約 {need} GB 必要ですが、空きは {free} GB です。何も変更されていません。",
+    },
+    "enhanced.dlc_search_failed": {
+        "en": "The search for {ped} in {path} failed: {error}. Nothing was changed.",
+        "pt": "A busca de {ped} em {path} falhou: {error}. Nada foi alterado.",
+        "ja": "{path} での {ped} の検索に失敗しました: {error}。何も変更されていません。",
     },
     "builder.verbosity_notice": {
         "en": "Detailed output is on. Use --quiet to hide the details.",

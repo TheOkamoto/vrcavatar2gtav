@@ -1,6 +1,7 @@
 """Check the builder's game boundary without invoking Blender or writing an RPF."""
 import contextlib
 import io
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -21,6 +22,9 @@ class BuilderTest(unittest.TestCase):
         self.build = stack.enter_context(patch.object(builder.universal_gtav_builder,
             "build_and_deploy_npc_from_source", return_value=self.result))
         self.replace = stack.enter_context(patch.object(builder.gen9, "replace", return_value=0))
+        stack.enter_context(patch.object(builder.gen9, "early_preflight"))  # the checks of the game folder have their own tests
+        stack.enter_context(patch.dict(os.environ))  # main() sets the edition for the processes it starts: not for the next test
+        stack.enter_context(patch.object(builder, "enter_enhanced_mode"))
         for name in ("restore_peds_to_vanilla", "repack_and_deploy_built_peds"):
             stack.enter_context(patch.object(vanilla, name, side_effect=AssertionError(name)))
 

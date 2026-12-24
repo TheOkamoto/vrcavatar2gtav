@@ -1,13 +1,12 @@
-"""Run-time files of the Enhanced mod: data files, draw filter, chains, ini defaults and plugins (no game, no Blender)."""
+"""Run-time files of the Enhanced mod: merges, validation, the all-or-nothing publication and the plugins (no game, no Blender)."""
 
-import contextlib
+import os
+import struct
 import tempfile
 import unittest
-from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
 
-from enhanced import replace_avatar as replacement
+from enhanced import replace_avatar  # noqa: F401  (puts scripts/common_tools on sys.path)
 from enhanced import runtime_sync as sync
 
 
@@ -15,46 +14,67 @@ PHYSBONES_ONE = """; header
 [General]
 enabled = 1
 target_ped_model = player_zero
+collisions = 1
+velocity_scale = 1.0
 chain_count = 2
 blink_count = 1
 mouth_count = 0
 constraint_count = 0
 
 [Chain_0]
+model = player_zero
 bone = Hair_A
 
 [Chain_1]
+model = player_zero
 bone = Hair_B
 
 [Blink_0]
+model = player_zero
 shape = eye
 """
 PHYSBONES_TWO = """; header
 [General]
 enabled = 1
 target_ped_model = ig_amandatownley
+collisions = 1
 chain_count = 1
 blink_count = 0
 mouth_count = 1
 constraint_count = 1
 
 [Chain_0]
+model = ig_amandatownley
 bone = Tail
 
 [Mouth_0]
+model = ig_amandatownley
 shape = jaw
 
 [Constraint_0]
+model = ig_amandatownley
 kind = look
 """
+FILTER_TEXT = "7116\nvtoon-forward\n7116 72 1\n"
+
+
+def ids_of(entries):
+    return {ped: index + 1 for index, (ped, _folder) in enumerate(entries)}
 
 
 def fake_generate(entries, scratch, with_fur=False):
     names = [*sync.DATA_FILES, *([sync.FUR_FILE[0]] if with_fur else [])]
     for name in names:
         (Path(scratch) / name).write_bytes(f"DATA {name} {[ped for ped, _folder in entries]}".encode())
+    write_profiles(Path(scratch) / "vtoon_profiles.bin", list(ids_of(entries).values()))  # the real header: the next run reads it back
     return {**{target: Path(scratch) / source for source, target in sync.DATA_FILES.items()},
             **({sync.FUR_FILE[1]: Path(scratch) / sync.FUR_FILE[0]} if with_fur else {})}
+
+
+def write_profiles(path, ids):
+    """A profile file header of the real layout: 16 words (the second is the number of banks), then the character ids."""
+    header = struct.pack("<16I", 0x464F5250, len(ids), 29, 16, *([0] * 12))
+    Path(path).write_bytes(header + struct.pack(f"<{len(ids)}I", *ids) + bytes(4 * (-len(ids) % 4)))
 
 
 class MergeTest(unittest.TestCase):
@@ -64,20 +84,73 @@ class MergeTest(unittest.TestCase):
         merged = sync.merge_draw_filters([first, second]).splitlines()
         self.assertEqual(merged, ["24", "7116", "46122", "vtoon-forward", "24 64 1280", "57999 72 838800", "7116 72 117792"])
 
+    def test_draw_filter_without_mode_is_refused(self):
+        with self.assertRaises(sync.RuntimeRefused):
+            sync.merge_draw_filters(["7116\n7116 72 1\n"])
+
+    def test_draw_filters_over_the_plugin_limits_are_refused(self):
+        many_counts = "\n".join(str(number) for number in range(1, sync.MAX_COUNTS + 2)) + "\nvtoon-forward\n"
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.merge_draw_filters([many_counts])
+        self.assertEqual(caught.exception.key, "runtime_invalid")
+        many_geometries = "5\nvtoon-forward\n" + "\n".join(f"5 72 {size}" for size in range(sync.MAX_GEOMETRIES + 1)) + "\n"
+        with self.assertRaises(sync.RuntimeRefused):
+            sync.merge_draw_filters([many_geometries])
+        at_the_limit = "\n".join(str(number) for number in range(1, sync.MAX_COUNTS + 1)) + "\nvtoon-forward\n"
+        self.assertIn("vtoon-forward", sync.merge_draw_filters([at_the_limit]))  # the limit itself fits
+
+    def test_two_filters_that_fit_alone_but_not_together_are_refused(self):
+        first = "\n".join(str(number) for number in range(1, 41)) + "\nvtoon-forward\n"
+        second = "\n".join(str(number) for number in range(100, 140)) + "\nvtoon-forward\n"
+        sync.merge_draw_filters([first])
+        sync.merge_draw_filters([second])
+        with self.assertRaises(sync.RuntimeRefused):
+            sync.merge_draw_filters([first, second])
+
     def test_physbones_join_renumbers_and_lists_the_peds(self):
         merged = sync.merge_physbones([PHYSBONES_ONE, PHYSBONES_TWO])
         self.assertIn("target_ped_model = player_zero,ig_amandatownley", merged)
-        self.assertIn("chain_count = 3", merged)
-        self.assertIn("blink_count = 1", merged)
-        self.assertIn("mouth_count = 1", merged)
-        self.assertIn("constraint_count = 1", merged)
+        for line in ("chain_count = 3", "blink_count = 1", "mouth_count = 1", "constraint_count = 1"):
+            self.assertIn(line, merged)
         self.assertEqual([line for line in merged.splitlines() if line.startswith("[")],
                          ["[General]", "[Chain_0]", "[Chain_1]", "[Chain_2]", "[Blink_0]", "[Mouth_0]", "[Constraint_0]"])
         self.assertTrue(merged.startswith("; header"))
 
+    def test_physbones_counts_missing_in_the_first_package_are_added(self):
+        first = "[General]\nenabled = 1\ntarget_ped_model = player_zero\nchain_count = 1\n\n[Chain_0]\nmodel = player_zero\n"
+        merged = sync.merge_physbones([first, PHYSBONES_TWO])
+        self.assertIn("mouth_count = 1", merged)
+        self.assertIn("constraint_count = 1", merged)
+        self.assertEqual(merged.count("constraint_count"), 1)
+
+    def test_physbones_options_of_the_installed_file_survive(self):
+        installed = "[General]\nenabled = 0\ntarget_ped_model = old\ncollisions = 0\nvelocity_scale = 0.75\ndebug_trace = 1\n"
+        merged = sync.merge_physbones([PHYSBONES_ONE], installed)
+        for kept in ("enabled = 0", "collisions = 0", "velocity_scale = 0.75", "debug_trace = 1"):
+            self.assertIn(kept, merged)
+        self.assertIn("target_ped_model = player_zero", merged)  # the list of peds follows the new content
+        self.assertIn("chain_count = 2", merged)
+
     def test_physbones_without_general_section_raises_error(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(sync.RuntimeRefused):
             sync.merge_physbones(["[Chain_0]\nbone = x\n"])
+
+    def test_restored_ped_leaves_the_chains(self):
+        merged = sync.merge_physbones([PHYSBONES_ONE, PHYSBONES_TWO])
+        stripped = sync.strip_physbones(merged, {"player_zero"})
+        self.assertNotIn("model = player_zero", stripped)
+        self.assertIn("target_ped_model = ig_amandatownley", stripped)
+        for line in ("chain_count = 1", "blink_count = 0", "mouth_count = 1", "constraint_count = 1"):
+            self.assertIn(line, stripped)
+
+    def test_view_sections_join_per_ped_and_leave_with_the_ped(self):
+        merged = sync.merge_view(["[player_zero]\nview = 1, 2, 3\n", "[ig_denise]\nview = 4, 5, 6\n[player_zero]\nview = 9, 9, 9\n"])
+        self.assertEqual(merged.count("[player_zero]"), 1)
+        self.assertIn("view = 9, 9, 9", merged)  # the later package wins
+        self.assertIn("[ig_denise]", merged)
+        self.assertNotIn("player_zero", sync.strip_view(merged, {"player_zero"}))
+        self.assertIsNone(sync.merge_view([]))
+        self.assertIsNone(sync.strip_view("[player_zero]\nview = 1, 2, 3\n", {"player_zero"}))
 
     def test_ini_defaults_add_only_the_missing_keys(self):
         defaults = "[Global]\nfur = 1\noutline_px = 1.5\nflat_light = 1\n"
@@ -86,6 +159,23 @@ class MergeTest(unittest.TestCase):
         self.assertIn("outline_px = 3.0", merged)
         self.assertEqual(merged.count("flat_light"), 1)
         self.assertEqual(sync.merge_ini_defaults(merged, defaults), merged)
+
+    def test_ini_with_lowercase_section_gets_no_second_section(self):
+        merged = sync.merge_ini_defaults("[global]\r\nfur = 0\r\n", "[Global]\nfur = 1\nflat_light = 1\n")
+        self.assertEqual(merged.lower().count("[global]"), 1)
+        self.assertIn("flat_light = 1\r\n", merged)  # the line ending of the file is the one used
+
+    def test_key_in_another_section_does_not_count(self):
+        merged = sync.merge_ini_defaults("[Other]\nfur = 5\n\n[Global]\nalpha_boost = 1\n", "[Global]\nfur = 1\n")
+        self.assertIn("[Global]\nfur = 1\nalpha_boost = 1", merged)
+        self.assertIn("[Other]\nfur = 5", merged)
+
+    def test_ini_keeps_the_bytes_the_user_wrote(self):
+        original = "\xef\xbb\xbf[Global]\r\n; configura\xc3\xa7\xc3\xa3o\r\nfur = 0\r\n"  # a BOM and an accent, as latin-1 text
+        merged = sync.merge_ini_defaults(original, "[Global]\nfur = 1\nflat_light = 1\n")
+        self.assertTrue(merged.startswith("\xef\xbb\xbf[Global]"))
+        self.assertIn("; configura\xc3\xa7\xc3\xa3o", merged)
+        self.assertIn("flat_light = 1", merged)
 
     def test_ini_without_global_section_gets_one(self):
         merged = sync.merge_ini_defaults("; nothing here\n", "[Global]\nfur = 1\n")
@@ -99,6 +189,129 @@ class MergeTest(unittest.TestCase):
                 if "=" in line and not line.startswith(";")]
         self.assertIn("fur", keys)
         self.assertEqual(len(keys), len(set(keys)))
+
+
+class CoverageTest(unittest.TestCase):
+    """The installed data must not lose an avatar: a build that would leave one out is refused."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def install(self, ids=(1, 2, 3), models=("player_zero", "player_one", "player_two")):
+        write_profiles(self.root / "VToonTrace_profiles.bin", list(ids))
+        chains = "[General]\nenabled = 1\ntarget_ped_model = " + ",".join(models) + "\n" + "".join(
+            f"\n[Chain_{index}]\nmodel = {name}\n" for index, name in enumerate(models))
+        (self.root / "GTAVPhysBones.ini").write_text(chains, "utf-8")
+
+    def test_reads_the_ids_and_the_models_of_the_installed_data(self):
+        self.install()
+        found = sync.installed_runtime(self.root)
+        self.assertEqual(found["ids"], {1, 2, 3})
+        self.assertEqual(found["models"], {"player_zero", "player_one", "player_two"})
+        self.assertFalse(found["unreadable"])
+
+    def test_nothing_installed_covers_anything(self):
+        sync.check_covered(self.root, ["player_zero"])
+
+    def test_build_of_one_avatar_over_five_installed_is_refused(self):
+        self.install(ids=(1, 2, 3, 4, 5), models=("player_zero", "player_one", "player_two", "ig_amandatownley", "ig_denise"))
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.check_covered(self.root, ["player_zero"])
+        self.assertEqual(caught.exception.key, "runtime_unknown_installed")
+        self.assertIn("ig_denise", caught.exception.values["names"])
+        self.assertIn("ig_amandatownley", caught.exception.values["names"])
+
+    def test_build_that_holds_every_installed_avatar_goes_ahead(self):
+        self.install()
+        sync.check_covered(self.root, ["player_zero", "player_one", "player_two", "ig_denise"])
+
+    def test_without_models_the_char_ids_decide(self):
+        write_profiles(self.root / "VToonTrace_profiles.bin", [1, 2, 7])
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.check_covered(self.root, ["player_zero"], {"player_zero": 1})
+        self.assertIn("char id 2", caught.exception.values["names"])
+        sync.check_covered(self.root, ["first", "second", "third"], {"first": 1, "second": 2, "third": 7})
+
+    def test_avatar_that_was_just_restored_may_leave_the_data(self):
+        self.install(ids=(1, 2, 3), models=("player_zero", "player_one", "player_two"))
+        sync.check_covered(self.root, ["player_zero", "player_one"], dropping={"player_two"})
+        with self.assertRaises(sync.RuntimeRefused):  # an avatar that is not leaving still has to be there
+            sync.check_covered(self.root, ["player_zero"], dropping={"player_two"})
+
+    def test_unreadable_profile_file_is_refused_not_overwritten(self):
+        (self.root / "VToonTrace_profiles.bin").write_bytes(b"not a profile file")
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.check_covered(self.root, ["player_zero"])
+        self.assertEqual(caught.exception.key, "runtime_invalid")
+
+
+class PublishAllTest(unittest.TestCase):
+    """All the files or none: a swap that fails puts the ones already done back."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.source = self.root / "source"
+        self.game = self.root / "game"
+        self.source.mkdir()
+        self.game.mkdir()
+        self.names = ["first.bin", "second.bin", "third.bin", "fourth.bin"]
+        for name in self.names:
+            (self.source / name).write_bytes(f"NEW {name}".encode())
+        for name in self.names[:3]:
+            (self.game / name).write_bytes(f"OLD {name}".encode())  # the fourth does not exist yet
+        self.pairs = [(self.source / name, self.game / name) for name in self.names]
+
+    def failing_at(self, count):
+        calls = []
+
+        def replace(source, target):
+            calls.append((Path(source).name, Path(target).name))
+            if len(calls) == count:
+                raise PermissionError("locked by the game")
+            os.replace(source, target)
+        return replace, calls
+
+    def snapshot(self):
+        return {item.name: item.read_bytes() for item in sorted(self.game.iterdir())}
+
+    def test_all_swaps_succeed(self):
+        changed = sync.publish_all(self.pairs)
+        self.assertEqual(changed, self.names)
+        self.assertEqual(self.snapshot(), {name: f"NEW {name}".encode() for name in self.names})  # no .new or .old left
+
+    def test_every_failure_point_restores_the_folder(self):
+        before = {name: f"OLD {name}".encode() for name in self.names[:3]}
+        for count in range(1, 8):  # each swap is two renames (the old one aside, the new one in), one for the file that did not exist
+            with self.subTest(failing_replace=count):
+                for name in self.names[:3]:
+                    (self.game / name).write_bytes(before[name])
+                (self.game / self.names[3]).unlink(missing_ok=True)
+                replace, _calls = self.failing_at(count)
+                with self.assertRaises(PermissionError):
+                    sync.publish_all(self.pairs, replace)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_file_already_equal_is_not_touched(self):
+        (self.game / "first.bin").write_bytes(b"NEW first.bin")
+        replace, calls = self.failing_at(99)
+        sync.publish_all(self.pairs, replace)
+        self.assertNotIn("first.bin", [target for _source, target in calls])
+
+    def test_the_old_file_of_failed_swap_stays_beside_the_target_when_restore_fails(self):
+        def replace(source, target):
+            if Path(target).name == "second.bin" and Path(source).name.endswith(".new"):
+                raise PermissionError("locked")
+            if Path(source).name == "first.bin.old":
+                raise PermissionError("cannot put back")
+            os.replace(source, target)
+
+        with self.assertRaises(PermissionError):
+            sync.publish_all(self.pairs, replace)
+        self.assertTrue((self.game / "first.bin.old").is_file())  # the way back by hand
 
 
 class SyncTest(unittest.TestCase):
@@ -115,21 +328,63 @@ class SyncTest(unittest.TestCase):
         for ped, text in (("player_zero", PHYSBONES_ONE), ("ig_amandatownley", PHYSBONES_TWO)):
             folder = self.root / "npcs" / ped
             (folder / "5_rpf_package").mkdir(parents=True)
-            (folder / "5_rpf_package" / "VToonTrace.txt").write_text("7116\nvtoon-forward\n7116 72 1\n", "ascii")
+            (folder / "3_textures_gtav").mkdir()
+            (folder / "3_textures_gtav" / "atlas_manifest.json").write_text("{}")
+            (folder / "5_rpf_package" / "VToonTrace.txt").write_text(FILTER_TEXT, "ascii")
             (folder / "5_rpf_package" / "GTAVPhysBones.ini").write_text(text, "utf-8")
+            (folder / "5_rpf_package" / "GTAVView.ini").write_text(f"[{ped}]\nview = 0.1, 0.2, 0.3\n", "utf-8")
             self.entries.append((ped, folder))
 
-    def run_sync(self, generate=fake_generate):
-        return sync.sync_runtime(self.game, self.entries, self.plugins, generate=generate)
+    def run_sync(self, generate=fake_generate, replace=os.replace):
+        return sync.sync_runtime(self.game, self.entries, self.plugins, generate=generate, replace=replace, ids_of=ids_of)
 
     def test_everything_gets_published_and_second_run_changes_nothing(self):
         first = self.run_sync()
-        for name in (*sync.DATA_FILES.values(), "VToonTrace.txt", "GTAVPhysBones.ini", "VToonTrace.ini", "VToonTrace.asi", "GTAVPhysBones.asi"):
+        every_name = (*sync.DATA_FILES.values(), "VToonTrace.txt", "GTAVPhysBones.ini", "GTAVView.ini", "VToonTrace.ini", *sync.PLUGINS)
+        for name in every_name:
             self.assertTrue((self.game / name).is_file(), name)
             self.assertIn(name, first["changed"])
         self.assertEqual((self.game / "VToonTrace.asi").read_bytes(), b"ASI ONE")
         self.assertEqual(self.run_sync(), {"changed": [], "missing_plugins": []})
-        self.assertEqual([item.name for item in self.game.iterdir() if item.name.startswith(".")], [])  # no scratch folder left
+        self.assertEqual([item.name for item in self.game.iterdir() if item.name.startswith(".") or item.suffix in (".new", ".old")], [])
+
+    def test_the_profile_file_goes_after_the_data_described_and_the_plugins_last(self):
+        order = []
+
+        def recording(source, target):
+            if Path(target).suffix not in (".old", ".new"):
+                order.append(Path(target).name)
+            os.replace(source, target)
+
+        self.run_sync(replace=recording)
+        self.assertLess(order.index("VToonTrace_panels.bin"), order.index("VToonTrace_profiles.bin"))
+        self.assertLess(order.index("VToonTrace_emission.bin"), order.index("VToonTrace_profiles.bin"))
+        self.assertEqual(order[-2:], list(sync.PLUGINS))
+
+    def test_swap_that_fails_midway_leaves_every_old_file(self):
+        self.run_sync()
+        before = {item.name: item.read_bytes() for item in self.game.iterdir()}
+        (self.plugins / "VToonTrace.asi").write_bytes(b"ASI NEWER")  # the new plugin is the last swap
+        (self.entries[0][1] / "5_rpf_package" / "VToonTrace.txt").write_text("7116\n9999\nvtoon-forward\n7116 72 1\n", "ascii")
+
+        def replace(source, target):
+            if Path(target).name == "VToonTrace.asi" and Path(source).name.endswith(".new"):
+                raise PermissionError("the game has the plugin open")
+            os.replace(source, target)
+
+        with self.assertRaises(PermissionError):
+            self.run_sync(generate=lambda entries, scratch: fake_generate(entries, scratch, with_fur=True), replace=replace)
+        self.assertEqual({item.name: item.read_bytes() for item in self.game.iterdir()}, before)
+
+    def test_installed_chain_options_survive_build(self):
+        self.game.mkdir()
+        (self.game / "GTAVPhysBones.ini").write_text(
+            "[General]\nenabled = 1\ntarget_ped_model = player_zero\ncollisions = 0\ndebug_trace = 1\n", "utf-8")
+        self.run_sync()
+        text = (self.game / "GTAVPhysBones.ini").read_text("utf-8")
+        self.assertIn("collisions = 0", text)
+        self.assertIn("debug_trace = 1", text)
+        self.assertIn("target_ped_model = player_zero,ig_amandatownley", text)
 
     def test_user_values_inside_the_ini_survive(self):
         self.game.mkdir()
@@ -138,7 +393,7 @@ class SyncTest(unittest.TestCase):
         text = (self.game / "VToonTrace.ini").read_text("ascii")
         self.assertIn("fur = 0", text)
         self.assertIn("ouline_px = 9", text)
-        self.assertIn("outline_px = 1.5", text)  # a key the user did not have comes from the defaults
+        self.assertIn("outline_px = 1.5", text)
 
     def test_ini_with_every_key_stays_untouched(self):
         self.game.mkdir()
@@ -146,6 +401,14 @@ class SyncTest(unittest.TestCase):
         (self.game / "VToonTrace.ini").write_bytes(every_key.encode("ascii"))
         self.run_sync()
         self.assertEqual((self.game / "VToonTrace.ini").read_bytes(), every_key.encode("ascii"))
+
+    def test_ini_in_ansi_with_accents_is_not_failure(self):
+        self.game.mkdir()
+        (self.game / "VToonTrace.ini").write_bytes("[Global]\r\n; configura\xe7\xe3o\r\nfur = 0\r\n".encode("latin-1"))
+        self.run_sync()
+        text = (self.game / "VToonTrace.ini").read_bytes()
+        self.assertIn("configura\xe7\xe3o".encode("latin-1"), text)
+        self.assertIn(b"outline_px = 1.5", text)
 
     def test_stale_fur_file_gets_removed_without_fur_avatar(self):
         self.game.mkdir()
@@ -167,8 +430,35 @@ class SyncTest(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             self.run_sync(generate=broken)
-        self.assertEqual((self.game / "VToonTrace_panels.bin").read_bytes(), b"OLD PANELS")
         self.assertEqual(sorted(item.name for item in self.game.iterdir()), ["VToonTrace_panels.bin"])
+        self.assertEqual((self.game / "VToonTrace_panels.bin").read_bytes(), b"OLD PANELS")
+
+    def test_build_that_would_drop_installed_avatar_writes_nothing(self):
+        self.game.mkdir()
+        write_profiles(self.game / "VToonTrace_profiles.bin", [1, 2, 3])
+        (self.game / "GTAVPhysBones.ini").write_text(PHYSBONES_ONE.replace("player_zero", "player_two"), "utf-8")
+        before = {item.name: item.read_bytes() for item in self.game.iterdir()}
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            self.run_sync()
+        self.assertEqual(caught.exception.key, "runtime_unknown_installed")
+        self.assertEqual({item.name: item.read_bytes() for item in self.game.iterdir()}, before)
+
+    def test_remaining_avatars_make_the_data_again_after_restore(self):
+        self.run_sync()  # both avatars installed
+        remaining = self.entries[:1]
+        with self.assertRaises(sync.RuntimeRefused):  # without saying one left, the data would lose it
+            sync.sync_runtime(self.game, remaining, self.plugins, generate=fake_generate, ids_of=ids_of)
+        result = sync.sync_runtime(self.game, remaining, self.plugins, generate=fake_generate, ids_of=ids_of, dropping={"ig_amandatownley"})
+        self.assertIn("VToonTrace_profiles.bin", result["changed"])
+        self.assertEqual(sync.installed_runtime(self.game)["models"], {"player_zero"})
+        self.assertEqual(sync.installed_runtime(self.game)["ids"], {1})
+
+    def test_too_many_avatars_are_refused_before_generating(self):
+        generated = []
+        crowd = [(f"ig_{index}", self.entries[0][1]) for index in range(sync.MAX_AVATARS + 1)]
+        with self.assertRaises(sync.RuntimeRefused):
+            sync.sync_runtime(self.game, crowd, self.plugins, generate=lambda entries, scratch: generated.append(1), ids_of=ids_of)
+        self.assertEqual(generated, [])
 
     def test_missing_plugin_gets_reported_only_without_installed_copy(self):
         (self.plugins / "GTAVPhysBones.asi").unlink()
@@ -177,13 +467,43 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.run_sync()["missing_plugins"], [])
         self.assertEqual((self.game / "GTAVPhysBones.asi").read_bytes(), b"INSTALLED")
 
-    def test_runtime_files_lists_only_what_exists(self):
+    def test_runtime_files_list_what_exists_plugins_included(self):
         self.assertEqual(sync.runtime_files(self.game), [])
         self.run_sync()
         names = {item.name for item in sync.runtime_files(self.game)}
-        self.assertIn("VToonTrace_panels.bin", names)
-        self.assertIn("GTAVPhysBones.ini", names)
-        self.assertNotIn("VToonTrace.asi", names)  # a copy of a compiled file: not backed up
+        for name in ("VToonTrace_panels.bin", "GTAVPhysBones.ini", "GTAVView.ini", "VToonTrace.asi", "GTAVPhysBones.asi"):
+            self.assertIn(name, names)
+
+
+class RestoreTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.game = Path(folder.name)
+        (self.game / "GTAVPhysBones.ini").write_text(sync.merge_physbones([PHYSBONES_ONE, PHYSBONES_TWO]), "utf-8")
+        (self.game / "GTAVView.ini").write_text("[player_zero]\nview = 1, 2, 3\n\n[ig_denise]\nview = 4, 5, 6\n", "utf-8")
+        for name in (*sync.DATA_FILES.values(), "VToonTrace.txt", "VToonTrace.ini", *sync.PLUGINS):
+            (self.game / name).write_bytes(b"X")
+
+    def test_restored_ped_leaves_the_chains_and_the_view(self):
+        changed = sync.strip_peds(self.game, {"player_zero"})
+        self.assertEqual(sorted(changed), ["GTAVPhysBones.ini", "GTAVView.ini"])
+        self.assertNotIn("model = player_zero", (self.game / "GTAVPhysBones.ini").read_text("utf-8"))
+        self.assertNotIn("player_zero", (self.game / "GTAVView.ini").read_text("utf-8"))
+        self.assertEqual(sync.strip_peds(self.game, {"player_zero"}), [])  # nothing left to take out
+
+    def test_the_last_view_section_takes_the_whole_file(self):
+        sync.strip_peds(self.game, {"player_zero", "ig_denise"})
+        self.assertFalse((self.game / "GTAVView.ini").exists())
+
+    def test_removing_the_data_keeps_the_user_ini_and_the_plugins(self):
+        removed = sync.remove_runtime_data(self.game)
+        self.assertIn("VToonTrace_profiles.bin", removed)
+        self.assertIn("GTAVPhysBones.ini", removed)
+        for kept in ("VToonTrace.ini", *sync.PLUGINS):
+            self.assertTrue((self.game / kept).is_file(), kept)
+        for gone in (*sync.DATA_FILES.values(), "VToonTrace.txt", "GTAVPhysBones.ini", "GTAVView.ini"):
+            self.assertFalse((self.game / gone).exists(), gone)
 
 
 class GeneratorWiringTest(unittest.TestCase):
@@ -196,8 +516,7 @@ class GeneratorWiringTest(unittest.TestCase):
                 fake_generate([], Path(command[5]).parent)
 
             entries = [("player_zero", Path("a")), ("player_one", Path("b")), ("ig_denise", Path("c"))]
-            with patch.object(sync.subprocess, "run", fake_run):
-                produced = sync.generate_data(entries, Path(folder), python="python")
+            produced = sync.generate_data(entries, Path(folder), python="python", run=fake_run)
         command = commands[0]
         self.assertEqual(command[command.index("--ped-name") + 1], "player_zero")
         self.assertEqual([item for item in command if "::" in item], [f"{Path('b')}::player_one", f"{Path('c')}::ig_denise"])
@@ -206,66 +525,16 @@ class GeneratorWiringTest(unittest.TestCase):
     def test_avatar_count_gets_checked_before_anything_runs(self):
         for count in (0, sync.MAX_AVATARS + 1):
             with self.assertRaises(ValueError):
-                sync.generate_data([("ped", Path("x"))] * count, Path("scratch"))
+                sync.generate_data([("ped", Path("x"))] * count, Path("scratch"), run=lambda command, check: self.fail("ran"))
 
     def test_missing_generator_output_raises_error(self):
         with tempfile.TemporaryDirectory() as folder:
-            with patch.object(sync.subprocess, "run", lambda command, check: None):
-                with self.assertRaises(FileNotFoundError):
-                    sync.generate_data([("player_zero", Path("a"))], Path(folder))
+            with self.assertRaises(FileNotFoundError):
+                sync.generate_data([("player_zero", Path("a"))], Path(folder), run=lambda command, check: None)
 
-
-class BuilderHookTest(unittest.TestCase):
-    """What replace_avatar hands to the sync: every installed avatar with its package, the game folder as the root."""
-
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
-        self.npcs = self.root / "enhanced_build" / "npcs"
-        self.mods = self.root / "game" / "mods"
-        self.mods.mkdir(parents=True)
-        self.patches = contextlib.ExitStack()
-        self.addCleanup(self.patches.close)
-        self.patches.enter_context(patch.multiple(replacement, MODS=self.mods, ENHANCED=self.root / "game"))
-
-    def make_avatar(self, ped):
-        folder = self.npcs / ped
-        (folder / "3_textures_gtav").mkdir(parents=True)
-        (folder / "3_textures_gtav" / "atlas_manifest.json").write_text("{}")
-        (folder / "5_rpf_package").mkdir()
-
-    def packages(self, *peds):
-        return {ped: (self.npcs / ped / "5_rpf_package", Path("atlas.ytd")) for ped in peds}
-
-    def test_every_tracked_avatar_gets_handed_over_protagonists_first(self):
-        for ped in ("ig_denise", "player_two", "player_zero"):
-            self.make_avatar(ped)
-        replacement.remember(["ig_denise", "player_two", "player_zero"])
-        with patch.object(sync, "sync_runtime", return_value={"changed": ["x"], "missing_plugins": []}) as full, \
-                contextlib.redirect_stdout(StringIO()):
-            replacement.sync_runtime_files(self.packages("player_zero"))
-        root, entries, _plugins = full.call_args.args
-        self.assertEqual(root, self.root / "game")
-        self.assertEqual([ped for ped, _folder in entries], ["player_zero", "player_two", "ig_denise"])
-
-    def test_avatar_without_package_keeps_the_data_files_untouched(self):
-        self.make_avatar("player_zero")
-        replacement.remember(["player_zero", "ig_amandatownley"])
-        output = StringIO()
-        with patch.object(sync, "sync_runtime") as full, \
-                patch.object(sync, "sync_plugins", return_value={"changed": [], "missing_plugins": []}) as plugins, \
-                contextlib.redirect_stdout(output):
-            replacement.sync_runtime_files(self.packages("player_zero"))
-        full.assert_not_called()
-        plugins.assert_called_once()
-        self.assertIn("ig_amandatownley", output.getvalue())
-
-    def test_gen8_conversion_has_zero_packages_and_syncs_nothing(self):
-        with patch.object(sync, "sync_runtime") as full, patch.object(sync, "sync_plugins") as plugins:
-            replacement.sync_runtime_files(None)
-        full.assert_not_called()
-        plugins.assert_not_called()
+    def test_avatar_order_is_the_game_order_then_by_name(self):
+        peds = ["ig_denise", "player_two", "ig_amandatownley", "player_zero", "player_one"]
+        self.assertEqual(sorted(peds, key=sync.avatar_order), ["player_zero", "player_one", "player_two", "ig_amandatownley", "ig_denise"])
 
 
 if __name__ == "__main__":

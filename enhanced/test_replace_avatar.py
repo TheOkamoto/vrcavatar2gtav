@@ -101,6 +101,7 @@ class EnhancedInputsTest(unittest.TestCase):
         archive.touch()
         with patch.object(replacement.subprocess, "run") as runner:
             runner.return_value.stdout = ""
+            runner.return_value.returncode = 0
             replacement.rage("extract", self.game / "x64v.rpf")
             replacement.find_dlc_overrides([self.ped])
         commands = [call.args[0] for call in runner.call_args_list]

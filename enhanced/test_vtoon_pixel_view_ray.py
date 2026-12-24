@@ -43,6 +43,7 @@ class PixelViewRayTest(unittest.TestCase):
         # w is validated BEFORE the division, and a squared length that overflows is no ray (audit 54)
         self.assertLess(shader.index("isfinite(rayIn.w) && abs(rayIn.w) > 1e-6"), shader.index("const float3 nativeRay = rayIn.xyz / rayIn.w;"))
         self.assertIn("isfinite(nativeLengthSquared)", shader)
+        self.assertIn("isfinite(rebuiltLengthSquared)", shader)  # the rebuilt ray is judged the same way before it is called a ray
         # the native ray is compared with the rebuilt one only inside overlay_probe 14 (no acos on the normal path), and "nothing to compare"
         # is blue, not black (black means the two rays agree)
         probe14 = shader[shader.index("overlayProbe == 14u"):]
