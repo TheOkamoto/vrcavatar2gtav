@@ -63,9 +63,22 @@ def run_streaming(command, cwd, environment, timeout, on_line):
     """Runs the command and hands every line of its output (the error output joined) to `on_line` as it comes. Returns (exit code, lines), the
     exit code None when it ran out of time and was killed."""
     process = subprocess.Popen(command, cwd=cwd, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                               errors="replace", bufsize=1)
+                               errors="replace", bufsize=1, start_new_session=os.name != "nt")
+
+    def kill_tree():
+        """The process and everything it started (the workers of a mutation check, the children of a test): killing only the process leaves them running."""
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
+        else:
+            import signal
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                process.kill()
+        process.kill()
+
     expired = []
-    timer = threading.Timer(timeout, lambda: (expired.append(True), process.kill()))
+    timer = threading.Timer(timeout, lambda: (expired.append(True), kill_tree()))
     timer.start()
     lines = []
     try:

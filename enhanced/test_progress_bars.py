@@ -5,6 +5,7 @@ import contextlib
 import re
 import sys
 import tempfile
+import time
 import unittest
 from io import StringIO
 from pathlib import Path
@@ -68,6 +69,21 @@ class StreamingTest(unittest.TestCase):
         code, lines = layer.run_streaming([sys.executable, "-c", "import time; print('before', flush=True); time.sleep(60)"], None, None, 1.5, lambda line: None)
         self.assertIsNone(code)
         self.assertEqual(lines, ["before"])
+
+
+class KillTreeTest(unittest.TestCase):
+    def test_a_command_that_runs_out_of_time_takes_what_it_started_with_it(self):
+        """Codex 60 (22): only the process was killed and its children kept running (the workers of a mutation check, say)."""
+        code = ("import subprocess, sys, time\nchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "print(child.pid, flush=True)\ntime.sleep(60)\n")
+        result, lines = layer.run_streaming([sys.executable, "-c", code], None, None, 3, lambda line: None)
+        self.assertIsNone(result)
+        child = int(lines[0])
+        for _attempt in range(20):
+            if not replace_avatar.process_alive(child):
+                break
+            time.sleep(0.25)
+        self.assertFalse(replace_avatar.process_alive(child))
 
 
 class SuiteLayerTest(unittest.TestCase):

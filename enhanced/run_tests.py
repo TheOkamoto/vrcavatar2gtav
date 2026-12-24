@@ -6,6 +6,7 @@ A barra conta os testes que terminaram contra os que a última rodada teve (guar
 terminal que aceite a barra (um arquivo de log) as linhas saem como estão. O código de saída é 0 quando tudo passou."""
 
 import contextlib
+import io
 import re
 import sys
 import tempfile
@@ -107,10 +108,9 @@ def main(argv=None):
         suite = load(modules)
         expected = expected_tests(None if not modules else suite)
         warnings.simplefilter("ignore", ResourceWarning)  # a test that leaves a file open is not what this window is about
-        with open(Path(tempfile.gettempdir()) / "vrc2gtav_run_tests_report.txt", "w", encoding="utf-8") as report:
-            runner = unittest.TextTestRunner(stream=report, verbosity=0,
-                                             resultclass=lambda stream, descriptions, verbosity: PortugueseResult(stream, descriptions, verbosity, expected))
-            result = runner.run(suite)
+        runner = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0,  # the lines come from the result class: nothing is written to a file two runs could share
+                                         resultclass=lambda stream, descriptions, verbosity: PortugueseResult(stream, descriptions, verbosity, expected))
+        result = runner.run(suite)
         for kind, entries in (("FALHOU", result.failures), ("ERRO", result.errors)):
             for test, trace in entries:
                 print(f"\n {kind}: {readable(test)}\n{trace}", flush=True)
