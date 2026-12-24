@@ -52,7 +52,7 @@ TEXT = {
 lock = threading.Lock()
 BAR_LABEL = {"en": "Mutations", "pt": "Mutações"}
 FIRST_FAILURE = re.compile(r"(?m)^(?:FAIL|ERROR): (\S+) \((.+)\)$")
-ENVIRONMENT_ERRORS = re.compile(r"Errno 28|No space left|MemoryError|Too many open files|Errno 24")  # the room and the memory of the machine, not the code (a file held by another process may be the very protection under test)
+ENVIRONMENT_ERRORS = re.compile(r"Errno 28|No space left|WinError 112|not enough space|MemoryError|Too many open files|Errno 24")  # the room and the memory of the machine, not the code (a file held by another process may be the very protection under test)
 NEUTRAL_TAIL = "\n# neutral control: a comment at the end of the file changes nothing\n"
 
 

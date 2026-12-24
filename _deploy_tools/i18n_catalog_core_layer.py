@@ -980,9 +980,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
     },
 
     "enhanced.runtime_recovered_lost": {
-        "en": "An update of the run-time files that an earlier operation left half done was undone, but these files were missing and nothing beside them could put them back: {files}. The next build makes them again.",
-        "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi desfeita, mas estes arquivos não existiam mais e nada ao lado deles podia devolvê-los: {files}. O próximo build os faz de novo.",
-        "ja": "以前の操作が途中で止めた実行時ファイルの更新を取り消しましたが、次のファイルは存在せず、元に戻せるものもありませんでした: {files}。次の構築で作り直されます。",
+        "en": "An update of the run-time files that an earlier operation left half done was undone, but these files were missing and nothing beside them could put them back: {files}. The next build makes the data files again; if it refuses because the profile file is missing while the other data files are there, `enhanced\\clean_runtime.bat --apply` removes them first. A lost .ini goes back to its defaults.",
+        "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi desfeita, mas estes arquivos não existiam mais e nada ao lado deles podia devolvê-los: {files}. O próximo build faz de novo os arquivos de dados; se ele recusar porque falta o arquivo de perfis e os outros dados estão lá, `enhanced\\clean_runtime.bat --apply` os remove antes. Um .ini perdido volta aos valores padrão.",
+        "ja": "以前の操作が途中で止めた実行時ファイルの更新を取り消しましたが、次のファイルは存在せず、元に戻せるものもありませんでした: {files}。次の構築でデータファイルが作り直されます。プロファイルファイルがなく他のデータファイルだけが残っているために拒否された場合は、先に `enhanced\\clean_runtime.bat --apply` で削除してください。失われた .ini は既定値に戻ります。",
     },
     "enhanced.runtime_recovered_undone": {
         "en": "An update of the run-time files that an earlier operation left half done was undone, the files are as they were before it: {files}.",

@@ -664,14 +664,16 @@ def recover_runtime():
 def settle_registry():
     """An avatar whose installation began and whose archive was never put in place (the process died before the first swap) and that never held a bank
     was never installed: it is not in the registry. One whose archive is there, or that held a bank (its id in the registry or its bank in the data),
-    stays, marked `installing`, until it is built again or restored. A restore that swapped the archive and died before saying so is finished here
+    stays, marked `installing`, until it is built again or restored (the data of an avatar are looked for by its id and by its name; when they cannot be read, or
+    the id is not known, nobody is forgotten). A restore that swapped the archive and died before saying so is finished here
     (`restored`)."""
     entries = registry_entries()
     away = restored(entries)
     try:
-        banks = set(runtime_sync.installed_runtime(runtime_root())["ids"])
+        installed = runtime_sync.installed_runtime(runtime_root())
+        banks, models = (None, set()) if installed["unreadable"] else (set(installed["ids"]), set(installed["models"]))
     except (OSError, ValueError, KeyError, runtime_sync.RuntimeRefused):
-        banks = None  # the data cannot be read: nobody is forgotten on a guess
+        banks, models = None, set()  # the data cannot be read: nobody is forgotten on a guess
     never, finished = [], []
     for ped, entry in entries.items():
         if not entry["installing"]:
@@ -679,7 +681,7 @@ def settle_registry():
         if ped in away:  # the restore swapped its archive and died before the note that says so: it is restored
             finished.append(ped)
         elif kind_of(ped) and not (MODS / kind_of(ped)[0]).is_file() and banks is not None \
-                and not entry["runtime_id"] and not entry["earlier_ids"] and entry["char_id"] not in banks:
+                and not entry["runtime_id"] and not entry["earlier_ids"] and entry["char_id"] and entry["char_id"] not in banks and ped not in models:
             never.append(ped)  # never held a bank (not in the registry, not in the data): there is nothing of it anywhere
     if never:
         remember(never, remove=True)

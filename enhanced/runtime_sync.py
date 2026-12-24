@@ -778,14 +778,23 @@ def is_the_old_file(target, item):
         return False
 
 
-def rolled_back_in_part(root, items):
-    """An update that said "done" and whose way back was begun: a file that is again the old one, or a file the update created that is gone. A file that
-    is neither (the user edited a `.ini` meanwhile) says nothing: it never reopens an update that was finished."""
-    for item in items:
-        target = Path(root) / item["name"]
-        if item["existed"] and is_the_old_file(target, item) or not item["existed"] and not item["removal"] and not target.exists():
-            return True
-    return False
+def user_edits(name):
+    """The files of the folder the user changes by hand (the settings): whatever they hold, they say nothing of the state of an update."""
+    return name.lower().endswith(".ini")
+
+
+def finished_in_place(root, item):
+    """For an update that said "done": the file is as the finished update leaves it. A file that was there before must be the new one (a damaged one, a
+    missing one, an old one again, one that cannot be read: not finished); a file that was taken away must be gone; a file the update created may have been
+    removed, renamed or replaced since (the user's), and so may a `.ini`."""
+    target = Path(root) / item["name"]
+    if user_edits(item["name"]):
+        return True
+    if item["removal"]:
+        return not target.exists()
+    if not item["existed"]:
+        return True
+    return is_the_new_file(target, item)
 
 
 def recover_publication(root, replace=os.replace):
@@ -794,9 +803,10 @@ def recover_publication(root, replace=os.replace):
     goes back to what it was: the `.old` back over the new file, a file the update created removed (only when it still is the file the update
     made). A file that is neither what it was nor what the update made (somebody put it there meanwhile) is never touched: a way back that it blocks
     is named (`runtime_recovery_blocked`) before anything is changed; a file the update created and that is another file now stays where it is; a
-    file that was there and is gone with no way back beside it is told (state "lost": the next build makes it again). Once all the new files were
-    in place (and none of them is back to the old one), the `.old` files are what is left to delete.
-    Returns (state, names): ("finished" | "undone" | "lost", files) or ("", [])."""
+    file that was there and is gone with no way back beside it is told (state "lost"). An update that said "done" is only finished when every file
+    it replaced is the new one (`finished_in_place`): then the `.old` files are what is left to delete (one that cannot be deleted is moved aside).
+    Otherwise its way back had begun and is made now, and when some `.old` files were already deleted a way back would mix the versions: it is
+    named, not made. Returns (state, names): ("finished" | "undone" | "lost", files) or ("", [])."""
     root = Path(root)
     path = root / JOURNAL_NAME
     with contextlib.suppress(OSError):
@@ -804,8 +814,11 @@ def recover_publication(root, replace=os.replace):
     if not path.is_file():
         return "", []
     phase, items = read_journal(path)
-    if phase == "done" and rolled_back_in_part(root, items):
-        phase = "swapping"  # the way back of that update was begun and interrupted: the rest of it is made now
+    switched = phase == "done" and not all(finished_in_place(root, item) for item in items)
+    if switched:
+        phase = "swapping"
+    cleaned = switched and any(item["existed"] and not beside(root / item["name"], ".old").exists() and is_the_new_file(root / item["name"], item)
+                               for item in items)  # the cleaning of the `.old` files had begun: a new file whose previous copy is gone (an old file with none was put back)
     plan, blocked, lost = [], {}, []
     for item in items:
         target = root / item["name"]
@@ -813,7 +826,9 @@ def recover_publication(root, replace=os.replace):
         if phase == "done":
             plan.append(("finish", item["name"], target, old))
         elif old.exists():
-            if is_the_old_file(target, item):  # copied back by hand instead of renamed: it is what it was
+            if cleaned:
+                blocked[target] = old  # some previous copies are gone: putting the others back would mix the versions
+            elif is_the_old_file(target, item):  # copied back by hand instead of renamed: it is what it was
                 plan.append(("drop", item["name"], target, old))
             elif not target.exists() or not item["removal"] and is_the_new_file(target, item):
                 plan.append(("restore", item["name"], target, old))
@@ -821,8 +836,8 @@ def recover_publication(root, replace=os.replace):
                 blocked[target] = old  # the way back is there, but what is in its place is not ours to overwrite
         elif not item["existed"] and target.is_file() and is_the_new_file(target, item):
             plan.append(("remove", item["name"], target, old))
-        elif item["existed"] and not target.exists():
-            lost.append(item["name"])  # it was there, it is not, and nothing beside it is the way back: the data files are made again by the next build
+        elif item["existed"] and not item["removal"] and not target.exists():
+            lost.append(item["name"])  # it was there, it is not, and nothing beside it is the way back
     if blocked:
         raise RuntimeRefused("runtime_recovery_blocked", files=", ".join(f"{target.name} (the previous copy is {old.name})" for target, old in blocked.items()))
     unrecovered, names = {}, []
@@ -836,8 +851,14 @@ def recover_publication(root, replace=os.replace):
         try:
             if action == "restore":
                 replace(old, target)
-            elif action in ("finish", "drop"):
+            elif action == "drop":
                 old.unlink(missing_ok=True)
+            elif action == "finish":
+                try:
+                    old.unlink(missing_ok=True)
+                except OSError:  # the update is in place: a previous copy that cannot go is moved out of the way of the next one (or stays, and the next update says so)
+                    with contextlib.suppress(OSError):
+                        replace(old, beside(target, STALE_SUFFIX))
             else:
                 target.unlink()
             names.append(name)
@@ -931,7 +952,10 @@ def beside(target, suffix):
 def old_description(target):
     """What the file is before the update (the journal tells the old file from the new one, and from a file somebody edited, by these)."""
     target = Path(target)
-    return {"old_size": target.stat().st_size, "old_sha256": digest(target)} if target.is_file() else {"old_size": None, "old_sha256": None}
+    try:
+        return {"old_size": target.stat().st_size, "old_sha256": digest(target)} if target.is_file() else {"old_size": None, "old_sha256": None}
+    except OSError:
+        return {"old_size": None, "old_sha256": None}  # a file that cannot be read now is still replaced or removed: only the proof of what it was is missing
 
 
 def describe_unrecovered(entries):

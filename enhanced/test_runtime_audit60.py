@@ -61,7 +61,7 @@ class PendingAndUnfinishedTest(InstallFixture):
         """Opus 60 (9): `x64v.rpf` missing, and the build of the next avatar refused as if the originals had come back."""
         self.install("player_two")  # the archive is there
         replacement.remember(["player_two"], installing=True)
-        replacement.remember(["ig_denise"], installing=True)  # the archive of this one never arrived (the process died before the first swap)
+        replacement.remember(["ig_denise"], ids={"ig_denise": 12}, installing=True)  # the archive of this one never arrived (the process died before the first swap); its id was told first, as an installation does
         with replacement.operation():
             pass
         entries = replacement.registry_entries()
