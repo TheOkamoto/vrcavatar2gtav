@@ -264,8 +264,8 @@ class ReinstallTemplateTest(unittest.TestCase):
         self.assertNotIn('rage("extract", "-o", enhanced_files, nested_path', source)
 
 
-class PublishBackupTest(unittest.TestCase):
-    """publish() saves the mod archive it replaces, like the Legacy deploy does for the game archives."""
+class PublishFixture(unittest.TestCase):
+    """A fake game folder with a mods folder, a backup folder and a repack that writes a few bytes."""
 
     def setUp(self):
         import deploy_safety_helper
@@ -292,6 +292,11 @@ class PublishBackupTest(unittest.TestCase):
 
     def saved_copies(self):
         return sorted(self.backups.rglob("*.rpf")) if self.backups.exists() else []
+
+
+
+class PublishBackupTest(PublishFixture):
+    """publish() saves the mod archive it replaces, like the Legacy deploy does for the game archives."""
 
     def test_archive_being_replaced_gets_saved_with_its_manifest(self):
         self.target.write_bytes(b"OLD MOD")
@@ -328,3 +333,110 @@ class PublishBackupTest(unittest.TestCase):
                 replacement.publish(self.target, self.source)
         self.assertEqual(self.target.read_bytes(), b"OLD MOD")
         self.assertEqual(self.saved_copies(), [])
+
+
+class BatchSafetyTest(PublishFixture):
+    """The batch is protected up front, and every failure of the copy or of the swap leaves the old mod where it was."""
+
+    def second_archive(self):
+        other = self.mods / "x64v.rpf"
+        other.write_bytes(b"OLD PROTAGONISTS")
+        return other
+
+    def test_batch_refusal_comes_before_any_copy_or_change(self):
+        self.target.write_bytes(b"OLD MOD")
+        other = self.second_archive()
+        with patch.object(self.helper, "assert_backup_space", side_effect=self.helper.BackupSpaceError("no room")):
+            with self.assertRaises(self.helper.BackupSpaceError):
+                replacement.protect_batch([self.target, other])
+        self.assertEqual(self.saved_copies(), [])
+        self.assertEqual((self.target.read_bytes(), other.read_bytes()), (b"OLD MOD", b"OLD PROTAGONISTS"))
+
+    def test_batch_saves_every_archive_before_the_first_publish(self):
+        self.target.write_bytes(b"OLD MOD")
+        other = self.second_archive()
+        with contextlib.redirect_stdout(StringIO()):
+            replacement.protect_batch([self.target, other])
+            self.assertEqual(len(self.saved_copies()), 2)
+            replacement.publish(self.target, self.source)
+        self.assertEqual(len(self.saved_copies()), 2)  # the publish found the copy of this operation and made no second one
+        self.assertEqual(len(list(self.backups.glob("deploy_*"))), 1)
+        self.assertEqual(self.target.read_bytes(), b"NEW MOD")
+
+    def test_interrupted_copy_keeps_the_old_mod(self):
+        self.target.write_bytes(b"OLD MOD")
+
+        def broken_copy(source, copy, label):
+            Path(copy).write_bytes(b"OLD")
+            raise OSError("disk error")
+
+        with patch.object(replacement, "copy_with_progress", broken_copy), contextlib.redirect_stdout(StringIO()):
+            with self.assertRaises(OSError):
+                replacement.publish(self.target, self.source)
+        self.assertEqual(self.target.read_bytes(), b"OLD MOD")
+
+    def test_failed_swap_keeps_the_old_mod_and_its_copy(self):
+        self.target.write_bytes(b"OLD MOD")
+        with patch.object(replacement, "replace_with_retry", side_effect=PermissionError("locked")):
+            with contextlib.redirect_stdout(StringIO()), self.assertRaises(PermissionError):
+                replacement.publish(self.target, self.source)
+        self.assertEqual(self.target.read_bytes(), b"OLD MOD")
+        self.assertEqual([item.read_bytes() for item in self.saved_copies()], [b"OLD MOD"])
+
+    def test_real_copier_leaves_only_the_copy(self):
+        origin = self.root / "origin.rpf"
+        origin.write_bytes(b"SOME BYTES")
+        copy = self.root / "saved" / "copy.rpf"
+        copy.parent.mkdir()
+        with contextlib.redirect_stdout(StringIO()):
+            replacement.copy_with_progress(origin, copy, "label")
+        self.assertEqual(copy.read_bytes(), b"SOME BYTES")
+        self.assertEqual([item.name for item in copy.parent.iterdir()], ["copy.rpf"])
+
+    def test_each_operation_pins_and_releases_the_backup_session(self):
+        seen = []
+        with patch.object(replacement, "replace_peds", lambda *_args, **_kwargs: seen.append(self.helper.is_operation_pinned()) or 0):
+            replacement.replace(["player_two"])
+        self.assertEqual(seen, [True])
+        self.assertFalse(self.helper.is_operation_pinned())
+
+
+class BackupFolderTest(unittest.TestCase):
+    """The backups of the Enhanced live in a folder of their own, whatever the config says."""
+
+    def test_folder_stays_separate_per_edition(self):
+        with tempfile.TemporaryDirectory() as folder:
+            configured = Path(folder) / "backups"
+            with patch("vrc2gtav_paths.get_backups_dir", return_value=configured):
+                self.assertEqual(replacement.backups_dir(), configured / replacement.EDITION_BACKUPS)
+
+    def test_config_error_falls_back_to_the_work_folder(self):
+        import configparser
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder) / "work"
+            with patch.object(replacement, "WORK", work), patch(
+                    "vrc2gtav_paths.get_backups_dir", side_effect=configparser.InterpolationError("backups", "directories", "bad")):
+                self.assertEqual(replacement.backups_dir(), work.parent / "backups" / replacement.EDITION_BACKUPS)
+
+
+class DirectScriptTest(unittest.TestCase):
+    """`replace_avatar.py` run by itself: the same --no-backup switch and the same message for a refusal as the builder."""
+
+    def setUp(self):
+        import deploy_safety_helper
+        self.helper = deploy_safety_helper
+        self.helper.reset_session_for_tests()
+        self.addCleanup(self.helper.reset_session_for_tests)
+        self.addCleanup(os.environ.pop, "VRC2GTAV_NO_BACKUP", None)
+
+    def test_no_backup_switch_is_accepted(self):
+        with patch.object(replacement, "replace", return_value=0), patch.dict(os.environ, {"VRC2GTAV_NO_BACKUP": ""}):
+            self.assertEqual(replacement.main(["--no-backup", "--lang", "en", "player_two"]), 0)
+            self.assertFalse(self.helper.backup_enabled())
+
+    def test_space_refusal_prints_message_and_returns_error_code(self):
+        output = StringIO()
+        with patch.object(replacement, "replace", side_effect=self.helper.BackupSpaceError("no room here")):
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(replacement.main(["--lang", "en", "player_two"]), 1)
+        self.assertIn("no room here", output.getvalue())

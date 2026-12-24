@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import configparser
 import json
 import os
 import re
@@ -164,9 +165,10 @@ def find_dlc_overrides(peds: list) -> dict:
     return found
 
 
-def override_dlc_packs(peds: list, samples: dict, report=say) -> None:
+def override_dlc_packs(peds: list, samples: dict, report=say, overrides=None) -> None:
     """Write mods/update/x64/dlcpacks/<pack>/dlc.rpf for every pack that overrides one of the peds, with those files emptied."""
-    overrides = find_dlc_overrides(peds)
+    if overrides is None:
+        overrides = find_dlc_overrides(peds)
     if not overrides:
         return
     for index, (dlc, nested_map) in enumerate(overrides.items()):
@@ -195,32 +197,60 @@ def override_dlc_packs(peds: list, samples: dict, report=say) -> None:
         shutil.rmtree(work, ignore_errors=True)
 
 
+EDITION_BACKUPS = "enhanced"  # the Legacy and the Enhanced name the same archive `mods/x64v.rpf`: their backups never share a folder
+
+
 def backups_dir():
-    """Where the mod archive a publish replaces is saved: the `backups` folder of vrc2gtav.cfg, `<work>/backups` without a config."""
+    """Where the mod archives a publish replaces are saved: the `backups` folder of vrc2gtav.cfg (`<work>/backups` without a config),
+    always in a subfolder of the Enhanced, so the retention of one edition never prunes the copies of the other."""
     try:
         import vrc2gtav_paths
-        return vrc2gtav_paths.get_backups_dir()
-    except (ImportError, KeyError, OSError, ValueError, RuntimeError):
-        return WORK.parent / "backups"
+        base = vrc2gtav_paths.get_backups_dir()
+    except (ImportError, KeyError, OSError, ValueError, RuntimeError, configparser.Error):
+        base = WORK.parent / "backups"
+    return base / EDITION_BACKUPS
+
+
+def copy_with_progress(source, copy, label):
+    """The copy of the Legacy deploy: a temporary name, progress bar and speed, clean-up when it fails."""
+    import repack_and_deploy_everything as legacy_deploy
+    legacy_deploy.copy_file_with_progress(source, copy, label)
+
+
+def replace_with_retry(temporary, target):
+    """os.replace that waits out a short lock on the target (antivirus, the game), like the Legacy deploy."""
+    import repack_and_deploy_everything as legacy_deploy
+    legacy_deploy.replace_file_with_retry(temporary, target)
 
 
 def save_previous_mod(target):
-    """Same safety net as the Legacy deploy (deploy_safety_helper): the archive about to be replaced goes into this run's backup set
-    (manifest with SHA-256, room checked first, `--no-backup` / VRC2GTAV_NO_BACKUP turn it off). A refusal for lack of room raises before
-    the old mod is touched."""
-    deploy_safety_helper.backup_before_install(
-        target, backups_dir(), ENHANCED, lambda source, copy, label: shutil.copy2(source, copy))
+    """Same safety net as the Legacy deploy (deploy_safety_helper): the archive about to be replaced goes into this operation's backup
+    set (manifest with SHA-256, room checked first, `--no-backup` / VRC2GTAV_NO_BACKUP turn it off). A refusal for lack of room raises
+    before the old mod is touched."""
+    deploy_safety_helper.backup_before_install(target, backups_dir(), ENHANCED, copy_with_progress)
+
+
+def protect_batch(archives):
+    """Before anything is built or written: the room for the whole batch and a backup of every mod archive it will replace. A refusal
+    then comes before the first change, never between two archives of the same batch."""
+    existing = [archive for archive in dict.fromkeys(archives) if archive.is_file()]
+    if not existing or not deploy_safety_helper.backup_enabled():
+        return
+    deploy_safety_helper.assert_backup_space(existing, backups_dir(), ENHANCED, WORK)
+    for archive in existing:
+        save_previous_mod(archive)
 
 
 def publish(target, folder):
-    """Keep the existing mod intact on a failed repack, and save it before the new one replaces it."""
+    """Keep the existing mod intact on a failed repack, and save it before the new one replaces it (already done for a batch)."""
     if target.resolve() == (ENHANCED / target.relative_to(MODS)).resolve():
         raise ValueError("Enhanced mods must be separate from the game archives")
     with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
         output = Path(scratch) / target.name
         build_rpf7_open_streaming(output, folder)  # a failed repack costs no backup and leaves the old mod alone
         save_previous_mod(target)
-        output.replace(target)
+        replace_with_retry(output, target)
+    deploy_safety_helper.mark_installed(target)
 
 
 def tracked():
@@ -236,6 +266,15 @@ def remember(peds, remove=False):
 
 
 def restore(all_peds, names, dry):
+    """One operation: its backups share a set, and a refusal for lack of room comes before the first archive is touched."""
+    deploy_safety_helper.begin_operation()
+    try:
+        return restore_peds(all_peds, names, dry)
+    finally:
+        deploy_safety_helper.end_operation()
+
+
+def restore_peds(all_peds, names, dry):
     peds = sorted(tracked()) if all_peds else [ped.strip() for ped in names.split(",") if ped.strip()]
     groups = group_peds(peds)
     if not groups or dry:
@@ -246,6 +285,7 @@ def restore(all_peds, names, dry):
         changes[ENHANCED / outer] = {nested: [pattern for ped in group
                                             for pattern in (ped + ".yft", ped + "/*.ydd", ped + "/*.ytd")]}
     changes.update(find_dlc_overrides(peds))
+    protect_batch([MODS / original.relative_to(ENHANCED) for original in changes])
     for original, archives in changes.items():
         target = MODS / original.relative_to(ENHANCED)
         if not target.is_file():
@@ -274,15 +314,23 @@ def main(argv: list) -> int:
     parser.add_argument("--lang", choices=("auto", *project_i18n.SUPPORTED_LANGUAGES),
                         help=project_i18n.translate("common.language_option_help"))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-backup", action="store_true",
+                        help="Do not copy the mod archives into backups/ before they are replaced (same switch as the builder).")
     parser.add_argument("peds", nargs="*")
     options = parser.parse_intermixed_args(argv)
+    if options.no_backup:
+        deploy_safety_helper.disable_backup()
     dry = options.dry_run
     peds = list(dict.fromkeys(options.peds))
     if not peds:
         print(__doc__)
         return 2
-    with terminal_progress.progress_bar(lambda: project_i18n.translate("progress.bar_label")):
-        return replace(peds, dry=dry)
+    try:
+        with terminal_progress.progress_bar(lambda: project_i18n.translate("progress.bar_label")):
+            return replace(peds, dry=dry)
+    except deploy_safety_helper.BackupSpaceError as refusal:
+        print(refusal, flush=True)  # a refusal of the backup is a message, not a traceback
+        return 1
 
 
 def group_peds(peds):
@@ -297,6 +345,15 @@ def group_peds(peds):
 
 
 def replace(peds, *, dry=False, packages=None, loose=False):
+    """One operation: its backups share a set, and a refusal for lack of room comes before the first archive is touched."""
+    deploy_safety_helper.begin_operation()
+    try:
+        return replace_peds(peds, dry=dry, packages=packages, loose=loose)
+    finally:
+        deploy_safety_helper.end_operation()
+
+
+def replace_peds(peds, *, dry=False, packages=None, loose=False):
     groups = group_peds(peds)
 
     def report(percent, text):
@@ -311,6 +368,10 @@ def replace(peds, *, dry=False, packages=None, loose=False):
         if not source.is_file():
             raise SystemExit(f"missing build input: {source}")
 
+    overrides = {} if (dry or loose) else find_dlc_overrides(peds)
+    if groups and not (dry or loose):
+        protect_batch([MODS / outer for outer, _nested in groups]
+                      + [MODS / dlc.relative_to(ENHANCED) for dlc in overrides])
     if groups:
         # A leftover of a failed run in our own default folder is cleared; a folder the caller supplied is never touched.
         if WORK.exists() and "VRC2GTAV_WORK_DIR" not in os.environ:
@@ -401,7 +462,7 @@ def replace(peds, *, dry=False, packages=None, loose=False):
             report(95.0 * step / total_steps, message("write", size=round(archive.stat().st_size / 1e6), path=archive))
 
         if not dry and not loose:
-            override_dlc_packs(peds, samples, report)
+            override_dlc_packs(peds, samples, report, overrides)
         if "VRC2GTAV_WORK_DIR" not in os.environ:
             shutil.rmtree(WORK)
         report(100.0, message("done"))
