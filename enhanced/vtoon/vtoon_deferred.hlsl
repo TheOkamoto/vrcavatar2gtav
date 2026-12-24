@@ -10,7 +10,7 @@ ByteAddressBuffer panels : register(t0, space3);
 cbuffer Scene : register(b0, space3) {
     float3 viewBack; float outdoor;
     float3 viewRight; float hour;
-    uint allowUntagged; float alphaBoost; uint unityHair; uint layer;
+    uint projectionBits; float alphaBoost; uint unityHair; uint layer;  // projectionBits: float bits of 1 / tan(fov / 2), carried in the allowUntagged field
     float deferredGain; uint cameraDepthBits; uint maskDims; uint overlayFlags;  // cameraDepthBits: metres under water as float bits
 };
 ByteAddressBuffer opaqueMask : register(t3, space3);
@@ -158,6 +158,18 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     float3 camBack = viewBack;
     float3 camRight = viewRight;
     VToonCameraFromGpu(g9Misc[4].xyz, true, camBack, camRight);
+    // The view ray of THIS pixel, like the Legacy (vtoon_overlay_hlsl.hpp: rayDir from the pixel, camRight = cross(rayDir, Z)). One axis for the
+    // whole screen put the angle between the normal and the view off by the angle of the pixel from the axis (3 to 7 degrees at the eyes at 70 cm),
+    // which the narrow MatCap highlight of the face turned into 3 to 4 times too much light on the outer ends of the lashes.
+    const float cameraProjection = asfloat(projectionBits);
+    if (cameraProjection > 0.0 && g9Misc[15].y > 0.0) {
+        const float3 axisForward = -normalize(camBack);
+        const float3 axisUp = cross(camRight, axisForward);
+        const float2 rayOffset = (pos.xy - 0.5 * g9Misc[15].xy) * (2.0 / (g9Misc[15].y * cameraProjection));
+        const float3 pixelRay = normalize(axisForward + camRight * rayOffset.x - axisUp * rayOffset.y);
+        camBack = -pixelRay;
+        if (abs(pixelRay.z) < 0.999) camRight = normalize(cross(pixelRay, float3(0.0, 0.0, 1.0)));
+    }
     float3 n = float3(f16tof32(m1.z & 0xFFFFu), f16tof32(m1.z >> 16), f16tof32(m1.w & 0xFFFFu));
     float nLenSq = dot(n, n);
     n = (nLenSq > 1e-6 && isfinite(nLenSq)) ? (n * rsqrt(nLenSq)) : normalize(camBack);

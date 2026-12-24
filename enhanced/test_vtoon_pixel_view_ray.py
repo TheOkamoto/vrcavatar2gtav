@@ -1,0 +1,54 @@
+"""The overlay and the translucent pass light a pixel with the view ray of that pixel, like the Legacy, not with one camera axis for the screen.
+
+Measured on the face of the Shinano: with the axis the MatCap highlight of the face (narrow: it falls to a quarter in 10 degrees) landed 3 to 7
+degrees off at the eyes and the sum was 3 to 4 times the Legacy's on the outer ends of the lashes."""
+import math
+import os
+import unittest
+
+HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vtoon")
+
+
+def read_source(name):
+    with open(os.path.join(HERE, name), encoding="utf-8") as handle:
+        return handle.read()
+
+
+def pixel_ray(pixel_x, pixel_y, width, height, projection):
+    """The same arithmetic as the overlay: a camera looking along +Y (right +X, up +Z)."""
+    offset_x = (pixel_x - 0.5 * width) * (2.0 / (height * projection))
+    offset_y = (pixel_y - 0.5 * height) * (2.0 / (height * projection))
+    ray = (offset_x, 1.0, -offset_y)
+    length = math.sqrt(sum(component * component for component in ray))
+    return tuple(component / length for component in ray)
+
+
+class PixelViewRayTest(unittest.TestCase):
+    def test_overlay_builds_the_ray_from_the_pixel_and_the_projection(self):
+        shader = read_source("vtoon_deferred.hlsl")
+        for needle in ("asfloat(projectionBits)", "(pos.xy - 0.5 * g9Misc[15].xy) * (2.0 / (g9Misc[15].y * cameraProjection))",
+                       "camBack = -pixelRay;", "camRight = normalize(cross(pixelRay, float3(0.0, 0.0, 1.0)))"):
+            self.assertIn(needle, shader)
+        self.assertLess(shader.index("camBack = -pixelRay;"), shader.index("float3 view = normalize(camBack);"))  # view and up follow the ray
+        draw = read_source("vtoon_deferred_draw.hpp")
+        self.assertIn("cameraProjection.load", draw)
+        self.assertIn("std::memcpy(&lighting.allowUntagged, &projection", draw)
+
+    def test_translucent_pass_uses_its_world_position_ray(self):
+        shader = read_source("vtoon_material.hlsl")
+        self.assertIn("camBack = -rayDirN;", shader)
+        self.assertIn("camRight = normalize(cross(rayDirN, float3(0.0, 0.0, 1.0)))", shader)
+
+    def test_ray_geometry_matches_the_reference_points(self):
+        projection = 1.0 / math.tan(math.radians(28.0) * 0.5)  # a 28 degree vertical fov, like the 70 cm close-up
+        centre = pixel_ray(960, 540, 1920, 1080, projection)
+        self.assertAlmostEqual(centre[0], 0.0, places=6)
+        self.assertAlmostEqual(centre[2], 0.0, places=6)
+        top = pixel_ray(960, 0, 1920, 1080, projection)  # the top edge is half the vertical fov above the axis
+        self.assertAlmostEqual(math.degrees(math.asin(top[2])), 14.0, delta=0.01)
+        eye = pixel_ray(960 + 250, 540 - 60, 1920, 1080, projection)  # an eye, a few degrees off the axis
+        self.assertTrue(2.0 < math.degrees(math.acos(eye[1])) < 8.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

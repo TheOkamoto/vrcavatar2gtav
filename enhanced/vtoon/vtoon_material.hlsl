@@ -374,6 +374,11 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     float3 camRight = viewRight;
 #ifdef VTOON_FORWARD
     VToonCameraFromGpu(g9Misc[4].xyz, hasWorldPos && dot(rayDirN, g9Misc[4].xyz) > 0.3, camBack, camRight);
+    // the view ray of this pixel, like the Legacy forward pass (vtoon_shaders_hlsl.hpp: rayDir from the pixel, camRight = cross(rayDir, Z))
+    if (hasWorldPos && dot(rayDirN, g9Misc[4].xyz) > 0.3) {
+        camBack = -rayDirN;
+        if (abs(rayDirN.z) < 0.999) camRight = normalize(cross(rayDirN, float3(0.0, 0.0, 1.0)));
+    }
 #endif
     float3 view = normalize(camBack);
     if (dot(n,view)<0) n = -n;

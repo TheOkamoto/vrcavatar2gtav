@@ -47,7 +47,12 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     vtoon_gen9::RecordMaskBeginRead(list, maskRes);
     vtoon_gen9::RebindDeferred(list, defPreview->extended.Get(), tables);
     auto lighting = vtoon_gen9::Decode(vtoon_gen9::frame.load());
-    lighting.allowUntagged = allowUntagged ? 1u : 0u;
+    {
+        // the overlay builds a view ray per pixel like the Legacy: it needs the projection of the rendered camera (1 / tan(fov / 2), 0 = unknown).
+        // The field allowUntagged is not read by the overlay, so it carries the float bits of the projection.
+        const float projection = vtoon_gen9::cameraProjection.load(std::memory_order_relaxed);
+        std::memcpy(&lighting.allowUntagged, &projection, sizeof(lighting.allowUntagged));
+    }
     const auto cfg = CurrentOpacity(); // a checked copy: the reload thread may reuse the slot
     lighting.alphaBoost = cfg.boost;
     lighting.unityHair = (cfg.unityHair ? 1u : 0u) | (UINT(std::round(cfg.flatLight * 255.f)) << 8) |  // bit 0 hair alpha, bits 8..15 flat_light
