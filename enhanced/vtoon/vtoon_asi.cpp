@@ -183,10 +183,11 @@ DWORD WINAPI HotReloadLoop(void* argument) {
             PublishOpacity(fresh);
             FILE* out = _wfsopen(paths->log.c_str(), L"a", _SH_DENYNO);
             if (out) {
-                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) restart-only: hair_zwrite=%d deferred_pass=%u\n",
+                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) flat_light=%.2f rain_wetness=%.2f fur=%u restart-only: hair_zwrite=%d deferred_pass=%u\n",
                              count, readable ? "reloaded" : "INI unreadable, kept the current values", fresh.boost, fresh.unityHair,
                              fresh.bumpMode, fresh.deferredGain, int(fresh.outline), fresh.outlinePx, fresh.outlineDepth,
-                             int(fresh.outlineDistance), fresh.outlineScale, fresh.writeHair, fresh.deferredPass);
+                             int(fresh.outlineDistance), fresh.outlineScale, fresh.flatLight, fresh.rainWetness, fresh.furMode,
+                             fresh.writeHair, fresh.deferredPass);
                 std::fclose(out);
             }
             ++count;

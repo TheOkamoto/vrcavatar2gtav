@@ -150,6 +150,14 @@ class FurWiringTest(unittest.TestCase):
         self.assertIn("clamp(uint(round(regionTap.r * 255.0)), 4u, sliceCount - 1u)", shader)
         self.assertIn("uint4 FurBank(uint charId)", read_source("vtoon_fur_data.hlsli"))
 
+    def test_hot_reload_log_names_the_keys_the_swap_runs_flip(self):
+        # the harness flips flat_light and fur with F10 inside one session; the reload log is the proof that the swap took
+        source = read_source("vtoon_asi.cpp")
+        reload_line = source[source.index('"F10 #%u'):]
+        reload_line = reload_line[:reload_line.index("fresh.deferredPass);")]
+        for needle in ("flat_light=%.2f", "rain_wetness=%.2f", "fur=%u", "fresh.flatLight", "fresh.rainWetness", "fresh.furMode"):
+            self.assertIn(needle, reload_line)
+
     def test_ini_key_gets_clamped_mode(self):
         self.assertRegex(read_source("vtoon_opacity.hpp"), r"L\"fur\", 1, ini\.c_str\(\)\)\), 0, 8\)")
 
