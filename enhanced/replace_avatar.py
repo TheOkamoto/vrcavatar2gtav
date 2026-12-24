@@ -37,7 +37,7 @@ from npc_registry_helper import build_rpf7_open_streaming  # noqa: E402
 NPCS = Path(os.environ.get("VRC2GTAV_NPCS_DIR", ROOT / "npcs"))
 ENHANCED = Path(os.environ.get("VRC2GTAV_ENHANCED_DIR", r"E:\GTAVEnhanced"))
 MODS = Path(os.environ.get("VRC2GTAV_ENHANCED_MODS_DIR", ENHANCED / "mods"))
-PLUGIN_DIR = Path(os.environ.get("VRC2GTAV_ENHANCED_ASI_DIR", ROOT / "staging" / "enhanced_vtoon"))  # where build_trace.bat leaves the ASIs
+PLUGIN_DIR = Path(os.environ.get("VRC2GTAV_ENHANCED_ASI_DIR") or REPO / "enhanced" / "runtime")  # the compiled plugins that go with this code
 ENHANCED_EXE = ENHANCED / "GTA5_Enhanced.exe"
 BODY = "uppr_000_u.ydd"
 ATLAS = "uppr_diff_000_a_uni.ytd"
@@ -473,7 +473,7 @@ def report_sync(result):
         print(message("runtime_plugin_missing", name=name, path=PLUGIN_DIR, builder=runtime_sync.PLUGIN_BUILDERS[name]), flush=True)
 
 
-def sync_runtime_files(packages, batch):
+def sync_runtime_files(packages, batch, report=say):
     """After the archives: the data files, draw filter, chains, point of view, ini and plugins of the game folder, for EVERY installed avatar.
 
     The data of all avatars is in the same files, so they are rebuilt from the package of each one in the builder folder. The start of the
@@ -488,7 +488,12 @@ def sync_runtime_files(packages, batch):
         if any(problems.values()):
             raise runtime_sync.RuntimeRefused("runtime_incomplete", problems=describe_problems(problems), path=npcs_dir)
         print(message("runtime_sync", count=len(entries), path=root), flush=True)
-        result = runtime_sync.sync_runtime(root, entries, PLUGIN_DIR, generate=runtime_generator, replace=replace_with_retry)
+        steps = {"generate": message("runtime_step_generate", count=len(entries)), "publish": message("runtime_step_publish")}
+
+        def progress(fraction, step_name):
+            report(99.0 + 0.9 * fraction, steps[step_name])  # the last part of the bar: the data files are the long part of it
+
+        result = runtime_sync.sync_runtime(root, entries, PLUGIN_DIR, generate=runtime_generator, replace=replace_with_retry, progress=progress)
     except runtime_sync.RuntimeRefused as refusal:
         refuse("runtime_failed", reason=message(refusal.key, **refusal.values), path=root)
     except (OSError, ValueError, subprocess.CalledProcessError) as failure:
@@ -547,11 +552,13 @@ def early_preflight(argv):
     peds = requested_peds(argv)
     if not peds:
         return
+    say(0.2, message("preflight_check", count=len(peds)))  # the bar starts moving before the checks that take a while
     check_game_closed()
     check_runtime_root()
     groups = group_peds(peds)
     check_registered_archives(groups, peds)
     precheck_runtime(None, peds, building=True)
+    say(0.6, message("preflight_dlc"))
     overrides = find_dlc_overrides(peds)
     archives = [MODS / outer for outer, _nested in groups] + [MODS / dlc.relative_to(ENHANCED) for dlc in overrides]
     protect_check = [archive for archive in dict.fromkeys(archives)]
@@ -782,7 +789,7 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
 
         if not dry and not loose:
             override_dlc_packs(peds, samples, report, overrides)
-            sync_runtime_files(packages, peds)
+            sync_runtime_files(packages, peds, report)
         if "VRC2GTAV_WORK_DIR" not in os.environ:
             shutil.rmtree(WORK)
         report(100.0, message("done"))

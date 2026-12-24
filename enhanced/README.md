@@ -46,8 +46,10 @@ For compatible meshes the Gen9 worker also writes a per-character draw filter in
 After the archives are installed the builder also brings the run-time files to the game folder (the folder that holds `mods`, or
 `VRC2GTAV_ENHANCED_RUNTIME_DIR`), for EVERY avatar it has installed (`mods/vrc2gtav_peds.json`): the six `VToonTrace_*.bin` data files,
 `VToonTrace.txt` (draw filter), `GTAVPhysBones.ini` (chains) and `GTAVView.ini` (point of view), `VToonTrace.ini` (only the keys it lacks,
-yours are never changed) and the two plugins, copied from `staging\enhanced_vtoon` or `VRC2GTAV_ENHANCED_ASI_DIR` when they differ
-(`vtoon\build_trace.bat` builds `VToonTrace.asi`, `asi\build_physbones.bat` builds `GTAVPhysBones.asi`). The data of all avatars lives in the
+yours are never changed) and the two plugins, copied from `enhanced\runtime` (the compiled plugins committed with this code) or from
+`VRC2GTAV_ENHANCED_ASI_DIR` when they differ. After changing the plugin sources, `vtoon\build_trace.bat` builds `VToonTrace.asi` and
+`asi\build_physbones.bat` builds `GTAVPhysBones.asi` into `staging\enhanced_vtoon`; `runtime\update_plugins.bat` copies them into
+`enhanced\runtime` to be committed. The data of all avatars lives in the
 same files, so a build is refused, before anything is written, when it would leave out an avatar the installed data still speaks of: build the
 avatars together, in the same builder folder. The game must be closed. Every file the builder replaces is saved first (`backups/enhanced` for
 the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns it off) and a failure puts the old files back.

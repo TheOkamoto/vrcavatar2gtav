@@ -338,6 +338,9 @@ class SyncTest(unittest.TestCase):
     def run_sync(self, generate=fake_generate, replace=os.replace):
         return sync.sync_runtime(self.game, self.entries, self.plugins, generate=generate, replace=replace, ids_of=ids_of)
 
+    def run_sync_with(self, **kwargs):
+        return sync.sync_runtime(self.game, self.entries, self.plugins, generate=fake_generate, ids_of=ids_of, **kwargs)
+
     def test_everything_gets_published_and_second_run_changes_nothing(self):
         first = self.run_sync()
         every_name = (*sync.DATA_FILES.values(), "VToonTrace.txt", "GTAVPhysBones.ini", "GTAVView.ini", "VToonTrace.ini", *sync.PLUGINS)
@@ -409,6 +412,13 @@ class SyncTest(unittest.TestCase):
         text = (self.game / "VToonTrace.ini").read_bytes()
         self.assertIn("configura\xe7\xe3o".encode("latin-1"), text)
         self.assertIn(b"outline_px = 1.5", text)
+
+    def test_progress_is_told_in_order_while_the_data_is_built_and_published(self):
+        told = []
+        self.run_sync_with(progress=lambda fraction, name: told.append((fraction, name)))
+        self.assertEqual([name for _fraction, name in told], ["generate", "publish"])
+        self.assertLess(told[0][0], told[1][0])
+        self.assertTrue(all(0.0 <= fraction <= 1.0 for fraction, _name in told))
 
     def test_stale_fur_file_gets_removed_without_fur_avatar(self):
         self.game.mkdir()

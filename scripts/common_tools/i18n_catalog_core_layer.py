@@ -748,6 +748,26 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "Os arquivos de execução já estavam atualizados",
         "ja": "実行時ファイルはすでに最新でした",
     },
+    "enhanced.preflight_check": {
+        "en": "Checking the game folder, the registry and the room for {count} avatars",
+        "pt": "Conferindo a pasta do jogo, o registro e o espaço para {count} avatares",
+        "ja": "ゲームフォルダ、登録情報、{count} 体分の空き容量を確認中",
+    },
+    "enhanced.preflight_dlc": {
+        "en": "Looking for the DLC packs that hold their own copy of these peds",
+        "pt": "Procurando os DLCs que têm cópia própria desses peds",
+        "ja": "これらのペドの独自コピーを持つ DLC パックを検索中",
+    },
+    "enhanced.runtime_step_generate": {
+        "en": "Building the VToon data files of {count} avatars",
+        "pt": "Montando os arquivos de dados do VToon de {count} avatares",
+        "ja": "{count} 体のアバターの VToon データファイルを作成中",
+    },
+    "enhanced.runtime_step_publish": {
+        "en": "Publishing the run-time files",
+        "pt": "Publicando os arquivos de execução",
+        "ja": "実行時ファイルを公開中",
+    },
     "enhanced.runtime_plugin_missing": {
         "en": "{name} not found in {path}: copy the compiled plugin to the game folder by hand ({builder} builds it)",
         "pt": "{name} não encontrado em {path}: copie o plugin compilado para a pasta do jogo à mão ({builder} o compila)",

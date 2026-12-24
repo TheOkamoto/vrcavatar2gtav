@@ -219,6 +219,16 @@ class SafetyChecksTest(PlanFixture):
         replacement.check_runtime_root()
         self.assertEqual(replacement.runtime_root(), self.game)
 
+    def test_the_early_check_moves_the_bar_before_the_slow_steps(self):
+        told = []
+        with patch.object(replacement, "say", lambda percent, text: told.append(percent)), \
+                patch.object(replacement, "check_game_closed"), patch.object(replacement, "check_runtime_root"), \
+                patch.object(replacement, "check_registered_archives"), patch.object(replacement, "precheck_runtime"), \
+                patch.object(replacement, "find_dlc_overrides", return_value={}), patch.object(replacement, "check_room_for_batch"):
+            replacement.early_preflight(["--target-ped", "player_zero"])
+        self.assertEqual(len(told), 2)
+        self.assertTrue(0.0 < told[0] < told[1] < 1.0)  # in the first percent of the builder's own bar
+
     def test_the_early_check_runs_the_game_the_archives_the_data_and_the_room_in_that_order(self):
         order = []
         with patch.object(replacement, "check_game_closed", lambda: order.append("game")), \
@@ -340,6 +350,22 @@ class SyncHookTest(PlanFixture):
         with contextlib.redirect_stdout(self.output):
             replacement.sync_runtime_files(None, ["player_two"])
         self.assertIn("enhanced", self.output.getvalue().lower())
+
+    def test_the_bar_moves_through_the_last_part_while_the_data_is_built(self):
+        self.make_package("player_zero", fingerprint="one")
+        replacement.remember(["player_zero"], fingerprints={"player_zero": "one"})
+        told = []
+
+        def fake_sync(root, entries, plugins, generate, replace, progress):
+            progress(0.0, "generate")
+            progress(0.8, "publish")
+            return {"changed": [], "missing_plugins": []}
+
+        with patch.object(sync, "sync_runtime", fake_sync), contextlib.redirect_stdout(StringIO()):
+            replacement.sync_runtime_files(self.packages("player_zero"), ["player_zero"], lambda percent, text: told.append((percent, text)))
+        self.assertEqual(len(told), 2)
+        self.assertTrue(99.0 <= told[0][0] < told[1][0] <= 100.0)
+        self.assertNotEqual(told[0][1], told[1][1])
 
     def test_every_registered_avatar_is_handed_over_protagonists_first(self):
         for ped in ("ig_denise", "player_two", "player_zero"):

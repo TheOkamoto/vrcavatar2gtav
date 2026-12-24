@@ -429,17 +429,22 @@ def publish_all(pairs, replace=os.replace):
     return [target.name for target, _old in swapped]
 
 
-def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.replace, ids_of=entry_char_ids, dropping=()):
+def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.replace, ids_of=entry_char_ids, dropping=(), progress=None):
     """Updates the run-time files of `root`; `entries` is [(ped name, avatar folder)] of every installed avatar.
 
     Returns {"changed": [names], "missing_plugins": [names]}. Raises RuntimeRefused before generating anything when the data cannot
-    represent the avatars, and leaves the files as they were when the generation or a swap fails."""
+    represent the avatars, and leaves the files as they were when the generation or a swap fails.
+
+    `progress(fraction, step)` is told where the work is: "generate" (the data files are being built, the long part), "publish" (the swaps)."""
+    step = progress or (lambda _fraction, _name: None)
     root = Path(root)
     validate(root, entries, ids_of, dropping)
     root.mkdir(parents=True, exist_ok=True)
+    step(0.0, "generate")
     with tempfile.TemporaryDirectory(dir=root, prefix=".runtime_") as scratch_name:
         scratch = Path(scratch_name)
         outputs = dict(generate(entries, scratch))
+        step(0.8, "publish")
         filters, chains, views = read_package_texts(entries)
         installed_chains = root / "GTAVPhysBones.ini"
         side = {"VToonTrace.txt": merge_draw_filters(filters)}
