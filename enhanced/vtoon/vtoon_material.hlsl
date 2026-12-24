@@ -59,9 +59,7 @@ float4 Panel(uint startIndex, uint stride, int2 size, float2 uv) {
     return lerp(lerp(Texel(lo+a.x), Texel(lo+b.x), t.x), lerp(Texel(hi+a.x), Texel(hi+b.x), t.x), t.y);
 }
 static uint vtoonActivePanelBase = 0u;
-float4 PackedMatcap(float2 uv) {
-    return Panel(vtoonActivePanelBase + 1536*512+2048*2048,1024,int2(1024,512),uv);
-}
+#include "vtoon_packed_matcap.hlsli"
 #include "vtoon_buffer_core.hlsli"
 #include "vtoon_profile_data.hlsli"
 #include "vtoon_bump_gen9.hlsli"
@@ -541,6 +539,12 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     float alpha = LegacyOpacity(opacity, hair, m.flagsMisc.x > 7.5,
                                 (unityHair & 1u) != 0u, lit, refLum);
     result.albedo = float4(max(lit,0.0),saturate(alpha));
+    // translucent pass probes (ini alpha_probe, F10): which stage of the face lines loses their strength
+    const uint alphaProbe = (layer >> 24) & 15u;
+    if (alphaProbe == 1u) result.albedo = float4(max(base * base, 0.0), saturate(alpha));  // unlit albedo, the computed alpha
+    else if (alphaProbe == 2u) result.albedo = float4(max(lit, 0.0), 1.0);                 // the lit colour, alpha forced to 1
+    else if (alphaProbe == 3u) result.albedo = float4(opacity, opacity, opacity, 1.0);      // the raw atlas alpha as grey
+    else if (alphaProbe == 4u) result.albedo = float4(max(lit, 0.0), saturate(opacity));    // the raw alpha, no opacity compensation
 #else
 #ifdef VTOON_PARITY
     // MainPedGBuffer suppresses the second native specular lobe. The shared

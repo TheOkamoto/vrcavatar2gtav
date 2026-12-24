@@ -58,9 +58,7 @@ float4 Panel(uint startIndex, uint stride, int2 size, float2 uv) {
     return lerp(lerp(Texel(lo + a.x), Texel(lo + b.x), t.x), lerp(Texel(hi + a.x), Texel(hi + b.x), t.x), t.y);
 }
 static uint vtoonActivePanelBase = 0u;
-float4 PackedMatcap(float2 uv) {
-    return Panel(vtoonActivePanelBase + 1536u * 512u + 2048u * 2048u, 1024u, int2(1024, 512), uv);
-}
+#include "vtoon_packed_matcap.hlsli"
 #include "vtoon_buffer_core.hlsli"
 #include "vtoon_profile_data.hlsli"
 
@@ -324,6 +322,13 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     if (isHair) csmShadow = lerp(1.0, csmShadow, 0.65);
     float4 charLight0 = VToonLighting0(charBank);
     float4 charLight1 = VToonLighting1(charBank);
+    // overlay probes 5..7 (ini overlay_probe, F10): switch off the additive terms that lift dark pixels (the lines of the face)
+    const uint overlayProbe = (unityHair >> 24) & 15u;
+    if (overlayProbe == 5u || overlayProbe == 7u) { matSlot.matcapColor.w = 0.0; matSlot.matcap2ndColor.w = 0.0; }
+    if (overlayProbe == 8u) matSlot.matcapColor.w = 0.0;
+    if (overlayProbe == 9u) matSlot.matcap2ndColor.w = 0.0;
+    if (overlayProbe == 10u) mask.b = 0.0;
+    if (overlayProbe == 6u || overlayProbe == 7u) matSlot.rimColor.rgb = float3(0.0, 0.0, 0.0);
     float3 shaded = EvaluateLilToonSurface(
         linearAlbedo,
         n,
@@ -351,6 +356,14 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         uv,
         atlasUvDeriv
     );
+    // overlay probes (ini overlay_probe, F10): which input of the shading is wrong on the face lines
+    if (overlayProbe == 1u) shaded = linearAlbedo;                       // the unlit albedo the mask pass stored
+    else if (overlayProbe == 2u) shaded = mask.rgb * mask.rgb;           // the LUT mask panel (r, g shadow strength, b matcap / rim)
+    else if (overlayProbe == 3u) shaded = shadow.rgb * shadow.rgb;       // the shadow panel
+    else if (overlayProbe == 4u) shaded = feature.rgb * feature.rgb;     // the feature panel
+    else if (overlayProbe == 11u) shaded = float3(((slotIdx >> 0u) & 1u) ? 1.0 : 0.03, ((slotIdx >> 1u) & 1u) ? 1.0 : 0.03, ((slotIdx >> 2u) & 1u) ? 1.0 : 0.03);  // bits 0..2 of the material slot
+    else if (overlayProbe == 13u) shaded = (acos(saturate(dot(n, view))) / 0.7853982).xxx;  // the angle of the normal from the camera axis
+    else if (overlayProbe == 12u) shaded = (((slotIdx >> 3u) & 1u) ? 1.0 : 0.03).xxx;  // bit 3 of the material slot
     if (!all(isfinite(shaded))) {
 #ifdef DEF_CB_PROBE
         defCbOut.InterlockedAdd(diagBase + 80u, 1u);

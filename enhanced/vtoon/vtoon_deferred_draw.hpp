@@ -50,7 +50,8 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     lighting.allowUntagged = allowUntagged ? 1u : 0u;
     const auto cfg = CurrentOpacity(); // a checked copy: the reload thread may reuse the slot
     lighting.alphaBoost = cfg.boost;
-    lighting.unityHair = (cfg.unityHair ? 1u : 0u) | (UINT(std::round(cfg.flatLight * 255.f)) << 8);  // bit 0 hair alpha, bits 8..15 flat_light
+    lighting.unityHair = (cfg.unityHair ? 1u : 0u) | (UINT(std::round(cfg.flatLight * 255.f)) << 8) |  // bit 0 hair alpha, bits 8..15 flat_light
+                         ((cfg.overlayProbe & 15u) << 24);  // bits 24..27: the overlay probe (overlay_probe in the ini)
     {
         const float emissionSeconds = EmissionSeconds();
         std::memcpy(&lighting.layer, &emissionSeconds, sizeof(lighting.layer)); // the overlay reads asfloat(layer)

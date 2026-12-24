@@ -782,6 +782,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 // of layer (bits 0..7: the hair layer); the half packer drops negatives, NaN and what does not fit
                 const float underwater = vtoon_gen9::cameraDepth.load(std::memory_order_relaxed);
                 lighting.layer |= (vtoon_gen9::HalfBitsFromFloat(underwater) & 0x7FFFu) << 8;
+                lighting.layer |= (cfg.alphaProbe & 15u) << 24;  // bits 24..27: the translucent pass probe (alpha_probe in the ini)
             }
             list->SetGraphicsRootShaderResourceView(3, vtoon_gen9::masks->GetGPUVirtualAddress());
             list->SetGraphicsRoot32BitConstants(4,UINT(sizeof(lighting)/4),&lighting,0);
