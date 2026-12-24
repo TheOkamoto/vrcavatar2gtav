@@ -935,6 +935,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "test_suite_extensions_layer.py", deploy_dir / "test_suite_extensions_layer.py"),
         (common_dir / "test_suite_rpf7_share_layer.py", deploy_dir / "test_suite_rpf7_share_layer.py"),
         (common_dir / "test_suite_restore_multislot_layer.py", deploy_dir / "test_suite_restore_multislot_layer.py"),
+        (common_dir / "test_suite_enhanced_layer.py", deploy_dir / "test_suite_enhanced_layer.py"),
         (common_dir / "test_mod_suite.py", deploy_dir / "test_mod_suite.py"),
         (common_dir / "vrc2gtav_paths.py", deploy_dir / "vrc2gtav_paths.py"),
         (common_dir / "error_handler_helper.py", deploy_dir / "error_handler_helper.py"),

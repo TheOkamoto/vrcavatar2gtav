@@ -1,4 +1,12 @@
 """lilToon Gem in the Enhanced: the gem_* keys of the shared ini reach the material slot the shared core reads."""
+
+import unittest as _unittest_guard
+
+try:
+    import PIL  # noqa: F401
+except ImportError:  # the data files of the VToon need Pillow; a machine without it skips these tests instead of failing the suite
+    raise _unittest_guard.SkipTest("Pillow is not installed")
+
 import configparser
 from pathlib import Path
 import re

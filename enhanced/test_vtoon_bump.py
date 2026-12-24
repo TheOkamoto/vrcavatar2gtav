@@ -1,4 +1,12 @@
 """Regression checks for Enhanced Normal Map and Normal Map 2nd asset packing."""
+
+import unittest as _unittest_guard
+
+try:
+    import PIL  # noqa: F401
+except ImportError:  # the data files of the VToon need Pillow; a machine without it skips these tests instead of failing the suite
+    raise _unittest_guard.SkipTest("Pillow is not installed")
+
 import configparser
 import importlib.util
 import json

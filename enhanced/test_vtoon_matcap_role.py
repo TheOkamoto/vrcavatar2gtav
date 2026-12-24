@@ -1,5 +1,13 @@
 """MatCap by surface role in the Enhanced: the shared builder decides per slot whether a role draws a MatCap (only where the original
 material turns it on) and writes use_matcap; the Enhanced profile packs it where the shared core reads it, like the Legacy."""
+
+import unittest as _unittest_guard
+
+try:
+    import PIL  # noqa: F401
+except ImportError:  # the data files of the VToon need Pillow; a machine without it skips these tests instead of failing the suite
+    raise _unittest_guard.SkipTest("Pillow is not installed")
+
 import configparser
 from pathlib import Path
 import sys

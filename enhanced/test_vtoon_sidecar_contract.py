@@ -1,5 +1,13 @@
 """The avatars are data, not code: VToonTrace_profiles.bin plus four panel files, checked against each other by the ASI before it uses them,
 so a new avatar needs no rebuild and a mismatched set never reaches the shaders (they index it with no bound)."""
+
+import unittest as _unittest_guard
+
+try:
+    import PIL  # noqa: F401
+except ImportError:  # the data files of the VToon need Pillow; a machine without it skips these tests instead of failing the suite
+    raise _unittest_guard.SkipTest("Pillow is not installed")
+
 import importlib.util
 import re
 import struct

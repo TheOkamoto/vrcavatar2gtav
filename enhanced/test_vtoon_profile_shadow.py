@@ -1,4 +1,12 @@
 """An avatar without shadow-mask textures (the Shinra of ig_amandatownley) still gets a VToon profile."""
+
+import unittest as _unittest_guard
+
+try:
+    import PIL  # noqa: F401
+except ImportError:  # the data files of the VToon need Pillow; a machine without it skips these tests instead of failing the suite
+    raise _unittest_guard.SkipTest("Pillow is not installed")
+
 from pathlib import Path
 import sys
 import tempfile

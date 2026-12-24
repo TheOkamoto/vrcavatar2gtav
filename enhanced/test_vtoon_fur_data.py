@@ -1,5 +1,13 @@
 """lilToon Fur of the Enhanced: the data file the ASI reads (VToonTrace_fur.bin), its header contract with the profile file, and the wiring of
 the fin pass (geometry shader, pixel shader, draw, ini key)."""
+
+import unittest as _unittest_guard
+
+try:
+    import PIL  # noqa: F401
+except ImportError:  # the data files of the VToon need Pillow; a machine without it skips these tests instead of failing the suite
+    raise _unittest_guard.SkipTest("Pillow is not installed")
+
 import re
 import struct
 import sys
