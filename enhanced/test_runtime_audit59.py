@@ -23,6 +23,13 @@ class Killed(BaseException):
     """The process dies here: nothing of the builder catches it."""
 
 
+def compile_again(plugin):
+    """What the compiler does to the plugin: the file is written again, later than before."""
+    plugin.write_bytes(plugin.read_bytes())
+    stat = plugin.stat()
+    os.utime(plugin, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+
+
 class StampOfTheDefaultBuildTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -40,6 +47,7 @@ class StampOfTheDefaultBuildTest(unittest.TestCase):
 
     def test_the_variables_the_script_sets_itself_after_begin_do_not_refuse_the_stamp(self):
         plugin_manifest.begin(self.plugin)
+        compile_again(self.plugin)
         os.environ["VTOON_PACKAGE"] = "the neutral package"  # build_trace.bat sets both when nobody named an avatar
         os.environ["VTOON_PED_NAME"] = "player_zero"
         self.assertEqual(plugin_manifest.stamp(self.plugin)["environment"], {})
@@ -48,6 +56,7 @@ class StampOfTheDefaultBuildTest(unittest.TestCase):
     def test_what_the_caller_set_before_begin_is_in_the_stamp(self):
         os.environ["VTOON_XFER_DEFS"] = "-D X=1"
         plugin_manifest.begin(self.plugin)
+        compile_again(self.plugin)
         self.assertEqual(plugin_manifest.stamp(self.plugin)["environment"], {"VTOON_XFER_DEFS": "-D X=1"})
 
     def test_sources_that_change_during_the_build_still_refuse_the_stamp(self):
@@ -167,10 +176,14 @@ class LockTest(PlanFixture):
         for folder in ours:
             folder.mkdir(parents=True)
             (folder / "x64v.rpf").write_bytes(b"x")
+            (folder / replacement.runtime_sync.OWNER_MARK).write_text("1")
         (self.mods / "tmp_of_the_user").mkdir()
+        lookalike = self.mods / (replacement.TEMPORARY_PREFIX + "of_the_user")  # the prefix is ours, the mark is not: it is the user's
+        lookalike.mkdir()
         with replacement.operation():
             self.assertFalse(any(folder.exists() for folder in ours))
         self.assertTrue((self.mods / "tmp_of_the_user").is_dir())
+        self.assertTrue(lookalike.is_dir())
 
     def test_the_backups_do_not_move_into_the_work_folder_during_the_operation(self):
         import vrc2gtav_paths

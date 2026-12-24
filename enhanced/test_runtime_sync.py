@@ -72,12 +72,23 @@ def small_panels(case):
     case.enterContext(patch.object(sync, "PANEL_BANK_BYTES", PANEL))
 
 
+def valid_fur(banks, tag=b""):
+    """A fur file the plugin's `ValidateFur` takes: the header for `banks` avatars, the first of them with five slices (zeros, `tag` at the end)."""
+    slice_bytes = 512 * 512 * 4
+    data = bytearray(512 + 5 * slice_bytes)
+    struct.pack_into("<3I", data, 0, sync.FUR_MAGIC, banks, 512)
+    struct.pack_into("<4I", data, 64, 512, 5, 7, 0)
+    if tag:
+        data[-len(tag):] = tag
+    return bytes(data)
+
+
 def make_blobs(banks, fur=0, tag=b""):
-    """The four data files (and the fur file) of `banks` avatars as {name in the scratch folder: bytes}."""
+    """The four data files (and, when `fur`, a valid fur file) of `banks` avatars as {name in the scratch folder: bytes}."""
     blobs = {"vtoon_panels.bin": (b"panels " + tag).ljust(PANEL * banks, b"."), "vtoon_normal.bin": (b"normal " + tag).ljust(100, b"."),
              "vtoon_bump2nd.bin": (b"bump2nd " + tag).ljust(100, b"."), "vtoon_emission.bin": (b"emission " + tag).ljust(100, b".")}
     if fur:
-        blobs["vtoon_fur.bin"] = (b"fur " + tag).ljust(fur, b".")
+        blobs["vtoon_fur.bin"] = valid_fur(banks, tag)
     return blobs
 
 

@@ -1,0 +1,173 @@
+"""Breaks, one at a time, the protections of the Enhanced builder that earlier audits asked for, and checks that the unit tests notice.
+
+    python enhanced/mutation_check.py [--mode reduced|full] [--lang en|pt] [--workers N] [--only INDEX ...]
+
+Every worker has a COPY of the folders the tests need (`enhanced`, `scripts`, `_deploy_tools` and the two mirrors of the toolchain) in the system's temporary folder: the mutated code is
+written there, the unit tests that talk about it run there, and the checkout is never touched, so the mutations run side by side. A protection the
+tests do not notice is a protection nobody would notice losing: the run fails (exit code 1) and says which. `reduced` is the critical cases (about a
+third), `full` all of them. Run by the suite (`test_suite_enhanced_layer.py`) and by hand."""
+
+import argparse
+import contextlib
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts" / "common_tools"))
+from mutation_cases import CASES  # noqa: E402
+
+try:
+    import terminal_progress  # the apt-style bar of the project's tools (not there in a checkout without them: no bar)
+except ImportError:
+    terminal_progress = None
+
+TOOLCHAIN = "unity_plugin/Assets/VRCAvatar2GTAV/Toolchain"
+DIRECTORIES = ("enhanced", "scripts", "_deploy_tools", TOOLCHAIN + "/_deploy_tools", TOOLCHAIN + "/scripts/common_tools")  # what the tests read, the mirrors included
+MENTIONS = ("replace_avatar", "runtime_sync", "clean_runtime", "plugin_manifest")  # the code the cases change: only the tests that talk about it can notice
+SKIPPED_TESTS = ("test_mutation_cases",)  # it reads the text of the cases from the mutated copy: it would "notice" every mutation by itself
+TEXT = {
+    "en": {"ok": "[OK]       ", "problem": "[PROBLEM]  ", "script": "[SCRIPT]   ", "problem_why": "NO test noticed it", "script_why": "the text of the case is not in the code",
+           "result": "RESULT: {ok} protections covered, {problem} without a test, {script} cases that no longer match the code ({seconds} s)",
+           "head": "Each item breaks ONE protection of the code in a copy of the repository and runs the tests that talk about it.\n"
+                   " A test that complains is GOOD: it means the tests protect that part. [PROBLEM] = nobody noticed (a test is missing); [SCRIPT] = the case must be rewritten."},
+    "pt": {"ok": "[OK]       ", "problem": "[PROBLEMA] ", "script": "[ROTEIRO]  ", "problem_why": "NENHUM teste percebeu", "script_why": "o texto do caso não está no código",
+           "result": "RESULTADO: {ok} proteções cobertas, {problem} sem teste, {script} casos que não batem mais com o código ({seconds} s)",
+           "head": "Cada item estraga UMA proteção do código numa cópia do repositório e roda os testes que falam dela.\n"
+                   " Se um teste reclamar, isso é BOM: quer dizer que os testes protegem aquela parte. [PROBLEMA] = nenhum teste percebeu (falta teste); [ROTEIRO] = o caso precisa ser reescrito."},
+}
+lock = threading.Lock()
+BAR_LABEL = {"en": "Mutations", "pt": "Mutações"}
+
+
+def report(percent):
+    """Moves the bar of the window (nothing when there is none: the suite reads the `[n/total]` of each line instead)."""
+    if terminal_progress is not None:
+        terminal_progress.feed(f"[PROGRESS pct={percent:.1f}]")
+
+
+def bar(lang):
+    if terminal_progress is None:
+        return contextlib.nullcontext()
+    return terminal_progress.progress_bar(lambda: BAR_LABEL.get(lang, BAR_LABEL["en"]))
+
+
+def related_modules():
+    found = []
+    for path in sorted((ROOT / "enhanced").glob("test_*.py")):
+        if path.stem not in SKIPPED_TESTS and any(name in path.read_text("utf-8") for name in MENTIONS):
+            found.append("enhanced." + path.stem)
+    return found
+
+
+def make_copy(base, index):
+    target = base / f"worker_{index}"
+    for directory in DIRECTORIES:
+        shutil.copytree(ROOT / directory, target / directory, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    return target
+
+
+def run_tests(copy, modules, timeout=600):
+    environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", VRC2GTAV_MUTATIONS="off", VRC2GTAV_MUTATIONS_RUNNING="1")  # a test that reaches the suite's layer must not start the check again
+    return subprocess.run([sys.executable, "-X", "utf8", "-B", "-m", "unittest", "-f", *modules], cwd=copy, capture_output=True, text=True, errors="replace",
+                          env=environment, timeout=timeout)
+
+
+def worker(copy, jobs, modules, outcomes, total, words, log):
+    while True:
+        try:
+            case = jobs.get_nowait()
+        except queue.Empty:
+            return
+        path = copy / case.path
+        original = path.read_text(encoding="utf8")
+        name = case.portuguese if words is TEXT["pt"] else case.english
+        if original.count(case.old) != 1:
+            result, detail = "script", words["script_why"]
+        else:
+            path.write_text(original.replace(case.old, case.new), encoding="utf8", newline="\n")
+            try:
+                run = run_tests(copy, modules)
+            except subprocess.TimeoutExpired:
+                result, detail = "ok", "(the tests hung: counted as noticed)"
+            else:
+                result, detail = ("problem", words["problem_why"]) if run.returncode == 0 else ("ok", "")
+            finally:
+                path.write_text(original, encoding="utf8", newline="\n")
+        outcomes.append((result, name))
+        line = f" [{len(outcomes):2d}/{total}] {words[result]}{name}" + (f"  -> {detail}" if detail and result != "ok" else "")
+        with lock:
+            print(line, flush=True)
+            report(15 + 85 * len(outcomes) / total)
+            if log:
+                log.write(line + "\n")
+                log.flush()
+
+
+def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline=True):
+    """Returns (fine, summary line, the lines of what is wrong). `fine` is False when a protection is not noticed or a case no longer matches."""
+    words = TEXT.get(lang, TEXT["en"])
+    if os.environ.get("VRC2GTAV_MUTATIONS_RUNNING"):  # a test of a worker started it again: every level would start a dozen more
+        return False, "the mutation check is already running: a test must not start it again", ["nested run refused"]
+    cases = [case for index, case in enumerate(CASES) if (not only or index in only) and (mode == "full" or case.critical or only)]
+    modules = related_modules()
+    started = time.time()
+    workers = max(1, min(workers or max(2, (os.cpu_count() or 4) - 2), 12, len(cases)))
+    base = Path(tempfile.mkdtemp(prefix="vrc2gtav_mutations_"))
+    log = open(log_path, "a", encoding="utf8") if log_path else None
+    try:
+        print(" " + words["head"], flush=True)
+        print(f" {len(cases)} / {len(modules)} / {workers}\n", flush=True)
+        copies = []
+        for index in range(workers):
+            copies.append(make_copy(base, index))
+            report(10 * (index + 1) / workers)
+        if baseline:
+            first = run_tests(copies[0], modules)  # the tests must pass before anything is broken (the suite has just run them: it skips this)
+            if first.returncode != 0:
+                last = [line for line in first.stderr.splitlines() if line.strip()][-1:] or ["?"]
+                return False, f"the tests do not pass before the mutations: {last[0]}", [f"baseline: {last[0]}"]
+        report(15)
+        jobs, outcomes = queue.Queue(), []
+        for case in cases:
+            jobs.put(case)
+        threads = [threading.Thread(target=worker, args=(copy, jobs, modules, outcomes, len(cases), words, log)) for copy in copies]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+        if log:
+            log.close()
+    count = {kind: sum(1 for result, _name in outcomes if result == kind) for kind in ("ok", "problem", "script")}
+    summary = words["result"].format(seconds=f"{time.time() - started:.0f}", **count)
+    wrong = [f"{words[result].strip()} {name}" for result, name in outcomes if result != "ok"]
+    return not wrong, summary, wrong
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mode", choices=("reduced", "full"), default="full")
+    parser.add_argument("--lang", choices=("en", "pt"), default="en")
+    parser.add_argument("--workers", type=int, default=None)
+    parser.add_argument("--log", default=None)
+    parser.add_argument("--no-baseline", action="store_true", help="do not run the tests once before the mutations (the caller has just done it)")
+    parser.add_argument("--only", type=int, nargs="*", default=())
+    options = parser.parse_args(argv)
+    with bar(options.lang):
+        fine, summary, wrong = check(options.mode, options.lang, options.workers, set(options.only), options.log, not options.no_baseline)
+        report(100)
+        print("\n " + summary, flush=True)
+    return 0 if fine else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

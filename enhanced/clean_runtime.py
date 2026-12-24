@@ -27,13 +27,11 @@ def data_files(root):
 
 
 def reconcile_registry(entries):
-    """The registry after the data are gone: no bank is held (runtime_id 0), and the avatars that were only waiting for their cleanup go."""
-    kept = {}
-    for ped, entry in entries.items():
-        if entry["leaving"]:
-            continue
-        kept[ped] = {**entry, "runtime_id": 0}
-    return kept
+    """The registry after the data are gone: no bank is held (runtime_id 0), and the avatars that were only waiting for their cleanup go (the
+    ones the builder itself counts as restored: an avatar marked so whose archive was put back by hand is installed, and stays)."""
+    away = gen9.restored(entries)
+    return {ped: {**entry, "runtime_id": 0, "earlier_ids": [], "leaving": False, "restored_with": None, "restored_packs": {}}
+            for ped, entry in entries.items() if ped not in away}
 
 
 def main(argv):
@@ -73,6 +71,7 @@ def clean(options):
     root = gen9.runtime_root()
     entries = gen9.registry_entries()  # read (and judged) first: a registry that cannot be trusted stops everything before a file is touched
     files = data_files(root)
+    listed = {path: gen9.file_identity(path) for path in files}  # what was listed is what is saved and what is removed
     leftovers = runtime_sync.find_leftovers(root)
     if files:
         found = runtime_sync.installed_runtime(root)
@@ -94,8 +93,12 @@ def clean(options):
         backing_up = gen9.deploy_safety_helper.backup_enabled()
         gen9.check_room_for_batch([], [], gen9.WORK, files)
         gen9.save_backups([], files)
+        changed = [path.name for path in files if gen9.file_identity(path) != listed[path]]
+        if changed:  # a file that is not the one that was saved must not be removed: it has no backup
+            gen9.refuse("clean_changed", files=", ".join(changed))
         removed = runtime_sync.publish_all([], gen9.replace_with_retry, files,  # exactly the files that were listed and saved
-                                           lambda name, error: print(gen9.message("runtime_cleanup_warning", name=name, error=error), flush=True))
+                                           lambda name, error: print(gen9.message("runtime_cleanup_warning", name=name, error=error), flush=True),
+                                           Path(root) / runtime_sync.JOURNAL_NAME)
     finally:
         gen9.deploy_safety_helper.end_operation()
     try:

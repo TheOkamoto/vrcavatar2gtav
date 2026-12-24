@@ -442,7 +442,14 @@ class RoomTest(PlanFixture):
         with patch.object(replacement.Room, "add", lambda room, path, amount, what: added.append((Path(path), amount, what)) or original(room, path, amount, what)), \
                 patch.object(replacement, "disk_free", return_value=100 * replacement.GIB):
             replacement.check_room_for_batch([archive], [], replacement.WORK, [runtime])
-        self.assertIn((replacement.backups_dir(), 3000, "the backups"), added)
+        # the backups are on the disk of the files: the helper asks for room for one more copy of the file it is saving, and so does the count
+        self.assertIn((replacement.backups_dir(), 6000, "the backups"), added)
+        self.assertIn((replacement.runtime_backups_dir(), 200, "the run-time backups"), added)
+        added.clear()
+        with patch.object(replacement.Room, "add", lambda room, path, amount, what: added.append((Path(path), amount, what)) or original(room, path, amount, what)), \
+                patch.object(replacement, "disk_free", return_value=100 * replacement.GIB), patch.object(replacement.deploy_safety_helper, "_same_volume", return_value=False):
+            replacement.check_room_for_batch([archive], [], replacement.WORK, [runtime])
+        self.assertIn((replacement.backups_dir(), 3000, "the backups"), added)  # another disk: the copies only
         self.assertIn((replacement.runtime_backups_dir(), 100, "the run-time backups"), added)
 
     def test_file_already_saved_in_this_operation_is_not_counted_again(self):

@@ -854,9 +854,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "前回の更新で {names} がインストール済みファイルの隣に残っています。完了しなかった更新の復元用です。内容を確認し、正しいファイルを戻すか削除してから、再度構築してください。何も変更されていません。",
     },
     "enhanced.runtime_rollback_failed": {
-        "en": "Updating the run-time files failed ({reason}) and these could not be put right: {files}.",
-        "pt": "A atualização dos arquivos de execução falhou ({reason}) e estes não puderam ser acertados: {files}.",
-        "ja": "実行時ファイルの更新に失敗し（{reason}）、次のファイルを元に戻せませんでした: {files}。",
+        "en": "Updating the run-time files failed ({reason}) and these could not be put right: {files}. The next operation of this builder finishes undoing it by itself: run it again.",
+        "pt": "A atualização dos arquivos de execução falhou ({reason}) e estes não puderam ser acertados: {files}. A próxima operação deste builder termina de desfazer sozinha; rode-a de novo.",
+        "ja": "実行時ファイルの更新に失敗し（{reason}）、次のファイルを元に戻せませんでした: {files}。このビルダーの次の操作が自動的に元に戻します。もう一度実行してください。",
     },
     "enhanced.runtime_cleanup_warning": {
         "en": "Run-time files updated, but the previous copy {name} could not be deleted ({error}): delete it by hand before the next build.",
@@ -934,10 +934,52 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "{path} から削除しました: {files}。事前に {backups} へ保存してあります。次回のビルドで、構築するアバターとインストール済みアバターのデータが再作成されます。手動でインストールされ、バッチに含まれないアバターは、構築されるまで VToon なしになります。",
     },
     "enhanced.operation_running": {
-        "en": "Another operation of this builder is running on {path} (process {pid}, since {since}). Wait for it to finish, or, if that process is gone, delete the file. Nothing was changed.",
-        "pt": "Outra operação deste builder está rodando em {path} (processo {pid}, desde {since}). Espere terminar ou, se esse processo não existe mais, apague o arquivo. Nada foi alterado.",
-        "ja": "このビルダーの別の操作が {path} で実行中です（プロセス {pid}、開始 {since}）。終了を待つか、そのプロセスが存在しない場合はファイルを削除してください。何も変更されていません。",
+        "en": "Another operation of this builder is running on {path} (process {pid}, since {since}). Wait for it to finish. Nothing was changed.",
+        "pt": "Outra operação deste builder está rodando em {path} (processo {pid}, desde {since}). Espere terminar. Nada foi alterado.",
+        "ja": "このビルダーの別の操作が {path} で実行中です（プロセス {pid}、開始 {since}）。終了を待ってください。何も変更されていません。",
     },
+    "enhanced.runtime_problem_unfinished": {
+        "en": "an installation that did not finish (build it again, or restore it): {peds}",
+        "pt": "uma instalação que não terminou (construa de novo ou restaure): {peds}",
+        "ja": "完了していないインストール（もう一度構築するか、復元してください）: {peds}",
+    },
+
+    "enhanced.runtime_state_changed": {
+        "en": "{peds} was installed, restored or put back by hand while the build was running, so the data would not describe what is installed. Build again. Nothing was changed.",
+        "pt": "{peds} foi instalado, restaurado ou recolocado à mão enquanto o build rodava, então os dados não descreveriam o que está instalado. Construa de novo. Nada foi alterado.",
+        "ja": "ビルド中に {peds} が手動でインストール・復元・差し替えされたため、データがインストール内容と一致しません。もう一度構築してください。何も変更されていません。",
+    },
+
+    "enhanced.registry_pending_unverified": {
+        "en": "The registry marks {peds} as restored but does not say which archive the restore left (it was written by an earlier version): they are taken as installed. Run the restore again to be sure.",
+        "pt": "O registro marca {peds} como restaurado mas não diz qual arquivo o restore deixou (foi escrito por uma versão anterior): eles são tratados como instalados. Rode o restore de novo para ter certeza.",
+        "ja": "登録では {peds} は復元済みですが、復元後のアーカイブが記録されていません（以前のバージョンが書いたもの）: インストール済みとして扱います。確実にするには復元をもう一度実行してください。",
+    },
+
+    "enhanced.lock_unusable": {
+        "en": "The lock file {path} cannot be used ({reason}). The mods folder must accept writing and file locks (a network drive or a synced folder may not). Nothing was changed.",
+        "pt": "O arquivo de trava {path} não pode ser usado ({reason}). A pasta de mods precisa aceitar escrita e trava de arquivo (um disco de rede ou pasta sincronizada pode não aceitar). Nada foi alterado.",
+        "ja": "ロックファイル {path} を使えません（{reason}）。mods フォルダは書き込みとファイルロックを受け付ける必要があります（ネットワークドライブや同期フォルダでは使えないことがあります）。何も変更されていません。",
+    },
+
+    "enhanced.clean_changed": {
+        "en": "{files} changed after it was saved: it was not removed (it has no backup). Run this tool again. Nothing was removed.",
+        "pt": "{files} mudou depois de salvo: não foi removido (não tem backup). Rode esta ferramenta de novo. Nada foi removido.",
+        "ja": "{files} は保存後に変更されました。バックアップがないため削除しませんでした。このツールをもう一度実行してください。何も削除されていません。",
+    },
+
+    "enhanced.runtime_recovered_finished": {
+        "en": "An update of the run-time files that an earlier operation left half done was finished: {files}.",
+        "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi concluída: {files}.",
+        "ja": "以前の操作が途中で止めた実行時ファイルの更新を完了しました: {files}。",
+    },
+
+    "enhanced.runtime_recovered_undone": {
+        "en": "An update of the run-time files that an earlier operation left half done was undone, the files are as they were before it: {files}.",
+        "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi desfeita, os arquivos voltaram ao que eram antes dela: {files}.",
+        "ja": "以前の操作が途中で止めた実行時ファイルの更新を取り消し、元の状態に戻しました: {files}。",
+    },
+
     "enhanced.operation_waiting": {
         "en": "Another operation of this builder is running on {path} (process {pid}, since {since}): waiting for it to finish.",
         "pt": "Outra operação deste builder está rodando em {path} (processo {pid}, desde {since}): esperando ela terminar.",

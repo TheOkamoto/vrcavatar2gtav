@@ -5,7 +5,8 @@ for %%I in ("%src%..\..\..\staging\enhanced_vtoon") do set "out=%%~fI"
 if not exist "%out%\" mkdir "%out%"
 pushd "%out%" || exit /b 1
 rem The state the plugin is built from (sources, what is not committed in them, the VTOON_* variables) is read now, and stamped when it is done.
-python -X utf8 "%src%..\plugin_manifest.py" begin VToonTrace.asi || goto failed
+set "build_id=%RANDOM%%RANDOM%%RANDOM%"
+python -X utf8 "%src%..\plugin_manifest.py" begin VToonTrace.asi --id %build_id% || goto failed
 set "TMP=%out%"
 set "TEMP=%out%"
 set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -91,7 +92,7 @@ if defined VTOON_NATIVE_DUMP (
   cl.exe %flags% "%src%vtoon_ped_diff_test.cpp" d3d12.lib dxgi.lib || goto failed
   vtoon_ped_diff_test.exe || goto failed
 )
-python -X utf8 "%src%..\plugin_manifest.py" stamp VToonTrace.asi || goto failed
+python -X utf8 "%src%..\plugin_manifest.py" stamp VToonTrace.asi --id %build_id% || goto failed
 popd
 exit /b 0
 :failed

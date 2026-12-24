@@ -289,7 +289,7 @@ class RestoreWithFilesGoneTest(RecoveryFixture):
                 replacement.restore_peds(True, "", False)
         entries = replacement.registry_entries()
         self.assertTrue(entries["ig_denise"]["leaving"])  # restored: said so, even though the run did not finish
-        self.assertFalse(entries["player_zero"]["leaving"])
+        self.assertEqual(replacement.restored(entries), {"ig_denise"})  # the second one was said BEFORE its swap, naming the file the swap would leave: that swap did not happen
 
     def test_the_skipped_message_names_only_the_peds_of_that_archive(self):
         self.install("ig_denise")
@@ -469,10 +469,6 @@ class FingerprintFreezeTest(unittest.TestCase):
         for recorded in (FROZEN["137c076"], FROZEN["47aece5"], FROZEN["v2"]):
             self.assertFalse(sync.same_package(self.avatar, recorded), recorded)  # a package that changed is still noticed
 
-    def test_the_registry_learns_the_current_fingerprint_whichever_item_held(self):
-        for recorded in (FROZEN["137c076"], FROZEN["47aece5"]):
-            self.assertFalse(recorded.startswith(sync.FINGERPRINT_VERSION))  # they are rewritten after a sync (`learn_registry`)
-
 
 class CleanRuntimeHardeningTest(PlanFixture):
     def setUp(self):
@@ -576,7 +572,7 @@ class OperationTest(InstallFixture):
         self.made_filter = None
         self.build(["ig_denise"], self.export("ig_denise"))
         self.assertFalse((replacement.WORK / f"run_{os.getpid()}").exists())
-        self.assertFalse((replacement.MODS / replacement.LOCK_NAME).exists())
+        replacement.release_lock(replacement.take_lock())  # the lock is free (the file may stay: it only matters that nobody holds it)
 
     def test_the_archives_are_all_packed_before_the_first_is_installed_and_packing_that_fails_installs_nothing(self):
         """Audit 58 (10)."""

@@ -23,6 +23,14 @@ from enhanced.test_runtime_plan import GOOD_FILTER, PlanFixture
 import test_suite_enhanced_layer as layer
 
 
+def compile_again(plugin):
+    """What the compiler does to the plugin: the file is written again, later than before."""
+    plugin = Path(plugin)
+    plugin.write_bytes(plugin.read_bytes())
+    stat = plugin.stat()
+    os.utime(plugin, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+
+
 class StampTest(unittest.TestCase):
     """Where a plugin comes from is vouched for when it is built, and checked when it is committed."""
 
@@ -46,9 +54,10 @@ class StampTest(unittest.TestCase):
             os.environ.pop(name, None)
 
     def built(self, *names):
-        """The build scripts' two steps for each plugin: `begin` before compiling, `stamp` when it is done."""
+        """The build scripts' steps for each plugin: `begin` before compiling, the compiler writing the plugin, `stamp` when it is done."""
         for name in names or sync.PLUGINS:
             plugin_manifest.begin(self.build / name)
+            compile_again(self.build / name)
             plugin_manifest.stamp(self.build / name)
 
     def refused(self):
@@ -132,6 +141,8 @@ class StampTest(unittest.TestCase):
         with patch.object(plugin_manifest, "source_trees", failing):
             plugin_manifest.begin(self.build / "VToonTrace.asi")
             plugin_manifest.begin(self.build / "GTAVPhysBones.asi")
+            compile_again(self.build / "VToonTrace.asi")
+            compile_again(self.build / "GTAVPhysBones.asi")
             plugin_manifest.stamp(self.build / "VToonTrace.asi")  # the build itself goes on
             plugin_manifest.stamp(self.build / "GTAVPhysBones.asi")
         self.assertIn("incomplete", self.refused())
@@ -475,7 +486,7 @@ class GeneratedOutputTest(unittest.TestCase):
         outputs = self.outputs(fur=100)
         del outputs[sync.FUR_FILE[1]]
         self.assertIn("fur", self.refused(outputs, {"a": 1, "b": 2}))
-        self.assertIn("fur", self.refused(self.outputs(fur=100, rewrite={"vtoon_fur.bin": b"z" * 100}), {"a": 1, "b": 2}))  # the CRC of the fur
+        self.assertIn("fur", self.refused(self.outputs(fur=100, rewrite={"vtoon_fur.bin": b"z" * 100}), {"a": 1, "b": 2}))  # the size and the CRC of the fur
 
     def test_profile_file_the_plugin_would_refuse_is_refused_before_item_is_published(self):
         outputs = self.outputs()
@@ -571,17 +582,22 @@ class HardeningTest(PlanFixture):
     def test_work_folders_of_operations_that_are_over_are_cleared_and_nothing_else_is_touched(self):
         base = replacement.WORK
         dead, alive, mine, other = base / "run_999999991", base / f"run_{os.getpid()}", base / "keepsake", base / "run_notanumber"
-        for folder in (dead, alive, mine, other):
+        unmarked = base / "run_999999992"  # a folder of the user's that looks like a run of ours: it has not the builder's mark
+        for folder in (dead, alive, mine, other, unmarked):
             folder.mkdir(parents=True)
             (folder / "big.bin").write_bytes(b"x")
+            if folder not in (mine, other, unmarked):
+                (folder / sync.OWNER_MARK).write_text("1")
         with patch.object(replacement, "process_alive", lambda pid: pid == os.getpid()):
             replacement.clear_work()
+        self.assertTrue(unmarked.exists())  # Codex 59 (17): not ours, not removed
         self.assertFalse(dead.exists())  # the run of a process that is gone
         self.assertTrue(alive.exists())  # a run that is going on is never touched
         self.assertTrue(mine.exists())  # nor is anything that is not a run folder of ours
         self.assertTrue(other.exists())
         with patch.dict(os.environ, {"VRC2GTAV_KEEP_WORK": "1"}), patch.object(replacement, "process_alive", lambda pid: False):
             dead.mkdir()
+            (dead / sync.OWNER_MARK).write_text("1")
             replacement.clear_work()
             self.assertTrue(dead.exists())  # kept for a look when asked
 
@@ -594,7 +610,7 @@ class HardeningTest(PlanFixture):
             with replacement.operation() as folder:
                 self.assertEqual(folder, base / f"run_{os.getpid()}")
                 self.assertEqual(replacement.WORK, folder)  # the code of the operation works in it
-                folder.mkdir(parents=True)
+                folder.mkdir(parents=True, exist_ok=True)
                 (folder / "mine.bin").write_bytes(b"x")
         self.assertEqual(replacement.WORK, base)
         self.assertFalse((base / f"run_{os.getpid()}").exists())
@@ -605,7 +621,7 @@ class HardeningTest(PlanFixture):
             with patch.object(replacement, "process_alive", lambda pid: True), patch.object(os, "getpid", lambda: 31337):
                 text = self.refused(replacement.take_lock)
         self.assertIn("process", text)
-        self.assertFalse((replacement.MODS / replacement.LOCK_NAME).exists())  # the first one released it when it ended
+        replacement.release_lock(replacement.take_lock())  # the first one released it when it ended: it is free
 
     def test_the_lock_of_process_that_is_gone_is_taken_over(self):
         replacement.MODS.mkdir(parents=True, exist_ok=True)

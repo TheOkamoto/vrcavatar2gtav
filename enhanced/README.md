@@ -62,14 +62,27 @@ what makes its draw filter); then the run-time data files and the DLC packs are 
 against those definitive filters, the plugins, the leftovers of an earlier update, what the generator made); only then are the backups
 saved (`backups/enhanced` for the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns it off) and the archives written,
 so a refused build leaves nothing behind. The run-time files are published all together or not at all: when a step fails the earlier ones
-are put back, and a file that could not be put back is named (a previous copy beside it as `.old` is to be renamed back, a new file to be
-deleted). The archives are written before the run-time files and are not undone by a failure of the latter; the registry
-(`mods/vrc2gtav_peds.json`) keeps, for each avatar, the id of its package and the id of the bank the run-time files hold, which changes only
-when they have been updated, so the same command can simply be repeated.
+are put back, and a file that could not be put back is named. The update writes a journal (`.vrc2gtav_publication.json`, beside the files)
+before the first swap and again when every new file is in place: a process that dies in the middle, or a rollback that could not be completed,
+is undone (or finished, when the files were all in) by the next operation of the builder, before it does anything else. The archives are written
+before the run-time files and are not undone by a failure of the latter. The registry (`mods/vrc2gtav_peds.json`) keeps, for each avatar, the id
+of its package, the ids of the banks the run-time files may hold (the confirmed one, and those of updates that were never confirmed) and whether
+an installation is under way: it says so before the first archive is swapped, and an avatar whose installation did not finish (the process
+died, a pack could not be written) is not trusted: nothing is built on it until it is built again or restored. A build that fails before it
+replaced an archive leaves the registry as it was.
+
+One operation at a time on a mods folder (a lock the system frees when the process ends, however it ends): a restore or a cleanup refuses
+at once when another runs, a build whose packages are ready waits up to an hour (it says so every minute). The lock needs a folder that takes
+file locks: not a network drive or a synced folder, and not two mods folders sharing one run-time folder. What a killed operation left
+(its packing folders in `mods`, scratch folders and half-copied `.new` files, its work folder) is removed by the next one, only what carries
+the builder's mark. What is not detected: a source file of a plugin edited and put back while it compiles, a package changed by hand while
+its avatar is being converted, and a partial backup set a killed process leaves (its manifest lists only what it copied).
 
 `--restore-peds` and `--restore-all` give the peds back to the game's own files and take them out of the run-time data. An avatar restored
 while the data cannot be made again (another avatar has no package here) is marked as leaving in the registry: its chains and view are taken
-out, its bank stays, and the next restore or build finishes the cleanup. Data files whose owner the registry cannot show (avatars installed
+out, its bank stays, and the next restore or build finishes the cleanup. The mark names the archive file the restore left (a process that
+dies between the swap and the registry leaves it right), and the DLC packs the restore left: a pack, or the main archive, put back by hand
+makes the avatar installed again, and the next restore does it again. Data files whose owner the registry cannot show (avatars installed
 by hand, a registry that was lost) are never removed by a restore: `enhanced\clean_runtime.bat` lists them and `--apply` removes them after a
 backup (the plugins, `VToonTrace.ini` and the archives of the avatars stay).
 

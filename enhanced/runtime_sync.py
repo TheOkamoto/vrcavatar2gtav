@@ -61,6 +61,10 @@ FILTER_STRIDES = (64, 72)  # the vertex sizes the plugin draws
 MODE_LENGTH = 31  # the plugin reads the mode into 32 characters
 PLUGIN_MANIFEST = "plugins.json"  # next to the compiled plugins: their hashes and the data format they were built for
 PANEL_BANK_BYTES = 4 * (1536 * 512 + 2048 * 2048 + 1024 * 512)  # one avatar's LUT + shadow mask + MatCap (kPanelBankBytes of vtoon_gen9.hpp)
+OWNER_MARK = ".vrc2gtav-owner"  # a folder the builder made carries this file: a folder with the same name pattern that does not is the user's
+JOURNAL_NAME = ".vrc2gtav_publication.json"  # what an update of the run-time files is doing, so an interrupted one can be finished or undone
+FUR_MAGIC, FUR_SLICE_SIZE, FUR_HEADER_BYTES, FUR_PARAM_SLICES, FUR_MAX_SLICES = 0x31524656, 512, 512, 4, 254  # vtoon_fur_gen9.hpp
+FUR_MIP_BYTES = 349524
 STALE_SUFFIX = ".vrc2gtav-stale"  # what a `.old` that could not be deleted is renamed to (a name of our own: a user's `.stale` is never touched)
 
 
@@ -317,6 +321,8 @@ def own_format_ids(path):
             return None
         if not 0 < fields <= 4096 or not 0 < slots <= 4096 or size != 4 * (PROFILE_HEADER_WORDS + ((banks + 3) & ~3) + banks * (12 + fields * slots * 4)):
             return None
+        if fields != PROFILE_FIELDS and slots != PROFILE_SLOTS:  # a layout of ours changes the fields or the slots, not both: that is a header that does not hold together
+            return None
         ids = struct.unpack_from(f"<{banks}I", head, 4 * PROFILE_HEADER_WORDS)
     except (OSError, struct.error):
         return None
@@ -357,6 +363,25 @@ def as_ids(value):
     return {value} if isinstance(value, int) else {item for item in value if item}
 
 
+def unexplained_banks(banks, candidates):
+    """The banks of `banks` that no avatar accounts for, when each avatar accounts for one bank at most: `candidates` is {ped: ids it may own}
+    (an avatar that was rebuilt with another id may own the old bank or the new one, never both). Sorted."""
+    owner = {}  # bank -> avatar
+
+    def place(ped, seen):
+        for bank in sorted(candidates[ped]):
+            if bank in banks and bank not in seen:
+                seen.add(bank)
+                if bank not in owner or place(owner[bank], seen):
+                    owner[bank] = ped
+                    return True
+        return False
+
+    for ped in sorted(candidates):
+        place(ped, set())
+    return sorted(set(banks) - set(owner))
+
+
 def check_covered(root, names, ids=None, dropping=(), known_ids=None):
     """Refuses a build whose data would leave out an avatar the installed data still speaks of (it would lose its VToon and chains).
 
@@ -371,10 +396,8 @@ def check_covered(root, names, ids=None, dropping=(), known_ids=None):
     unknown = sorted(installed["models"] - set(names) - leaving)
     if ids is not None:  # the chains may be incomplete (an avatar without any): the banks of the profile file are checked as well
         registered = known_ids or {}
-        covered = set(ids.values())
-        for ped in set(names) | leaving:
-            covered |= as_ids(registered.get(ped))
-        unknown += [f"char id {char_id}" for char_id in sorted(installed["ids"] - covered)]
+        candidates = {ped: as_ids(registered.get(ped)) | ({ids[ped]} if ped in ids else set()) for ped in set(names) | leaving}
+        unknown += [f"char id {char_id}" for char_id in unexplained_banks(installed["ids"], candidates)]
     if unknown:
         raise RuntimeRefused("runtime_unknown_installed", names=", ".join(unknown), path=Path(root))
 
@@ -457,7 +480,8 @@ VIEW_SECTION_START = r"(?m)^(?=[ \t]*\[[^\]\n]*\])"  # GTAVView.ini is read by t
 
 
 def section_name(part):
-    return re.match(r"[ \t]*\[([^\]\n]*)\]", part).group(1).strip()
+    """The text between the brackets, as the plugin reads it (it trims the line, not what is inside: `[ Chain_0 ]` is not a chain)."""
+    return re.match(r"[ \t]*\[([^\]\n]*)\]", part).group(1)
 
 
 def split_physbones(text):
@@ -475,8 +499,9 @@ def split_physbones(text):
 
 
 def section_model(section):
-    found = re.search(r"(?m)^[ \t]*model[ \t]*=[ \t]*(\S+)", section)
-    return found.group(1) if found else None
+    """The `model` of a section: the plugin reads the keys in order, so the last one wins."""
+    found = re.findall(r"(?m)^[ \t]*model[ \t]*=[ \t]*(\S+)", section)
+    return found[-1] if found else None
 
 
 def join_physbones(header, general, models, body):
@@ -497,7 +522,9 @@ def join_physbones(header, general, models, body):
     out = header.rstrip("\n") + "\n\n" + general.rstrip("\n") + "\n\n"
     for kind in KINDS:
         for index, part in enumerate(body[kind]):
-            out += re.sub(r"^[ \t]*\[[^\]\n]*\]", f"[{kind}_{index}]", part, count=1).rstrip("\n") + "\n\n"
+            if re.fullmatch(rf"{kind}_\d+", section_name(part)):  # the sections the builder made are numbered again, the user's own keep their name
+                part = re.sub(r"^[ \t]*\[[^\]\n]*\]", f"[{kind}_{index}]", part, count=1)
+            out += part.rstrip("\n") + "\n\n"
     for part in body.get(OTHER, []):
         out += part.rstrip("\n") + "\n\n"
     return out
@@ -523,6 +550,8 @@ def merge_physbones(texts, installed=None):
         general = installed_general or general
         header = header or installed_header
         body[OTHER] = installed_body[OTHER]
+        for kind in KINDS:  # a chain, blink... of the user's own (`[Chain_custom]`) for an avatar that stays is theirs: the plugin reads it as any other
+            body[kind].extend(part for part in installed_body[kind] if not re.fullmatch(rf"{kind}_\d+", section_name(part)) and section_model(part) in models)
     return join_physbones(header, general, models, body)
 
 
@@ -539,7 +568,7 @@ def strip_physbones(text, peds):
 
 def split_view(text):
     """[(ped, section text)] of a GTAVView.ini."""
-    return [(section_name(part), part.rstrip("\n") + "\n") for part in re.split(VIEW_SECTION_START, text.replace("\r\n", "\n"))[1:]]
+    return [(section_name(part).strip(), part.rstrip("\n") + "\n") for part in re.split(VIEW_SECTION_START, text.replace("\r\n", "\n"))[1:]]
 
 
 def merge_view(texts):
@@ -653,6 +682,15 @@ def check_plugins(plugin_dir, require_manifest=False):
             raise RuntimeRefused("runtime_plugin_invalid", name=name, reason=f"it is not the file {PLUGIN_MANIFEST} describes: run enhanced\\runtime\\update_plugins.bat")
 
 
+def plugin_hashes(plugin_dir):
+    """{plugin name: SHA-256} the manifest of `plugin_dir` approves ({} when there is none: `check_plugins` has judged that already)."""
+    try:
+        files = json.loads((Path(plugin_dir) / PLUGIN_MANIFEST).read_text("utf-8-sig"))["files"]
+        return {name: files[name]["sha256"] for name in PLUGINS if isinstance(files.get(name), dict) and "sha256" in files[name]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def managed_names():
     """Every file of the game folder the builder writes or replaces (the plugins included)."""
     return [*installed_names(), *PLUGINS]
@@ -664,10 +702,67 @@ def find_leftovers(root):
 
 
 def check_no_leftovers(root):
-    """Refuses before anything is written when an earlier update left its way back beside the files (it would be overwritten)."""
+    """Refuses before anything is written when an earlier update left its way back beside the files (it would be overwritten). An update that
+    left its journal is not refused: the next operation finishes or undoes it first (`recover_publication`)."""
     leftovers = find_leftovers(root)
-    if leftovers:
+    if leftovers and not (Path(root) / JOURNAL_NAME).is_file():
         raise RuntimeRefused("runtime_leftover", names=", ".join(str(path) for path in leftovers))
+
+
+def write_journal(path, phase, files):
+    """The journal of an update, on the disk before the first file is touched: {"phase": "swapping" | "done", "files": [{path, existed, removal}]}."""
+    temporary = Path(path).with_name(Path(path).name + ".new")
+    with temporary.open("w", encoding="utf8") as stream:
+        json.dump({"phase": phase, "files": files}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+
+
+def recover_publication(root, replace=os.replace):
+    """Finishes or undoes an update of the run-time files that did not end (the process died, or a rollback could not be completed), from the
+    journal it left: while it was swapping, every file goes back to what it was (the `.old` back, a file the update created gone); once all
+    the new files were in place, the `.old` files are what is left to delete. Returns (state, names): ("finished" | "undone", files) or ("", [])."""
+    root = Path(root)
+    path = root / JOURNAL_NAME
+    if not path.is_file():
+        return "", []
+    try:
+        journal = json.loads(path.read_text("utf-8-sig"))
+        phase, items = journal["phase"], [(Path(item["path"]), bool(item["existed"])) for item in journal["files"]]
+        if phase not in ("swapping", "done"):
+            raise ValueError(f"phase {phase!r}")
+    except (OSError, ValueError, KeyError, TypeError) as problem:
+        raise RuntimeRefused("runtime_invalid", reason=f"{path} cannot be read ({problem}): delete it, and put the .old files back by hand if there are any")
+    unrecovered, names = {}, []
+    for target, existed in items:
+        old, new = beside(target, ".old"), beside(target, ".new")
+        try:
+            new.unlink(missing_ok=True)
+            if phase == "done":
+                old.unlink(missing_ok=True)
+            elif existed and old.exists():
+                replace(old, target)
+            elif not existed and target.is_file():
+                target.unlink()
+            names.append(target.name)
+        except OSError:
+            unrecovered[target] = old if old.exists() else None
+    if unrecovered:
+        raise RuntimeRefused("runtime_rollback_failed", reason=f"{path.name}: the recovery of an earlier update could not be completed", files=describe_unrecovered(unrecovered.items()))
+    path.unlink(missing_ok=True)
+    return ("finished" if phase == "done" else "undone"), names
+
+
+def clear_scratch(root):
+    """What an update killed halfway left in the folder of the run-time files: its scratch folders (they carry the builder's mark) and the
+    half-copied `.new` files beside the files the builder manages."""
+    root = Path(root)
+    for folder in root.glob(".runtime_*"):
+        if folder.is_dir() and (folder / OWNER_MARK).is_file():
+            shutil.rmtree(folder, ignore_errors=True)
+    for name in managed_names():
+        beside(root / name, ".new").unlink(missing_ok=True)
 
 
 # ---- generation and publication ---------------------------------------------------------------------------------------------------------------
@@ -725,17 +820,23 @@ def describe_unrecovered(entries):
     return ", ".join(pieces)
 
 
-def publish_all(pairs, replace=os.replace, removals=(), warn=None):
+def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None):
     """Puts every `source` at its `target` and takes the `removals` away, all or nothing; returns the names changed.
 
     Every new file is first copied beside its target (`.new`), then the swaps go one by one, the old file kept beside it (`.old`) until the end;
     a removal is a swap to a `.old` too. When one step fails the ones already done are put back and the error is raised again; what could
     not be put back is named in a RuntimeRefused (its `.old` is the way back by hand; a new file that stays is to be deleted). A `.old` left
     by an earlier failure is never overwritten: the run is refused until it is dealt with. A `.old` that could not be deleted at the end
-    (the files are installed: not a failure) is renamed `.vrc2gtav-stale` when it can, and `warn(name, error)` hears of it when it cannot."""
+    (the files are installed: not a failure) is renamed `.vrc2gtav-stale` when it can, and `warn(name, error)` hears of it when it cannot.
+
+    With a `journal` path the update is written down before the first file is touched, and again when all of them are in place: a process
+    that dies in between leaves what `recover_publication` needs to finish it or undo it (a rollback that could not be completed as well)."""
+    if journal is not None and Path(journal).is_file():
+        recover_publication(Path(journal).parent, replace)  # an earlier update that did not end is dealt with first
     todo = [(Path(source), Path(target)) for source, target in pairs if not same_bytes(source, target)]
     removing = [Path(target) for target in removals if Path(target).is_file()]
     touched = [target for _source, target in todo] + removing
+    listed = [{"path": str(target), "existed": target.is_file(), "removal": target in removing} for target in touched]
     for target in touched:
         try:
             beside(target, STALE_SUFFIX).unlink(missing_ok=True)  # the leftover of a cleanup that could not finish earlier (our own name for it)
@@ -751,6 +852,8 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None):
             new = beside(target, ".new")
             staged.append((target, new))  # listed before the copy: a copy that stops halfway is cleaned up as well
             shutil.copyfile(source, new)
+        if journal is not None and listed:
+            write_journal(journal, "swapping", listed)
         for target, new in staged:
             old = None
             if target.is_file():
@@ -780,6 +883,8 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None):
                     target.unlink()
             except OSError:
                 unrecovered[target] = old  # the .old file stays beside the target: it is the way back by hand
+        if journal is not None and not unrecovered:
+            Path(journal).unlink(missing_ok=True)  # everything is back as it was: nothing to recover
         if unrecovered and isinstance(failure, Exception):
             raise RuntimeRefused("runtime_rollback_failed", reason=str(failure), files=describe_unrecovered(unrecovered.items())) from failure
         raise
@@ -790,7 +895,15 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None):
             except OSError:
                 pass
         if finished:
-            for target, old, _removed in swapped:
+            kept = False
+            if journal is not None and listed:
+                try:
+                    write_journal(journal, "done", listed)  # every new file is in place: what is left is deleting the .old files, which a restart can do
+                except OSError as problem:
+                    kept = True  # the journal says "swapping" still: the .old files stay, or a restart would undo a complete update with no way back
+                    if warn:
+                        warn(Path(journal).name, problem)
+            for target, old, _removed in ([] if kept else swapped):
                 if old is None:
                     continue
                 try:
@@ -799,8 +912,11 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None):
                     try:
                         replace(old, beside(target, STALE_SUFFIX))  # out of the way of the next update, which would refuse a .old
                     except OSError:
+                        kept = True
                         if warn:
                             warn(old.name, problem)
+            if journal is not None and not kept:
+                Path(journal).unlink(missing_ok=True)
     return [target.name + (" (removed)" if removed else "") for target, _old, removed in swapped]
 
 
@@ -817,16 +933,59 @@ def check_generated(outputs, ids):
     if banks != set(ids.values()):
         raise RuntimeRefused("runtime_invalid", reason=f"the profile file holds the ids {sorted(banks)}, the avatars of this build have {sorted(ids.values())}")
     for position, name in enumerate(("VToonTrace_panels.bin", "VToonTrace_normal.bin", "VToonTrace_bump2nd.bin", "VToonTrace_emission.bin")):
-        data = Path(outputs[name]).read_bytes()
-        if len(data) != words[4 + position]:
-            raise RuntimeRefused("runtime_invalid", reason=f"{name} is {len(data)} bytes, the profile file says {words[4 + position]}")
-        if zlib.crc32(data) & 0xFFFFFFFF != words[8 + position]:
+        size = Path(outputs[name]).stat().st_size
+        if size != words[4 + position]:
+            raise RuntimeRefused("runtime_invalid", reason=f"{name} is {size} bytes, the profile file says {words[4 + position]}")
+        if crc32_of(outputs[name]) != words[8 + position]:
             raise RuntimeRefused("runtime_invalid", reason=f"{name} does not belong with the profile file (CRC-32)")
-        if position == 0 and len(data) != PANEL_BANK_BYTES * len(banks):
-            raise RuntimeRefused("runtime_invalid", reason=f"{name} is {len(data)} bytes, the plugin wants {PANEL_BANK_BYTES} for each of the {len(banks)} avatars")
-    fur = Path(outputs[FUR_FILE[1]]).read_bytes() if FUR_FILE[1] in outputs else b""
-    if len(fur) != words[12] or (fur and zlib.crc32(fur) & 0xFFFFFFFF != words[13]):
-        raise RuntimeRefused("runtime_invalid", reason=f"the fur file ({len(fur)} bytes) does not belong with the profile file (it says {words[12]})")
+        if position == 0 and size != PANEL_BANK_BYTES * len(banks):
+            raise RuntimeRefused("runtime_invalid", reason=f"{name} is {size} bytes, the plugin wants {PANEL_BANK_BYTES} for each of the {len(banks)} avatars")
+    fur_size = Path(outputs[FUR_FILE[1]]).stat().st_size if FUR_FILE[1] in outputs else 0
+    if fur_size != words[12] or (fur_size and crc32_of(outputs[FUR_FILE[1]]) != words[13]):
+        raise RuntimeRefused("runtime_invalid", reason=f"the fur file ({fur_size} bytes) does not belong with the profile file (it says {words[12]})")
+    if fur_size:
+        problem = fur_problem(outputs[FUR_FILE[1]], len(banks))
+        if problem:
+            raise RuntimeRefused("runtime_invalid", reason=f"the fur file is not one the plugin accepts ({problem})")
+
+
+def crc32_of(path):
+    """CRC-32 of a file, read in blocks (the data files are hundreds of MB)."""
+    crc = 0
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            crc = zlib.crc32(block, crc)
+    return crc & 0xFFFFFFFF
+
+
+def fur_problem(path, banks):
+    """Why the plugin's `ValidateFur` (vtoon_fur_gen9.hpp) would refuse this fur file ("" when it would take it): the header, then each bank's slices
+    and mip chains inside the file. The plugin keeps drawing without fur when it refuses, so the build finds out here."""
+    size = Path(path).stat().st_size
+    if size < FUR_HEADER_BYTES or not 1 <= banks <= MAX_AVATARS:
+        return f"{size} bytes: no header"
+    with Path(path).open("rb") as stream:
+        head = stream.read(FUR_HEADER_BYTES)
+    magic, count, slice_size = struct.unpack_from("<3I", head)
+    if magic != FUR_MAGIC or count != banks or slice_size != FUR_SLICE_SIZE:
+        return f"header {magic:#x}, {count} banks, slice {slice_size}"
+    slice_bytes, drawn = FUR_SLICE_SIZE * FUR_SLICE_SIZE * 4, 0
+    for bank in range(banks):
+        offset, slices, char_id, mips = struct.unpack_from("<4I", head, 64 + 16 * bank)
+        if slices == 0:
+            if offset or char_id or mips:
+                return f"bank {bank} has no slices and a description"
+            continue
+        if not 1 <= char_id <= 31:
+            return f"bank {bank} has the character id {char_id}"
+        if not FUR_PARAM_SLICES < slices <= FUR_MAX_SLICES:
+            return f"bank {bank} has {slices} slices"
+        if offset < FUR_HEADER_BYTES or offset & 3 or offset + slices * slice_bytes > size:
+            return f"bank {bank} has its slices at {offset}, outside the file"
+        if mips and (mips & 3 or mips < offset + slices * slice_bytes or mips + (slices - FUR_PARAM_SLICES) * FUR_MIP_BYTES > size):
+            return f"bank {bank} has its mip chains at {mips}, outside the file"
+        drawn += 1
+    return "" if drawn else "no bank has slices"
 
 
 class Prepared:
@@ -848,7 +1007,7 @@ class Prepared:
         (progress or (lambda _fraction, _name: None))(0.8, "publish")
         warnings = []
         self.root.mkdir(parents=True, exist_ok=True)
-        changed = publish_all(self.pairs, replace, self.removals, lambda name, problem: warnings.append((name, problem)))
+        changed = publish_all(self.pairs, replace, self.removals, lambda name, problem: warnings.append((name, problem)), self.root / JOURNAL_NAME)
         return {"changed": changed, "missing_plugins": self.missing_plugins, "warnings": warnings}
 
 
@@ -870,6 +1029,7 @@ def prepare(root, entries, plugin_dir, generate=generate_data, ids_of=None, drop
     scratch = tempfile.TemporaryDirectory(dir=scratch_parent if scratch_parent is not None else (root if root.is_dir() else None), prefix=".runtime_")
     try:
         folder = Path(scratch.name)
+        (folder / OWNER_MARK).write_text(str(os.getpid()), encoding="utf8")
         outputs = dict(generate(entries, folder))
         check_generated(outputs, ids)
         filters, chains, views = read_package_texts(entries)
@@ -903,14 +1063,19 @@ def prepare(root, entries, plugin_dir, generate=generate_data, ids_of=None, drop
         if FUR_FILE[1] not in outputs:
             removals.append(root / FUR_FILE[1])  # a stale file of an earlier build would not match the profile header
         missing_plugins = []
+        approved = plugin_hashes(plugin_dir)  # {name: SHA-256} of the manifest ({} when the folder has none)
         for name in PLUGINS:
             source = Path(plugin_dir) / name
             if source.is_file():
                 frozen = folder / ("plugin_" + name)  # the file that was checked is the file that is installed, whatever happens to the source meanwhile
                 shutil.copyfile(source, frozen)
+                if name in approved and digest(frozen) != approved[name]:  # the copy is what the manifest approved, not only what the source is now
+                    raise RuntimeRefused("runtime_plugin_invalid", name=name, reason=f"it is not the file {PLUGIN_MANIFEST} describes (it changed while the data were made)")
                 if digest(frozen) != digest(source):
                     raise RuntimeRefused("runtime_plugin_invalid", name=name, reason="it changed while it was being copied")
                 pairs.append((frozen, root / name))  # the plugins go last
+            elif approved:
+                raise RuntimeRefused("runtime_plugin_invalid", name=name, reason=f"it is not in {plugin_dir}, and {PLUGIN_MANIFEST} lists it")
             elif not (root / name).is_file():
                 missing_plugins.append(name)
     except BaseException:
@@ -948,14 +1113,15 @@ def strip_peds(root, peds, replace=os.replace, warn=None):
     if not new_texts and not removals:
         return []
     with tempfile.TemporaryDirectory(dir=root, prefix=".runtime_") as scratch_name:
+        (Path(scratch_name) / OWNER_MARK).write_text(str(os.getpid()), encoding="utf8")
         pairs = []
         for name, text in new_texts.items():
             (Path(scratch_name) / name).write_bytes(encode_like(text, encodings[name]))
             pairs.append((Path(scratch_name) / name, root / name))
-        return [name.replace(" (removed)", "") for name in publish_all(pairs, replace, removals, warn)]
+        return [name.replace(" (removed)", "") for name in publish_all(pairs, replace, removals, warn, root / JOURNAL_NAME)]
 
 
 def remove_runtime_data(root, replace=os.replace, warn=None):
     """No avatar of the builder is installed any more: the data files go (the user's ini and the plugins stay); returns the names removed."""
     targets = [Path(root) / name for name in (*DATA_FILES.values(), FUR_FILE[1], *OWNED_DATA)]
-    return [name.replace(" (removed)", "") for name in publish_all([], replace, targets, warn)]
+    return [name.replace(" (removed)", "") for name in publish_all([], replace, targets, warn, Path(root) / JOURNAL_NAME)]

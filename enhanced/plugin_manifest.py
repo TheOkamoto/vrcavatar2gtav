@@ -6,8 +6,10 @@ writes: a plugin that does not recognise the data files refuses them and draws n
 
 Where the plugins come from is vouched for by the BUILD: build_trace.bat and asi\\build_physbones.bat run `begin` before compiling (the git
 tree of every source folder, whatever was not committed in them and the variables that change what is compiled are read THEN) and `stamp` once
-the plugin is compiled and its tests have passed, which writes <plugin>.build.json beside it (the plugin's name, SHA-256, the data format of
-that builder and what `begin` read). `update` copies the plugins into enhanced/runtime only when each stamp is complete, names that plugin,
+the plugin is compiled (and its own tests, where its script has them, have passed), which writes <plugin>.build.json beside it (the plugin's
+name, SHA-256, the data format of that builder and what `begin` read). `stamp` refuses when the plugin is the very file that was there at
+`begin`, when another build of it began meanwhile (the build id the script gives both) or when the sources or the parameters changed in
+between. What no tool can see is a source edited and put back between the two: the stamp says what the checkout was at both ends. `update` copies the plugins into enhanced/runtime only when each stamp is complete, names that plugin,
 is clean, belongs to the file and names the sources the checkout has now, so a plugin built from uncommitted changes (a diagnostic probe, say)
 or with parameters of a particular avatar can never be committed as the release.
 
@@ -17,6 +19,7 @@ or with parameters of a particular avatar can never be committed as the release.
     python plugin_manifest.py check [folder]
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -36,8 +39,9 @@ SOURCES = ("enhanced/vtoon", "enhanced/asi", "scripts/vtoon_asi", "scripts/physb
 STAMP_SUFFIX = ".build.json"
 BEGIN_SUFFIX = ".build-begin.json"
 # what the build scripts read from the environment: any of them set means the plugin is not the neutral one the repository describes
+BAT_OWNED = ("VTOON_PACKAGE", "VTOON_PED_NAME")  # build_trace.bat sets these itself, after `begin`, when they are not set: they never differ for that reason
 BUILD_VARIABLES = ("VTOON_PACKAGE", "VTOON_PED_NAME", "VTOON_EXTRA_PED", "VTOON_EXTRA_PED2", "VTOON_EXTRA_PED3", "VTOON_EXTRA_PED4",
-                   "VTOON_XFER_DEFS", "CL", "_CL_")  # CL and _CL_ are options the compiler itself takes from the environment
+                   "VTOON_XFER_DEFS", "CL", "_CL_", "LINK", "_LINK_")  # the options the compiler and the linker themselves take from the environment
 # what of the source folders enters a plugin: the code, the scripts that compile it and the generators whose output is compiled in
 COMPILED_SUFFIXES = (".cpp", ".hpp", ".h", ".hlsl", ".hlsli", ".bat")
 COMPILED_NAMES = ("vtoon_gen9_profiles.py", "neutral_package.py")
@@ -94,27 +98,46 @@ def build_state(repo=REPO):
         return {"trees": None, "dirty": None, "environment": environment, "unverified": str(problem)}
 
 
-def begin(plugin, repo=REPO):
+def file_signature(path):
+    try:
+        status = Path(path).stat()
+    except OSError:
+        return None
+    return {"size": status.st_size, "mtime_ns": status.st_mtime_ns}
+
+
+def begin(plugin, repo=REPO, build_id=None):
     """Before compiling: reads the state the build starts from and drops the stamp of an earlier build of the plugin (a build that fails
-    halfway never keeps the previous one)."""
+    halfway never keeps the previous one). The file the plugin is now and the build id are kept: `stamp` wants a plugin that was compiled since,
+    by this build."""
     stamp_path(plugin).unlink(missing_ok=True)
-    state = build_state(repo)
+    state = {**build_state(repo), "build_id": build_id, "previous": file_signature(plugin)}
     begin_path(plugin).write_text(json.dumps(state, indent=2) + "\n", encoding="utf8", newline="\n")
     return state
 
 
-def stamp(plugin, repo=REPO):
-    """When the plugin is compiled and its tests have passed: writes its build stamp from the state `begin` read, provided the sources did not
-    change while it was built."""
+def stamp(plugin, repo=REPO, build_id=None):
+    """When the plugin is compiled (and tested, where its script tests it): writes its build stamp from the state `begin` read, provided the
+    plugin was compiled since, by this build, and the sources and the parameters did not change while it was built."""
     plugin = Path(plugin)
     try:
         started = json.loads(begin_path(plugin).read_text("utf-8-sig"))
     except (OSError, ValueError):
         raise SystemExit(f"{plugin.name} was not started with `begin`: its build script must call it before compiling")
-    now = build_state(repo)  # only the sources: build_trace.bat sets VTOON_PACKAGE and VTOON_PED_NAME itself after `begin`
+    if started.get("build_id") != build_id:
+        raise SystemExit(f"another build of {plugin.name} began after this one ({started.get('build_id')} instead of {build_id}): build it again, one at a time")
+    now = build_state(repo)
     if any(now.get(field) != started.get(field) for field in ("trees", "dirty", "unverified")):
         raise SystemExit(f"the sources of {plugin.name} changed while it was being built: build it again")
-    record = {"name": plugin.name, "sha256": runtime_sync.digest(plugin), "size": plugin.stat().st_size, "format": data_format(), **started}
+    given = {name: value for name, value in now["environment"].items() if name not in BAT_OWNED}
+    if given != {name: value for name, value in started["environment"].items() if name not in BAT_OWNED}:
+        raise SystemExit(f"the parameters of the build of {plugin.name} changed while it was being built: build it again")
+    if not plugin.is_file():
+        raise SystemExit(f"{plugin.name} was not produced: the build did not end")
+    if started.get("previous") is not None and file_signature(plugin) == started["previous"]:
+        raise SystemExit(f"{plugin.name} is the very file that was there when the build began: it was not compiled, build it")
+    kept = {name: value for name, value in started.items() if name not in ("previous", "build_id")}
+    record = {"name": plugin.name, "sha256": runtime_sync.digest(plugin), "size": plugin.stat().st_size, "format": data_format(), **kept}
     stamp_path(plugin).write_text(json.dumps(record, indent=2) + "\n", encoding="utf8", newline="\n")
     begin_path(plugin).unlink(missing_ok=True)
     return record
@@ -163,10 +186,18 @@ def update(source, folder, repo=REPO):
         if not (Path(source) / name).is_file():
             raise SystemExit(f"{name} not found in {source}: build it first")
         vouch(Path(source) / name, trees)
-    files = {}
+    files, copies = {}, {}
     for name in runtime_sync.PLUGINS:
-        shutil.copyfile(Path(source) / name, Path(folder) / name)
-        files[name] = {"sha256": runtime_sync.digest(Path(folder) / name), "size": (Path(folder) / name).stat().st_size}
+        record = vouch(Path(source) / name, trees)
+        data = (Path(source) / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != record["sha256"]:  # what is copied is what the stamp describes, whatever happens to the source meanwhile
+            raise SystemExit(f"{name} changed while it was being copied: build it again")
+        copies[name] = data
+        files[name] = {"sha256": record["sha256"], "size": len(data)}
+    for name, data in copies.items():  # all of them are good: written aside and swapped in together
+        (Path(folder) / (name + ".new")).write_bytes(data)
+    for name in copies:
+        os.replace(Path(folder) / (name + ".new"), Path(folder) / name)
     manifest = {"format": data_format(), "files": files, "sources": trees}
     (Path(folder) / runtime_sync.PLUGIN_MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf8", newline="\n")
     return manifest
@@ -209,14 +240,15 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("begin", "stamp", "update", "check"))
     parser.add_argument("paths", nargs="*")
+    parser.add_argument("--id", default=None, help="the id of this build, the same for `begin` and `stamp` (the build scripts make one)")
     options = parser.parse_args(argv)
     default_to = Path(__file__).with_name("runtime")
     default_from = REPO.parent / "staging" / "enhanced_vtoon"
     if options.command == "begin":
-        state = begin(options.paths[0])
+        state = begin(options.paths[0], build_id=options.id)
         print(f"{Path(options.paths[0]).name}: build started" + (f" (NOT clean: {len(state['dirty'])} uncommitted changes in its sources)" if state.get("dirty") else ""))
     elif options.command == "stamp":
-        record = stamp(options.paths[0])
+        record = stamp(options.paths[0], build_id=options.id)
         print(f"{Path(options.paths[0]).name} stamped" + (f" (NOT clean: {len(record['dirty'])} uncommitted changes in its sources)" if record["dirty"] else ""))
     elif options.command == "update":
         source = Path(options.paths[0]) if options.paths else default_from
