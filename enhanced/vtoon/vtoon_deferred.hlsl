@@ -178,8 +178,12 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         const float3 axisForward = -normalize(camBack);
         const float3 axisUp = cross(camRight, axisForward);
         const float2 rayOffset = (pos.xy - 0.5 * g9Misc[15].xy) * (2.0 / (g9Misc[15].y * cameraProjection));
-        chosenRay = normalize(axisForward + camRight * rayOffset.x - axisUp * rayOffset.y);
-        haveRay = true;
+        const float3 rebuiltDirection = axisForward + camRight * rayOffset.x - axisUp * rayOffset.y;
+        const float rebuiltLengthSquared = dot(rebuiltDirection, rebuiltDirection);  // a degenerate camera or viewport must not become "a ray"
+        if (all(isfinite(rebuiltDirection)) && isfinite(rebuiltLengthSquared) && rebuiltLengthSquared > 1e-8) {
+            chosenRay = normalize(rebuiltDirection);
+            haveRay = true;
+        }
     }
     const float3 rebuiltRay = chosenRay;  // kept for probe 14: the game's own ray, when valid, replaces it below
     const bool haveRebuilt = haveRay;
