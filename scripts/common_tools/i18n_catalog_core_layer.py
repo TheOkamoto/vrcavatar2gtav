@@ -733,6 +733,31 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "Concluído",
         "ja": "完了",
     },
+    "enhanced.runtime_sync": {
+        "en": "Updating the run-time files of {count} avatars in {path}",
+        "pt": "Atualizando os arquivos de execução de {count} avatares em {path}",
+        "ja": "{path} の実行時ファイル（アバター {count} 体）を更新中",
+    },
+    "enhanced.runtime_done": {
+        "en": "Run-time files updated: {files}",
+        "pt": "Arquivos de execução atualizados: {files}",
+        "ja": "実行時ファイルを更新しました: {files}",
+    },
+    "enhanced.runtime_nothing": {
+        "en": "Run-time files were already up to date",
+        "pt": "Os arquivos de execução já estavam atualizados",
+        "ja": "実行時ファイルはすでに最新でした",
+    },
+    "enhanced.runtime_missing_package": {
+        "en": "Run-time data NOT updated: the package of {peds} is not in {path}. Build those avatars again with this builder so every installed avatar goes into the data files.",
+        "pt": "Dados de execução NÃO atualizados: o pacote de {peds} não está em {path}. Gere esses avatares de novo com este builder para que todos os avatares instalados entrem nos arquivos de dados.",
+        "ja": "実行時データは更新されませんでした: {peds} のパッケージが {path} にありません。インストール済みの全アバターをデータファイルに含めるため、このビルダーでそれらを再ビルドしてください。",
+    },
+    "enhanced.runtime_plugin_missing": {
+        "en": "{name} not found in {path}: copy the compiled plugin to the game folder by hand (enhanced/vtoon/build_trace.bat builds it)",
+        "pt": "{name} não encontrado em {path}: copie o plugin compilado para a pasta do jogo à mão (enhanced/vtoon/build_trace.bat o compila)",
+        "ja": "{path} に {name} が見つかりません。コンパイル済みのプラグインを手動でゲームフォルダにコピーしてください（enhanced/vtoon/build_trace.bat でビルドできます）",
+    },
     "builder.verbosity_notice": {
         "en": "Detailed output is on. Use --quiet to hide the details.",
         "ja": "詳細出力が有効です。詳細を隠すには --quiet を使用してください。",

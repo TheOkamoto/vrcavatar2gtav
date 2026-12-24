@@ -26,12 +26,17 @@ sys.path.insert(0, str(REPO / "scripts" / "common_tools"))
 
 import deploy_safety_helper  # noqa: E402
 import terminal_progress  # noqa: E402
+try:
+    from . import runtime_sync  # noqa: E402
+except ImportError:  # run as a script, not as the package
+    import runtime_sync  # noqa: E402
 import vrc2gtav_i18n as project_i18n  # noqa: E402
 from npc_registry_helper import build_rpf7_open_streaming  # noqa: E402
 
 NPCS = Path(os.environ.get("VRC2GTAV_NPCS_DIR", ROOT / "npcs"))
 ENHANCED = Path(os.environ.get("VRC2GTAV_ENHANCED_DIR", r"E:\GTAVEnhanced"))
 MODS = Path(os.environ.get("VRC2GTAV_ENHANCED_MODS_DIR", ENHANCED / "mods"))
+PLUGIN_DIR = Path(os.environ.get("VRC2GTAV_ENHANCED_ASI_DIR", ROOT / "staging" / "enhanced_vtoon"))  # where build_trace.bat leaves the ASIs
 ENHANCED_EXE = ENHANCED / "GTA5_Enhanced.exe"
 BODY = "uppr_000_u.ydd"
 ATLAS = "uppr_diff_000_a_uni.ytd"
@@ -241,6 +246,38 @@ def protect_batch(archives):
         save_previous_mod(archive)
 
 
+def runtime_root():
+    """The folder the plugins and their data live in: the one that holds the mods folder (a test mods folder has its own)."""
+    return MODS.parent
+
+
+def sync_runtime_files(packages):
+    """After the archives: the data files, draw filter, chains, ini and plugins of the game folder, for EVERY installed avatar.
+
+    The data of all avatars is in the same files, so they are rebuilt from the package of each one in the builder folder. When the package
+    of an installed avatar is not there the data is left as it is (it would lose that avatar) and the user is told which one to build again."""
+    if packages is None:  # the Gen8 conversion has no packages
+        return
+    root = runtime_root()
+    npcs_dir = next(iter(packages.values()))[0].parent.parent
+    entries, missing = [], []
+    for ped in sorted(tracked(), key=runtime_sync.avatar_order):
+        folder = npcs_dir / ped
+        if (folder / "3_textures_gtav" / "atlas_manifest.json").is_file() and (folder / "5_rpf_package").is_dir():
+            entries.append((ped, folder))
+        else:
+            missing.append(ped)
+    if missing:
+        print(message("runtime_missing_package", peds=", ".join(missing), path=npcs_dir), flush=True)
+        result = runtime_sync.sync_plugins(root, PLUGIN_DIR)
+    else:
+        print(message("runtime_sync", count=len(entries), path=root), flush=True)
+        result = runtime_sync.sync_runtime(root, entries, PLUGIN_DIR)
+    print(message("runtime_done", files=", ".join(result["changed"])) if result["changed"] else message("runtime_nothing"), flush=True)
+    for name in result["missing_plugins"]:
+        print(message("runtime_plugin_missing", name=name, path=PLUGIN_DIR), flush=True)
+
+
 def publish(target, folder):
     """Keep the existing mod intact on a failed repack, and save it before the new one replaces it (already done for a batch)."""
     if target.resolve() == (ENHANCED / target.relative_to(MODS)).resolve():
@@ -371,7 +408,8 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
     overrides = {} if (dry or loose) else find_dlc_overrides(peds)
     if groups and not (dry or loose):
         protect_batch([MODS / outer for outer, _nested in groups]
-                      + [MODS / dlc.relative_to(ENHANCED) for dlc in overrides])
+                      + [MODS / dlc.relative_to(ENHANCED) for dlc in overrides]
+                      + runtime_sync.runtime_files(runtime_root()))
     if groups:
         # A leftover of a failed run in our own default folder is cleared; a folder the caller supplied is never touched.
         if WORK.exists() and "VRC2GTAV_WORK_DIR" not in os.environ:
@@ -463,6 +501,7 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
 
         if not dry and not loose:
             override_dlc_packs(peds, samples, report, overrides)
+            sync_runtime_files(packages)
         if "VRC2GTAV_WORK_DIR" not in os.environ:
             shutil.rmtree(WORK)
         report(100.0, message("done"))
