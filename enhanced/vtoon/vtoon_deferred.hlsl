@@ -261,6 +261,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     // flat_light (ini, 0..1, default 1): 1 lights the ambient and the occlusion from one direction per view like lilToon, 0 from each pixel's
     // normal like the game. It rides in bits 8..15 of unityHair.
     const float flatLight = float((unityHair >> 8) & 255u) * (1.0 / 255.0);
+    const uint overlayProbe = (unityHair >> 24) & 31u;  // overlay_probe (ini, F10), bits 24..28 of unityHair; 0 = the normal shading
     float3 lightNormal = normalize(lerp(n, normalize(float3(view.xy, length(view.xy) * 0.5 + 1e-4)), flatLight) + float3(0.0, 0.0, 1e-4));
     bool hasRealG9Light = (dot(g9DirLight.xyz, g9DirLight.xyz) > 1e-4) &&
                           (dot(g9NatAmb1.xyz, float3(1.0, 1.0, 1.0)) > 1e-6 ||
@@ -281,6 +282,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
             const float hemiFlat = saturate((lightNormal.z * 0.5 + 0.5) * 0.65 + 0.35);
             natScale = lerp(natScale, saturate(natScale * hemiFlat / max(hemiPixel, 0.2)), flatLight);
         }
+        if (overlayProbe == 16u) natScale = 1.0;  // probe 16: no natural occlusion
         const uint pixelStencil = g9Stencil.Load(int3(px, 0)).y;
         float isIndoors = VToonIndoors(pixelStencil, outdoor);
         natScaleDbg = natScale;
@@ -360,10 +362,10 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     // The hair prints the same patches (the leaf shadows turned the bangs and the side hair 12-17% darker than the Legacy at 13h): a weight of
     // 0.65 leaves it at -5% at 13h and +6% at 18h (0.5 gave 0% and +10%, 1.0 gave -14% and -8%).
     if (isHair) csmShadow = lerp(1.0, csmShadow, 0.65);
+    if (overlayProbe == 15u) csmShadow = 1.0;  // probe 15: no sun shadow on the pixel
     float4 charLight0 = VToonLighting0(charBank);
     float4 charLight1 = VToonLighting1(charBank);
     // overlay probes 5..7 (ini overlay_probe, F10): switch off the additive terms that lift dark pixels (the lines of the face)
-    const uint overlayProbe = (unityHair >> 24) & 15u;
     if (overlayProbe == 5u || overlayProbe == 7u) { matSlot.matcapColor.w = 0.0; matSlot.matcap2ndColor.w = 0.0; }
     if (overlayProbe == 8u) matSlot.matcapColor.w = 0.0;
     if (overlayProbe == 9u) matSlot.matcap2ndColor.w = 0.0;
