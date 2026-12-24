@@ -40,7 +40,18 @@ class PixelViewRayTest(unittest.TestCase):
         shader = read_source("vtoon_deferred.hlsl")
         self.assertIn("float4 MainDeferredOverlay(float4 pos : SV_Position, float4 screenIn : TEXCOORD0, float4 rayIn : TEXCOORD1) : SV_Target0", shader)
         self.assertIn("const float3 nativeRay = rayIn.xyz / rayIn.w;", shader)
-        self.assertIn("if (haveRay) rayDifferenceDegrees", shader)  # the native ray is compared with the rebuilt one (overlay_probe 14)
+        # w is validated BEFORE the division, and a squared length that overflows is no ray (audit 54)
+        self.assertLess(shader.index("isfinite(rayIn.w) && abs(rayIn.w) > 1e-6"), shader.index("const float3 nativeRay = rayIn.xyz / rayIn.w;"))
+        self.assertIn("isfinite(nativeLengthSquared)", shader)
+        # the native ray is compared with the rebuilt one only inside overlay_probe 14 (no acos on the normal path), and "nothing to compare"
+        # is blue, not black (black means the two rays agree)
+        probe14 = shader[shader.index("overlayProbe == 14u"):]
+        probe14 = probe14[:probe14.index("else if (overlayProbe == 13u)")]
+        self.assertIn("haveNative && haveRebuilt", probe14)
+        self.assertIn("acos(clamp(dot(rebuiltRay, nativeUnit), -1.0, 1.0))", probe14)
+        self.assertIn("float3(0.0, 0.0, 1.0)", probe14)
+        self.assertEqual(shader.count("acos("), 2)  # probe 14 and probe 13: nothing else on the normal path
+        self.assertNotIn("rayDifferenceDegrees", shader)
         script = read_source("build_trace.bat")
         self.assertIn("-D VTOON_NATIVE_RAY=1 -E MainDeferredOverlay", script)
         self.assertIn("-Vn g_deferredOverlayRay", script)
@@ -48,8 +59,13 @@ class PixelViewRayTest(unittest.TestCase):
         self.assertIn("p.pixelKey == 0x827A3A77CD287E5Bull || p.pixelKey == 0xDEDC7E2F4BF9F163ull", pipelines)
         # a refused variant falls back to the rebuilt ray, and the alternative pair (inputs not known) never takes the native one
         self.assertIn("the native ray variant was refused", pipelines)
-        self.assertNotIn("0xEF350B078FF9A934ull);\n        copy.PS = useDefCbProbe", pipelines)
-        self.assertIn("defRay=%u", read_source("vtoon_asi.cpp"))
+        native_condition = pipelines[pipelines.index("const bool nativeRayOk"):]
+        native_condition = native_condition[:native_condition.index(";")]
+        self.assertNotIn("EF350B078FF9A934", native_condition)  # the alternative pair never takes the native variant
+        self.assertEqual(native_condition.count("0x"), 2)
+        # the reason of a refusal is kept before the fallback overwrites it, and it is in the log
+        self.assertLess(pipelines.index("deferredRayRefusedStatus.store(entry.status"), pipelines.index("the native ray variant was refused"))
+        self.assertIn("defRay=%u(refused=%u hr=0x%08X)", read_source("vtoon_asi.cpp"))
 
     def test_translucent_pass_uses_its_world_position_ray(self):
         shader = read_source("vtoon_material.hlsl")

@@ -181,13 +181,17 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         chosenRay = normalize(axisForward + camRight * rayOffset.x - axisUp * rayOffset.y);
         haveRay = true;
     }
-    float rayDifferenceDegrees = 0.0;
+    const float3 rebuiltRay = chosenRay;  // kept for probe 14: the game's own ray, when valid, replaces it below
+    const bool haveRebuilt = haveRay;
+    float3 nativeUnit = chosenRay;
+    bool haveNative = false;
 #ifdef VTOON_NATIVE_RAY
-    {
+    if (isfinite(rayIn.w) && abs(rayIn.w) > 1e-6) {  // w is checked before the division: 0 or NaN there would give values the checks below must not need
         const float3 nativeRay = rayIn.xyz / rayIn.w;
-        if (isfinite(rayIn.w) && abs(rayIn.w) > 1e-6 && all(isfinite(nativeRay)) && dot(nativeRay, nativeRay) > 1e-8) {
-            const float3 nativeUnit = normalize(nativeRay);
-            if (haveRay) rayDifferenceDegrees = degrees(acos(saturate(dot(chosenRay, nativeUnit))));
+        const float nativeLengthSquared = dot(nativeRay, nativeRay);  // finite components that are very large overflow here: no ray, not a broken one
+        if (all(isfinite(nativeRay)) && isfinite(nativeLengthSquared) && nativeLengthSquared > 1e-8) {
+            nativeUnit = normalize(nativeRay);
+            haveNative = true;
             chosenRay = nativeUnit;
             haveRay = true;
         }
@@ -282,7 +286,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
             const float hemiFlat = saturate((lightNormal.z * 0.5 + 0.5) * 0.65 + 0.35);
             natScale = lerp(natScale, saturate(natScale * hemiFlat / max(hemiPixel, 0.2)), flatLight);
         }
-        if (overlayProbe == 16u) natScale = 1.0;  // probe 16: no natural occlusion
+        if (overlayProbe == 16u) natScale = 1.0;  // probe 16: natScale = 1 -> no natural occlusion, and the sun gate (sunGate) opens fully too
         const uint pixelStencil = g9Stencil.Load(int3(px, 0)).y;
         float isIndoors = VToonIndoors(pixelStencil, outdoor);
         natScaleDbg = natScale;
@@ -404,7 +408,11 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     else if (overlayProbe == 3u) shaded = shadow.rgb * shadow.rgb;       // the shadow panel
     else if (overlayProbe == 4u) shaded = feature.rgb * feature.rgb;     // the feature panel
     else if (overlayProbe == 11u) shaded = float3(((slotIdx >> 0u) & 1u) ? 1.0 : 0.03, ((slotIdx >> 1u) & 1u) ? 1.0 : 0.03, ((slotIdx >> 2u) & 1u) ? 1.0 : 0.03);  // bits 0..2 of the material slot
-    else if (overlayProbe == 14u) shaded = (rayDifferenceDegrees * 0.2).xxx;  // native ray against the rebuilt one: 1.0 = 5 degrees apart (native variant only)
+    else if (overlayProbe == 14u) {
+        // the game's own ray against the rebuilt one: grey, 1.0 = 5 degrees apart (180 degrees fit); BLUE = nothing to compare (a pipeline without the
+        // native ray, an invalid native ray or no rebuilt ray). The angle is computed here, so the normal path never pays for it.
+        shaded = (haveNative && haveRebuilt) ? (degrees(acos(clamp(dot(rebuiltRay, nativeUnit), -1.0, 1.0))) * 0.2).xxx : float3(0.0, 0.0, 1.0);
+    }
     else if (overlayProbe == 13u) shaded = (acos(saturate(dot(n, view))) / 0.7853982).xxx;  // the angle of the normal from the view ray of the pixel
     else if (overlayProbe == 12u) shaded = (((slotIdx >> 3u) & 1u) ? 1.0 : 0.03).xxx;  // bit 3 of the material slot
     if (!all(isfinite(shaded))) {

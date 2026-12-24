@@ -415,11 +415,13 @@ DWORD WINAPI RunBody(void* module) {
                 std::fprintf(log, "%s pipelines=%u draws=%u normalMaps=%u refused=%u", mode, previewCount.load(),
                              replayCount.load(), tbnPipelines.load(), tbnFallbacks.load());
                 if (forwardEnabled)
-                    std::fprintf(log," alpha=%u split=%u xfer=%u defPso=%u defRay=%u defDraw=%u(A=%u,B=%u) lit=%u",
+                    std::fprintf(log," alpha=%u split=%u xfer=%u defPso=%u defRay=%u(refused=%u hr=0x%08X) defDraw=%u(A=%u,B=%u) lit=%u",
                                  alphaDraws.load(),splitDraws.load(),
                                  vtoon_gen9::g_transfer.copyCount.load(std::memory_order_relaxed),
                                  vtoon_gen9::g_transfer.deferredPipelines.load(std::memory_order_relaxed),
                                  deferredRayPipelines.load(std::memory_order_relaxed),
+                                 deferredRayRefused.load(std::memory_order_relaxed),
+                                 static_cast<unsigned>(deferredRayRefusedStatus.load(std::memory_order_relaxed)),
                                  vtoon_gen9::g_transfer.deferredDraws.load(std::memory_order_relaxed),
                                  vtoon_gen9::g_transfer.deferredHitsA.load(std::memory_order_relaxed),
                                  vtoon_gen9::g_transfer.deferredHitsB.load(std::memory_order_relaxed),

@@ -47,6 +47,8 @@ inline void KeepPedShaders(const Graphics& desc, UINT64 vertexKey, UINT64 pixelK
     KeepNativeShader(desc.VS, vertexKey);
 }
 inline std::atomic<UINT> deferredRayPipelines{};  // overlay pipelines that run with the game's own camera-to-pixel ray
+inline std::atomic<UINT> deferredRayRefused{};    // native-ray variants the device refused (those pipelines fall back to the rebuilt ray)
+inline std::atomic<LONG> deferredRayRefusedStatus{};  // the HRESULT of the last refusal: the fallback overwrites entry.status
 inline std::atomic<UINT> defMissCount{};
 inline std::atomic<UINT> defSkipTableCount{};
 inline std::atomic<UINT> defSkipMaskCount{};
@@ -175,6 +177,8 @@ inline void BuildDeferredPreview(Device* device, Pipeline& p, const Graphics& de
         entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
         entry.nativeRay = SUCCEEDED(entry.status) && nativeRayOk;
         if (FAILED(entry.status) && nativeRayOk) {
+            deferredRayRefusedStatus.store(entry.status, std::memory_order_relaxed);
+            deferredRayRefused.fetch_add(1, std::memory_order_relaxed);
             copy.PS = {g_deferredOverlay, sizeof(g_deferredOverlay)};  // the native ray variant was refused: the rebuilt ray still works
             entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
         }
