@@ -1043,12 +1043,14 @@ def extract_vanilla_gtav_assets(force_reextract: bool = False) -> bool:
 
     x64v_freshly_extracted = False
     if force_reextract or not nested_streamedpeds_rpf.is_file() or not nested_props_rpf.is_file():
+        x64v_work_dir = project_paths.fresh_work_dir(x64v_extracted_dir.with_name(x64v_extracted_dir.name + ".extracting"))  # in place only once complete
         run_rage_extract(
             vanilla_x64v_rpf,
-            x64v_extracted_dir,
+            x64v_work_dir,
             gtav_root_dir,
             description=project_i18n.translate("setup.desc_extract_x64v"),
         )
+        project_paths.publish_extracted_dir(x64v_work_dir, x64v_extracted_dir)
         x64v_freshly_extracted = True
     else:
         print(project_i18n.translate("setup.x64v_ready", path=x64v_extracted_dir))
@@ -1131,9 +1133,7 @@ def extract_vanilla_gtav_assets(force_reextract: bool = False) -> bool:
 
     # 5. Extract streamedpedprops.rpf -> staging/streamedpedprops_extracted
     props_dir = rpf_paths_cfg["streamedpedprops_extracted"]
-    if force_reextract and props_dir.is_dir():
-        shutil.rmtree(props_dir, ignore_errors=True)
-    project_paths.ensure_streamedpedprops_extracted()
+    project_paths.ensure_streamedpedprops_extracted(force=force_reextract)  # the old folder is replaced only when the new one is complete
     print(project_i18n.translate("setup.streamedpedprops_ready", path=props_dir))
 
     # 6. Extract mppatchesng/dlc.rpf and mppatches.rpf
@@ -1291,6 +1291,8 @@ def diagnose_setup_state() -> Dict[str, bool]:
     gtav_ok = is_valid_gtav_root(gtav_root_dir)
     assets_ok = is_valid_unity_assets_dir(unity_assets_dir)
 
+    # only the players archive: a missing props archive is put back by the build (from the installed x64v), whereas an automatic
+    # First-Run would extract the vanilla x64v over one that has mods
     x64v_ok = (rpf_paths_cfg["x64v_extracted"] / rpf_paths_cfg["streamedpeds_rpf_relative"]).is_file()
     streamedpeds_ok = not deploy_safety_helper.missing_player_folders(rpf_paths_cfg["streamedpeds_extracted"])
     props_ok = (

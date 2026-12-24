@@ -522,7 +522,7 @@ def estimate_extraction_bytes(requested_peds: Optional[Sequence[str]], forced_pe
             force = ped_name in forced
             outer_size = _size(info["outer_game_rpf"]) or _size(info["vanilla_outer_rpf"])
             inner_rpf, inner_dir = Path(info["inner_rpf_file"]), Path(info["inner_extracted_dir"])
-            if force or not inner_rpf.is_file():
+            if npc_registry_helper._outer_extraction_reason(info, force):  # the same reason the extractor has (inner missing, or an x64v folder lacking archives)
                 total_bytes += _count(Path(info["outer_extracted_dir"]), outer_size)
             streamed = str(location.get("ped_format", "")) == "streamed"
             has_ped_data = (inner_dir / f"{ped_name}.yft").is_file() and (
@@ -537,6 +537,16 @@ def estimate_extraction_bytes(requested_peds: Optional[Sequence[str]], forced_pe
                     total_bytes += _count(Path(spec["dlc_extracted_dir"]), dlc_seed_size)
                 if force or not models_dir.is_dir() or not any(models_dir.iterdir()):
                     total_bytes += _count(models_dir, _size(spec["inner_rpf_file"]) or dlc_seed_size)
+            if location.get("prop_targets"):  # the x64v (when its folder lacks archives) and the props staging (when it is not there)
+                rpf_paths_cfg = project_paths.get_rpf_paths()
+                props_dir = Path(rpf_paths_cfg["streamedpedprops_extracted"])
+                x64v_dir = Path(rpf_paths_cfg["x64v_extracted"])
+                nested_props = x64v_dir / rpf_paths_cfg["streamedpedprops_rpf_relative"]
+                x64v_size = _size(rpf_paths_cfg["x64v_game_rpf"]) or _size(rpf_paths_cfg["x64v_vanilla_rpf"])
+                if npc_registry_helper.missing_x64v_archives(x64v_dir):  # extracted whole, next to the folder, then put in place
+                    total_bytes += _count(x64v_dir, x64v_size)
+                if not (props_dir.is_dir() and any(props_dir.iterdir())):
+                    total_bytes += _count(props_dir, _size(nested_props) or x64v_size)
         except (KeyError, OSError, ValueError, RuntimeError):
             continue
     return total_bytes
@@ -889,6 +899,7 @@ def run_repack_and_deploy() -> None:
 
     try:
         preflight_deploy()
+        npc_registry_helper.assert_x64v_folder_ready(x64v_extracted_dir)  # step 5 packs this folder into the game's x64v
     except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
         print(project_i18n.translate("repack.fatal_error", error=guard_error))
         sys.exit(1)
@@ -899,7 +910,7 @@ def run_repack_and_deploy() -> None:
         if Path(pack_spec["dlc_extracted_dir"]).exists()
         and Path(pack_spec["models_dir"]).exists()
     ]
-    has_streamedpedprops_staging = streamedpedprops_extracted_dir.is_dir()
+    has_streamedpedprops_staging = streamedpedprops_extracted_dir.is_dir() and any(streamedpedprops_extracted_dir.iterdir())
 
     total_pipeline_stages = (
         7

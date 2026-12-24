@@ -766,11 +766,15 @@ def npc_touches_x64v(info: Dict[str, Any], location: Dict[str, Any], skip_shared
     """True when deploying this ped rewrites x64v.rpf: it lives in it, or its props go into the shared streamedpedprops.rpf."""
     if str(info["outer_rpf_name"]).lower() == "x64v.rpf":
         return True
-    has_streamed_props = any(
+    return location_has_streamed_props(location) and not skip_shared_archives
+
+
+def location_has_streamed_props(location: Dict[str, Any]) -> bool:
+    """True when the ped's props live in the shared streamedpedprops.rpf (inside the x64v)."""
+    return any(
         "streamedpedprops" in str(prop_tgt.get("inner_rpf_rel", "")).lower()
         for prop_tgt in (location.get("prop_targets") or ())
     )
-    return has_streamed_props and not skip_shared_archives
 
 
 def ensure_npc_staging_extracted(
@@ -799,10 +803,11 @@ def ensure_npc_staging_extracted(
     outer_seed = outer_game if outer_game.is_file() else vanilla_outer
 
     outer_fresh_vanilla = False
-    if force_reextract or not inner_rpf.is_file():
+    outer_reason = _outer_extraction_reason(paths_info, force_reextract)
+    if outer_reason:
         print(f"[NPC Staging] Extracting {outer_seed.name} ({outer_seed}) -> {outer_dir} ...", flush=True)
-        _extract_archive(outer_seed, outer_dir, gtav_root=resolved_gtav, staging_dir=resolved_staging)
-        outer_fresh_vanilla = (outer_seed == vanilla_outer)
+        _extract_archive_whole(outer_seed, outer_dir, gtav_root=resolved_gtav, staging_dir=resolved_staging)
+        outer_fresh_vanilla = outer_reason == "inner" and outer_seed == vanilla_outer  # only then the ped's files are the vanilla ones
 
     inner_dir = Path(paths_info["inner_extracted_dir"])
     has_ped_data = (
@@ -913,9 +918,70 @@ def ensure_npc_staging_extracted(
             )
 
     if location.get("prop_targets"):
-        project_paths.ensure_streamedpedprops_extracted()
+        ensure_props_staging_extracted(gtav_root=resolved_gtav, staging_dir=resolved_staging)
 
     return paths_info
+
+
+def missing_x64v_archives(x64v_dir: Path) -> List[str]:
+    """The nested archives every x64v carries that the folder it is extracted into lacks (an interrupted extraction)."""
+    rpf_paths_cfg = project_paths.get_rpf_paths()
+    needed = (rpf_paths_cfg["streamedpeds_rpf_relative"], rpf_paths_cfg["streamedpedprops_rpf_relative"])
+    return [Path(relative).as_posix() for relative in needed if not (Path(x64v_dir) / relative).is_file()]
+
+
+def assert_props_staging_ready(props_dir: Path) -> None:
+    """Refuse to rebuild the x64v with props when their staging is absent or empty."""
+    import deploy_safety_helper
+
+    deploy_safety_helper.assert_props_staging_ready(Path(props_dir))
+
+
+def _outer_extraction_reason(paths_info: Dict[str, Any], force_reextract: bool) -> str:
+    """Why the outer archive of a ped has to be extracted again: "inner" (its inner archive is not there, or a forced run),
+    "incomplete" (the x64v folder lacks nested archives, whichever ped asks) or "" (nothing to do)."""
+    if force_reextract or not Path(paths_info["inner_rpf_file"]).is_file():
+        return "inner"
+    if str(paths_info.get("outer_rpf_name", "")).lower() == "x64v.rpf" and missing_x64v_archives(Path(paths_info["outer_extracted_dir"])):
+        return "incomplete"
+    return ""
+
+
+def assert_x64v_folder_ready(x64v_dir: Path) -> None:
+    """Refuse to rebuild the x64v from a folder that lacks nested archives (absent, or an interrupted extraction)."""
+    import deploy_safety_helper
+
+    deploy_safety_helper.assert_x64v_folder_whole(Path(x64v_dir), missing_x64v_archives(Path(x64v_dir)))
+
+
+def _extract_archive_whole(archive_path: Path, target_dir: Path, *, gtav_root: Optional[Path] = None, staging_dir: Optional[Path] = None) -> None:
+    """Extract an archive next to `target_dir` and put it in place only once the extraction has finished.
+
+    The folder is packed into an archive that gets installed, so it must never be left half extracted: an extraction that
+    dies leaves only the `.extracting` folder (thrown away by the next run), never a `target_dir` that looks done."""
+    work_dir = project_paths.fresh_work_dir(target_dir.with_name(target_dir.name + ".extracting"))
+    _extract_archive(archive_path, work_dir, gtav_root=gtav_root, staging_dir=staging_dir)
+    project_paths.publish_extracted_dir(work_dir, target_dir)
+
+
+def ensure_props_staging_extracted(*, gtav_root: Optional[Path] = None, staging_dir: Optional[Path] = None) -> Path:
+    """Staging of the shared streamedpedprops.rpf, extracting the x64v it sits in when no protagonist run has done it yet.
+
+    A ped with props that is the first one on a new staging has no `x64v_extracted` to take the props archive from (the
+    First-Run used to hide that). The x64v is extracted the way every x64v ped extracts it, from the installed archive when
+    there is one, else the vanilla one. The whole archive, and only into a folder that is put in place once it is complete:
+    the deploy repacks `x64v_extracted` into the game's x64v, so a folder holding some of its files must never exist. A folder
+    that lacks any of the nested archives is an interrupted extraction and is replaced the same way, also when the props
+    staging itself is already there (the deploy needs both)."""
+    rpf_paths_cfg = project_paths.get_rpf_paths()
+    x64v_dir = Path(rpf_paths_cfg["x64v_extracted"])
+    if missing_x64v_archives(x64v_dir):
+        installed_x64v, vanilla_x64v = Path(rpf_paths_cfg["x64v_game_rpf"]), Path(rpf_paths_cfg["x64v_vanilla_rpf"])
+        seed_x64v = installed_x64v if installed_x64v.is_file() else vanilla_x64v
+        if seed_x64v.is_file():
+            print(f"[NPC Staging] Extracting {seed_x64v.name} ({seed_x64v}) -> {x64v_dir} for the props ...", flush=True)
+            _extract_archive_whole(seed_x64v, x64v_dir, gtav_root=gtav_root, staging_dir=staging_dir)
+    return project_paths.ensure_streamedpedprops_extracted()  # returns at once when the props staging is there
 
 
 def _drop_cloth_sidecar(drawable_path: Path) -> int:
@@ -1112,6 +1178,7 @@ def repack_and_deploy_npc_entry(
     *,
     skip_shared_archives: bool = False,
     secondary_atlas_size: int = 0,
+    force_props_repack: bool = False,
 ) -> List[Path]:
     """
     Repack the RPF hierarchy touched by `ped_name` (`OPEN`, `f_size=0`), verify
@@ -1130,13 +1197,12 @@ def repack_and_deploy_npc_entry(
     outer_game_rpf = Path(info["outer_game_rpf"])
 
     outer_name_low = str(info["outer_rpf_name"]).lower()
-    prop_targets = location.get("prop_targets") or ()
-    has_streamed_props = any(
-        "streamedpedprops" in str(prop_tgt.get("inner_rpf_rel", "")).lower()
-        for prop_tgt in prop_targets
-    )
-    if npc_touches_x64v(info, location, skip_shared_archives):
+    # in a batch the shared props archive is repacked once, by the last ped, whichever ped of the batch owns props
+    has_streamed_props = location_has_streamed_props(location) or force_props_repack
+    if npc_touches_x64v(info, location, skip_shared_archives) or (force_props_repack and not skip_shared_archives):
         repack_helper.preflight_protagonist_guard()  # before any repack: stops a deploy that would bring vanilla players back
+    if outer_name_low == "x64v.rpf" and not skip_shared_archives:
+        assert_x64v_folder_ready(outer_src_dir)  # the x64v is rebuilt from this folder below
     if has_streamed_props and not skip_shared_archives:
         repack_paths_map = repack_helper._load_repack_paths()
         streamed_props_rpf = Path(repack_paths_map["streamedpedprops_rpf_file"])
@@ -1144,26 +1210,28 @@ def repack_and_deploy_npc_entry(
         x64v_modded_rpf = Path(repack_paths_map["x64v_modded_rpf_file"])
         x64v_extracted_dir = Path(repack_paths_map["x64v_extracted_dir"])
         x64v_game_rpf = Path(repack_paths_map["target_x64v_rpf_path"])
-        if streamed_props_dir.is_dir() and x64v_extracted_dir.is_dir():
-            # the x64v below embeds the protagonist archive: bring it in step with staging first, as the full deploy does
-            sync_nested_players_archive(x64v_extracted_dir, rage_cli, secondary_atlas_size)
+        assert_props_staging_ready(streamed_props_dir)  # the batch needs these props: absent or empty is a refusal, not a skip
+        # the x64v is rebuilt from this folder: never from one that is absent or that an interrupted extraction left half done
+        assert_x64v_folder_ready(x64v_extracted_dir)
+        # the x64v below embeds the protagonist archive: bring it in step with staging first, as the full deploy does
+        sync_nested_players_archive(x64v_extracted_dir, rage_cli, secondary_atlas_size)
+        repack_helper.repack_single_rpf_stage(
+            streamed_props_rpf,
+            streamed_props_dir,
+            "NPC props streamedpedprops.rpf",
+            rage_cli,
+        )
+        if outer_name_low != "x64v.rpf":
             repack_helper.repack_single_rpf_stage(
-                streamed_props_rpf,
-                streamed_props_dir,
-                "NPC props streamedpedprops.rpf",
+                x64v_modded_rpf,
+                x64v_extracted_dir,
+                "NPC props outer x64v.rpf",
                 rage_cli,
             )
-            if outer_name_low != "x64v.rpf":
-                repack_helper.repack_single_rpf_stage(
-                    x64v_modded_rpf,
-                    x64v_extracted_dir,
-                    "NPC props outer x64v.rpf",
-                    rage_cli,
-                )
-                repack_helper.install_archive_to_game(
-                    x64v_modded_rpf, x64v_game_rpf, "Deploy x64v.rpf"
-                )
-                deployed_paths.append(x64v_game_rpf)
+            repack_helper.install_archive_to_game(
+                x64v_modded_rpf, x64v_game_rpf, "Deploy x64v.rpf"
+            )
+            deployed_paths.append(x64v_game_rpf)
 
     if outer_name_low == "x64v.rpf" and inner_rpf_dest.name.lower() != "streamedpeds_players.rpf" and not has_streamed_props:
         sync_nested_players_archive(outer_src_dir, rage_cli, secondary_atlas_size)  # same upkeep as the full deploy

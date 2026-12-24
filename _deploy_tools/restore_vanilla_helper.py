@@ -302,12 +302,19 @@ def repack_and_deploy_built_peds(
         for key_ped, val_entry in registry_entries.items():
             reg_npcs.setdefault(key_ped, val_entry)
 
+    guard_done = False
     for batch_ped in unique_peds:  # stop before any archive of the batch is installed, not halfway through it
         batch_location = reg_npcs[batch_ped]["location"]
         batch_info = npc_registry_helper.get_npc_staging_paths(batch_ped, batch_location)
-        if npc_registry_helper.npc_touches_x64v(batch_info, batch_location):
+        if str(batch_info.get("outer_rpf_name", "")).lower() == "x64v.rpf" and batch_info.get("outer_extracted_dir"):
+            npc_registry_helper.assert_x64v_folder_ready(Path(batch_info["outer_extracted_dir"]))
+        if npc_registry_helper.location_has_streamed_props(batch_location):
+            batch_paths = project_paths.get_rpf_paths()
+            npc_registry_helper.assert_props_staging_ready(Path(batch_paths["streamedpedprops_extracted"]))
+            npc_registry_helper.assert_x64v_folder_ready(Path(batch_paths["x64v_extracted"]))
+        if not guard_done and npc_registry_helper.npc_touches_x64v(batch_info, batch_location):
             repack_helper.preflight_protagonist_guard()
-            break
+            guard_done = True
 
     try:
         import universal_gtav_rigging_layer as rigging_layer_mod
@@ -317,11 +324,15 @@ def repack_and_deploy_built_peds(
         rigging_layer_mod = None
 
     last_ped = unique_peds[-1]
+    batch_has_props = any(  # the shared props archive is repacked by the last ped's deploy, so it must know about the others
+        npc_registry_helper.location_has_streamed_props(reg_npcs[batch_ped].get("location") or {}) for batch_ped in unique_peds
+    )
     deployed_list = npc_registry_helper.repack_and_deploy_npc_entry(
         last_ped,
         reg_npcs[last_ped],
         skip_shared_archives=False,
         secondary_atlas_size=secondary_atlas_size,
+        force_props_repack=batch_has_props,
     )
     deployed_set = {str(pth.resolve()) for pth in deployed_list}
     rage_cli = project_paths.get_rage_cli()
