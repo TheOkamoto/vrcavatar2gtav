@@ -17,13 +17,15 @@ GOOD = "7116\n24\nvtoon-forward\n24 64 1280\n7116 72 7200\n"
 HEADER_FILE = Path(__file__).resolve().parent / "vtoon" / "vtoon_bump_gen9.hpp"
 
 
-def profile_bytes(ids=(1, 2), magic=None, fields=None, slots=None, size_delta=0, blobs=(100, 100, 100, 100), fur=(0, 0), banks=None):
-    """A VToonTrace_profiles.bin as the plugin reads it, with one thing wrong at a time."""
+def profile_bytes(ids=(1, 2), magic=None, fields=None, slots=None, size_delta=0, blobs=(100, 100, 100, 100), fur=(0, 0), banks=None, own_layout=False):
+    """A VToonTrace_profiles.bin as the plugin reads it, with one thing wrong at a time. `own_layout`: the file is consistent with the
+    `fields` and `slots` it declares (a profile file of another version of the builder), not with those of the current layout."""
     count = len(ids) if banks is None else banks
     head = struct.pack("<16I", sync.PROFILE_MAGIC if magic is None else magic, count, sync.PROFILE_FIELDS if fields is None else fields,
                        sync.PROFILE_SLOTS if slots is None else slots, *blobs, 1, 1, 1, 1, *fur, 0, 0)
     padded = struct.pack(f"<{len(ids)}I", *ids) + bytes(4 * (-len(ids) % 4))
-    size = 4 * (sync.PROFILE_HEADER_WORDS + ((count + 3) & ~3) + count * sync.PROFILE_BLOCK_WORDS) + size_delta
+    block = 12 + (sync.PROFILE_FIELDS if fields is None else fields) * (sync.PROFILE_SLOTS if slots is None else slots) * 4 if own_layout else sync.PROFILE_BLOCK_WORDS
+    size = 4 * (sync.PROFILE_HEADER_WORDS + ((count + 3) & ~3) + count * block) + size_delta
     return (head + padded).ljust(max(size, len(head + padded)), b"\0")
 
 
@@ -266,11 +268,11 @@ class PublishFailureTest(unittest.TestCase):
         self.assertEqual(changed, ["a.bin", "b.bin"])
         self.assertEqual((self.game / "a.bin").read_bytes(), b"NEW a.bin")  # installed
         self.assertEqual(warned, [])
-        self.assertTrue((self.game / "a.bin.stale").is_file())
+        self.assertTrue((self.game / ("a.bin" + sync.STALE_SUFFIX)).is_file())
         self.assertFalse((self.game / "a.bin.old").exists())
         (self.source / "a.bin").write_bytes(b"NEWER a.bin")  # the next update goes through and tidies the leftover
         self.assertEqual(sync.publish_all(self.pairs), ["a.bin"])
-        self.assertFalse((self.game / "a.bin.stale").exists())
+        self.assertFalse((self.game / ("a.bin" + sync.STALE_SUFFIX)).exists())
 
     def test_previous_copy_that_cannot_even_get_moved_is_warning_not_failure(self):
         warned = []
@@ -282,7 +284,7 @@ class PublishFailureTest(unittest.TestCase):
             real_unlink(path, missing_ok=missing_ok)
 
         def replace(source, target):
-            if str(target).endswith(".stale"):
+            if str(target).endswith(sync.STALE_SUFFIX):
                 raise PermissionError("locked too")
             os.replace(source, target)
 
@@ -326,6 +328,7 @@ class PrepareTest(unittest.TestCase):
     """`prepare` is where everything that can fail without touching the game folder happens: it must happen before the generator runs."""
 
     def setUp(self):
+        sync_test.small_panels(self)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
@@ -425,6 +428,7 @@ class SyncOutputTest(unittest.TestCase):
     """What a sync leaves in the game folder when avatars stop having chains or a point of view, and where it works."""
 
     def setUp(self):
+        sync_test.small_panels(self)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)

@@ -894,19 +894,19 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "{peds} を復元しましたが、{path} の実行時ファイルを更新できませんでした: {reason}。チェーンと視点が残っている可能性があります。原因を修正して再度復元してください。",
     },
     "enhanced.runtime_reason_unregistered": {
-        "en": "no registry of installed avatars: the data files may belong to avatars this builder did not install (enhanced\\\\clean_runtime.bat lists them and removes them with --apply, after a backup)",
-        "pt": "não há registro de avatares instalados: os arquivos de dados podem ser de avatares que este builder não instalou (enhanced\\\\clean_runtime.bat os lista e remove com --apply, depois de um backup)",
-        "ja": "インストール済みアバターの登録がないため、データファイルはこのビルダーが入れていないアバターのものかもしれません（enhanced\\\\clean_runtime.bat で一覧表示でき、--apply でバックアップ後に削除できます）",
+        "en": "no registry of installed avatars: the data files may belong to avatars this builder did not install (enhanced\\clean_runtime.bat lists them and removes them with --apply, after a backup)",
+        "pt": "não há registro de avatares instalados: os arquivos de dados podem ser de avatares que este builder não instalou (enhanced\\clean_runtime.bat os lista e remove com --apply, depois de um backup)",
+        "ja": "インストール済みアバターの登録がないため、データファイルはこのビルダーが入れていないアバターのものかもしれません（enhanced\\clean_runtime.bat で一覧表示でき、--apply でバックアップ後に削除できます）",
     },
     "enhanced.runtime_reason_unmanaged": {
-        "en": "the installed data also names avatars or banks this builder cannot tie to an installed avatar ({names}); enhanced\\\\clean_runtime.bat lists them and removes them with --apply, after a backup",
-        "pt": "os dados instalados também citam avatares ou bancos que este builder não consegue ligar a um avatar instalado ({names}); enhanced\\\\clean_runtime.bat os lista e remove com --apply, depois de um backup",
-        "ja": "インストール済みのデータには、このビルダーがインストール済みアバターと結び付けられないアバターまたはバンク（{names}）も含まれています。enhanced\\\\clean_runtime.bat で一覧表示でき、--apply でバックアップ後に削除できます",
+        "en": "the installed data also names avatars or banks this builder cannot tie to an installed avatar ({names}); enhanced\\clean_runtime.bat lists them and removes them with --apply, after a backup",
+        "pt": "os dados instalados também citam avatares ou bancos que este builder não consegue ligar a um avatar instalado ({names}); enhanced\\clean_runtime.bat os lista e remove com --apply, depois de um backup",
+        "ja": "インストール済みのデータには、このビルダーがインストール済みアバターと結び付けられないアバターまたはバンク（{names}）も含まれています。enhanced\\clean_runtime.bat で一覧表示でき、--apply でバックアップ後に削除できます",
     },
     "enhanced.restore_nothing_registered": {
-        "en": "No avatar installed by this builder is registered, so there is nothing to restore by name. If data files of avatars installed by hand are left in {path}, enhanced\\\\clean_runtime.bat lists them and --apply removes them (after a backup).",
-        "pt": "Nenhum avatar instalado por este builder está registrado, então não há o que restaurar pelo nome. Se sobraram arquivos de dados de avatares instalados à mão em {path}, enhanced\\\\clean_runtime.bat os lista e --apply os remove (depois de um backup).",
-        "ja": "このビルダーがインストールしたアバターは登録されていないため、名前で復元するものはありません。手動でインストールしたアバターのデータファイルが {path} に残っている場合は、enhanced\\\\clean_runtime.bat で一覧表示でき、--apply で（バックアップ後に）削除できます。",
+        "en": "No avatar installed by this builder is registered, so there is nothing to restore by name. If data files of avatars installed by hand are left in {path}, enhanced\\clean_runtime.bat lists them and --apply removes them (after a backup).",
+        "pt": "Nenhum avatar instalado por este builder está registrado, então não há o que restaurar pelo nome. Se sobraram arquivos de dados de avatares instalados à mão em {path}, enhanced\\clean_runtime.bat os lista e --apply os remove (depois de um backup).",
+        "ja": "このビルダーがインストールしたアバターは登録されていないため、名前で復元するものはありません。手動でインストールしたアバターのデータファイルが {path} に残っている場合は、enhanced\\clean_runtime.bat で一覧表示でき、--apply で（バックアップ後に）削除できます。",
     },
     "enhanced.restore_nothing_done": {
         "en": "Nothing to restore: none of the requested avatars has its archive installed. Nothing was changed.",
@@ -929,9 +929,39 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "何も削除していません。--apply を付けて再実行すると、これらのファイルをバックアップフォルダに保存してから削除します（プラグインと VToonTrace.ini は残り、アバターのアーカイブには触れません）。",
     },
     "enhanced.clean_done": {
-        "en": "Removed from {path}: {files}. They were saved first in {backups}. The next build makes them again.",
-        "pt": "Removidos de {path}: {files}. Foram guardados antes em {backups}. O próximo build os refaz.",
-        "ja": "{path} から削除しました: {files}。事前に {backups} へ保存してあります。次回のビルドで再作成されます。",
+        "en": "Removed from {path}: {files}. They were saved first in {backups}. The next build makes the data of the avatars it builds and of the installed ones again; avatars installed by hand that are not in the batch stay without VToon until they are built.",
+        "pt": "Removidos de {path}: {files}. Foram guardados antes em {backups}. O próximo build refaz os dados dos avatares que ele constrói e dos instalados; avatares instalados à mão que não estejam no lote ficam sem VToon até serem construídos.",
+        "ja": "{path} から削除しました: {files}。事前に {backups} へ保存してあります。次回のビルドで、構築するアバターとインストール済みアバターのデータが再作成されます。手動でインストールされ、バッチに含まれないアバターは、構築されるまで VToon なしになります。",
+    },
+    "enhanced.operation_running": {
+        "en": "Another operation of this builder is running on {path} (process {pid}, since {since}). Wait for it to finish, or, if that process is gone, delete the file. Nothing was changed.",
+        "pt": "Outra operação deste builder está rodando em {path} (processo {pid}, desde {since}). Espere terminar ou, se esse processo não existe mais, apague o arquivo. Nada foi alterado.",
+        "ja": "このビルダーの別の操作が {path} で実行中です（プロセス {pid}、開始 {since}）。終了を待つか、そのプロセスが存在しない場合はファイルを削除してください。何も変更されていません。",
+    },
+    "enhanced.operation_waiting": {
+        "en": "Another operation of this builder is running on {path} (process {pid}, since {since}): waiting for it to finish.",
+        "pt": "Outra operação deste builder está rodando em {path} (processo {pid}, desde {since}): esperando ela terminar.",
+        "ja": "このビルダーの別の操作が {path} で実行中です（プロセス {pid}、開始 {since}）。終了を待っています。",
+    },
+    "enhanced.runtime_bank_replaced": {
+        "en": "The installed data already hold a bank with the id {char_id} that no avatar of this builder owns: the avatar {ped} takes it over.",
+        "pt": "Os dados instalados já têm um banco com o id {char_id} que nenhum avatar deste builder possui: o avatar {ped} o assume.",
+        "ja": "インストール済みのデータには、このビルダーのどのアバターも所有していない ID {char_id} のバンクがすでにあります。アバター {ped} がそれを引き継ぎます。",
+    },
+    "enhanced.runtime_registry_failed": {
+        "en": "The run-time files were updated, but the registry could not be written ({reason}). Run the same command again: the registry explains both the old and the new id of each bank, so nothing is lost.",
+        "pt": "Os arquivos de execução foram atualizados, mas o registro não pôde ser gravado ({reason}). Rode o mesmo comando de novo: o registro explica o id antigo e o novo de cada banco, então nada se perde.",
+        "ja": "実行時ファイルは更新されましたが、登録情報を書き込めませんでした（{reason}）。同じコマンドをもう一度実行してください。登録情報は各バンクの古い ID と新しい ID の両方を説明できるため、何も失われません。",
+    },
+    "enhanced.clean_done_nobackup": {
+        "en": "Removed from {path}: {files}. No backup was made (--no-backup). The next build makes the data of the avatars it builds and of the installed ones again.",
+        "pt": "Removidos de {path}: {files}. Nenhum backup foi feito (--no-backup). O próximo build refaz os dados dos avatares que ele constrói e dos instalados.",
+        "ja": "{path} から削除しました: {files}。バックアップは作成されていません（--no-backup）。次回のビルドで、構築するアバターとインストール済みアバターのデータが再作成されます。",
+    },
+    "enhanced.clean_registry_failed": {
+        "en": "The files were removed from {path}, but the registry could not be updated ({reason}). Run this tool again to finish: it finds nothing to remove and fixes the registry.",
+        "pt": "Os arquivos foram removidos de {path}, mas o registro não pôde ser atualizado ({reason}). Rode esta ferramenta de novo para terminar: ela não acha nada para remover e acerta o registro.",
+        "ja": "{path} からファイルを削除しましたが、登録情報を更新できませんでした（{reason}）。このツールをもう一度実行してください。削除対象はなく、登録情報が修正されます。",
     },
     "builder.verbosity_notice": {
         "en": "Detailed output is on. Use --quiet to hide the details.",

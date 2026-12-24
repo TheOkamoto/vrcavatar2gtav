@@ -4,6 +4,8 @@ set "src=%~dp0"
 for %%I in ("%src%..\..\..\staging\enhanced_vtoon") do set "out=%%~fI"
 if not exist "%out%\" mkdir "%out%"
 pushd "%out%" || exit /b 1
+rem The state the plugin is built from (sources, what is not committed in them, the VTOON_* variables) is read now, and stamped when it is done.
+python -X utf8 "%src%..\plugin_manifest.py" begin VToonTrace.asi || goto failed
 set "TMP=%out%"
 set "TEMP=%out%"
 set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -73,7 +75,6 @@ dxc.exe -T cs_6_0 -E MainMaskLayoutTest -WX "%src%vtoon_mask_layout_test.hlsl" -
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe.inc -Vn g_cbProbeOpaque || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D PROBE_ALPHA=1 -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe_alpha.inc -Vn g_cbProbeAlpha || goto failed
 cl.exe %flags% /LD "%src%vtoon_asi.cpp" /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib || goto failed
-python -X utf8 "%src%..\plugin_manifest.py" stamp VToonTrace.asi || goto failed
 rem The ASI reads these four files from its own folder (see ReadSidecar), so they ship beside it and the ASI stays small.
 copy /y vtoon_panels.bin VToonTrace_panels.bin >nul || goto failed
 copy /y vtoon_normal.bin VToonTrace_normal.bin >nul || goto failed
@@ -90,6 +91,7 @@ if defined VTOON_NATIVE_DUMP (
   cl.exe %flags% "%src%vtoon_ped_diff_test.cpp" d3d12.lib dxgi.lib || goto failed
   vtoon_ped_diff_test.exe || goto failed
 )
+python -X utf8 "%src%..\plugin_manifest.py" stamp VToonTrace.asi || goto failed
 popd
 exit /b 0
 :failed

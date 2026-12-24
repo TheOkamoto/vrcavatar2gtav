@@ -16,6 +16,12 @@ from enhanced import test_runtime_sync as sync_test
 from enhanced.test_runtime_plan import GOOD_FILTER, PlanFixture
 
 
+def write_fake_archive(output, folder):
+    """The packing of an archive, standing in: a small file where the packer would put one."""
+    Path(output).parent.mkdir(parents=True, exist_ok=True)
+    Path(output).write_bytes(b"RESTORED ARCHIVE")
+
+
 class FakePrepared:
     """What `runtime_sync.prepare` hands over, for the tests that only look at what the builder does around it."""
 
@@ -56,11 +62,13 @@ class RecoveryFixture(PlanFixture):
         return patch.object(sync, "prepare", prepare)
 
     def generator(self, entries, scratch):
-        """The profile generator, standing in: files of the real layout for the ids the fixture gives the avatars."""
+        """The profile generator, standing in: files of the real layout (sizes, CRC-32, panels) for the ids the fixture gives the avatars."""
         scratch = Path(scratch)
-        for name in sync.DATA_FILES:
-            (scratch / name).write_bytes(b"x" * 100)
-        sync_test.write_profiles(scratch / "vtoon_profiles.bin", [self.ids_of([entry])[entry[0]] for entry in entries])
+        ids = [self.ids_of([entry])[entry[0]] for entry in entries]
+        blobs = sync_test.make_blobs(len(ids))
+        for name, data in blobs.items():
+            (scratch / name).write_bytes(data)
+        sync_test.write_profiles(scratch / "vtoon_profiles.bin", ids, blobs=blobs)
         return {target: scratch / source for source, target in sync.DATA_FILES.items()}
 
     def bank_ids(self):
@@ -100,7 +108,7 @@ class SyncHookTest(RecoveryFixture):
         with self.fake_prepare(), contextlib.redirect_stdout(StringIO()):
             replacement.sync_runtime_files(None if False else self.packages("player_zero"), ["player_zero"])
         kwargs = self.prepare_calls[0][3]
-        self.assertEqual(kwargs["known_ids"], {"player_zero": self.char_ids["player_zero"]})
+        self.assertEqual(kwargs["known_ids"], {"player_zero": {self.char_ids["player_zero"], 19}})  # the id of the data and the id of the new package, both its own
         self.assertTrue(Path(kwargs["scratch_parent"]).is_relative_to(replacement.WORK))  # not beside the files they replace: that doubles the room
 
     def test_package_that_changed_since_item_was_judged_is_refused_before_the_data_are_made(self):
@@ -161,7 +169,7 @@ class SyncHookTest(RecoveryFixture):
         old = self.char_ids["ig_denise"]
         self.char_ids["ig_denise"] = 17  # the new package has another id
         replacement.remember(["ig_denise"], ids={"ig_denise": 17})  # what an install does right after its archives are written
-        self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": old})  # the data still hold the old bank, and the registry knows it
+        self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": {old, 17}})  # the data hold the old bank or the new one, and both are its
         failing = {"on": True}
         real = replacement.replace_with_retry
 
@@ -173,12 +181,12 @@ class SyncHookTest(RecoveryFixture):
         with patch.object(replacement, "runtime_generator", self.generator), patch.object(replacement, "replace_with_retry", replace):
             self.refused(replacement.sync_runtime_files, self.packages("ig_denise"), ["ig_denise"])
             self.assertEqual(self.bank_ids(), {old})  # nothing changed
-            self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": old})
+            self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": {old, 17}})
             failing["on"] = False
             with contextlib.redirect_stdout(StringIO()):
                 replacement.sync_runtime_files(self.packages("ig_denise"), ["ig_denise"])  # the same command again goes through
         self.assertEqual(self.bank_ids(), {17})
-        self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": 17})
+        self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": {17}})
 
 
 class RestoreRuntimeTest(RecoveryFixture):
@@ -249,7 +257,7 @@ class RestoreRuntimeTest(RecoveryFixture):
         self.assertEqual(code, 0)
         kwargs = self.prepare_calls[0][3]
         self.assertEqual(kwargs["dropping"], {"player_zero"})  # the restored avatar may leave the data
-        self.assertEqual(kwargs["known_ids"]["player_zero"], self.char_ids["player_zero"])  # and its bank is the one the registry confirmed
+        self.assertEqual(kwargs["known_ids"]["player_zero"], {self.char_ids["player_zero"]})  # and its bank is the one the registry confirmed
         self.assertEqual(sorted(replacement.registry()), ["player_one"])  # the pending avatar is gone from the registry for good
 
     def test_avatars_left_without_their_packages_lose_the_chains_and_the_pending_mark_stays(self):
@@ -267,7 +275,7 @@ class RestoreRuntimeTest(RecoveryFixture):
         self.assertTrue((self.game / "VToonTrace_panels.bin").is_file())  # the data files stay: they cannot be rebuilt here
         self.assertIn("player_one", text)  # the message names who has no package
         self.assertIn("player_zero", replacement.registry())  # and the bank of the restored avatar is remembered for the next try
-        self.assertEqual(replacement.known_runtime_ids()["player_zero"], self.char_ids["player_zero"])
+        self.assertEqual(replacement.known_runtime_ids()["player_zero"], {self.char_ids["player_zero"]})
 
     def test_the_restore_can_get_finished_later_and_then_build_goes_through(self):
         """Audit 57 (1): after a restore that fell back, the bank of the restored avatar must not make every later build refuse."""
@@ -340,9 +348,8 @@ class RestoreCommandTest(RecoveryFixture):
         enter(patch.object(replacement, "game_is_running", return_value=False))
         enter(patch.object(replacement, "find_dlc_overrides", lambda peds: {}))
         enter(patch.object(replacement, "rage", lambda *args: self.events.append("rage")))
-        enter(patch.object(replacement, "build_rpf7_open_streaming", lambda output, folder: None))
-        enter(patch.object(replacement, "publish", lambda target, folder: self.events.append("publish " + target.name)))
-        enter(patch.object(replacement, "protect_batch", lambda archives, *args, **kwargs: self.events.append(("protect", [archive.name for archive in archives]))))
+        enter(patch.object(replacement, "build_rpf7_open_streaming", write_fake_archive))
+        enter(patch.object(replacement, "check_room_for_batch", lambda archives, *args, **kwargs: self.events.append(("room", [archive.name for archive in archives]))))
         enter(patch.object(replacement.shutil, "copytree", lambda *args, **kwargs: None))
         enter(contextlib.redirect_stdout(self.output))
         (self.game / "x64e.rpf").write_bytes(b"O")
@@ -381,12 +388,16 @@ class RestoreCommandTest(RecoveryFixture):
     def test_the_room_of_the_run_time_data_is_counted_where_they_are_made(self):
         self.install("player_zero", "player_one")
         seen = {}
-        with patch.object(replacement, "protect_batch", lambda archives, runtime=(), staging=None, regenerate=0, scratch=None: seen.update(
-                staging=staging, scratch=scratch, regenerate=regenerate)), patch.object(replacement, "runtime_after_restore", lambda *args, **kwargs: 0):
+
+        def room(existing, new_ones, staging, runtime, regenerate=0, scratch=None, one_by_one=False):
+            seen.update(staging=staging, scratch=scratch, regenerate=regenerate, one_by_one=one_by_one)
+
+        with patch.object(replacement, "check_room_for_batch", room), patch.object(replacement, "runtime_after_restore", lambda *args, **kwargs: 0):
             replacement.restore_peds(False, "player_zero", False)
         self.assertEqual(seen["staging"], replacement.MODS)  # the extractions are made in the mods folder
         self.assertEqual(seen["scratch"], replacement.WORK)  # the data files in the work folder
         self.assertGreater(seen["regenerate"], 0)  # for the avatar that stays
+        self.assertTrue(seen["one_by_one"])  # the extractions are one archive at a time: not the sum
 
     def test_ped_that_is_not_installed_changes_nothing_and_says_and(self):
         self.assertEqual(replacement.restore_peds(False, "ig_chef", False), 0)
@@ -395,9 +406,8 @@ class RestoreCommandTest(RecoveryFixture):
         self.assertFalse((self.mods / "vrc2gtav_peds.json").exists())
 
 
-class InstallOrderTest(RecoveryFixture):
-    """`replace_peds` on packages the common builder has just exported, with the conversion standing in (no RAGE, no Blender): what happens
-    first, what is checked with which draw filter and what has been written when a check refuses."""
+class InstallFixture(RecoveryFixture):
+    """`replace_peds` on packages the common builder has just exported, with the conversion standing in (no RAGE, no Blender)."""
 
     def setUp(self):
         super().setUp()
@@ -415,10 +425,12 @@ class InstallOrderTest(RecoveryFixture):
         enter(patch.object(replacement, "find_dlc_overrides", lambda peds: {}))
         enter(patch.object(replacement, "game_is_running", return_value=False))
         enter(patch.object(replacement, "run_worker", self.convert))
-        enter(patch.object(replacement, "publish", self.write_archive))
+        enter(patch.object(replacement, "stage_archive", self.stage_archive))
+        enter(patch.object(replacement, "install_staged", self.install_staged))
         enter(patch.object(replacement, "runtime_generator", self.make_data))
         enter(patch.object(replacement, "build_dlc_packs", lambda *args, **kwargs: self.events.append("dlc built") or []))
-        enter(patch.object(replacement, "publish_dlc_packs", lambda *args, **kwargs: self.events.append("dlc published")))
+        enter(patch.object(replacement, "stage_dlc_packs", lambda built, stack: []))
+        enter(patch.object(replacement, "install_dlc_packs", lambda *args, **kwargs: self.events.append("dlc published")))
         enter(patch.object(replacement, "save_backups", lambda archives, runtime=(): self.events.append("backups")))
         enter(patch.dict(os.environ, {"VRC2GTAV_WORK_DIR": str(self.root / "work")}))
         enter(contextlib.redirect_stdout(self.output))
@@ -438,9 +450,16 @@ class InstallOrderTest(RecoveryFixture):
         self.events.append("data")
         return self.generator(entries, scratch)
 
-    def write_archive(self, target, folder):
+    def stage_archive(self, target, folder, stack):
+        """The packing of a new archive beside its target, standing in: a file in a folder of its own that the stack removes."""
+        self.events.append("stage " + target.name)
+        path = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=self.root))) / target.name
+        path.write_bytes(b"NEW ARCHIVE")
+        return path
+
+    def install_staged(self, target, staged):
         self.events.append("publish " + target.name)
-        target.write_bytes(b"NEW ARCHIVE")
+        target.write_bytes(staged.read_bytes())
 
     def export(self, *peds):
         """What the common builder leaves for an avatar it has just built: the manifest and the package, no draw filter yet."""
@@ -455,15 +474,18 @@ class InstallOrderTest(RecoveryFixture):
             self.assertEqual(stop.code, 1)
             return "refused"
 
+class InstallOrderTest(InstallFixture):
+    """What happens first, what is checked with which draw filter and what has been written when a check refuses."""
+
     def test_the_first_build_converts_makes_the_data_and_only_then_backs_up_and_writes(self):
         """Audit 56 (a package without a draw filter is what every new avatar is before the conversion) and 57 (the data are made first)."""
         result = self.build(["ig_denise"], self.export("ig_denise"))
         self.assertEqual(result, 0)
-        self.assertEqual(self.events, ["convert ig_denise", "data", "dlc built", "backups", "publish x64e.rpf", "dlc published", "runtime"])
+        self.assertEqual(self.events, ["convert ig_denise", "data", "dlc built", "stage x64e.rpf", "backups", "publish x64e.rpf", "dlc published", "runtime"])
         self.assertTrue((self.npcs / "ig_denise" / "5_rpf_package" / "VToonTrace.txt").is_file())
         self.assertEqual(replacement.registry(), {"ig_denise": "v2:one"})
         self.assertEqual(replacement.registered_ids(), {"ig_denise": self.char_ids["ig_denise"]})
-        self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": self.char_ids["ig_denise"]})  # confirmed by the sync that followed
+        self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": {self.char_ids["ig_denise"]}})  # confirmed by the sync that followed
         self.assertEqual(self.bank_ids(), {self.char_ids["ig_denise"]})
 
     def test_conversion_that_makes_no_filter_refuses_the_build_before_anything_is_written(self):
@@ -493,8 +515,9 @@ class InstallOrderTest(RecoveryFixture):
         self.assertEqual(self.build(["ig_denise", "player_zero"], self.export("ig_denise", "player_zero")), 0)
         self.assertEqual(self.events[:2], ["convert ig_denise", "convert player_zero"])  # both conversions come first
         self.assertLess(self.events.index("data"), self.events.index("backups"))
-        self.assertLess(self.events.index("backups"), self.events.index("publish x64e.rpf"))
-        self.assertEqual(self.events[-4:-1], ["publish x64e.rpf", "publish x64v.rpf", "dlc published"][-3:])
+        # every archive is packed before the first one is installed, and the backups come between the two
+        self.assertEqual(self.events[-6:], ["stage x64v.rpf", "backups", "publish x64e.rpf", "publish x64v.rpf", "dlc published", "runtime"])
+        self.assertLess(self.events.index("stage x64e.rpf"), self.events.index("backups"))
 
     def test_plugin_that_is_not_the_one_expected_is_refused_before_anything_is_written(self):
         """Audit 57 (4): the build used to publish the archives and only then find out."""
@@ -519,7 +542,7 @@ class InstallOrderTest(RecoveryFixture):
         """Audit 57 (6): a profile file the plugin would refuse used to be found out after the archives were installed."""
         def wrong(entries, scratch):
             files = self.generator(entries, scratch)
-            sync_test.write_profiles(Path(scratch) / "vtoon_profiles.bin", [31])  # a bank for an avatar that is not in the build
+            sync_test.write_profiles(Path(scratch) / "vtoon_profiles.bin", [31], blobs=sync_test.make_blobs(1))  # a bank for an avatar that is not in the build
             return files
 
         with patch.object(replacement, "runtime_generator", wrong):
@@ -562,7 +585,7 @@ class InstallOrderTest(RecoveryFixture):
         self.assertEqual(replacement.replace(["ig_denise"]), 0)
         self.assertEqual(replacement.registry(), {"ig_denise": None})
         self.assertEqual(replacement.registered_ids(), {})  # nothing is known of what it was made from, the id included
-        self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": self.char_ids["ig_denise"]})  # but the bank in the data is still its
+        self.assertEqual(replacement.known_runtime_ids(), {"ig_denise": {self.char_ids["ig_denise"]}})  # but the bank in the data is still its
 
     def test_game_that_is_open_stops_build_before_anything(self):
         with patch.object(replacement, "game_is_running", return_value=True):
@@ -608,9 +631,8 @@ class RestoreProgressTest(RecoveryFixture):
         enter(patch.object(replacement, "game_is_running", return_value=False))
         enter(patch.object(replacement, "find_dlc_overrides", lambda peds: {}))
         enter(patch.object(replacement, "rage", lambda *args: self.events.append("rage")))
-        enter(patch.object(replacement, "build_rpf7_open_streaming", lambda output, folder: None))
-        enter(patch.object(replacement, "publish", lambda target, folder: self.events.append("publish " + target.name)))
-        enter(patch.object(replacement, "protect_batch", lambda *args, **kwargs: None))
+        enter(patch.object(replacement, "build_rpf7_open_streaming", write_fake_archive))
+        enter(patch.object(replacement, "check_room_for_batch", lambda *args, **kwargs: None))
         enter(patch.object(replacement.shutil, "copytree", lambda *args, **kwargs: None))
         (self.game / "x64e.rpf").write_bytes(b"O")
         (self.game / "x64v.rpf").write_bytes(b"O")  # the game's own archives, the source of the originals

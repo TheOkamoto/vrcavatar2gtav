@@ -4,17 +4,21 @@ The manifest holds the SHA-256 of each plugin and the format of the profile data
 VToonTrace_profiles.bin). The builder refuses a plugin that is not the file described here, or that reads another data format than the one it
 writes: a plugin that does not recognise the data files refuses them and draws no VToon for anybody.
 
-Where the plugins come from is vouched for at BUILD time: build_trace.bat and asi\\build_physbones.bat run `stamp` right after compiling, which
-writes <plugin>.build.json beside the plugin (its SHA-256, the data format of that builder, the git tree of every source folder and whatever
-was not committed in them). `update` copies the plugins into enhanced/runtime only when each stamp is clean, belongs to the file and names the
-sources the checkout has now, so a plugin built from uncommitted changes (a diagnostic probe, say) can never be committed as the release.
+Where the plugins come from is vouched for by the BUILD: build_trace.bat and asi\\build_physbones.bat run `begin` before compiling (the git
+tree of every source folder, whatever was not committed in them and the variables that change what is compiled are read THEN) and `stamp` once
+the plugin is compiled and its tests have passed, which writes <plugin>.build.json beside it (the plugin's name, SHA-256, the data format of
+that builder and what `begin` read). `update` copies the plugins into enhanced/runtime only when each stamp is complete, names that plugin,
+is clean, belongs to the file and names the sources the checkout has now, so a plugin built from uncommitted changes (a diagnostic probe, say)
+or with parameters of a particular avatar can never be committed as the release.
 
-    python plugin_manifest.py stamp <plugin>                      (run by the build scripts)
+    python plugin_manifest.py begin <plugin>                      (run by the build scripts, before compiling)
+    python plugin_manifest.py stamp <plugin>                      (run by the build scripts, when the plugin is done)
     python plugin_manifest.py update [from-folder] [to-folder]    (run by update_plugins.bat)
     python plugin_manifest.py check [folder]
 """
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -30,6 +34,14 @@ REPO = Path(__file__).resolve().parents[1]
 # what the plugins are compiled from: the shaders and the ASI of the VToon, the PhysBones ASI and the shared headers they include
 SOURCES = ("enhanced/vtoon", "enhanced/asi", "scripts/vtoon_asi", "scripts/physbones_asi")
 STAMP_SUFFIX = ".build.json"
+BEGIN_SUFFIX = ".build-begin.json"
+# what the build scripts read from the environment: any of them set means the plugin is not the neutral one the repository describes
+BUILD_VARIABLES = ("VTOON_PACKAGE", "VTOON_PED_NAME", "VTOON_EXTRA_PED", "VTOON_EXTRA_PED2", "VTOON_EXTRA_PED3", "VTOON_EXTRA_PED4",
+                   "VTOON_XFER_DEFS", "CL", "_CL_")  # CL and _CL_ are options the compiler itself takes from the environment
+# what of the source folders enters a plugin: the code, the scripts that compile it and the generators whose output is compiled in
+COMPILED_SUFFIXES = (".cpp", ".hpp", ".h", ".hlsl", ".hlsli", ".bat")
+COMPILED_NAMES = ("vtoon_gen9_profiles.py", "neutral_package.py")
+STAMP_FIELDS = ("name", "sha256", "size", "format", "trees", "dirty", "environment")
 
 
 def run_git(*arguments, repo=REPO):
@@ -67,12 +79,44 @@ def stamp_path(plugin):
     return plugin.with_name(plugin.name + STAMP_SUFFIX)
 
 
-def stamp(plugin, repo=REPO):
-    """Writes the build stamp of a plugin that has just been compiled."""
+def begin_path(plugin):
     plugin = Path(plugin)
-    record = {"sha256": runtime_sync.digest(plugin), "size": plugin.stat().st_size, "format": data_format(),
-              "trees": source_trees(repo), "dirty": dirty_sources(repo)}
+    return plugin.with_name(plugin.name + BEGIN_SUFFIX)
+
+
+def build_state(repo=REPO):
+    """What a build starts from: the sources (git trees), what is not committed in them, and the variables it was given. A git that cannot
+    answer is recorded as such (the build goes on; the update will refuse it)."""
+    environment = {name: os.environ[name] for name in BUILD_VARIABLES if os.environ.get(name)}
+    try:
+        return {"trees": source_trees(repo), "dirty": dirty_sources(repo), "environment": environment}
+    except SystemExit as problem:
+        return {"trees": None, "dirty": None, "environment": environment, "unverified": str(problem)}
+
+
+def begin(plugin, repo=REPO):
+    """Before compiling: reads the state the build starts from and drops the stamp of an earlier build of the plugin (a build that fails
+    halfway never keeps the previous one)."""
+    stamp_path(plugin).unlink(missing_ok=True)
+    state = build_state(repo)
+    begin_path(plugin).write_text(json.dumps(state, indent=2) + "\n", encoding="utf8", newline="\n")
+    return state
+
+
+def stamp(plugin, repo=REPO):
+    """When the plugin is compiled and its tests have passed: writes its build stamp from the state `begin` read, provided the sources did not
+    change while it was built."""
+    plugin = Path(plugin)
+    try:
+        started = json.loads(begin_path(plugin).read_text("utf-8-sig"))
+    except (OSError, ValueError):
+        raise SystemExit(f"{plugin.name} was not started with `begin`: its build script must call it before compiling")
+    now = build_state(repo)  # only the sources: build_trace.bat sets VTOON_PACKAGE and VTOON_PED_NAME itself after `begin`
+    if any(now.get(field) != started.get(field) for field in ("trees", "dirty", "unverified")):
+        raise SystemExit(f"the sources of {plugin.name} changed while it was being built: build it again")
+    record = {"name": plugin.name, "sha256": runtime_sync.digest(plugin), "size": plugin.stat().st_size, "format": data_format(), **started}
     stamp_path(plugin).write_text(json.dumps(record, indent=2) + "\n", encoding="utf8", newline="\n")
+    begin_path(plugin).unlink(missing_ok=True)
     return record
 
 
@@ -87,18 +131,26 @@ def read_stamp(plugin):
 
 
 def vouch(plugin, trees):
-    """SystemExit unless the stamp of `plugin` says it was built, from the sources `trees` names, with nothing uncommitted in them."""
+    """SystemExit unless the stamp of `plugin` is complete and says it is this plugin, built from the sources `trees` names, with nothing
+    uncommitted in them and none of the variables that change what is compiled."""
     record = read_stamp(plugin)
     name = Path(plugin).name
-    if record.get("sha256") != runtime_sync.digest(plugin):
+    missing = [field for field in STAMP_FIELDS if field not in record]
+    if missing or record.get("unverified"):
+        raise SystemExit(f"the build stamp of {name} is incomplete ({', '.join(missing) or record.get('unverified')}): build it again")
+    if record["name"] != name:
+        raise SystemExit(f"the build stamp of {name} is the stamp of {record['name']}")
+    if record["sha256"] != runtime_sync.digest(plugin):
         raise SystemExit(f"{name} is not the file its build stamp describes: build it again")
-    if record.get("dirty"):
-        raise SystemExit(f"{name} was built from sources with changes that were not committed:\n  " + "\n  ".join(record["dirty"])
+    if record["dirty"] != []:
+        raise SystemExit(f"{name} was built from sources with changes that were not committed:\n  " + "\n  ".join(record["dirty"] or ["(it could not be told)"])
                          + "\ncommit them (or take them out), build the plugin again and run this again")
-    if record.get("trees") != trees:
+    if record["environment"] != {}:
+        raise SystemExit(f"{name} was built with parameters of a particular avatar or a diagnostic ({', '.join(record['environment'])}): build it without them")
+    if record["trees"] != trees:
         raise SystemExit(f"{name} was built from other sources than the ones this checkout has now: build it again")
-    if record.get("format") != data_format():
-        raise SystemExit(f"{name} reads another data format than this builder writes ({record.get('format')} against {data_format()}): build it again")
+    if record["format"] != data_format():
+        raise SystemExit(f"{name} reads another data format than this builder writes ({record['format']} against {data_format()}): build it again")
     return record
 
 
@@ -120,6 +172,32 @@ def update(source, folder, repo=REPO):
     return manifest
 
 
+def enters_plugin(path):
+    name = path.rsplit("/", 1)[-1]
+    return name in COMPILED_NAMES or (name.endswith(COMPILED_SUFFIXES) and "_test." not in name and "_test_" not in name)
+
+
+def stale_sources(folder, repo=REPO):
+    """The files that enter the plugins and were committed after the ones in `folder` were built ([] when the plugins are up to date). A
+    source tree this checkout does not have (a shallow clone, another history) is named whole. SystemExit when git cannot answer."""
+    try:
+        recorded = json.loads((Path(folder) / runtime_sync.PLUGIN_MANIFEST).read_text("utf-8-sig"))["sources"]
+    except (OSError, ValueError, KeyError, TypeError) as problem:
+        raise SystemExit(f"{runtime_sync.PLUGIN_MANIFEST} does not say what the plugins were built from ({problem})")
+    changed = []
+    for source, tree in source_trees(repo).items():
+        built = recorded.get(source)
+        if built == tree:
+            continue
+        try:
+            names = run_git("diff", "--name-only", str(built), tree, repo=repo).splitlines()
+        except SystemExit:
+            changed.append(source)
+            continue
+        changed += [f"{source}/{name}" for name in names if enters_plugin(name)]
+    return changed
+
+
 def check(folder):
     """RuntimeRefused when the plugins in `folder` are not what its manifest describes (both must be there)."""
     if not (Path(folder) / runtime_sync.PLUGIN_MANIFEST).is_file():
@@ -129,12 +207,15 @@ def check(folder):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("stamp", "update", "check"))
+    parser.add_argument("command", choices=("begin", "stamp", "update", "check"))
     parser.add_argument("paths", nargs="*")
     options = parser.parse_args(argv)
     default_to = Path(__file__).with_name("runtime")
     default_from = REPO.parent / "staging" / "enhanced_vtoon"
-    if options.command == "stamp":
+    if options.command == "begin":
+        state = begin(options.paths[0])
+        print(f"{Path(options.paths[0]).name}: build started" + (f" (NOT clean: {len(state['dirty'])} uncommitted changes in its sources)" if state.get("dirty") else ""))
+    elif options.command == "stamp":
         record = stamp(options.paths[0])
         print(f"{Path(options.paths[0]).name} stamped" + (f" (NOT clean: {len(record['dirty'])} uncommitted changes in its sources)" if record["dirty"] else ""))
     elif options.command == "update":
@@ -144,6 +225,10 @@ def main(argv):
     else:
         check(options.paths[0] if options.paths else default_to)
         print("plugins match their manifest")
+        stale = stale_sources(options.paths[0] if options.paths else default_to)
+        if stale:
+            print("but they are older than their sources (build both and run update_plugins.bat):\n  " + "\n  ".join(stale))
+            return 1
     return 0
 
 

@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -37,7 +38,8 @@ from npc_registry_helper import build_rpf7_open_streaming  # noqa: E402
 NPCS = Path(os.environ.get("VRC2GTAV_NPCS_DIR", ROOT / "npcs"))
 ENHANCED = Path(os.environ.get("VRC2GTAV_ENHANCED_DIR", r"E:\GTAVEnhanced"))
 MODS = Path(os.environ.get("VRC2GTAV_ENHANCED_MODS_DIR", ENHANCED / "mods"))
-PLUGIN_DIR = Path(os.environ.get("VRC2GTAV_ENHANCED_ASI_DIR") or REPO / "enhanced" / "runtime")  # the compiled plugins that go with this code
+DEFAULT_PLUGIN_DIR = REPO / "enhanced" / "runtime"  # where the builder is distributed with its plugins (and their manifest)
+PLUGIN_DIR = Path(os.environ.get("VRC2GTAV_ENHANCED_ASI_DIR") or DEFAULT_PLUGIN_DIR)  # the compiled plugins that go with this code
 ENHANCED_EXE = ENHANCED / "GTA5_Enhanced.exe"
 IS_WINDOWS = os.name == "nt"
 BODY = "uppr_000_u.ydd"
@@ -212,18 +214,26 @@ def build_dlc_packs(peds: list, samples: dict, report=say, overrides=None, low=8
     return built
 
 
-def publish_dlc_packs(built: list, report=say, low=95.0, high=99.0) -> None:
-    """Writes the packs `build_dlc_packs` made."""
-    for index, (target, outer_dir, work) in enumerate(built):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        publish(target, outer_dir)
-        report(low + (high - low) * (index + 1) / len(built), message("write", size=round(target.stat().st_size / 1e6), path=target))
+def stage_dlc_packs(built: list, stack) -> list:
+    """Packs the DLC packs `build_dlc_packs` made, beside their targets, without installing any: [(target, packed archive, work folder)]."""
+    return [(target, stage_archive(target, outer_dir, stack), work) for target, outer_dir, work in built]
+
+
+def install_dlc_packs(staged: list, report=say, low=95.0, high=99.0) -> None:
+    """Installs the packs `stage_dlc_packs` packed."""
+    for index, (target, archive, work) in enumerate(staged):
+        install_staged(target, archive)
+        report(low + (high - low) * (index + 1) / len(staged), message("write", size=round(target.stat().st_size / 1e6), path=target))
         shutil.rmtree(work, ignore_errors=True)
 
 
 def override_dlc_packs(peds: list, samples: dict, report=say, overrides=None) -> None:
-    """Both steps at once (the builder keeps them apart: the packs are made before the first archive is written)."""
-    publish_dlc_packs(build_dlc_packs(peds, samples, report, overrides, 95.0, 97.0), report, 97.0, 99.0)
+    """All of it at once (the builder keeps the steps apart: the packs are made and packed before the first archive is written)."""
+    with contextlib.ExitStack() as stack:
+        staged = stage_dlc_packs(build_dlc_packs(peds, samples, report, overrides, 95.0, 97.0), stack)
+        for target, _archive, _work in staged:
+            save_previous_mod(target)
+        install_dlc_packs(staged, report, 97.0, 99.0)
 
 
 EDITION_BACKUPS = "enhanced"  # the Legacy and the Enhanced name the same archive `mods/x64v.rpf`: their backups never share a folder
@@ -237,7 +247,8 @@ def backups_base():
         import vrc2gtav_paths
         return vrc2gtav_paths.get_backups_dir()
     except (ImportError, KeyError, OSError, ValueError, RuntimeError, configparser.Error):
-        return WORK.parent / "backups"
+        base = WORK.parent if re.fullmatch(r"run_\d+", WORK.name) else WORK  # inside an operation WORK is a folder of the work folder
+        return base.parent / "backups"
 
 
 def backups_dir():
@@ -344,7 +355,11 @@ def volume_of(path):
     probe = Path(path)
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
-    return os.stat(probe).st_dev or os.path.splitdrive(os.path.abspath(probe))[0].lower() or "0"  # st_dev can be 0 on some Windows setups
+    drive = os.path.splitdrive(os.path.abspath(probe))[0].lower()
+    try:
+        return os.stat(probe).st_dev or drive or "0"  # st_dev can be 0 on some Windows setups
+    except OSError:
+        return drive or "0"
 
 
 class Room:
@@ -384,11 +399,12 @@ def kind_of(ped):
     return next((KINDS[prefix] for prefix in KINDS if ped.startswith(prefix)), None)
 
 
-def check_room_for_batch(existing, new_ones, staging, runtime, regenerate=0, scratch=None):
+def check_room_for_batch(existing, new_ones, staging, runtime, regenerate=0, scratch=None, one_by_one=False):
     """Before anything is written, the room for the whole batch, disk by disk and in one account:
     - the backups of every archive and run-time file about to be replaced (when the backup is on);
-    - the extractions in `staging` (about twice the archives, those that do not exist yet counted as the originals);
-    - one temporary new archive beside the largest target, and the archives that do not exist yet (about as big as the originals);
+    - the extractions in `staging` (about twice the archives, those that do not exist yet counted as the originals; `one_by_one`: the
+      largest only, for a restore that extracts an archive, packs it and drops the extraction before the next);
+    - the new archives, all packed before any is installed (about as big as the originals), beside the targets;
     - the run-time data files: made in `scratch` (the staging folder by default), copied beside the installed ones (`regenerate` bytes each)."""
     room = Room()
     sizes = {archive: archive.stat().st_size for archive in existing}
@@ -398,8 +414,9 @@ def check_room_for_batch(existing, new_ones, staging, runtime, regenerate=0, scr
         room.add(backups_dir(), sum(size for archive, size in sizes.items() if pending_backup(archive, backups_dir(), ENHANCED)), "the backups")
         room.add(runtime_backups_dir(), sum(path.stat().st_size for path in runtime if pending_backup(path, runtime_backups_dir(), runtime_root())),
                  "the run-time backups")
-    room.add(staging, int((sum(sizes.values()) + newcomers) * EXTRACTION_FACTOR), "the work folder")
-    room.add(MODS, max(sizes.values(), default=0) + newcomers, "the mods folder")
+    extracted = max(sizes.values(), default=0) if one_by_one else sum(sizes.values()) + newcomers
+    room.add(staging, int(extracted * EXTRACTION_FACTOR), "the work folder")
+    room.add(MODS, sum(sizes.values()) + newcomers, "the mods folder")
     room.add(runtime_root(), regenerate, "the run-time files")
     room.add(scratch or staging, regenerate, "the run-time files being built")
     room.check()
@@ -410,29 +427,193 @@ def save_backups(archives, runtime=()):
     first write: a build that is refused after its conversion leaves no backups behind."""
     existing = [archive for archive in dict.fromkeys(archives) if archive.is_file()]
     present = [path for path in dict.fromkeys(runtime) if path.is_file()]
-    if deploy_safety_helper.backup_enabled():
-        for archive in existing:
-            save_previous_mod(archive)
+    if not deploy_safety_helper.backup_enabled():
+        return
+    keep_name = deploy_safety_helper.BACKUP_KEEP_ENV
+    keep, saved_before, set_before = os.environ.get(keep_name), set(deploy_safety_helper._session_backed_up), deploy_safety_helper._session_dir
+    made = []  # (backup root, set) of this call: complete, or not there at all
+    os.environ[keep_name] = str(1 << 30)  # the helper prunes after every file: the retention waits until everything is saved
+    try:
+        try:
+            for archive in existing:
+                save_previous_mod(archive)
+        finally:
+            made.append((backups_dir(), deploy_safety_helper._session_dir))
         with own_backup_set():
-            for path in present:
-                deploy_safety_helper.backup_before_install(path, runtime_backups_dir(), runtime_root(), copy_with_progress)
+            try:
+                for path in present:
+                    deploy_safety_helper.backup_before_install(path, runtime_backups_dir(), runtime_root(), copy_with_progress)
+            finally:
+                made.append((runtime_backups_dir(), deploy_safety_helper._session_dir))
+    except BaseException:
+        for _root, folder in made:
+            if folder is not None and folder != set_before:
+                shutil.rmtree(folder, ignore_errors=True)
+        deploy_safety_helper._session_dir = set_before
+        deploy_safety_helper._session_backed_up.intersection_update(saved_before)
+        raise
+    finally:
+        if keep is None:
+            os.environ.pop(keep_name, None)
+        else:
+            os.environ[keep_name] = keep
+    for root, folder in made:
+        if folder is not None:
+            deploy_safety_helper._prune_old_sets(root, folder)
 
 
-def protect_batch(archives, runtime=(), staging=None, regenerate=0, scratch=None):
+def protect_batch(archives, runtime=(), staging=None, regenerate=0, scratch=None, one_by_one=False):
     """The room for the whole batch and the backup of every file it will replace (archives and run-time files), before anything is built
     or written. A refusal then comes before the first change, never between two archives of the same batch."""
     archives = list(dict.fromkeys(archives))
     runtime = [path for path in dict.fromkeys(runtime) if path.is_file()]
     existing = [archive for archive in archives if archive.is_file()]
-    check_room_for_batch(existing, [archive for archive in archives if not archive.is_file()], staging or WORK, runtime, regenerate, scratch)
+    check_room_for_batch(existing, [archive for archive in archives if not archive.is_file()], staging or WORK, runtime, regenerate, scratch,
+                         one_by_one)
     save_backups(archives, runtime)
 
 
+def check_room_before_writing(prepared, archives, runtime):
+    """The second look at the room, with what is known by now: the run-time files are made (their real size), the new archives are packed (they
+    take their room already), and what is left is the backups and the copies the swaps make beside the installed files."""
+    room = Room()
+    if deploy_safety_helper.backup_enabled():
+        room.add(backups_dir(), sum(archive.stat().st_size for archive in archives if archive.is_file() and pending_backup(archive, backups_dir(), ENHANCED)), "the backups")
+        room.add(runtime_backups_dir(), sum(path.stat().st_size for path in runtime if path.is_file() and pending_backup(path, runtime_backups_dir(), runtime_root())),
+                 "the run-time backups")
+    if prepared is not None:
+        room.add(runtime_root(), sum(source.stat().st_size for source, target in prepared.pairs if not runtime_sync.same_bytes(source, target)),
+                 "the run-time files")
+    room.check()
+
+
+def process_alive(pid):
+    """Whether a process with this id is running (when it cannot be told, yes: a refusal is safer than taking over a live operation)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # `windll` may lose the error code between two calls
+            handle = kernel.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return ctypes.get_last_error() == 5  # access denied: it exists
+            code = ctypes.c_ulong()
+            kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+            kernel.CloseHandle(handle)
+            return code.value == 259  # STILL_ACTIVE
+        except (OSError, AttributeError, ValueError):
+            return True
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def clear_work():
-    """A leftover of an earlier run in our own default work folder is cleared, before the room is counted (it would count as used); a
-    folder the caller supplied is never touched. VRC2GTAV_KEEP_WORK=1 keeps it for a look."""
-    if WORK.exists() and "VRC2GTAV_WORK_DIR" not in os.environ and not os.environ.get("VRC2GTAV_KEEP_WORK"):
+    """The work folders of operations that are over (their process is gone) are removed, before the room is counted (they would count as used).
+    The folder of an operation that is running, and anything that is not a run folder of ours, is never touched. VRC2GTAV_KEEP_WORK=1 keeps
+    them all for a look."""
+    if os.environ.get("VRC2GTAV_KEEP_WORK") or not WORK.is_dir():
+        return
+    for folder in WORK.glob("run_*"):
+        pid = folder.name[4:]
+        if pid.isdigit() and folder.is_dir() and not process_alive(int(pid)):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+LOCK_NAME = ".vrc2gtav_enhanced.lock"
+LOCK_POSITION = 1 << 20  # the byte that is locked: far from the text, which stays readable while the lock is held
+LOCK_WAIT_SECONDS = 3600  # how long a build whose packages are ready waits for another operation before it gives up
+LOCK_POLL_SECONDS = 2.0
+TEMPORARY_PREFIX = ".vrc2gtav_tmp_"  # the folders made inside the mods folder: a killed operation leaves them, the next one removes them
+
+
+def try_lock(handle):
+    """Locks the open lock file; False when another operation holds it. The system frees the lock when the process ends, however it ends,
+    so there is no stale lock to judge (a process number can be in use again by another program)."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(handle, LOCK_POSITION, os.SEEK_SET)
+            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def read_holder(path):
+    """Who the lock file names, only for the message (the lock itself says whether it is held)."""
+    try:
+        holder = json.loads(path.read_text("utf-8"))
+        return {"pid": holder["pid"], "since": holder["since"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"pid": "?", "since": "?"}
+
+
+def take_lock(wait=0):
+    """One operation at a time on this mods folder. Returns the handle for `release_lock`; waits up to `wait` seconds, then refuses."""
+    MODS.mkdir(parents=True, exist_ok=True)
+    path = MODS / LOCK_NAME
+    limit, told = time.monotonic() + wait, False
+    while True:
+        try:
+            handle = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
+        except PermissionError:  # the file of an operation that has just ended is being deleted
+            handle = None
+        if handle is not None:
+            if try_lock(handle):
+                break
+            os.close(handle)
+        if time.monotonic() >= limit:
+            refuse("operation_running", path=path, **read_holder(path))
+        if not told:
+            print(message("operation_waiting", path=path, **read_holder(path)), flush=True)
+            told = True
+        time.sleep(LOCK_POLL_SECONDS)
+    os.ftruncate(handle, 0)
+    os.lseek(handle, 0, os.SEEK_SET)
+    os.write(handle, json.dumps({"pid": os.getpid(), "since": time.strftime("%Y-%m-%dT%H:%M:%S")}).encode("utf-8"))
+    return handle
+
+
+def release_lock(handle):
+    os.close(handle)
+    if os.name == "nt":  # Windows refuses to delete a file another operation has open; elsewhere the file stays (deleting it would split the lock)
+        with contextlib.suppress(OSError):
+            (MODS / LOCK_NAME).unlink()
+
+
+def clear_temporaries():
+    """The folders a killed operation left in the mods folder (copies of multi-GB archives). Only called with the lock held: they are nobody's."""
+    for parent in (MODS, *(MODS / "update" / "x64" / "dlcpacks").glob("*")):
+        for folder in parent.glob(TEMPORARY_PREFIX + "*"):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def operation(wait=0):
+    """A builder operation (a build or a restore): alone on this mods folder, with a work folder of its own (`WORK` is that folder inside the
+    block, so another operation's extractions are never touched), a registry told about avatars of an earlier operation once, and the work
+    folder removed at the end whatever happens."""
+    global WORK
+    lock, base = take_lock(wait), WORK
+    _told_forgotten.clear()
+    try:
+        clear_temporaries()
+        clear_work()
+        WORK = base / f"run_{os.getpid()}"
         shutil.rmtree(WORK, ignore_errors=True)
+        yield WORK
+    finally:
+        if WORK != base and not os.environ.get("VRC2GTAV_KEEP_WORK"):
+            shutil.rmtree(WORK, ignore_errors=True)
+        WORK = base
+        release_lock(lock)
 
 
 # ---- the registry of what the builder installed ---------------------------------------------------------------------------------------------
@@ -444,16 +625,36 @@ _told_forgotten = set()
 
 
 def blank_entry():
-    return {"fingerprint": None, "char_id": None, "runtime_id": None, "leaving": False}
+    return {"fingerprint": None, "char_id": None, "runtime_id": None, "leaving": False, "restored_with": None}
+
+
+def check_entry(ped, entry):
+    """The reason a registry entry cannot be trusted ("" when it can): the file may have been edited by hand, and a value of the wrong kind
+    (the text "false" is true in Python) must not authorise a removal."""
+    def whole(value):
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    if entry["fingerprint"] is not None and not isinstance(entry["fingerprint"], str):
+        return f"{ped}: fingerprint is not text"
+    if entry["char_id"] is not None and not (whole(entry["char_id"]) and runtime_sync.CHAR_ID_RANGE.start <= entry["char_id"] < runtime_sync.CHAR_ID_RANGE.stop):
+        return f"{ped}: char_id is not a character id (1 to 31)"
+    if entry["runtime_id"] is not None and not (whole(entry["runtime_id"]) and 0 <= entry["runtime_id"] < runtime_sync.CHAR_ID_RANGE.stop):
+        return f"{ped}: runtime_id is not a character id (1 to 31, or 0 for none)"
+    if not isinstance(entry["leaving"], bool):
+        return f"{ped}: leaving must be true or false"
+    if entry["restored_with"] is not None and not isinstance(entry["restored_with"], str):
+        return f"{ped}: restored_with is not text"
+    return ""
 
 
 def registry_entries():
-    """{ped: {"fingerprint", "char_id", "runtime_id", "leaving"}} of what the builder installed.
+    """{ped: {"fingerprint", "char_id", "runtime_id", "leaving", "restored_with"}} of what the builder installed.
 
     `char_id` is the id of the package the archives were made from, `runtime_id` the id of the bank the CONFIRMED run-time data holds for the
-    avatar (it changes only when a sync has succeeded, so a build that fails halfway can be repeated), `leaving` marks an avatar whose
-    archives were restored but whose bank may still be in the data files (the cleanup is pending). Older files hold a list of peds, or
-    {ped: fingerprint}. A file that cannot be read is refused (reading it as "nothing installed" would let a restore wipe the data)."""
+    avatar (it changes only when a sync has succeeded; 0 means that none is held), `leaving` marks an avatar whose archives were restored but
+    whose bank may still be in the data files (the cleanup is pending) and `restored_with` identifies the archive it was restored in. Older
+    files hold a list of peds, or {ped: fingerprint}. A file that cannot be read, or whose values are not what they should be, is refused
+    (reading it as "nothing installed" would let a restore wipe the data)."""
     path = MODS / REGISTRY_NAME
     if not path.exists():
         return {}
@@ -465,6 +666,9 @@ def registry_entries():
         for ped, value in dict(data).items():
             value = value if isinstance(value, dict) else {"fingerprint": value}
             entries[str(ped)] = {**blank_entry(), **{key: value.get(key) for key in blank_entry() if key in value}}
+            problem = check_entry(str(ped), entries[str(ped)])
+            if problem:
+                raise ValueError(problem)
         return entries
     except (OSError, ValueError, TypeError, AttributeError) as problem:
         refuse("registry_unreadable", path=path, reason=str(problem))
@@ -490,8 +694,17 @@ def registered_ids():
 
 
 def known_runtime_ids():
-    """{ped: id of the bank the run-time data holds for it}: the id the last successful sync confirmed, or the id of the package when none did."""
-    return {ped: entry["runtime_id"] or entry["char_id"] for ped, entry in registry_entries().items() if entry["runtime_id"] or entry["char_id"]}
+    """{ped: {ids}}: the banks of the installed data that belong to each registered avatar. Both the id of the bank the data were last
+    confirmed to hold and the id of the package count (an update that stopped between the files and the registry leaves either one in
+    the data); an avatar whose data were removed (runtime_id 0) owns none."""
+    found = {}
+    for ped, entry in registry_entries().items():
+        ids = {entry["runtime_id"]} if entry["runtime_id"] else set()
+        if entry["char_id"] and entry["runtime_id"] != 0:
+            ids.add(entry["char_id"])
+        if ids:
+            found[ped] = ids
+    return found
 
 
 def tracked():
@@ -499,30 +712,45 @@ def tracked():
 
 
 def vanished(entries):
-    """The avatars of `entries` whose archive is not in the mods folder any more (deleted by hand): they are not installed."""
+    """The avatars of `entries` whose archive is not in the mods folder any more (deleted by hand, or moved away for a while): they are
+    not installed. Their entries are kept: the archive may come back."""
     return {ped for ped in entries if kind_of(ped) and not (MODS / kind_of(ped)[0]).is_file()}
+
+
+def restored(entries):
+    """The avatars of `entries` that are marked as leaving AND whose archive is still the file the restore left (or is gone). When the archive
+    is another file the mod may be back in it: such an avatar counts as installed until a restore proves otherwise."""
+    return {ped for ped, entry in entries.items() if entry["leaving"] and archive_identity(ped) in (None, entry["restored_with"])}
 
 
 def leaving_peds():
     """The avatars whose banks may leave the run-time data: restored ones whose cleanup is pending, and those whose archive vanished."""
     entries = registry_entries()
-    return {ped for ped, entry in entries.items() if entry["leaving"]} | vanished(entries)
+    return restored(entries) | vanished(entries)
+
+
+def archive_identity(ped):
+    """Which archive file the avatar's archive is now (size and time of change), to tell a restore that was done from one that was undone."""
+    path = MODS / kind_of(ped)[0] if kind_of(ped) else None
+    return f"{path.stat().st_size}:{path.stat().st_mtime_ns}" if path is not None and path.is_file() else None
 
 
 def installed_registry():
     """{ped: fingerprint} of the avatars that are installed: not restored, and with their archive in the mods folder. An avatar whose
     archive was deleted by hand is not asked for (its package, its data): it leaves the run-time data with the next sync."""
     entries = registry_entries()
-    gone = vanished(entries) - {ped for ped, entry in entries.items() if entry["leaving"]}
+    away, missing = restored(entries), vanished(entries)
+    gone = missing - away
     if gone and not gone <= _told_forgotten:
         _told_forgotten.update(gone)
         print(message("registry_forgotten", peds=", ".join(sorted(gone)), archive=", ".join(sorted({kind_of(ped)[0] for ped in gone}))), flush=True)
-    return {ped: entry["fingerprint"] for ped, entry in entries.items() if not entry["leaving"] and ped not in vanished(entries)}
+    return {ped: entry["fingerprint"] for ped, entry in entries.items() if ped not in away | missing}
 
 
 def remember(peds, remove=False, fingerprints=None, ids=None, leaving=None, runtime_ids=None):
     """Writes the registry. A ped given without a fingerprint or id keeps the one it had, unless `fingerprints` / `ids` name it (None:
-    installed without a package, nothing is known of it). `leaving` sets the cleanup-pending mark, `runtime_ids` the confirmed banks."""
+    installed without a package, nothing is known of it). `leaving` sets the cleanup-pending mark (and the identity of the archive it was
+    restored in), `runtime_ids` the confirmed banks."""
     entries = registry_entries()
     for ped in peds:
         if remove:
@@ -532,27 +760,57 @@ def remember(peds, remove=False, fingerprints=None, ids=None, leaving=None, runt
         if fingerprints is not None:
             entry["fingerprint"] = fingerprints.get(ped, entry["fingerprint"])
         if ids is not None:
-            if ped in ids and ids[ped] != entry["char_id"] and entry["char_id"] and not entry["runtime_id"]:
+            if ped in ids and ids[ped] != entry["char_id"] and entry["char_id"] and entry["runtime_id"] is None:
                 entry["runtime_id"] = entry["char_id"]  # the id changes: what the data files hold is still the old one until a sync says otherwise
             entry["char_id"] = ids.get(ped, entry["char_id"])
         if runtime_ids is not None and ped in runtime_ids:
             entry["runtime_id"] = runtime_ids[ped]
         if leaving is not None:
             entry["leaving"] = bool(leaving)
+            entry["restored_with"] = archive_identity(ped) if leaving else None
         entries[ped] = entry
     write_entries(entries)
 
 
+def announce_runtime(ids):
+    """Right before the data of `ids` ({ped: id}) are swapped in: an avatar the registry says holds no bank (runtime_id 0), or whose id it does
+    not know, may hold one from now on. If the process dies before `confirm_runtime`, the bank still has an owner."""
+    entries, changed = registry_entries(), False
+    for ped, char_id in ids.items():
+        entry = entries.get(ped)
+        if entry is not None and (entry["runtime_id"] == 0 or not entry["char_id"]):
+            entry["runtime_id"] = entry["runtime_id"] or None
+            entry["char_id"] = entry["char_id"] or char_id
+            changed = True
+    if changed:
+        write_entries(entries)
+
+
+def confirm_or_tell(ids, finished):
+    """`confirm_runtime`; False, with the reason told, when the registry cannot be written (the data ARE updated: the next run finishes)."""
+    try:
+        confirm_runtime(ids, finished)
+        return True
+    except OSError as failure:
+        print(message("runtime_registry_failed", reason=str(failure)), flush=True)
+        return False
+
+
 def confirm_runtime(ids, finished):
     """The run-time data now describe the avatars of `ids` ({ped: id}) and no longer hold the banks of `finished` (the avatars that were
-    leaving): the registry says so, and an avatar that left for good is forgotten."""
+    leaving when the data were prepared): the registry says so. An avatar that was restored is forgotten; one whose archive is only missing
+    is kept (the archive may come back), with no bank."""
     entries = registry_entries()
     for ped, char_id in ids.items():
         if ped in entries:
             entries[ped]["runtime_id"] = char_id
     for ped in finished:
-        if entries.get(ped, {}).get("leaving") or ped in vanished(entries):
-            entries.pop(ped, None)
+        if ped not in entries:
+            continue
+        if entries[ped]["leaving"]:
+            entries.pop(ped)
+        else:
+            entries[ped]["runtime_id"] = 0
     write_entries(entries)
 
 
@@ -626,14 +884,32 @@ def refuse_runtime(refusal):
     refuse(refusal.key, **refusal.values)
 
 
-def check_banks_early(root, batch, known, leaving):
+def check_banks_early(root, batch, known, leaving, entries=()):
     """Before the long build: the banks of the installed data that no registered avatar explains cannot all belong to the avatars of the
-    batch that are new (an avatar the registry does not know may have been installed by hand, with a bank of its own)."""
-    explained = {known[ped] for ped in set(batch) | set(leaving) | set(registry()) if known.get(ped)}
+    batch whose id is not known yet (a new one, or one registered without an id: an avatar installed by hand may own a bank of its own).
+    The ids of the registered avatars' packages, which are here already, count as known."""
+    explained = set()
+    for ped in set(registry()) | set(batch) | set(leaving):
+        explained |= runtime_sync.as_ids(known.get(ped))
+    try:
+        explained |= set(runtime_sync.entry_char_ids([(ped, folder) for ped, folder in entries if ped not in batch]).values())
+    except (OSError, ValueError, runtime_sync.RuntimeRefused):
+        pass  # a package that cannot be read is refused by the stages that follow, with its own reason
     foreign = sorted(runtime_sync.installed_runtime(root)["ids"] - explained)
-    newcomers = [ped for ped in batch if ped not in registry()]
-    if len(foreign) > len(newcomers):
+    unknown_identity = [ped for ped in batch if not known.get(ped)]
+    if len(foreign) > len(unknown_identity):
         raise runtime_sync.RuntimeRefused("runtime_unknown_installed", names=", ".join(f"char id {char_id}" for char_id in foreign), path=root)
+
+
+def warn_taken_over(root, ids, known):
+    """A bank of the installed data that no registered avatar owns and that a new avatar takes with its id (an avatar installed by hand with
+    the same id): the new one replaces it. That is what a rebuild of the harness's own avatars looks like, so it is told, not refused."""
+    installed, registered = runtime_sync.installed_runtime(root)["ids"], registry()
+    for ped, char_id in sorted(ids.items()):
+        if ped in registered and not known.get(ped):
+            continue  # registered without an id (an older registry): the bank is most likely its own
+        if char_id in installed and char_id not in runtime_sync.as_ids(known.get(ped)) and not any(char_id in runtime_sync.as_ids(other) for other in known.values()):
+            print(message("runtime_bank_replaced", ped=ped, char_id=char_id), flush=True)
 
 
 def precheck_runtime(packages, batch, stage="final"):
@@ -650,16 +926,18 @@ def precheck_runtime(packages, batch, stage="final"):
     if any(problems.values()):
         refuse("runtime_incomplete", problems=describe_problems(problems), path=npcs_dir)
     try:
-        runtime_sync.check_plugins(PLUGIN_DIR)
+        runtime_sync.check_plugins(PLUGIN_DIR, PLUGIN_DIR == DEFAULT_PLUGIN_DIR)
         runtime_sync.check_no_leftovers(root)
         if stage == "early":
             names = set(recorded) | set(batch)
             if len(names) > runtime_sync.MAX_AVATARS:
                 raise runtime_sync.RuntimeRefused("runtime_invalid", reason=f"{len(names)} avatars (the data files hold 1 to {runtime_sync.MAX_AVATARS})")
             runtime_sync.check_covered(root, names, known_ids=known, dropping=leaving)
-            check_banks_early(root, batch, known, leaving)
+            check_banks_early(root, batch, known, leaving, entries)
         elif entries:
-            runtime_sync.validate(root, entries, known_ids=known, dropping=leaving, filters=stage == "final")
+            ids = runtime_sync.validate(root, entries, known_ids=known, dropping=leaving, filters=stage == "final")
+            if stage == "final":
+                warn_taken_over(root, {ped: char_id for ped, char_id in ids.items() if ped in batch}, known)
     except runtime_sync.RuntimeRefused as refusal:
         refuse_runtime(refusal)
     return entries
@@ -699,11 +977,36 @@ def learn_registry(entries):
     remember(missing, fingerprints=prints, ids=ids)
 
 
+def fingerprint_entries(entries):
+    """{ped: fingerprint} of the package of every avatar the run-time data are made from (not only the batch)."""
+    found = {}
+    for ped, folder in entries:
+        try:
+            found[ped] = runtime_sync.package_fingerprint(folder)
+        except (OSError, ValueError) as problem:
+            refuse("runtime_invalid", reason=f"{ped}: {problem}")
+    return found
+
+
+def check_entries_unchanged(entries, judged):
+    """The packages of every avatar of the data are still the ones that were judged (nothing touched them while the build ran)."""
+    now = {}
+    for ped, folder in entries:
+        try:
+            now[ped] = runtime_sync.package_fingerprint(folder)
+        except (OSError, ValueError):
+            now[ped] = None
+    changed = sorted(ped for ped, fingerprint in judged.items() if now.get(ped) != fingerprint)
+    if changed:
+        refuse("runtime_changed", peds=", ".join(changed))
+
+
 def prepare_runtime(packages, batch, report=say, expected=None):
     """The run-time files of the build, made and checked in the work folder with nothing written to the game folder (`runtime_sync.prepare`):
-    the plan of every installed avatar, the plugins, the leftovers, the generator and what it made. Returns (prepared, entries). A refusal
-    here costs nothing: it comes before the first archive. `expected` is {ped: fingerprint} as the batch was judged: a package that
-    changed since is refused."""
+    the plan of every installed avatar, the plugins (copied here: what was checked is what is installed), the leftovers, the generator and
+    what it made. Returns (prepared, entries); `prepared.fingerprints` is what the packages of every avatar were when they were judged and
+    `prepared.leaving` the avatars whose banks the data no longer hold. A refusal here costs nothing: it comes before the first archive.
+    `expected` is {ped: fingerprint} as the batch was judged: a package that changed since is refused."""
     root = runtime_root()
     npcs_dir = next(iter(packages.values()))[0].parent.parent
     leaving = leaving_peds() - set(batch)
@@ -711,9 +1014,9 @@ def prepare_runtime(packages, batch, report=say, expected=None):
         entries, problems = runtime_plan(npcs_dir, set(batch))
         if any(problems.values()):
             raise runtime_sync.RuntimeRefused("runtime_incomplete", problems=describe_problems(problems), path=npcs_dir)
+        fingerprints = fingerprint_entries(entries)
         if expected:
-            now = {ped: runtime_sync.package_fingerprint(Path(npcs_dir) / ped) for ped in expected}
-            changed = sorted(ped for ped in expected if now[ped] != expected[ped])
+            changed = sorted(ped for ped in expected if fingerprints.get(ped) != expected[ped])
             if changed:
                 raise runtime_sync.RuntimeRefused("runtime_changed", peds=", ".join(changed))
         print(message("runtime_sync", count=len(entries), path=root), flush=True)
@@ -723,30 +1026,32 @@ def prepare_runtime(packages, batch, report=say, expected=None):
             report(RUNTIME_LOW + (RUNTIME_HIGH - RUNTIME_LOW) * fraction, steps[step_name])
 
         prepared = runtime_sync.prepare(root, entries, PLUGIN_DIR, generate=runtime_generator, dropping=leaving, known_ids=known_runtime_ids(),
-                                        progress=progress, scratch_parent=WORK / "runtime_data")
+                                        progress=progress, scratch_parent=WORK / "runtime_data", require_manifest=PLUGIN_DIR == DEFAULT_PLUGIN_DIR)
     except runtime_sync.RuntimeRefused as refusal:
         refuse_runtime(refusal)
     except (OSError, ValueError, subprocess.CalledProcessError) as failure:
         refuse("runtime_invalid", reason=str(failure))
+    prepared.fingerprints, prepared.leaving, prepared.entries = fingerprints, set(leaving), entries
     return prepared, entries
 
 
 def publish_runtime(prepared, entries, batch, report=say):
     """Swaps the prepared run-time files into the game folder (all or nothing) and confirms them in the registry: the banks they hold are
-    now the ones of the packages, and the avatars that were leaving are gone from them. A failure leaves the previous files, and the registry
-    still says what they hold, so the build can simply be repeated."""
+    now the ones of the packages, and the avatars that were leaving when they were prepared are gone from them. A failure leaves the previous
+    files, and the registry still says what they hold, so the build can simply be repeated."""
     root = runtime_root()
-    leaving = leaving_peds() - set(batch)
     steps = {"publish": message("runtime_step_publish")}
     try:
+        announce_runtime(prepared.ids)
         result = prepared.publish(replace_with_retry, lambda fraction, step_name: report(99.0 + 0.9 * fraction, steps[step_name]))
     except runtime_sync.RuntimeRefused as refusal:
         refuse("runtime_failed", reason=message(refusal.key, **refusal.values), path=root)
     except (OSError, ValueError) as failure:
         refuse("runtime_failed", reason=str(failure), path=root)
     report_sync(result)
-    confirm_runtime(prepared.ids, leaving)
-    learn_registry(entries)
+    if confirm_or_tell(prepared.ids, prepared.leaving):
+        with contextlib.suppress(OSError):  # only what makes the next check stricter: the next build learns it
+            learn_registry(entries)
 
 
 def sync_runtime_files(packages, batch, report=say, expected=None, known_ids=None):
@@ -774,6 +1079,10 @@ def runtime_after_restore(removed, report=None):
     remaining = installed_registry()
     reason = ""
     tell = report or (lambda _percent, _text: None)
+
+    def warn(name, error):
+        print(message("runtime_cleanup_warning", name=name, error=error), flush=True)
+
     try:
         if not entries_all:
             reason = message("runtime_reason_unregistered")
@@ -786,11 +1095,10 @@ def runtime_after_restore(removed, report=None):
         if not reason and not remaining:
             tell(RESTORE_SHARE + 4, message("runtime_step_publish"))
             runtime_sync.check_no_leftovers(root)
-            gone = runtime_sync.remove_runtime_data(root, replace=replace_with_retry, warn=lambda name, error: print(message("runtime_cleanup_warning", name=name, error=error), flush=True))
-            confirm_runtime({}, leaving)
+            gone = runtime_sync.remove_runtime_data(root, replace=replace_with_retry, warn=warn)
             if gone:
                 print(message("runtime_removed", files=", ".join(gone)), flush=True)
-            return 0
+            return 0 if confirm_or_tell({}, leaving) else 1
         if not reason:
             entries, problems = runtime_plan(project_npcs_dir(), set(), recorded=remaining)
             if any(problems.values()):
@@ -802,11 +1110,12 @@ def runtime_after_restore(removed, report=None):
                     tell(RESTORE_SHARE + (99.5 - RESTORE_SHARE) * fraction, steps[step_name])
 
                 with runtime_sync.prepare(root, entries, PLUGIN_DIR, generate=runtime_generator, dropping=leaving, known_ids=known,
-                                          progress=progress, scratch_parent=WORK / "runtime_data") as prepared:
+                                          progress=progress, scratch_parent=WORK / "runtime_data",
+                                          require_manifest=PLUGIN_DIR == DEFAULT_PLUGIN_DIR) as prepared:
+                    announce_runtime(prepared.ids)
                     result = prepared.publish(replace_with_retry, progress)
                 report_sync(result)
-                confirm_runtime(prepared.ids, leaving)
-                return 0
+                return 0 if confirm_or_tell(prepared.ids, leaving) else 1
     except runtime_sync.RuntimeRefused as refusal:
         reason = message(refusal.key, **refusal.values)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as failure:
@@ -814,7 +1123,7 @@ def runtime_after_restore(removed, report=None):
     tell(RESTORE_SHARE + 4, message("runtime_step_publish"))
     names = sorted(set(removed) | leaving)
     try:
-        changed = runtime_sync.strip_peds(root, set(names), replace=replace_with_retry)
+        changed = runtime_sync.strip_peds(root, set(names), replace=replace_with_retry, warn=warn)
     except (OSError, ValueError, runtime_sync.RuntimeRefused) as failure:
         print(message("runtime_restore_failed", peds=", ".join(names), path=root, reason=f"{reason}; {failure}"), flush=True)
         return 1
@@ -829,6 +1138,7 @@ def early_preflight(options, peds):
     if not peds:
         return
     say(0.2, message("preflight_check", count=len(peds)))  # the bar starts moving before the checks that take a while
+    _told_forgotten.clear()
     deploy_safety_helper.begin_operation()  # the backups it counts are those of this run, not of a session an earlier run in this process left
     try:
         check_game_closed()
@@ -847,26 +1157,50 @@ def early_preflight(options, peds):
         deploy_safety_helper.end_operation()
 
 
-def publish(target, folder):
-    """Keep the existing mod intact on a failed repack, and save it before the new one replaces it (already done for a batch)."""
+def stage_archive(target, folder, stack):
+    """Packs `folder` into a new archive beside `target` (the folder of the new file goes into `stack`, which removes it): the mod that is
+    installed is not touched, and whatever the packing refuses (a table too large, a resource too big) is found out before anything is installed."""
     if target.resolve() == (ENHANCED / target.relative_to(MODS)).resolve():
         raise ValueError("Enhanced mods must be separate from the game archives")
-    with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
-        output = Path(scratch) / target.name
-        build_rpf7_open_streaming(output, folder)  # a failed repack costs no backup and leaves the old mod alone
-        save_previous_mod(target)
-        replace_with_retry(output, target)
+    scratch = stack.enter_context(tempfile.TemporaryDirectory(dir=target.parent, prefix=TEMPORARY_PREFIX))
+    output = Path(scratch) / target.name
+    build_rpf7_open_streaming(output, folder)
+    return output
+
+
+def install_staged(target, staged):
+    """Swaps a packed archive in (the one it replaces was saved with the rest of the batch)."""
+    replace_with_retry(staged, target)
     deploy_safety_helper.mark_installed(target)
 
 
+def install_main_archive(target, staged):
+    """`install_staged` for an archive that holds avatars: the ones restored in it stay marked (the archive is another file from now on, but
+    it was made from the one they were restored in)."""
+    still = [ped for ped in restored(registry_entries()) if kind_of(ped) and MODS / kind_of(ped)[0] == target and target.is_file()]
+    install_staged(target, staged)
+    if still:
+        remember(still, leaving=True)
+
+
+def publish(target, folder):
+    """Keep the existing mod intact on a failed repack, and save it before the new one replaces it (already done for a batch)."""
+    with contextlib.ExitStack() as stack:
+        staged = stage_archive(target, folder, stack)  # a failed repack costs no backup and leaves the old mod alone
+        save_previous_mod(target)
+        install_staged(target, staged)
+
+
 def restore(all_peds, names, dry):
-    """One operation: its backups share a set, and a refusal for lack of room comes before the first archive is touched."""
+    """One operation: alone on the mods folder, its backups share a set, and a refusal for lack of room comes before the first archive is touched."""
     deploy_safety_helper.begin_operation()
     try:
-        return restore_peds(all_peds, names, dry)
+        if dry:
+            return restore_peds(all_peds, names, dry)
+        with operation():
+            return restore_peds(all_peds, names, dry)
     finally:
         _dlc_cache.clear()
-        clear_work()
         deploy_safety_helper.end_operation()
 
 
@@ -874,21 +1208,25 @@ def restore_peds(all_peds, names, dry):
     """Gives the peds back to the game's own files and takes them out of the run-time data.
 
     `all_peds` means every avatar the registry knows, those whose cleanup an earlier restore left pending included (their archives are
-    already restored: only the run-time part is repeated). An avatar whose archive is not installed is skipped and said so; when nothing
-    is installed and nothing is pending, nothing at all is touched. Data files of avatars the registry does not know are never removed
-    here: `enhanced\\clean_runtime.bat` is for that."""
+    already restored: only the run-time part is repeated, unless the archive is another file by now). An avatar whose main archive is not
+    installed still leaves the data, and its DLC packs are restored; an avatar the registry does not know and whose archive is not installed
+    is skipped and said so. When nothing is installed and nothing is pending nothing at all is touched. Data files of avatars the registry
+    does not know are never removed here: `enhanced\\clean_runtime.bat` is for that."""
     entries = registry_entries()
-    pending = {ped for ped, entry in entries.items() if entry["leaving"]}
     peds = sorted(entries) if all_peds else [ped.strip() for ped in names.split(",") if ped.strip()]
     group_peds(peds)  # a name the builder cannot place is refused whatever else is asked
     if dry:
         return 0
     if not peds:
         print(message("restore_nothing_registered", path=runtime_root()), flush=True)
+        say(100.0, message("restore_nothing_done"))
         return 0
     check_game_closed()
     check_runtime_root()  # a mods folder that is a copy would send the run-time files of the restore to the folder of the real game
-    todo = [ped for ped in peds if ped not in pending]  # the archives of the pending ones were restored by the restore that left them so
+    # the archives of the pending ones were restored by the restore that left them so: unless the archive there is another file now
+    pending = restored(entries)
+    todo = [ped for ped in peds if ped not in pending]
+    registered = [ped for ped in todo if ped in entries]
     # Only touch the requested components. Keep other characters in the same RPF.
     changes = {}
     for (outer, nested), group in (group_peds(todo) if todo else {}).items():
@@ -899,15 +1237,18 @@ def restore_peds(all_peds, names, dry):
     targets = {original: MODS / original.relative_to(ENHANCED) for original in changes}
     for original, target in targets.items():
         if not target.is_file():
-            print(message("restore_skipped", archive=target, peds=", ".join(todo)), flush=True)
+            owners = [ped for ped in todo if (kind_of(ped) or ("",))[0] == target.name]
+            print(message("restore_skipped", archive=target, peds=", ".join(owners or todo)), flush=True)
     existing = [original for original in changes if targets[original].is_file()]
     restorable = [ped for (outer, _nested), group in (group_peds(todo) if todo else {}).items() if (MODS / outer).is_file() for ped in group]
-    if not restorable and not pending:
+    leaves = sorted(set(restorable) | set(registered))  # a registered avatar whose archive is gone leaves the data too
+    if not leaves and not existing and not pending:
         print(message("restore_nothing_done"), flush=True)  # nothing was installed to restore, nothing is changed
+        say(100.0, message("restore_nothing_done"))
         return 0
-    # the extractions of a restore are made inside the mods folder, the run-time data in the work folder: both disks count
-    protect_batch([targets[original] for original in existing], runtime_sync.runtime_files(runtime_root()), staging=MODS,
-                  regenerate=regenerate_bytes(len(set(installed_registry()) - set(restorable))), scratch=WORK)
+    # the extractions of a restore are made one archive at a time inside the mods folder, the run-time data in the work folder: both disks count
+    check_room_for_batch([targets[original] for original in existing], [], MODS, runtime_sync.runtime_files(runtime_root()),
+                         regenerate_bytes(len(set(installed_registry()) - set(leaves))), WORK, one_by_one=True)
     steps_total, steps_done = max(1, 3 * len(existing)), 0
 
     def tick(target, text):
@@ -915,27 +1256,38 @@ def restore_peds(all_peds, names, dry):
         say(RESTORE_SHARE * steps_done / steps_total, f"{target.name}: {message(text)}")
         steps_done += 1
 
-    for original in existing:
-        archives, target = changes[original], targets[original]
-        with tempfile.TemporaryDirectory(dir=MODS) as temp:
-            outer = Path(temp) / "outer"
-            vanilla = Path(temp) / "vanilla"
-            tick(target, "read")
-            rage("extract", "-o", outer, target)
-            tick(target, "replace")
-            for index, (nested, patterns) in enumerate(archives.items()):
-                rage("extract", "-o", vanilla, original, nested)
-                directory = Path(temp) / str(index)
-                rage("extract", "-o", directory, outer / nested)
-                clean = Path(temp) / f"clean{index}"
-                for pattern in patterns:
-                    rage("extract", "-o", clean, vanilla / nested, pattern)
-                shutil.copytree(clean, directory, dirs_exist_ok=True)
-                build_rpf7_open_streaming(outer / nested, directory)
-            tick(target, "pack")
-            publish(target, outer)
-    remember([ped for ped in restorable if ped in entries], leaving=True)  # restored; the bank may still be in the data until the sync says it is not
-    code = runtime_after_restore(sorted(set(restorable) | pending), say)
+    with contextlib.ExitStack() as stack:
+        staged = []
+        for original in existing:  # every new archive is packed before any is installed
+            archives, target = changes[original], targets[original]
+            with tempfile.TemporaryDirectory(dir=MODS, prefix=TEMPORARY_PREFIX) as temp:  # gone before the next one: the room is counted for one
+                outer = Path(temp) / "outer"
+                vanilla = Path(temp) / "vanilla"
+                tick(target, "read")
+                rage("extract", "-o", outer, target)
+                tick(target, "replace")
+                for index, (nested, patterns) in enumerate(archives.items()):
+                    rage("extract", "-o", vanilla, original, nested)
+                    directory = Path(temp) / str(index)
+                    rage("extract", "-o", directory, outer / nested)
+                    clean = Path(temp) / f"clean{index}"
+                    for pattern in patterns:
+                        rage("extract", "-o", clean, vanilla / nested, pattern)
+                    shutil.copytree(clean, directory, dirs_exist_ok=True)
+                    build_rpf7_open_streaming(outer / nested, directory)
+                tick(target, "pack")
+                staged.append((target, stage_archive(target, outer, stack)))
+        # the DLC packs first: the mark goes with the main archive, and a marked avatar is not looked for in the packs again
+        staged.sort(key=lambda item: item[0].parent == MODS)
+        check_room_before_writing(None, [target for target, _staged in staged], runtime_sync.runtime_files(runtime_root()))
+        save_backups([target for target, _staged in staged], runtime_sync.runtime_files(runtime_root()))
+        for target, new in staged:
+            install_main_archive(target, new)
+            done = [ped for ped in leaves if ped in entries and (kind_of(ped) or ("",))[0] == target.name]
+            if done:  # remembered after each archive: a restore that stops halfway has said what it already did
+                remember(done, leaving=True)
+    remember([ped for ped in leaves if ped in entries], leaving=True)  # restored; the bank may still be in the data until the sync says it is not
+    code = runtime_after_restore(sorted(set(leaves) | pending), say)
     if code == 0:
         say(100.0, message("done"))  # only now: the run-time files are the last thing a restore does
     return code
@@ -978,35 +1330,23 @@ def group_peds(peds):
 
 
 def replace(peds, *, dry=False, packages=None, loose=False):
-    """One operation: its backups share a set, and a refusal for lack of room comes before the first archive is touched."""
+    """One operation: alone on the mods folder, its backups share a set, and a refusal for lack of room comes before the first archive is touched."""
     deploy_safety_helper.begin_operation()
     try:
-        return replace_peds(peds, dry=dry, packages=packages, loose=loose)
+        if dry:
+            return replace_peds(peds, dry=dry, packages=packages, loose=loose)
+        with operation(LOCK_WAIT_SECONDS if packages is not None else 0):  # the long build is done: it is not thrown away
+            return replace_peds(peds, dry=dry, packages=packages, loose=loose)
     finally:
         _dlc_cache.clear()
-        clear_work()
         deploy_safety_helper.end_operation()
-
-
-def check_unchanged(packages, expected):
-    """The packages are still the ones that were judged (nothing touched them while the avatars were converted)."""
-    changed = []
-    for ped, fingerprint in expected.items():
-        try:
-            same = runtime_sync.package_fingerprint(packages[ped][0].parent) == fingerprint
-        except (KeyError, OSError, ValueError):
-            same = False
-        if not same:
-            changed.append(ped)
-    if changed:
-        refuse("runtime_changed", peds=", ".join(sorted(changed)))
 
 
 def replace_peds(peds, *, dry=False, packages=None, loose=False):
     """In two parts, so that a refusal never comes between two archives: first every group is converted and packed in the work folder (the
-    draw filters are made by the conversion), the run-time data files and the DLC packs are made there too and everything is checked
-    (the data against the definitive filters, the plugins, the leftovers of an earlier update, what the generator made); only then are the
-    backups saved and anything written to the game folder."""
+    draw filters are made by the conversion), the run-time data files and the DLC packs are made there too, every new archive is packed
+    and everything is checked (the data against the definitive filters, the plugins, the leftovers of an earlier update, what the generator
+    made, the room); only then are the backups saved and the files swapped in."""
     groups = group_peds(peds)
 
     def report(percent, text):
@@ -1029,24 +1369,21 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
         if packages is not None:  # the direct command writes no run-time files: where they would go does not matter to it
             check_runtime_root()
         overrides = find_dlc_overrides(peds)
-        archives = [MODS / outer for outer, _nested in groups] + [MODS / dlc.relative_to(ENHANCED) for dlc in overrides]
+        archives = list(dict.fromkeys([MODS / outer for outer, _nested in groups] + [MODS / dlc.relative_to(ENHANCED) for dlc in overrides]))
         if groups:
             check_registered_archives(groups, peds)
             if packages is not None:
                 precheck_runtime(packages, peds, "start")  # the export exists, the conversion has not made the draw filters yet
-            clear_work()
             count = len(set(installed_registry()) | set(peds))
-            archives = list(dict.fromkeys(archives))
             check_room_for_batch([archive for archive in archives if archive.is_file()], [archive for archive in archives if not archive.is_file()], WORK,
                                  runtime_sync.runtime_files(runtime_root()) if packages is not None else [],
                                  regenerate_bytes(count) if packages is not None else 0)
     if groups:
-        clear_work()  # a leftover of an earlier run in our own default folder is cleared; a folder the caller supplied is never touched
         WORK.mkdir(parents=True, exist_ok=True)
         if not dry:
             build_dummy_texture(dummies[".ytd"])
         samples = {}
-        converted = []  # (group, archive to write, folder it is packed from) of every group, ready to publish
+        converted = []  # (group, archive to write, folder it is packed from) of every group, ready to pack
         total_steps = len(groups) * (2 if dry else 4)
         step = 0
         for (outer, nested), group in groups.items():
@@ -1056,7 +1393,7 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
                 step += 1
 
             base = WORK / outer.replace(".", "_")
-            shutil.rmtree(base, ignore_errors=True)  # a folder the caller supplied may hold what an earlier run left
+            shutil.rmtree(base, ignore_errors=True)
             tick("read")
             enhanced_outer = base / "enhanced_outer"
             archive = MODS / outer
@@ -1136,16 +1473,26 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
                     prepared, entries = prepare_runtime(packages, peds, report, fingerprints)
                     stack.enter_context(prepared)
                     char_ids = dict(prepared.ids)
-                dlc_packs = build_dlc_packs(peds, samples, report, overrides, RUNTIME_HIGH, 92.0)
-                if packages is not None:
-                    check_unchanged(packages, fingerprints)
-                save_backups(archives, runtime_sync.runtime_files(runtime_root()) if packages is not None else ())
+                dlc_packs = build_dlc_packs(peds, samples, report, overrides, RUNTIME_HIGH, 90.0)
+                # every new archive is packed now, beside its target: what the packing refuses (a table too large, a resource too big) is found
+                # out before anything is installed
+                staged = [(group, archive, stage_archive(archive, enhanced_outer, stack)) for group, archive, enhanced_outer in converted]
+                staged_dlc = stage_dlc_packs(dlc_packs, stack)
+                report(92.0, message("pack"))
+                runtime_files = runtime_sync.runtime_files(runtime_root()) if packages is not None else ()
+                if prepared is not None:
+                    check_entries_unchanged(entries, prepared.fingerprints)  # every avatar of the data, not only the batch
+                check_room_before_writing(prepared, archives, runtime_files)
+                save_backups(archives, runtime_files)
                 MODS.mkdir(parents=True, exist_ok=True)
-                for group, archive, enhanced_outer in converted:
-                    publish(archive, enhanced_outer)
+                for group, archive, new in staged:
+                    # known before the archive is: if the process dies in between, a restore finds the avatars (no fingerprint: nothing is
+                    # claimed about which version is in the archive)
+                    remember(group, fingerprints={ped: None for ped in group}, ids=char_ids, leaving=False)
+                    install_main_archive(archive, new)
                     remember(group, fingerprints=fingerprints, ids=char_ids, leaving=False)
                     report(93.0, message("write", size=round(archive.stat().st_size / 1e6), path=archive))
-                publish_dlc_packs(dlc_packs, report, 95.0, 99.0)
+                install_dlc_packs(staged_dlc, report, 95.0, 99.0)
                 if packages is None:
                     print(message("runtime_direct"), flush=True)
                 else:

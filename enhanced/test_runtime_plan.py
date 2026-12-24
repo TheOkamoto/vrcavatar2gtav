@@ -49,6 +49,7 @@ class PlanFixture(unittest.TestCase):
         helper.reset_session_for_tests()
         self.addCleanup(helper.reset_session_for_tests)
         self.output = StringIO()
+        sync_test.small_panels(self)  # the generated data of these tests have one small bank of panels per avatar
 
     def ids_of(self, entries):
         return {ped: self.char_ids.setdefault(ped, 10 + len(self.char_ids)) for ped, _folder in entries}

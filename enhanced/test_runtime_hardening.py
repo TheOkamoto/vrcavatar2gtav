@@ -41,9 +41,14 @@ class StampTest(unittest.TestCase):
         self.addCleanup(enter.close)
         enter.enter_context(patch.object(plugin_manifest, "source_trees", lambda repo=None: dict(self.trees)))
         enter.enter_context(patch.object(plugin_manifest, "dirty_sources", lambda repo=None: list(self.dirty)))
+        enter.enter_context(patch.dict(os.environ))
+        for name in plugin_manifest.BUILD_VARIABLES:
+            os.environ.pop(name, None)
 
-    def stamp_all(self):
-        for name in sync.PLUGINS:
+    def built(self, *names):
+        """The build scripts' two steps for each plugin: `begin` before compiling, `stamp` when it is done."""
+        for name in names or sync.PLUGINS:
+            plugin_manifest.begin(self.build / name)
             plugin_manifest.stamp(self.build / name)
 
     def refused(self):
@@ -53,57 +58,103 @@ class StampTest(unittest.TestCase):
         return str(caught.exception)
 
     def test_clean_stamped_build_is_copied_and_described(self):
-        self.stamp_all()
+        self.built()
         manifest = plugin_manifest.update(self.build, self.release)
         self.assertEqual(sorted(manifest["files"]), sorted(sync.PLUGINS))
         self.assertEqual(manifest["sources"], self.trees)
-        sync.check_plugins(self.release)
+        sync.check_plugins(self.release, require_manifest=True)
 
     def test_every_folder_plugin_is_compiled_from_is_in_the_sources(self):
         repo = Path(__file__).resolve().parents[1]
         for folder in ("enhanced/vtoon", "enhanced/asi", "scripts/vtoon_asi", "scripts/physbones_asi"):
             self.assertIn(folder, plugin_manifest.SOURCES)
             self.assertTrue((repo / folder).is_dir(), folder)
-        self.assertIn("scripts/physbones_asi", plugin_manifest.SOURCES)  # GTAVPhysBones.asi is built from there, not from enhanced/asi
 
     def test_plugin_with_no_stamp_is_refused(self):
         self.assertIn("no build stamp", self.refused())
 
+    def test_stamp_cannot_get_made_without_the_start_of_the_build(self):
+        with self.assertRaises(SystemExit) as caught:
+            plugin_manifest.stamp(self.build / "VToonTrace.asi")
+        self.assertIn("begin", str(caught.exception))
+
     def test_build_made_with_uncommitted_changes_is_refused_even_after_they_are_put_away(self):
         """Audit 57 (6): compile with the probe, stash it, run the update: the checkout is clean, the plugin is not."""
         self.dirty = [" M enhanced/vtoon/vtoon_deferred.hlsl"]
-        self.stamp_all()
+        self.built()
         self.dirty = []  # the probe was stashed afterwards
-        text = self.refused()
-        self.assertIn("vtoon_deferred.hlsl", text)
+        self.assertIn("vtoon_deferred.hlsl", self.refused())
+
+    def test_sources_that_change_while_the_plugin_is_built_give_no_stamp(self):
+        plugin_manifest.begin(self.build / "VToonTrace.asi")
+        self.dirty = [" M enhanced/vtoon/vtoon_deferred.hlsl"]  # the probe is put away or brought back during the compilation
+        with self.assertRaises(SystemExit) as caught:
+            plugin_manifest.stamp(self.build / "VToonTrace.asi")
+        self.assertIn("changed while", str(caught.exception))
+        self.assertFalse(plugin_manifest.stamp_path(self.build / "VToonTrace.asi").exists())
+
+    def test_starting_build_drops_the_stamp_of_the_earlier_one(self):
+        self.built("VToonTrace.asi")
+        self.assertTrue(plugin_manifest.stamp_path(self.build / "VToonTrace.asi").is_file())
+        plugin_manifest.begin(self.build / "VToonTrace.asi")  # a build that fails halfway never keeps the previous stamp
+        self.assertFalse(plugin_manifest.stamp_path(self.build / "VToonTrace.asi").exists())
+
+    def test_build_given_the_parameters_of_avatar_or_diagnostic_is_refused(self):
+        for name in ("VTOON_PACKAGE", "VTOON_XFER_DEFS", "VTOON_EXTRA_PED2"):
+            with self.subTest(name), patch.dict(os.environ, {name: "something"}):
+                self.built()
+            self.assertIn(name, self.refused())
 
     def test_plugin_that_is_not_the_file_that_was_stamped_is_refused(self):
-        self.stamp_all()
+        self.built()
         (self.build / "VToonTrace.asi").write_bytes(b"another build")
         self.assertIn("not the file its build stamp describes", self.refused())
 
+    def test_the_stamp_of_one_plugin_cannot_vouch_for_the_other(self):
+        """Audit 58: a copy of the VToon plugin and its stamp under the name of the PhysBones one used to pass."""
+        self.built("VToonTrace.asi")
+        shutil.copy(self.build / "VToonTrace.asi", self.build / "GTAVPhysBones.asi")
+        shutil.copy(plugin_manifest.stamp_path(self.build / "VToonTrace.asi"), plugin_manifest.stamp_path(self.build / "GTAVPhysBones.asi"))
+        self.assertIn("is the stamp of VToonTrace.asi", self.refused())
+
+    def test_stamp_with_field_missing_is_not_taken_for_clean(self):
+        self.built()
+        path = plugin_manifest.stamp_path(self.build / "VToonTrace.asi")
+        record = json.loads(path.read_text())
+        del record["dirty"]
+        path.write_text(json.dumps(record))
+        self.assertIn("incomplete", self.refused())
+
+    def test_build_whose_git_could_not_answer_is_refused_by_the_update_not_by_the_compilation(self):
+        def failing(repo=None):
+            raise SystemExit("git could not be run")
+
+        with patch.object(plugin_manifest, "source_trees", failing):
+            plugin_manifest.begin(self.build / "VToonTrace.asi")
+            plugin_manifest.begin(self.build / "GTAVPhysBones.asi")
+            plugin_manifest.stamp(self.build / "VToonTrace.asi")  # the build itself goes on
+            plugin_manifest.stamp(self.build / "GTAVPhysBones.asi")
+        self.assertIn("incomplete", self.refused())
+
     def test_plugin_built_from_other_sources_than_the_checked_out_ones_is_refused(self):
-        self.stamp_all()
+        self.built()
         self.trees["enhanced/vtoon"] = "a newer commit"
         self.assertIn("other sources", self.refused())
 
     def test_plugin_built_for_another_data_format_is_refused(self):
-        self.stamp_all()
+        self.built()
         record = json.loads(plugin_manifest.stamp_path(self.build / "VToonTrace.asi").read_text())
         record["format"]["fields"] -= 1
         plugin_manifest.stamp_path(self.build / "VToonTrace.asi").write_text(json.dumps(record))
         self.assertIn("data format", self.refused())
 
     def test_uncommitted_changes_now_refuse_the_update_too(self):
-        self.stamp_all()
+        self.built()
         self.dirty = [" M scripts/physbones_asi/gtav_physbones.cpp"]
         with self.assertRaises(SystemExit):
             plugin_manifest.update(self.build, self.release)
 
     def test_git_that_cannot_answer_is_error_not_clean_tree(self):
-        with contextlib.ExitStack() as stack:
-            for name in ("source_trees", "dirty_sources"):
-                stack.close()
         with patch.object(plugin_manifest.subprocess, "run", side_effect=OSError("no git")):
             with self.assertRaises(SystemExit):
                 plugin_manifest.run_git("status")
@@ -112,12 +163,60 @@ class StampTest(unittest.TestCase):
             plugin_manifest.run_git("status")
         self.assertIn("dubious ownership", str(caught.exception))
 
-    def test_the_build_scripts_stamp_what_they_compile(self):
-        for relative, name in (("vtoon/build_trace.bat", "VToonTrace.asi"), ("asi/build_physbones.bat", "GTAVPhysBones.asi")):
-            text = (Path(__file__).resolve().parent / relative).read_text("ascii", errors="replace")
-            line = next(line for line in text.splitlines() if " stamp " in line)
-            self.assertIn(name, line)
-            self.assertIn("|| goto failed", line)  # a build that cannot be stamped fails
+    def test_the_build_scripts_start_before_compiling_and_stamp_after_the_tests(self):
+        base = Path(__file__).resolve().parent
+        trace = (base / "vtoon" / "build_trace.bat").read_text("ascii", errors="replace").splitlines()
+        begin = next(index for index, line in enumerate(trace) if " begin " in line)
+        compile_line = next(index for index, line in enumerate(trace) if "/Fe:VToonTrace.asi" in line)
+        tests = max(index for index, line in enumerate(trace) if "vtoon_trace_test.exe" in line)
+        stamp = next(index for index, line in enumerate(trace) if " stamp " in line)
+        self.assertLess(begin, compile_line)
+        self.assertGreater(stamp, tests)  # a plugin whose tests fail is never stamped
+        self.assertIn("|| goto failed", trace[stamp])
+        physbones = (base / "asi" / "build_physbones.bat").read_text("ascii", errors="replace").splitlines()
+        self.assertLess(next(index for index, line in enumerate(physbones) if " begin " in line), next(index for index, line in enumerate(physbones) if "cl.exe" in line))
+
+
+class CommittedPluginsTest(unittest.TestCase):
+    def test_the_committed_plugins_were_built_from_the_committed_sources(self):
+        """Audit 58: `sources` was written and never compared. Sources committed without building the plugins again make this fail until
+        both plugins are built (their scripts stamp them) and update_plugins.bat has been run."""
+        manifest = json.loads((Path(__file__).resolve().parent / "runtime" / sync.PLUGIN_MANIFEST).read_text("utf-8"))
+        try:
+            trees = plugin_manifest.source_trees()
+        except SystemExit as problem:  # no git, or a checkout git does not trust: nothing can be said about the sources
+            self.skipTest(str(problem))
+        self.assertEqual(manifest["sources"], trees, "the sources of the plugins changed after the plugins were built: build both and run enhanced\\runtime\\update_plugins.bat")
+
+
+class GitStateTest(unittest.TestCase):
+    """The real `dirty_sources` and `source_trees` (the tests above stand in for them): what they ask git, and what they do with the answer."""
+
+    def run_with(self, function, answer):
+        asked = []
+
+        def fake(*arguments, repo=None):
+            asked.append(arguments)
+            return answer(arguments)
+
+        with patch.object(plugin_manifest, "run_git", fake):
+            return function(), asked
+
+    def test_the_dirty_state_is_asked_of_every_source_folder_at_once(self):
+        found, asked = self.run_with(plugin_manifest.dirty_sources, lambda arguments: " M enhanced/vtoon/a.hlsl\n?? scripts/physbones_asi/new.cpp\n")
+        self.assertEqual(found, [" M enhanced/vtoon/a.hlsl", "?? scripts/physbones_asi/new.cpp"])
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(asked[0][:3], ("status", "--porcelain", "--"))
+        self.assertEqual(sorted(asked[0][3:]), sorted(plugin_manifest.present_sources()))
+
+    def test_nothing_uncommitted_is_empty_list_not_failure(self):
+        found, _asked = self.run_with(plugin_manifest.dirty_sources, lambda arguments: "")
+        self.assertEqual(found, [])
+
+    def test_the_trees_are_those_of_head_for_each_source_folder(self):
+        found, asked = self.run_with(plugin_manifest.source_trees, lambda arguments: "abc123\n")
+        self.assertEqual(found, {folder: "abc123" for folder in plugin_manifest.present_sources()})
+        self.assertEqual(sorted(arguments[1] for arguments in asked), sorted(f"HEAD:{folder}" for folder in plugin_manifest.present_sources()))
 
 
 class CleanRuntimeTest(PlanFixture):
@@ -157,7 +256,7 @@ class CleanRuntimeTest(PlanFixture):
         self.assertIn("removed", text.lower())
         entries = replacement.registry_entries()
         self.assertEqual(sorted(entries), ["ig_denise"])  # the pending avatar is gone, the installed one stays
-        self.assertIsNone(entries["ig_denise"]["runtime_id"])  # and nothing is confirmed any more: the next build makes the data again
+        self.assertEqual(entries["ig_denise"]["runtime_id"], 0)  # and no bank is held any more: the next build makes the data again
 
     def test_nothing_to_clean_says_and(self):
         for name in (*sync.DATA_FILES.values(), "VToonTrace.txt", "GTAVPhysBones.ini", "GTAVView.ini"):
@@ -242,9 +341,7 @@ class FormatTest(unittest.TestCase):
         self.root = Path(folder.name)
 
     def test_file_of_older_format_still_names_its_banks_and_is_not_foreign(self):
-        data = bytearray(profile_bytes((1, 2)))
-        struct.pack_into("<I", data, 8, sync.PROFILE_FIELDS - 1)  # one field less, as an older builder wrote it
-        (self.root / "VToonTrace_profiles.bin").write_bytes(bytes(data))
+        (self.root / "VToonTrace_profiles.bin").write_bytes(profile_bytes((1, 2), fields=sync.PROFILE_FIELDS - 1, own_layout=True))  # an older builder's layout
         found = sync.installed_runtime(self.root)
         self.assertEqual(found["ids"], {1, 2})
         self.assertTrue(found["format"])
@@ -328,20 +425,23 @@ class FormatTest(unittest.TestCase):
 
 class GeneratedOutputTest(unittest.TestCase):
     def setUp(self):
+        sync_test.small_panels(self)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
-    def outputs(self, ids=(1, 2), sizes=(100, 100, 100, 100), fur=0, header_fur=None):
-        files = {}
-        for source, target in sync.DATA_FILES.items():
-            files[target] = self.root / source
-        for path, size in zip(files.values(), sizes):
-            path.write_bytes(b"x" * size)
-        sync_test.write_profiles(self.root / "vtoon_profiles.bin", list(ids), fur=fur if header_fur is None else header_fur)
+    def outputs(self, ids=(1, 2), fur=0, header_fur=None, rewrite=None, blobs_for=None):
+        """The files a generator leaves for `ids` (the header describes `blobs_for` avatars' worth of data: default, the same); `rewrite`
+        {source name: bytes} changes a file AFTER the header was written, as a generator that does not keep its word would."""
+        blobs = sync_test.make_blobs(len(ids) if blobs_for is None else blobs_for, fur)
+        for name, data in blobs.items():
+            (self.root / name).write_bytes(data)
+        sync_test.write_profiles(self.root / "vtoon_profiles.bin", list(ids), fur=header_fur, blobs=blobs)
+        for name, data in (rewrite or {}).items():
+            (self.root / name).write_bytes(data)
+        files = {target: self.root / source for source, target in sync.DATA_FILES.items()}
         files["VToonTrace_profiles.bin"] = self.root / "vtoon_profiles.bin"
         if fur:
-            (self.root / "vtoon_fur.bin").write_bytes(b"x" * fur)
             files[sync.FUR_FILE[1]] = self.root / "vtoon_fur.bin"
         return files
 
@@ -358,13 +458,24 @@ class GeneratedOutputTest(unittest.TestCase):
         self.assertIn("ids", self.refused(self.outputs(ids=(1, 31)), {"a": 1, "b": 2}))
 
     def test_data_file_of_another_size_than_the_header_says_is_refused(self):
-        self.assertIn("VToonTrace_bump2nd.bin", self.refused(self.outputs(sizes=(100, 100, 99, 100)), {"a": 1, "b": 2}))
+        self.assertIn("VToonTrace_bump2nd.bin", self.refused(self.outputs(rewrite={"vtoon_bump2nd.bin": b"x" * 99}), {"a": 1, "b": 2}))
+
+    def test_data_file_that_does_not_belong_with_the_profile_file_is_refused_by_its_crc(self):
+        """The ASI checks the CRC-32 of the four files: the same size with other bytes does not belong."""
+        reason = self.refused(self.outputs(rewrite={"vtoon_normal.bin": b"y" * 100}), {"a": 1, "b": 2})
+        self.assertIn("VToonTrace_normal.bin", reason)
+        self.assertIn("CRC", reason)
+
+    def test_panels_of_the_wrong_number_of_banks_are_refused(self):
+        """The ASI wants exactly one bank of panels per avatar, whatever the header says about their size."""
+        self.assertIn("panels", self.refused(self.outputs(blobs_for=1), {"a": 1, "b": 2}))
 
     def test_fur_file_the_header_does_not_describe_is_refused(self):
         self.assertIn("fur", self.refused(self.outputs(fur=100, header_fur=0), {"a": 1, "b": 2}))
         outputs = self.outputs(fur=100)
         del outputs[sync.FUR_FILE[1]]
         self.assertIn("fur", self.refused(outputs, {"a": 1, "b": 2}))
+        self.assertIn("fur", self.refused(self.outputs(fur=100, rewrite={"vtoon_fur.bin": b"z" * 100}), {"a": 1, "b": 2}))  # the CRC of the fur
 
     def test_profile_file_the_plugin_would_refuse_is_refused_before_item_is_published(self):
         outputs = self.outputs()
@@ -457,22 +568,55 @@ class HardeningTest(PlanFixture):
             replacement.leaving_peds()
         self.assertEqual(self.output.getvalue().count("player_zero"), 1)
 
-    def test_leftover_of_earlier_run_is_cleared_before_the_room_is_counted_and_chosen_folder_is_not(self):
-        leftovers = replacement.WORK / "old"
-        leftovers.mkdir(parents=True)
-        (leftovers / "big.bin").write_bytes(b"x")
-        with patch.dict(os.environ):
-            os.environ.pop("VRC2GTAV_WORK_DIR", None)
+    def test_work_folders_of_operations_that_are_over_are_cleared_and_nothing_else_is_touched(self):
+        base = replacement.WORK
+        dead, alive, mine, other = base / "run_999999991", base / f"run_{os.getpid()}", base / "keepsake", base / "run_notanumber"
+        for folder in (dead, alive, mine, other):
+            folder.mkdir(parents=True)
+            (folder / "big.bin").write_bytes(b"x")
+        with patch.object(replacement, "process_alive", lambda pid: pid == os.getpid()):
             replacement.clear_work()
-            self.assertFalse(replacement.WORK.exists())
-            leftovers.mkdir(parents=True)
-            os.environ["VRC2GTAV_WORK_DIR"] = str(replacement.WORK)
+        self.assertFalse(dead.exists())  # the run of a process that is gone
+        self.assertTrue(alive.exists())  # a run that is going on is never touched
+        self.assertTrue(mine.exists())  # nor is anything that is not a run folder of ours
+        self.assertTrue(other.exists())
+        with patch.dict(os.environ, {"VRC2GTAV_KEEP_WORK": "1"}), patch.object(replacement, "process_alive", lambda pid: False):
+            dead.mkdir()
             replacement.clear_work()
-            self.assertTrue(leftovers.exists())  # the caller's own folder is never emptied
-            del os.environ["VRC2GTAV_WORK_DIR"]
-            os.environ["VRC2GTAV_KEEP_WORK"] = "1"
-            replacement.clear_work()
-            self.assertTrue(leftovers.exists())
+            self.assertTrue(dead.exists())  # kept for a look when asked
+
+    def test_operation_has_work_folder_of_its_own_and_removes_only_that_one(self):
+        base = replacement.WORK
+        other = base / "run_424242"
+        other.mkdir(parents=True)
+        (other / "extraction.bin").write_bytes(b"x")
+        with patch.object(replacement, "process_alive", lambda pid: True):  # the other operation is alive
+            with replacement.operation() as folder:
+                self.assertEqual(folder, base / f"run_{os.getpid()}")
+                self.assertEqual(replacement.WORK, folder)  # the code of the operation works in it
+                folder.mkdir(parents=True)
+                (folder / "mine.bin").write_bytes(b"x")
+        self.assertEqual(replacement.WORK, base)
+        self.assertFalse((base / f"run_{os.getpid()}").exists())
+        self.assertTrue((other / "extraction.bin").is_file())  # the other operation's work was never touched
+
+    def test_second_operation_on_the_same_mods_folder_is_refused_while_the_first_runs(self):
+        with replacement.operation():
+            with patch.object(replacement, "process_alive", lambda pid: True), patch.object(os, "getpid", lambda: 31337):
+                text = self.refused(replacement.take_lock)
+        self.assertIn("process", text)
+        self.assertFalse((replacement.MODS / replacement.LOCK_NAME).exists())  # the first one released it when it ended
+
+    def test_the_lock_of_process_that_is_gone_is_taken_over(self):
+        replacement.MODS.mkdir(parents=True, exist_ok=True)
+        (replacement.MODS / replacement.LOCK_NAME).write_text(json.dumps({"pid": 999999991, "since": "yesterday"}))
+        with patch.object(replacement, "process_alive", lambda pid: False):
+            with replacement.operation():
+                holder = json.loads((replacement.MODS / replacement.LOCK_NAME).read_text())
+                self.assertEqual(holder["pid"], os.getpid())
+        (replacement.MODS / replacement.LOCK_NAME).write_text("not json")
+        with replacement.operation():  # a lock that cannot be read belongs to nobody
+            pass
 
     def test_the_preflight_counts_the_backups_of_its_own_run(self):
         events = []

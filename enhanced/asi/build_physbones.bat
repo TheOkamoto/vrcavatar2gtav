@@ -4,6 +4,7 @@ set "src=%~dp0..\..\scripts\physbones_asi\"
 for %%I in ("%~dp0..\..\..\staging\enhanced_vtoon") do set "out=%%~fI"
 if not exist "%out%\" mkdir "%out%"
 pushd "%out%" || exit /b 1
+python -X utf8 "%~dp0..\plugin_manifest.py" begin "%out%\GTAVPhysBones.asi" || goto failed
 set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%vswhere%" goto failed
 set "vcvars="

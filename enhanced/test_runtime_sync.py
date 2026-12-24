@@ -4,7 +4,9 @@ import os
 import struct
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 from enhanced import replace_avatar  # noqa: F401  (puts scripts/common_tools on sys.path)
 from enhanced import runtime_sync as sync
@@ -62,21 +64,44 @@ def ids_of(entries):
     return {ped: index + 1 for index, (ped, _folder) in enumerate(entries)}
 
 
+PANEL = 64  # the size of one avatar's panels in these tests: the real one is 22 MB (`sync.PANEL_BANK_BYTES`), set to this while they run
+
+
+def small_panels(case):
+    """Makes the test case judge generated data as if one bank of panels were `PANEL` bytes."""
+    case.enterContext(patch.object(sync, "PANEL_BANK_BYTES", PANEL))
+
+
+def make_blobs(banks, fur=0, tag=b""):
+    """The four data files (and the fur file) of `banks` avatars as {name in the scratch folder: bytes}."""
+    blobs = {"vtoon_panels.bin": (b"panels " + tag).ljust(PANEL * banks, b"."), "vtoon_normal.bin": (b"normal " + tag).ljust(100, b"."),
+             "vtoon_bump2nd.bin": (b"bump2nd " + tag).ljust(100, b"."), "vtoon_emission.bin": (b"emission " + tag).ljust(100, b".")}
+    if fur:
+        blobs["vtoon_fur.bin"] = (b"fur " + tag).ljust(fur, b".")
+    return blobs
+
+
 def fake_generate(entries, scratch, with_fur=False):
-    """What the profile generator leaves: the four data files and the profile file that describes them (sizes included), and the fur file."""
-    names = [*sync.DATA_FILES, *([sync.FUR_FILE[0]] if with_fur else [])]
-    for name in names:
-        (Path(scratch) / name).write_bytes(f"DATA {name} {[ped for ped, _folder in entries]}".encode().ljust(100, b"."))
-    write_profiles(Path(scratch) / "vtoon_profiles.bin", list(ids_of(entries).values()), fur=100 if with_fur else 0)  # the real header: the next run reads it back
+    """What the profile generator leaves: the four data files, the profile file that describes them (sizes and CRC-32 included) and the fur file."""
+    ids = list(ids_of(entries).values())
+    blobs = make_blobs(len(ids), 100 if with_fur else 0, str([ped for ped, _folder in entries]).encode())
+    for name, data in blobs.items():
+        (Path(scratch) / name).write_bytes(data)
+    write_profiles(Path(scratch) / "vtoon_profiles.bin", ids, blobs=blobs)  # the real header: the next run reads it back
     return {**{target: Path(scratch) / source for source, target in sync.DATA_FILES.items()},
             **({sync.FUR_FILE[1]: Path(scratch) / sync.FUR_FILE[0]} if with_fur else {})}
 
 
-def write_profiles(path, ids, fur=0):
-    """A profile file of the real layout (what `ParseProfiles` of the plugin accepts): the 16 header words (magic, banks, fields, slots,
-    the sizes and CRCs of the four data files, the fur size and CRC), the character ids padded to four, one block of zeros per bank."""
-    header = struct.pack("<16I", sync.PROFILE_MAGIC, len(ids), sync.PROFILE_FIELDS, sync.PROFILE_SLOTS, 100, 100, 100, 100,
-                         1, 1, 1, 1, fur, 1 if fur else 0, 0, 0)
+def write_profiles(path, ids, fur=None, blobs=None):
+    """A profile file of the real layout (what `ParseProfiles` of the plugin accepts): the 16 header words (magic, banks, fields, slots, the
+    sizes and CRC-32 of the four data files, the fur size and CRC-32), the character ids padded to four, one block of zeros per bank.
+    `blobs` are the data files it describes (default: those `make_blobs` makes); `fur` overrides the size of the fur file it says."""
+    blobs = blobs if blobs is not None else make_blobs(len(ids))
+    parts = [blobs[name] for name in ("vtoon_panels.bin", "vtoon_normal.bin", "vtoon_bump2nd.bin", "vtoon_emission.bin")]
+    furry = blobs.get("vtoon_fur.bin", b"")
+    fur_size = len(furry) if fur is None else fur
+    header = struct.pack("<16I", sync.PROFILE_MAGIC, len(ids), sync.PROFILE_FIELDS, sync.PROFILE_SLOTS, *(len(part) for part in parts),
+                         *(zlib.crc32(part) & 0xFFFFFFFF for part in parts), fur_size, (zlib.crc32(furry) & 0xFFFFFFFF) if fur_size else 0, 0, 0)
     body = struct.pack(f"<{len(ids)}I", *ids) + bytes(4 * (-len(ids) % 4)) + bytes(4 * sync.PROFILE_BLOCK_WORDS * len(ids))
     Path(path).write_bytes(header + body)
 
@@ -322,6 +347,7 @@ class PublishAllTest(unittest.TestCase):
 
 class SyncTest(unittest.TestCase):
     def setUp(self):
+        small_panels(self)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
@@ -427,9 +453,9 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(all(0.0 <= fraction <= 1.0 for fraction, _name in told))
 
     def test_stale_fur_file_gets_removed_without_fur_avatar(self):
-        self.game.mkdir()
-        (self.game / "VToonTrace_fur.bin").write_bytes(b"OLD FUR")
-        result = self.run_sync()
+        self.run_sync(generate=lambda entries, scratch: fake_generate(entries, scratch, with_fur=True))  # an avatar with fur was installed
+        self.assertTrue((self.game / "VToonTrace_fur.bin").is_file())
+        result = self.run_sync()  # and the next build has none
         self.assertFalse((self.game / "VToonTrace_fur.bin").exists())
         self.assertIn("VToonTrace_fur.bin (removed)", result["changed"])
 
