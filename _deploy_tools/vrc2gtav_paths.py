@@ -1348,14 +1348,40 @@ def get_character_paths(
     return resolved_character
 
 
-def ensure_streamedpedprops_extracted() -> Path:
+def fresh_work_dir(work_dir: Path) -> Path:
+    """An empty `.extracting` folder: one that cannot be cleaned is an error, never something to extract on top of."""
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    return work_dir
+
+
+def publish_extracted_dir(work_dir: Path, target_dir: Path) -> None:
+    """Put a finished extraction (`work_dir`) where `target_dir` is, replacing what is there.
+
+    A folder an archive is repacked from must never be left half extracted, so the extraction goes to a sibling folder first.
+    The old folder is moved aside, and brought back if the final rename fails."""
+    old_dir = target_dir.with_name(target_dir.name + ".replaced")
+    shutil.rmtree(old_dir, ignore_errors=True)
+    if target_dir.exists():
+        target_dir.rename(old_dir)
+    try:
+        work_dir.rename(target_dir)
+    except OSError:
+        if old_dir.exists() and not target_dir.exists():
+            old_dir.rename(target_dir)
+        raise
+    shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def ensure_streamedpedprops_extracted(force: bool = False) -> Path:
     """
     Ensure streamedpedprops.rpf is extracted into staging, extracting it from
-    x64v_extracted via the RAGE CLI if missing or empty.
+    x64v_extracted via the RAGE CLI if missing or empty. `force` extracts it again whatever is there; the old
+    folder stays until the new one is complete.
     """
     rpf_paths_cfg = get_rpf_paths()
     props_extracted_dir = rpf_paths_cfg["streamedpedprops_extracted"]
-    if props_extracted_dir.is_dir() and any(props_extracted_dir.iterdir()):
+    if not force and props_extracted_dir.is_dir() and any(props_extracted_dir.iterdir()):
         return props_extracted_dir
 
     nested_props_rpf = (
@@ -1366,7 +1392,8 @@ def ensure_streamedpedprops_extracted() -> Path:
             translate("paths.streamedpedprops_not_found", path=nested_props_rpf)
         )
 
-    props_extracted_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = props_extracted_dir.with_name(props_extracted_dir.name + ".extracting")  # published only when it is complete
+    fresh_work_dir(work_dir).mkdir(parents=True, exist_ok=True)
     gtav_root_dir = get_gtav_root_dir()
     rage_global_flags: List[str] = []
     if (gtav_root_dir / "GTA5.exe").is_file():
@@ -1375,7 +1402,7 @@ def ensure_streamedpedprops_extracted() -> Path:
         *rage_global_flags,
         "extract",
         "-o",
-        str(props_extracted_dir),
+        str(work_dir),
         str(nested_props_rpf),
     )
     print(
@@ -1386,6 +1413,7 @@ def ensure_streamedpedprops_extracted() -> Path:
         )
     )
     subprocess.run(rage_command, check=True)
+    publish_extracted_dir(work_dir, props_extracted_dir)
     return props_extracted_dir
 
 

@@ -23,7 +23,9 @@ def main(builder) -> int:
 
     try:
         return _run(builder)
-    except (deploy_safety_helper.ProtagonistRevertError, deploy_safety_helper.BackupSpaceError) as refusal:
+    except (
+        deploy_safety_helper.ProtagonistRevertError, deploy_safety_helper.BackupSpaceError, deploy_safety_helper.IncompleteStagingError,
+    ) as refusal:
         print(refusal, flush=True)  # a refusal of the deploy protection is a message, not a traceback
         return 1
 

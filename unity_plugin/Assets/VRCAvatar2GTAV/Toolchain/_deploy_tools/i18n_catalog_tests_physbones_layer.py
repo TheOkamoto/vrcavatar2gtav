@@ -1268,6 +1268,21 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "デプロイ事前チェックはビルドと同じ方法で ped の場所を決め、これから行う展開の容量も数える",
         "pt": "O preflight do deploy escolhe a localização do ped exatamente como o build e conta as extrações que ainda faltam",
     },
+    "tests.deploy_props_first_slot": {
+        "en": "A ped with props that runs first on a new staging extracts the x64v it needs, never leaving the folder with the props archive alone",
+        "ja": "新しい staging で最初に処理される props 付きの ped は必要な x64v を展開し、props アーカイブだけのフォルダを残さない",
+        "pt": "Um ped com props que roda primeiro numa staging nova extrai o x64v de que precisa, sem deixar a pasta só com o arquivo de props",
+    },
+    "tests.deploy_props_batch_and_folder": {
+        "en": "A batch repacks the shared props archive whichever ped is last, and the x64v is never rebuilt from an incomplete folder",
+        "ja": "バッチではどの ped が最後でも共有 props アーカイブを再パックし、不完全なフォルダから x64v を再構築しない",
+        "pt": "Um lote reempacota o arquivo de props compartilhado seja qual for o último ped, e o x64v nunca é refeito de uma pasta incompleta",
+    },
+    "tests.deploy_props_published_whole": {
+        "en": "The props staging appears only when its extraction finished: a dead extraction leaves no folder that looks done",
+        "ja": "props のステージングは展開が完了したときだけ現れ、途中で止まった展開が完了済みに見えるフォルダを残さない",
+        "pt": "A staging de props só aparece quando a extração terminou: uma extração que morreu não deixa uma pasta que pareça pronta",
+    },
     "tests.u2r_install_keeps_others": {
         "en": "Installing one character keeps the others' Immobile type and hair joint counts",
         "ja": "キャラクター1体のインストールで他の Immobile タイプと髪の関節数が保たれる",

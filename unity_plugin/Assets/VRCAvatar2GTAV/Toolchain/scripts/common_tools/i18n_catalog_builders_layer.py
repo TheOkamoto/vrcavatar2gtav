@@ -192,6 +192,38 @@ BUILDERS_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
             "ele extrai os protagonistas que faltam. Depois rode o deploy de novo."
         ),
     },
+    "deploy.x64v_folder_incomplete": {
+        "en": (
+            "Nothing was installed: a working folder of the x64v is incomplete.\n"
+            "The game was not changed and nothing was lost. This usually happens when an extraction was interrupted (PC turned off, "
+            "window closed) or when the staging folder was deleted.\n"
+            "What to do: generate again an avatar that uses props, or a protagonist; the program rebuilds the folder by itself from "
+            "the x64v.rpf of the game. Then install again.\n"
+            "If this message comes back even after that, the x64v.rpf installed in the game is also missing that file: restore it from "
+            "the backup (folder backups/deploy_*) or verify the game files.\n"
+            "Technical detail: {missing} missing in {folder}."
+        ),
+        "ja": (
+            "何もインストールしていません: x64v の作業フォルダが不完全です。\n"
+            "ゲームは変更されておらず、失われたものもありません。展開が途中で中断された場合（PC の電源断、ウィンドウを閉じた等）や、"
+            "staging フォルダを削除した場合によく起こります。\n"
+            "対処: プロップを使うアバターか主人公をもう一度生成してください。プログラムがゲームの x64v.rpf から自動でフォルダを"
+            "作り直します。その後、もう一度インストールしてください。\n"
+            "それでもこのメッセージが再び出る場合は、ゲームに入っている x64v.rpf 自体にそのファイルがありません。バックアップ"
+            "（backups/deploy_* フォルダ）から復元するか、ゲームファイルを検証してください。\n"
+            "技術的な詳細: {folder} で {missing} が不足しています。"
+        ),
+        "pt": (
+            "Não instalei nada: uma pasta de trabalho do x64v está incompleta.\n"
+            "O jogo não foi alterado e nada se perdeu. Isso costuma acontecer quando uma extração foi interrompida (PC desligado, "
+            "janela fechada) ou quando a pasta staging foi apagada.\n"
+            "O que fazer: gere de novo um avatar que use props, ou um protagonista; o programa refaz a pasta sozinho a partir do "
+            "x64v.rpf do jogo. Depois instale de novo.\n"
+            "Se a mensagem voltar mesmo depois disso, o x64v.rpf instalado no jogo também está sem esse arquivo: restaure-o do backup "
+            "(pasta backups/deploy_*) ou verifique os arquivos do jogo.\n"
+            "Detalhe técnico: faltam {missing} em {folder}."
+        ),
+    },
     "deploy.backup_start": {
         "en": "[Backup] {name} -> {path}",
         "ja": "[バックアップ] {name} -> {path}",

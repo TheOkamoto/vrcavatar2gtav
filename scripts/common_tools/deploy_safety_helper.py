@@ -61,6 +61,24 @@ class BackupSpaceError(RuntimeError):
     """The disks cannot hold the backup (or the new archives) this deploy needs; nothing has been changed."""
 
 
+class IncompleteStagingError(RuntimeError):
+    """The staging folder an archive is rebuilt from lacks archives every such archive carries (an interrupted extraction)."""
+
+
+def assert_props_staging_ready(props_dir: Path) -> None:
+    """Raise `IncompleteStagingError` when the props staging a deploy repacks into the x64v is absent or empty."""
+    if not (Path(props_dir).is_dir() and any(Path(props_dir).iterdir())):
+        raise IncompleteStagingError(project_i18n.translate("deploy.x64v_folder_incomplete", folder=props_dir, missing="streamedpedprops"))
+
+
+def assert_x64v_folder_whole(x64v_extracted_dir: Path, missing_archives: List[str]) -> None:
+    """Raise `IncompleteStagingError` when the folder the x64v is rebuilt from lacks nested archives (`missing_archives`)."""
+    if missing_archives:
+        raise IncompleteStagingError(
+            project_i18n.translate("deploy.x64v_folder_incomplete", folder=x64v_extracted_dir, missing=", ".join(missing_archives))
+        )
+
+
 def backup_enabled() -> bool:
     """Backups are on unless `--no-backup` (or the environment variable) turned them off."""
     return os.environ.get(NO_BACKUP_ENV, "").strip().lower() not in ("1", "true", "yes")

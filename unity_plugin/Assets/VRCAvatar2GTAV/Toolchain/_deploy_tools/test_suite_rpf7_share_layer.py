@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 from pathlib import Path
 from typing import Dict, Tuple
 
@@ -810,6 +811,429 @@ def check_deploy_backup(tmp_root: Path) -> bool:
     return print_status_result(i18n.translate("tests.deploy_backup_copies_first"), passed)
 
 
+def check_props_first_slot(tmp_root: Path) -> bool:
+    """A ped with props that is the first one on a new staging extracts the whole x64v it needs, into a folder that only appears
+    once the extraction finished (the deploy repacks that folder into the game's x64v), and the space estimate counts the same."""
+    props_root = tmp_root / "props_first"
+    mods_dir = props_root / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    installed_x64v, vanilla_x64v = mods_dir / "x64v.rpf", props_root / "x64v_vanilla.rpf"
+    vanilla_x64v.write_bytes(b"V" * 800)
+    staging_dir = props_root / "staging"
+    x64v_dir, props_dir = staging_dir / "x64v_extracted", staging_dir / "streamedpedprops_extracted"
+    props_rel, players_rel = "models/cdimages/streamedpedprops.rpf", "models/cdimages/streamedpeds_players.rpf"
+    rpf_paths = {
+        "streamedpedprops_extracted": props_dir, "x64v_extracted": x64v_dir, "streamedpedprops_rpf_relative": Path(props_rel),
+        "streamedpeds_rpf_relative": Path(players_rel), "x64v_game_rpf": installed_x64v, "x64v_vanilla_rpf": vanilla_x64v,
+    }
+    calls: list = []
+    interrupt = {"now": False}
+
+    def _fake_extract(archive, target, *, gtav_root=None, staging_dir=None, patterns=()) -> None:
+        calls.append((Path(archive), list(patterns)))
+        (Path(target) / props_rel).parent.mkdir(parents=True, exist_ok=True)
+        (Path(target) / props_rel).write_bytes(b"extracted")  # the props archive is written first, as in a real extraction
+        if interrupt["now"]:
+            raise RuntimeError("the extraction died here")
+        (Path(target) / players_rel).write_bytes(b"extracted")
+
+    def _fake_props_extract() -> Path:  # extracting the props archive itself needs it in the x64v folder
+        if props_dir.is_dir() and any(props_dir.iterdir()):
+            return props_dir  # like the real one, it does nothing when the staging is there
+        calls.append(("props", (x64v_dir / props_rel).is_file()))
+        props_dir.mkdir(parents=True, exist_ok=True)
+        (props_dir / "p_example.bin").write_bytes(b"p")
+        return props_dir
+
+    def _run_once() -> list:
+        calls.clear()
+        npc_registry_helper.ensure_props_staging_extracted()
+        return list(calls)
+
+    def _leftovers() -> list:
+        return sorted(item.name for item in staging_dir.glob("x64v_extracted.*"))
+
+    def _fresh_staging() -> None:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
+    saved = _patch_attributes([
+        (npc_registry_helper.project_paths, "get_rpf_paths", lambda: rpf_paths),
+        (npc_registry_helper.project_paths, "ensure_streamedpedprops_extracted", _fake_props_extract),
+        (npc_registry_helper, "_extract_archive", _fake_extract),
+    ])
+    try:
+        installed_x64v.write_bytes(b"I" * 1000)
+        whole_from_installed = (  # nothing extracted: the installed x64v, whole, and no work folder left behind
+            _run_once() == [(installed_x64v, []), ("props", True)]
+            and (x64v_dir / players_rel).is_file() and (x64v_dir / props_rel).is_file() and not _leftovers()
+        )
+        _fresh_staging()
+        installed_x64v.unlink()
+        whole_from_vanilla = _run_once() == [(vanilla_x64v, []), ("props", True)]  # a clean game: the vanilla one
+        shutil.rmtree(props_dir)
+        (x64v_dir / props_rel).unlink()
+        (x64v_dir / "stale.bin").write_bytes(b"s")
+        only_players_left = _run_once() == [(vanilla_x64v, []), ("props", True)] and not (x64v_dir / "stale.bin").exists() and not _leftovers()
+        shutil.rmtree(props_dir)
+        (x64v_dir / players_rel).unlink()  # the other half of an interrupted extraction: only the props archive there
+        only_props_left = _run_once() == [(vanilla_x64v, []), ("props", True)] and (x64v_dir / players_rel).is_file() and not _leftovers()
+        nothing_to_do = _run_once() == []  # props staging in place and the folder whole: no extraction at all
+        shutil.rmtree(x64v_dir)  # the staging of the props is there, the x64v folder is gone (a deleted folder, as the message says)
+        folder_back_with_props_kept = (
+            _run_once() == [(vanilla_x64v, [])] and (x64v_dir / players_rel).is_file() and (props_dir / "p_example.bin").is_file()
+        )
+        _fresh_staging()
+        interrupt["now"] = True
+        try:
+            _run_once()
+            interrupted_run_failed = False
+        except RuntimeError:
+            interrupted_run_failed = True
+        folder_absent_after_dead_run = not x64v_dir.exists() and _leftovers() == ["x64v_extracted.extracting"]
+        interrupt["now"] = False
+        resumed = _run_once() == [(vanilla_x64v, []), ("props", True)] and (x64v_dir / players_rel).is_file() and not _leftovers()
+        _fresh_staging()
+        vanilla_x64v.unlink()
+        no_archive_left_to_the_props_error = _run_once() == [("props", False)]  # the props helper raises the message
+        vanilla_x64v.write_bytes(b"V" * 800)
+        reason_dir = props_root / "reason_outer"
+        reason_info = {"inner_rpf_file": reason_dir / "inner.rpf", "outer_rpf_name": "x64v.rpf", "outer_extracted_dir": reason_dir}
+        reason = npc_registry_helper._outer_extraction_reason
+        reasons = [reason(reason_info, False)]  # nothing extracted: the inner archive is missing
+        reason_dir.mkdir()
+        (reason_dir / "inner.rpf").write_bytes(b"i")
+        reasons.append(reason(reason_info, False))  # the inner archive is there but the folder lacks nested archives
+        for relative_path in (props_rel, players_rel):
+            (reason_dir / relative_path).parent.mkdir(parents=True, exist_ok=True)
+            (reason_dir / relative_path).write_bytes(b"n")
+        reasons.append(reason(reason_info, False))  # whole
+        reasons.append(reason(reason_info, True))  # forced
+        reasons.append(reason(dict(reason_info, outer_rpf_name="x64e.rpf", outer_extracted_dir=props_root / "no_such"), False))  # not the x64v
+        every_x64v_ped_heals_folder = reasons == ["inner", "incomplete", "", "inner", ""]
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+
+    ped_outer = props_root / "ped_outer.rpf"
+    ped_outer.write_bytes(b"O" * 100)
+    ped_inner = props_root / "ped_inner"
+    ped_inner.mkdir(exist_ok=True)
+    for ped_name in ("ig_a", "ig_b"):
+        for extension in (".yft", ".ydd"):
+            (ped_inner / f"{ped_name}{extension}").write_bytes(b"x")
+    ped_inner_rpf = props_root / "inner.rpf"
+    ped_inner_rpf.write_bytes(b"N" * 100)
+    ped_info = {
+        "outer_extracted_dir": props_root / "ped_extracted", "inner_extracted_dir": ped_inner, "inner_rpf_file": ped_inner_rpf,
+        "outer_game_rpf": ped_outer, "vanilla_outer_rpf": ped_outer, "dlc_override_specs": [],
+    }
+    props_location = {"ped_format": "componentpeds", "prop_targets": [{"inner_rpf_rel": props_rel}]}
+    _fresh_staging()
+    installed_x64v.write_bytes(b"I" * 1000)
+    saved = _patch_attributes([
+        (npc_registry_helper.project_paths, "get_rpf_paths", lambda: rpf_paths),
+        (npc_registry_helper.project_paths, "get_project_root", lambda: props_root),
+        (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": {}}),
+        (npc_registry_helper, "discover_npc_location", lambda *_args, **_kwargs: props_location),
+        (npc_registry_helper, "get_npc_staging_paths", lambda *_args, **_kwargs: ped_info),
+    ])
+    try:
+        estimate = repack_helper.estimate_extraction_bytes
+        nothing_there = estimate(["ig_a", "ig_b"])  # the x64v (1000) and the props archive, at most as big (1000): counted once for both
+        (x64v_dir / props_rel).parent.mkdir(parents=True, exist_ok=True)
+        (x64v_dir / props_rel).write_bytes(b"P" * 300)
+        only_props_there = estimate(["ig_a"])  # without the players archive the folder is redone: x64v 1000 + props 300
+        (x64v_dir / players_rel).write_bytes(b"L")
+        x64v_there = estimate(["ig_a"])  # the folder is whole: only the content of the props archive is still to come
+        props_dir.mkdir(parents=True, exist_ok=True)
+        (props_dir / "p_example.bin").write_bytes(b"p")
+        all_there = estimate(["ig_a", "ig_b"])
+        shutil.rmtree(x64v_dir)
+        folder_gone_props_kept = estimate(["ig_a"])  # the props staging is there, the x64v folder is not: only the x64v
+        props_location.pop("prop_targets")  # now a ped inside the x64v that has no props at all
+        ped_info.update(outer_rpf_name="x64v.rpf", outer_extracted_dir=x64v_dir, outer_game_rpf=installed_x64v)
+        x64v_ped_incomplete = estimate(["ig_a"])  # its folder lacks the nested archives: the extractor takes the x64v again
+        for relative_path in (props_rel, players_rel):
+            (x64v_dir / relative_path).parent.mkdir(parents=True, exist_ok=True)
+            (x64v_dir / relative_path).write_bytes(b"n")
+        x64v_ped_whole = estimate(["ig_a"])
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+    estimate_matches = (
+        nothing_there == 2000 and only_props_there == 1300 and x64v_there == 300 and all_there == 0 and folder_gone_props_kept == 1000
+        and x64v_ped_incomplete == 1000 and x64v_ped_whole == 0
+    )
+    builder_source = Path(npc_registry_helper.__file__).read_text(encoding="utf-8")
+    build_calls_helper = (
+        "ensure_props_staging_extracted(gtav_root=resolved_gtav, staging_dir=resolved_staging)" in builder_source
+        and "_extract_archive_whole(outer_seed, outer_dir," in builder_source  # the protagonist's x64v extraction is whole-or-nothing too
+        and "publish_extracted_dir(x64v_work_dir, x64v_extracted_dir)" in Path(npc_registry_helper.__file__).parent.joinpath("setup_first_run.py").read_text(encoding="utf-8")
+    )
+    passed = (
+        whole_from_installed and whole_from_vanilla and only_players_left and only_props_left and nothing_to_do and folder_back_with_props_kept
+        and interrupted_run_failed and folder_absent_after_dead_run and resumed and no_archive_left_to_the_props_error
+        and every_x64v_ped_heals_folder and estimate_matches and build_calls_helper
+    )
+    return print_status_result(i18n.translate("tests.deploy_props_first_slot"), passed)
+
+
+def check_props_extraction_is_published_whole(tmp_root: Path) -> bool:
+    """The props staging only appears once its extraction finished: a dead one leaves no staging that looks done."""
+    import vrc2gtav_paths as paths_module
+
+    atomic_root = tmp_root / "props_atomic"
+    props_rel = Path("models/cdimages/streamedpedprops.rpf")
+    x64v_dir, props_dir = atomic_root / "x64v_extracted", atomic_root / "props_extracted"
+    (x64v_dir / props_rel).parent.mkdir(parents=True, exist_ok=True)
+    (x64v_dir / props_rel).write_bytes(b"A")
+    rpf_paths = {"streamedpedprops_extracted": props_dir, "x64v_extracted": x64v_dir, "streamedpedprops_rpf_relative": props_rel}
+    state = {"die": True}
+    real_rmtree = shutil.rmtree
+
+    def _fake_rage(command, check=False, **_kwargs) -> None:
+        output_dir = Path(command[command.index("-o") + 1])
+        (output_dir / "p_first.bin").write_bytes(b"1")
+        if state["die"]:
+            raise subprocess.CalledProcessError(1, command)
+        (output_dir / "p_second.bin").write_bytes(b"2")
+
+    saved = _patch_attributes([
+        (paths_module, "get_rpf_paths", lambda: rpf_paths),
+        (paths_module, "get_gtav_root_dir", lambda: atomic_root),
+        (paths_module, "build_rage_command", lambda *rage_args: ["rage", *rage_args]),
+        (subprocess, "run", _fake_rage),
+    ])
+    try:
+        try:
+            paths_module.ensure_streamedpedprops_extracted()
+            first_run_died = False
+        except subprocess.CalledProcessError:
+            first_run_died = True
+        nothing_looks_done = not props_dir.exists() and (atomic_root / "props_extracted.extracting" / "p_first.bin").is_file()
+        state["die"] = False
+        paths_module.ensure_streamedpedprops_extracted()
+        published = sorted(item.name for item in props_dir.iterdir()) == ["p_first.bin", "p_second.bin"]
+        no_leftovers = sorted(item.name for item in atomic_root.glob("props_extracted.*")) == []
+        (props_dir / "old.bin").write_bytes(b"o")
+        paths_module.ensure_streamedpedprops_extracted()  # not forced: the staging is there, nothing changes
+        left_alone = (props_dir / "old.bin").is_file()
+        state["die"] = True
+        try:
+            paths_module.ensure_streamedpedprops_extracted(force=True)
+            forced_run_died = False
+        except subprocess.CalledProcessError:
+            forced_run_died = True
+        old_kept_until_done = forced_run_died and (props_dir / "old.bin").is_file() and (props_dir / "p_second.bin").is_file()
+        state["die"] = False
+        paths_module.ensure_streamedpedprops_extracted(force=True)
+        replaced_when_done = sorted(item.name for item in props_dir.iterdir()) == ["p_first.bin", "p_second.bin"]
+        forced_no_leftovers = sorted(item.name for item in atomic_root.glob("props_extracted.*")) == []
+        stuck_dir = atomic_root / "stuck.extracting"
+        stuck_dir.mkdir()
+
+        def _cannot_remove(*_args, **_kwargs) -> None:
+            raise PermissionError("in use")
+
+        paths_module.shutil.rmtree = _cannot_remove
+        try:
+            paths_module.fresh_work_dir(stuck_dir)
+            dirty_dir_refused = False
+        except PermissionError:
+            dirty_dir_refused = True
+    finally:
+        paths_module.shutil.rmtree = real_rmtree
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+    forced_ok = left_alone and old_kept_until_done and replaced_when_done and forced_no_leftovers and dirty_dir_refused
+    return print_status_result(
+        i18n.translate("tests.deploy_props_published_whole"),
+        first_run_died and nothing_looks_done and published and no_leftovers and forced_ok,
+    )
+
+
+def check_props_batch_and_whole_folder(tmp_root: Path) -> bool:
+    """The shared props archive is repacked and installed whichever ped of a batch is last, and the x64v is never rebuilt
+    from a folder an interrupted extraction left incomplete."""
+    import restore_vanilla_helper
+
+    batch_root = tmp_root / "props_batch"
+    x64v_dir, props_dir = batch_root / "x64v_extracted", batch_root / "props_extracted"
+    props_rel, players_rel = "models/cdimages/streamedpedprops.rpf", "models/cdimages/streamedpeds_players.rpf"
+    for relative_path in (props_rel, players_rel):
+        (x64v_dir / relative_path).parent.mkdir(parents=True, exist_ok=True)
+        (x64v_dir / relative_path).write_bytes(b"A")
+    props_dir.mkdir(parents=True, exist_ok=True)
+    (props_dir / "p_example.bin").write_bytes(b"p")
+    game_x64v, game_x64e = batch_root / "mods" / "x64v.rpf", batch_root / "mods" / "x64e.rpf"
+    rpf_paths = {
+        "streamedpedprops_rpf_relative": Path(props_rel), "streamedpeds_rpf_relative": Path(players_rel),
+        "streamedpedprops_extracted": props_dir, "x64v_extracted": x64v_dir,
+    }
+    props_location = {"ped_format": "componentpeds", "prop_targets": [{"inner_rpf_rel": props_rel}]}
+    plain_location = {"ped_format": "componentpeds"}
+    entries = {
+        name: {"location": props_location if name == "ig_props" else plain_location}
+        for name in ("ig_props", "ig_plain", "ig_other", "ig_inside")
+    }
+    ped_info = {
+        "outer_rpf_name": "x64e.rpf", "outer_game_rpf": game_x64e, "inner_rpf_file": batch_root / "inner.rpf",
+        "inner_extracted_dir": batch_root / "inner", "outer_modded_rpf": batch_root / "x64e_modded.rpf",
+        "outer_extracted_dir": batch_root / "x64e_extracted", "dlc_override_specs": [],
+    }
+    inside_info = dict(ped_info, outer_rpf_name="x64v.rpf", outer_extracted_dir=x64v_dir, outer_game_rpf=game_x64v)  # a ped inside the x64v
+    infos = {"ig_inside": inside_info}
+    repack_paths = {
+        "streamedpedprops_rpf_file": x64v_dir / props_rel, "streamedpedprops_extracted_dir": props_dir,
+        "x64v_modded_rpf_file": batch_root / "x64v_modded.rpf", "x64v_extracted_dir": x64v_dir, "target_x64v_rpf_path": game_x64v,
+    }
+    flags: list = []
+    stages: list = []
+    installs: list = []
+    guard_calls: list = []
+
+    class _StopAfterInstall(Exception):
+        """Raised by the archive check that follows the installs: the rest of the deploy needs the game folder."""
+
+    def _record_entry(_ped, _entry, **kwargs) -> list:
+        flags.append(kwargs.get("force_props_repack"))
+        return [game_x64e]
+
+    def _stop_after_install(_archive) -> dict:
+        raise _StopAfterInstall()
+
+    def _deploy(ped_name: str, **kwargs) -> None:
+        try:
+            npc_registry_helper.repack_and_deploy_npc_entry(ped_name, plain_entry, **kwargs)
+        except _StopAfterInstall:
+            pass
+
+    saved = _patch_attributes([
+        (npc_registry_helper.project_paths, "get_project_root", lambda: batch_root),
+        (npc_registry_helper.project_paths, "get_rage_cli", lambda: "rage"),
+        (npc_registry_helper.project_paths, "get_rpf_paths", lambda: rpf_paths),
+        (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": entries}),
+        (npc_registry_helper, "get_npc_staging_paths", lambda ped_name, *_args, **_kwargs: infos.get(ped_name, ped_info)),
+        (npc_registry_helper, "repack_and_deploy_npc_entry", _record_entry),
+        (repack_helper, "preflight_protagonist_guard", lambda: guard_calls.append(1)),
+    ])
+    try:
+        for batch in (["ig_props", "ig_plain"], ["ig_plain", "ig_props"], ["ig_plain", "ig_other"]):
+            restore_vanilla_helper.repack_and_deploy_built_peds(batch)
+        props_flag_follows_the_batch = flags == [True, True, False]
+        (x64v_dir / players_rel).unlink()  # an interrupted extraction: nothing of a batch with a ped inside the x64v is installed
+        batch_refused = False
+        try:
+            restore_vanilla_helper.repack_and_deploy_built_peds(["ig_inside", "ig_plain"])
+        except deploy_safety_helper.IncompleteStagingError:
+            batch_refused = True
+        batch_refused = batch_refused and flags == [True, True, False]  # the deploy of the last ped never started
+        (x64v_dir / players_rel).write_bytes(b"A")
+        other_dir = batch_root / "other_x64v"  # a ped inside another x64v folder, after a props ped whose own checks pass
+        (other_dir / props_rel).parent.mkdir(parents=True, exist_ok=True)
+        (other_dir / props_rel).write_bytes(b"A")
+        infos["ig_inside"] = dict(inside_info, outer_extracted_dir=other_dir)
+        later_ped_refused = False
+        try:
+            restore_vanilla_helper.repack_and_deploy_built_peds(["ig_props", "ig_inside", "ig_plain"])
+        except deploy_safety_helper.IncompleteStagingError:
+            later_ped_refused = True
+        later_ped_refused = later_ped_refused and flags == [True, True, False]
+        infos["ig_inside"] = inside_info
+        shutil.rmtree(props_dir)  # the batch needs props that are not there
+        props_gone_refused = False
+        try:
+            restore_vanilla_helper.repack_and_deploy_built_peds(["ig_props", "ig_plain"])
+        except deploy_safety_helper.IncompleteStagingError:
+            props_gone_refused = True
+        props_gone_refused = props_gone_refused and flags == [True, True, False]
+        props_dir.mkdir(parents=True, exist_ok=True)
+        (props_dir / "p_example.bin").write_bytes(b"p")
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+
+    plain_entry = {"location": plain_location}
+    saved = _patch_attributes([
+        (ped_damage_helper, "inspect_rpf7_archive_limits", _stop_after_install),
+        (npc_registry_helper.project_paths, "get_rage_cli", lambda: "rage"),
+        (npc_registry_helper.project_paths, "get_rpf_paths", lambda: rpf_paths),
+        (npc_registry_helper, "get_npc_staging_paths", lambda ped_name, *_args, **_kwargs: infos.get(ped_name, ped_info)),
+        (npc_registry_helper, "sync_nested_players_archive", lambda *_args, **_kwargs: False),
+        (repack_helper, "_load_repack_paths", lambda: repack_paths),
+        (repack_helper, "preflight_protagonist_guard", lambda: guard_calls.append(1)),
+        (repack_helper, "repack_single_rpf_stage", lambda _dest, _source, label, _cli: stages.append(label)),
+        (repack_helper, "install_archive_to_game", lambda _source, dest, _label: installs.append(Path(dest))),
+    ])
+    try:
+        guard_calls.clear()
+        _deploy("ig_plain")
+        plain_stages, plain_installs = list(stages), list(installs)
+        stages.clear()
+        installs.clear()
+        guard_calls.clear()
+        _deploy("ig_plain", force_props_repack=True)
+        props_stages, props_installs, props_guarded = list(stages), list(installs), bool(guard_calls)
+        stages.clear()
+        installs.clear()
+        (x64v_dir / players_rel).unlink()  # an interrupted extraction: the props archive there, the players one not
+        refused_message = ""
+        try:
+            _deploy("ig_plain", force_props_repack=True)
+        except deploy_safety_helper.IncompleteStagingError as refusal:
+            refused_message = str(refusal)
+        nothing_was_packed = not stages and not installs
+        moved_aside = batch_root / "x64v_moved_aside"
+        x64v_dir.rename(moved_aside)  # the folder gone altogether (what the old message told to do): a refusal, never a silent skip
+        absent_refused = False
+        try:
+            _deploy("ig_plain", force_props_repack=True)
+        except deploy_safety_helper.IncompleteStagingError:
+            absent_refused = True
+        absent_refused = absent_refused and not stages and not installs
+        moved_aside.rename(x64v_dir)
+        (x64v_dir / players_rel).write_bytes(b"A")
+        shutil.rmtree(props_dir)  # props needed by the deploy, staging gone: a refusal, not a silent skip
+        props_staging_refused = False
+        try:
+            _deploy("ig_plain", force_props_repack=True)
+        except deploy_safety_helper.IncompleteStagingError:
+            props_staging_refused = True
+        props_staging_refused = props_staging_refused and not stages and not installs
+        props_dir.mkdir(parents=True, exist_ok=True)
+        (props_dir / "p_example.bin").write_bytes(b"p")
+        inside_refused = False
+        (x64v_dir / props_rel).unlink()
+        infos["ig_plain"] = inside_info  # now the ped itself is inside the x64v: its own outer repack is the one to refuse
+        try:
+            _deploy("ig_plain")
+        except deploy_safety_helper.IncompleteStagingError:
+            inside_refused = True
+        inside_refused = inside_refused and not stages and not installs
+        infos.pop("ig_plain")
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+    cli_source = Path(npc_registry_helper.__file__).parent.joinpath("universal_gtav_cli.py").read_text(encoding="utf-8")
+    deploys_the_batch_props = (
+        plain_installs == [game_x64e] and not any("props" in label for label in plain_stages)
+        and props_installs == [game_x64v, game_x64e] and props_guarded
+        and any("streamedpedprops.rpf" in label for label in props_stages) and any("outer x64v.rpf" in label for label in props_stages)
+    )
+    refused_the_folder = (
+        str(x64v_dir) in refused_message and "streamedpeds_players.rpf" in refused_message and nothing_was_packed
+        and absent_refused and inside_refused and batch_refused and later_ped_refused and props_gone_refused and props_staging_refused
+        and "IncompleteStagingError" in cli_source
+        and "streamedpedprops_extracted_dir.is_dir() and any(streamedpedprops_extracted_dir.iterdir())" in Path(repack_helper.__file__).read_text(encoding="utf-8")
+        and "ensure_streamedpedprops_extracted(force=force_reextract)" in Path(npc_registry_helper.__file__).parent.joinpath("setup_first_run.py").read_text(encoding="utf-8")
+        and 'x64v_ok = (rpf_paths_cfg["x64v_extracted"] / rpf_paths_cfg["streamedpeds_rpf_relative"]).is_file()' in Path(npc_registry_helper.__file__).parent.joinpath("setup_first_run.py").read_text(encoding="utf-8")  # the diagnosis never starts the vanilla First-Run over an installed x64v
+        and "assert_x64v_folder_ready(x64v_extracted_dir)" in Path(repack_helper.__file__).read_text(encoding="utf-8")  # the full deploy
+    )
+    return print_status_result(
+        i18n.translate("tests.deploy_props_batch_and_folder"), props_flag_follows_the_batch and deploys_the_batch_props and refused_the_folder
+    )
+
+
 def check_no_backup_switch_everywhere(repo_root: Path) -> bool:
     """`--no-backup` exists on every deploy entry point, in the Unity command and under the advanced options."""
     tools_dir = Path(deploy_safety_helper.__file__).parent
@@ -819,7 +1243,7 @@ def check_no_backup_switch_everywhere(repo_root: Path) -> bool:
         all(i18n.MESSAGES.get(key, {}).get(lang) for lang in ("en", "ja", "pt"))
         for key in (
             "deploy.guard_protagonists", "deploy.backup_start", "deploy.backup_skip_same", "deploy.backup_disabled",
-            "deploy.backup_no_space", "deploy.backup_pruned", "deploy.cli_no_backup", "paths.streamedpedprops_not_found",
+            "deploy.backup_no_space", "deploy.backup_pruned", "deploy.cli_no_backup", "paths.streamedpedprops_not_found", "deploy.x64v_folder_incomplete",
         )
     )
     editor_dir = repo_root / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
@@ -845,7 +1269,8 @@ def check_deploy_safety(tmp_root: Path, repo_root: Path) -> bool:
     backup_passed = all([
         check_deploy_backup(tmp_root), check_restore_undo(tmp_root), check_restore_flow_and_candidates(tmp_root),
         check_early_backup_and_refusals(tmp_root), check_batch_backup_and_space_scope(tmp_root),
-        check_location_and_extraction_estimate(tmp_root),
+        check_location_and_extraction_estimate(tmp_root), check_props_first_slot(tmp_root),
+        check_props_batch_and_whole_folder(tmp_root), check_props_extraction_is_published_whole(tmp_root),
     ])
     switch_passed = check_no_backup_switch_everywhere(repo_root)
     return guard_passed and backup_passed and switch_passed
