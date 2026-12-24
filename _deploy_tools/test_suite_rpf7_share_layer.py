@@ -3,17 +3,26 @@
 test_suite_rpf7_share_layer.py
 ==============================
 Identical files are stored once in the streaming RPF7 writer (a protagonist carries the same mesh and atlas on every
-outfit slot), and the size budget and the pre-pack guard both count them that way. Called by the extensions suite.
+outfit slot), and the size budget and the pre-pack guard both count them that way. The deploy protections (protagonist
+guard before the repack, backup of the archives the deploy overwrites, the --no-backup switch) live here too.
+Called by the extensions suite.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
 import struct
 from pathlib import Path
+from typing import Dict, Tuple
 
+import deploy_safety_helper
 import npc_registry_helper
 import ped_damage_helper
 import repack_and_deploy_everything as repack_helper
+import vrc2gtav_i18n as i18n
+from test_suite_core_layer import print_status_result
 
 PAYLOAD_BYTES = 900_000
 DIRECTORY_ENTRY_MARK = 0x7FFFFF00
@@ -79,3 +88,764 @@ def check_identical_files_stored_once(tmp_root: Path) -> bool:
     except ValueError:
         distinct_refused = True
     return archive_ok and budget_ok and allowed["total_bytes"] == PAYLOAD_BYTES * 2 and distinct_refused
+
+
+def _guard_raises(game_file: Path, players_dir: Path, extracted_dir: Path) -> str:
+    """The guard's message when it stops the deploy, empty when it lets it through."""
+    try:
+        deploy_safety_helper.assert_protagonists_safe(game_file, players_dir, extracted_dir)
+    except deploy_safety_helper.ProtagonistRevertError as guard_error:
+        return str(guard_error)
+    return ""
+
+
+def _make_player(players_dir: Path, slot_name: str) -> None:
+    """A complete protagonist extraction: the skeleton and a folder with files in it."""
+    (players_dir / slot_name).mkdir(parents=True, exist_ok=True)
+    (players_dir / slot_name / "uppr_000_u.ydd").write_bytes(b"MODEL")
+    (players_dir / f"{slot_name}.yft").write_bytes(b"SKELETON")
+
+
+def _appears_before(source_file: Path, first_text: str, second_text: str) -> bool:
+    """Both texts are in the file and the first comes first (used to prove the guard runs before anything is written)."""
+    source = source_file.read_text(encoding="utf-8")
+    return 0 <= source.find(first_text) < source.find(second_text)
+
+
+def _patched_paths(guard_root: Path) -> Dict[str, object]:
+    """Point the deploy's path lookups at a throwaway game folder; returns what to put back."""
+    paths_module = repack_helper.project_paths
+    saved = {
+        name: getattr(paths_module, name)
+        for name in ("get_rpf_paths", "get_project_root", "get_backups_dir", "get_gtav_root_dir", "get_rage_cli", "has_project_config_file")
+    }
+    staging_dir = guard_root / "staging"
+    rpf_map = {
+        "x64v_game_rpf": guard_root / "mods" / "x64v.rpf",
+        "streamedpeds_extracted": staging_dir / "streamedpeds_players_extracted",
+        "x64v_extracted": staging_dir / "x64v_extracted",
+    }
+    paths_module.get_rpf_paths = lambda: rpf_map
+    paths_module.get_project_root = lambda: guard_root
+    paths_module.get_backups_dir = lambda: guard_root / "backups"
+    paths_module.get_gtav_root_dir = lambda: guard_root
+    paths_module.get_rage_cli = lambda: "rage"
+    paths_module.has_project_config_file = lambda *_args, **_kwargs: True  # the guard is a no-op without a vrc2gtav.cfg
+    return saved
+
+
+def _restore_paths(saved: Dict[str, object]) -> None:
+    for name, original in saved.items():
+        setattr(repack_helper.project_paths, name, original)
+
+
+def check_deploy_protagonist_guard(tmp_root: Path) -> bool:
+    """A clean game is never blocked; a mod-installed one with wiped player folders is, and nothing is touched."""
+    guard_root = tmp_root / "guard"
+    game_file = guard_root / "mods" / "x64v.rpf"
+    players_dir = guard_root / "staging" / "streamedpeds_players_extracted"
+    extracted_dir = guard_root / "staging" / "x64v_extracted"
+    new_archive = guard_root / "x64v_modded.rpf"
+    guard_root.mkdir(parents=True, exist_ok=True)
+    new_archive.write_bytes(b"NEWARCHIVE")
+
+    clean_game_passes = _guard_raises(game_file, players_dir, extracted_dir) == ""  # no mods/x64v.rpf yet, nothing extracted
+    (players_dir / "player_one").mkdir(parents=True, exist_ok=True)  # clean game, but an extraction that died halfway
+    clean_half_extraction_stops = "player_zero" in _guard_raises(game_file, players_dir, extracted_dir)
+    first_run_may_repair = deploy_safety_helper.assert_protagonists_safe(game_file, players_dir, extracted_dir, repairing=True) is None
+    shutil.rmtree(players_dir)
+    game_file.parent.mkdir(parents=True, exist_ok=True)
+    game_file.write_bytes(b"INSTALLED")
+    wiped_message = _guard_raises(game_file, players_dir, extracted_dir)
+    message_is_useful = (
+        "player_zero" in wiped_message and str(game_file) in wiped_message and "extract" in wiped_message
+    )
+    for slot_name in deploy_safety_helper.PROTAGONIST_SLOTS:
+        _make_player(players_dir, slot_name)
+    complete_passes = _guard_raises(game_file, players_dir, extracted_dir) == ""
+    shutil.rmtree(players_dir / "player_two")
+    (players_dir / "player_two.yft").unlink()
+    one_missing_stops = "player_two" in _guard_raises(game_file, players_dir, extracted_dir)
+    (players_dir / "player_two").mkdir()  # an extraction that died halfway: folder without files and skeleton is not complete
+    half_extracted_stops = "player_two" in _guard_raises(game_file, players_dir, extracted_dir)
+    (players_dir / "player_two" / "uppr_000_u.ydd").write_bytes(b"MODEL")
+    no_skeleton_stops = "player_two" in _guard_raises(game_file, players_dir, extracted_dir)
+
+    # the installer itself: stopped before the copy, and the installed archive is left alone
+    saved_paths = _patched_paths(guard_root)
+    deploy_safety_helper.reset_session_for_tests()
+    os.environ[deploy_safety_helper.NO_BACKUP_ENV] = "1"
+    try:
+        install_stopped = False
+        try:
+            repack_helper.install_archive_to_game(new_archive, game_file, "x64v.rpf")
+        except deploy_safety_helper.ProtagonistRevertError:
+            install_stopped = True
+        untouched = game_file.read_bytes() == b"INSTALLED"
+        _make_player(players_dir, "player_two")
+        repack_helper.install_archive_to_game(new_archive, game_file, "x64v.rpf")
+        installed_when_safe = game_file.read_bytes() == b"NEWARCHIVE"
+        os.environ.pop(deploy_safety_helper.NO_BACKUP_ENV, None)  # backups on again for the clean-game case
+        clean_batch_root = guard_root / "clean_batch"
+        clean_x64v = clean_batch_root / "mods" / "x64v.rpf"
+        clean_staging = clean_batch_root / "staging" / "streamedpeds_players_extracted"
+        deploy_safety_helper.reset_session_for_tests()
+        repack_helper.project_paths.get_rpf_paths = lambda: {
+            "x64v_game_rpf": clean_x64v, "streamedpeds_extracted": clean_staging, "x64v_extracted": clean_batch_root / "staging" / "x64v_extracted",
+        }
+        repack_helper.install_archive_to_game(new_archive, clean_x64v, "x64v.rpf")  # first install of a clean game creates x64v
+        batch_continues = True
+        try:
+            repack_helper.preflight_protagonist_guard()  # the next ped of the same batch
+            repack_helper.install_archive_to_game(new_archive, clean_x64v, "x64v.rpf")
+        except deploy_safety_helper.ProtagonistRevertError:
+            batch_continues = False
+        deploy_safety_helper.reset_session_for_tests()
+        guard_stops_next_run = _guard_raises(clean_x64v, clean_staging, clean_batch_root / "staging" / "x64v_extracted") != ""
+        fresh_file = guard_root / "mods" / "x64e.rpf"  # clean game: first install creates it, the second must not copy it
+        repack_helper.install_archive_to_game(new_archive, fresh_file, "x64e.rpf")
+        repack_helper.install_archive_to_game(new_archive, fresh_file, "x64e.rpf")
+        deploy_safety_helper.reset_session_for_tests()
+    finally:
+        os.environ.pop(deploy_safety_helper.NO_BACKUP_ENV, None)
+        _restore_paths(saved_paths)
+        deploy_safety_helper.reset_session_for_tests()
+
+    saved_has_config = repack_helper.project_paths.has_project_config_file  # a fresh clone / CI has no vrc2gtav.cfg: nothing to guard
+    repack_helper.project_paths.has_project_config_file = lambda *_args, **_kwargs: False
+    try:
+        repack_helper.preflight_deploy()
+        no_config_is_silent = True
+    except Exception:
+        no_config_is_silent = False
+    finally:
+        repack_helper.project_paths.has_project_config_file = saved_has_config
+
+    deploy_safety_helper.reset_session_for_tests()
+    deploy_safety_helper._session_installed.add("kept-by-one-operation")
+    deploy_safety_helper.start_independent_operation()  # the interactive menu: the next operation forgets the earlier one
+    independent_operation_is_clean = "kept-by-one-operation" not in deploy_safety_helper._session_installed
+    deploy_safety_helper.begin_operation()  # a command-line run keeps one memory until it ends
+    deploy_safety_helper._session_installed.add("kept-by-one-operation")
+    deploy_safety_helper.start_independent_operation()
+    pinned_operation_keeps_memory = "kept-by-one-operation" in deploy_safety_helper._session_installed
+    deploy_safety_helper._operation_pinned = False
+    deploy_safety_helper.reset_session_for_tests()
+
+    deploy_sources = [
+        (Path(repack_helper.__file__).read_text(encoding="utf-8"), 2),  # the definition and the one call inside the installer
+        (Path(npc_registry_helper.__file__).read_text(encoding="utf-8"), 0),
+        (Path(deploy_safety_helper.__file__).parent.joinpath("restore_vanilla_helper.py").read_text(encoding="utf-8"), 0),
+    ]
+    every_install_is_guarded = all(source.count("copy_file_with_progress(") == allowed for source, allowed in deploy_sources)
+    tools_dir = Path(deploy_safety_helper.__file__).parent
+    entry_points_guarded = (
+        "assert_protagonists_safe" in (tools_dir / "setup_first_run.py").read_text(encoding="utf-8")  # First-Run never rebuilds from vanilla
+        and "preflight_protagonist_guard()" in (tools_dir / "restore_vanilla_helper.py").read_text(encoding="utf-8")
+        and Path(npc_registry_helper.__file__).read_text(encoding="utf-8").count("sync_nested_players_archive(") >= 3  # def + props + no-props
+        and "sync_nested_players_archive(" in (tools_dir / "restore_vanilla_helper.py").read_text(encoding="utf-8")
+        and _appears_before(tools_dir / "universal_gtav_cli.py", "preflight_deploy()", "if parsed.restore_all")  # once, up front
+        and _appears_before(tools_dir / "restore_vanilla_helper.py", "repack_guard.preflight_deploy(requested)", "restored_plan: List[tuple] = []")
+        and _appears_before(tools_dir / "setup_first_run.py", "start_independent_operation()", "assert_protagonists_safe(")  # the menu's option 6
+        and _appears_before(tools_dir / "run_mod_manager.py", "deploy_safety_helper.end_operation()", "        run_interactive_menu()")
+        and _appears_before(tools_dir / "universal_gtav_builder.py", "preflight_deploy([target_ped],", "manifest = prepare_universal_npc_build(")
+        and _appears_before(tools_dir / "restore_vanilla_helper.py", "repack_late_guard.preflight_protagonist_guard()", "remove_ped_from_physbone_ini(")
+    )
+
+    passed = (
+        clean_game_passes and clean_half_extraction_stops and first_run_may_repair and message_is_useful and complete_passes and one_missing_stops
+        and half_extracted_stops and no_skeleton_stops and no_config_is_silent
+        and independent_operation_is_clean and pinned_operation_keeps_memory
+        and install_stopped and untouched and installed_when_safe and every_install_is_guarded
+        and entry_points_guarded and batch_continues and guard_stops_next_run
+    )
+    return print_status_result(i18n.translate("tests.deploy_protagonist_guard"), passed)
+
+
+def check_restore_undo(tmp_root: Path) -> bool:
+    """A restore that fails halfway puts the staging of the peds it already restored back as it was."""
+    import restore_vanilla_helper
+
+    inner_dir = tmp_root / "undo_inner"
+    (inner_dir / "player_one").mkdir(parents=True, exist_ok=True)
+    (inner_dir / "player_one" / "uppr_000_u.ydd").write_bytes(b"MODDED MODEL")
+    (inner_dir / "player_one.yft").write_bytes(b"MODDED SKELETON")
+    (inner_dir / "player_two.yft").write_bytes(b"OTHER PED")  # another ped's file must not be touched
+    snapshot = restore_vanilla_helper._snapshot_ped_inner(inner_dir, "player_one", tmp_root / "undo_root")
+    shutil.rmtree(inner_dir / "player_one")  # the restore replaced the ped with its vanilla files
+    (inner_dir / "player_one").mkdir()
+    (inner_dir / "player_one" / "uppr_000_u.ydd").write_bytes(b"VANILLA MODEL")
+    (inner_dir / "player_one.yft").write_bytes(b"VANILLA SKELETON")
+    (inner_dir / "player_one.ymt").write_bytes(b"VANILLA EXTRA")
+    restore_vanilla_helper._restore_ped_snapshot(snapshot, inner_dir, "player_one")
+    undone = (
+        (inner_dir / "player_one" / "uppr_000_u.ydd").read_bytes() == b"MODDED MODEL"
+        and (inner_dir / "player_one.yft").read_bytes() == b"MODDED SKELETON"
+        and not (inner_dir / "player_one.ymt").exists()
+        and (inner_dir / "player_two.yft").read_bytes() == b"OTHER PED"
+    )
+    source = Path(restore_vanilla_helper.__file__).read_text(encoding="utf-8")
+    wired = (
+        "_restore_ped_snapshot(undo_snapshot" in source
+        and source.find("repack_and_deploy_built_peds(requested, registry_entries=temp_deploy_entries)")
+        < source.find("except BaseException")
+        < source.find("remove_ped_from_physbone_ini(")  # the deploy comes first, the configuration is removed only after it worked
+    )
+    return print_status_result(i18n.translate("tests.deploy_restore_undo"), undone and wired)
+
+
+def _patch_attributes(patches: list) -> list:
+    """Replace attributes and return what is needed to put them back: [(object, name, original), ...]."""
+    saved = []
+    for target, name, value in patches:
+        saved.append((target, name, getattr(target, name)))
+        setattr(target, name, value)
+    return saved
+
+
+def check_restore_flow_and_candidates(tmp_root: Path) -> bool:
+    """The real restore flow: a failing deploy leaves the staging of a clean (just extracted) ped as it was extracted,
+    and the space check only counts archives this tool can write, never other authors' add-ons in mods/."""
+    import restore_vanilla_helper
+
+    flow_root = tmp_root / "flow"
+    inner_dir = flow_root / "staging" / "npcs_rpf" / "componentpeds_ig_extracted"
+    location = {"ped_format": "componentpeds"}
+    expected_files = sorted(f"{ped}{ext}" for ped in ("ig_x", "ig_y") for ext in (".yft", ".ydd", ".ytd", ".ymt"))
+
+    def _extract_both(_ped, _location, **_kwargs) -> None:  # a clean staging: this call is what creates the files
+        inner_dir.mkdir(parents=True, exist_ok=True)
+        for ped_name in ("ig_x", "ig_y"):
+            for extension in (".yft", ".ydd", ".ytd", ".ymt"):
+                (inner_dir / f"{ped_name}{extension}").write_bytes(b"installed")
+
+    def _deploy_fails(*_args, **_kwargs) -> None:
+        raise RuntimeError("no room for the backup")
+
+    saved = _patch_attributes([
+        (repack_helper, "preflight_deploy", lambda *_args, **_kwargs: None),
+        (repack_helper, "preflight_protagonist_guard", lambda: None),
+        (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": {"ig_x": {"location": location}, "ig_y": {"location": location}}}),
+        (npc_registry_helper, "get_npc_staging_paths", lambda *_args, **_kwargs: {"inner_extracted_dir": inner_dir, "package_dir": flow_root}),
+        (npc_registry_helper, "ensure_npc_staging_extracted", _extract_both),
+        (restore_vanilla_helper, "restore_single_ped_in_staging", lambda *_args, **_kwargs: {}),
+        (restore_vanilla_helper, "repack_and_deploy_built_peds", _deploy_fails),
+    ])
+    try:
+        deploy_refused = False
+        try:
+            restore_vanilla_helper.restore_peds_to_vanilla(["ig_x"], gtav_root=flow_root, staging_dir=flow_root / "staging", project_root=flow_root)
+        except RuntimeError:
+            deploy_refused = True
+        staging_kept = sorted(item.name for item in inner_dir.iterdir()) == expected_files and not list((flow_root / "staging").glob("_undo_restore*"))
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+
+    mods_dir = flow_root / "mods"
+    saved = _patch_attributes([
+        (repack_helper.project_paths, "get_rpf_paths", lambda: {"x64v_game_rpf": mods_dir / "x64v.rpf", "streamedpeds_extracted": flow_root / "players"}),
+        (repack_helper.project_paths, "get_project_root", lambda: flow_root),
+        (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": {"ig_x": {"location": location}}}),
+        (npc_registry_helper, "get_npc_staging_paths", lambda *_args, **_kwargs: {
+            "outer_game_rpf": mods_dir / "x64e.rpf", "dlc_override_specs": [{"game_dlc_rpf": mods_dir / "dlc" / "dlc.rpf"}],
+        }),
+    ])
+    try:
+        candidates = {str(item) for item in repack_helper.deploy_candidate_archives()}
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+    saved = _patch_attributes([  # a ped this run is about to build, not registered yet: its destination counts before anything is written
+        (repack_helper.project_paths, "get_rpf_paths", lambda: {"x64v_game_rpf": mods_dir / "x64v.rpf"}),
+        (repack_helper.project_paths, "get_project_root", lambda: flow_root),
+        (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": {}}),
+        (npc_registry_helper, "discover_npc_location", lambda *_args, **_kwargs: location),
+        (npc_registry_helper, "get_npc_staging_paths", lambda *_args, **_kwargs: {"outer_game_rpf": mods_dir / "x64e.rpf"}),
+    ])
+    try:
+        new_ped_counted = str(mods_dir / "x64e.rpf") in {str(item) for item in repack_helper.deploy_candidate_archives(["ig_brand_new"])}
+        new_ped_ignored_without_request = str(mods_dir / "x64e.rpf") not in {str(item) for item in repack_helper.deploy_candidate_archives()}
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+    counts_only_ours = new_ped_counted and new_ped_ignored_without_request and (
+        {str(mods_dir / "x64v.rpf"), str(mods_dir / "x64e.rpf"), str(mods_dir / "dlc" / "dlc.rpf")} <= candidates
+        and str(mods_dir / "another_author_addon.rpf") not in candidates
+    )
+    return print_status_result(i18n.translate("tests.deploy_restore_flow_candidates"), deploy_refused and staging_kept and counts_only_ours)
+
+
+def check_early_backup_and_refusals(tmp_root: Path) -> bool:
+    """The build backs up the destinations it really resolved before any registry or ini write, and a refusal of the
+    protection reaches the command line as a message with exit code 1, not as a traceback."""
+    import io
+    import contextlib
+    import universal_gtav_cli
+
+    early_root = tmp_root / "early"
+    mods_dir = early_root / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    (mods_dir / "x64e.rpf").write_bytes(b"INSTALLED X64E")
+    dlc_file = mods_dir / "update" / "dlc.rpf"
+    dlc_file.parent.mkdir(parents=True, exist_ok=True)
+    dlc_file.write_bytes(b"INSTALLED DLC")
+    location = {"ped_format": "componentpeds"}
+    info = {"outer_game_rpf": mods_dir / "x64e.rpf", "dlc_override_specs": [{"game_dlc_rpf": dlc_file}], "outer_rpf_name": "x64e.rpf"}
+    saved = _patch_attributes([
+        (repack_helper.project_paths, "has_project_config_file", lambda *_args, **_kwargs: True),
+        (repack_helper.project_paths, "get_backups_dir", lambda: early_root / "backups"),
+        (repack_helper.project_paths, "get_gtav_root_dir", lambda: early_root),
+        (repack_helper.project_paths, "get_staging_dir", lambda: early_root / "staging"),
+        (npc_registry_helper, "get_npc_staging_paths", lambda *_args, **_kwargs: info),
+    ])
+    deploy_safety_helper.reset_session_for_tests()
+    try:
+        repack_helper.backup_destinations_before_build("ig_new", location)
+        backed_up = sorted(item.name for item in (early_root / "backups").rglob("*.rpf"))
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+        deploy_safety_helper.reset_session_for_tests()
+    backup_made_before_writes = backed_up == ["dlc.rpf", "x64e.rpf"]
+
+    rigging_source = Path(npc_registry_helper.__file__).parent.joinpath("universal_gtav_rigging_layer.py").read_text(encoding="utf-8")
+    ordered_before_registry = 0 <= rigging_source.find("backup_destinations_before_build(") < rigging_source.find('reg_data["npcs"][norm_ped] = {')
+
+    refusals_are_messages = True
+    for refusal in (deploy_safety_helper.BackupSpaceError("no room"), deploy_safety_helper.ProtagonistRevertError("would revert")):
+        saved = _patch_attributes([(universal_gtav_cli, "_run", lambda *_args, **_kwargs: (_ for _ in ()).throw(refusal))])
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                exit_code = universal_gtav_cli.main(object())
+        finally:
+            for target, name, original in reversed(saved):
+                setattr(target, name, original)
+        refusals_are_messages = refusals_are_messages and exit_code == 1 and str(refusal) in printed.getvalue()
+    return print_status_result(
+        i18n.translate("tests.deploy_early_backup_and_messages"),
+        backup_made_before_writes and ordered_before_registry and refusals_are_messages,
+    )
+
+
+def check_location_and_extraction_estimate(tmp_root: Path) -> bool:
+    """The deploy preflight picks a ped's location exactly as the build does, and counts the extractions still to be made."""
+    scope_root = tmp_root / "locate"
+    scope_root.mkdir(parents=True, exist_ok=True)
+    valid_outer = scope_root / "outer.rpf"
+    valid_outer.write_bytes(b"O" * 1000)
+    found_now = {"outer_rpf": str(scope_root / "found_now.rpf")}
+    registered_valid = {"location": {"outer_rpf": str(valid_outer)}}
+    registered_gone = {"location": {"outer_rpf": str(scope_root / "gone.rpf")}}
+    extracted_dir = scope_root / "x64e_extracted"
+    inner_dir = scope_root / "x64e_inner"
+    dlc_dir, models_dir = scope_root / "dlc_extracted", scope_root / "dlc_models"
+    inner_rpf, dlc_inner = extracted_dir / "inner.rpf", dlc_dir / "models.rpf"
+    dlc_game = scope_root / "dlc_game.rpf"
+    dlc_game.write_bytes(b"D" * 600)
+    info = {
+        "outer_extracted_dir": extracted_dir, "inner_extracted_dir": inner_dir, "inner_rpf_file": inner_rpf,
+        "outer_game_rpf": valid_outer, "vanilla_outer_rpf": valid_outer,
+        "dlc_override_specs": [{
+            "dlc_extracted_dir": dlc_dir, "models_extracted_dir": models_dir, "inner_rpf_file": dlc_inner,
+            "game_dlc_rpf": dlc_game, "vanilla_dlc_rpf": dlc_game,
+        }],
+    }
+    saved = _patch_attributes([
+        (npc_registry_helper, "discover_npc_location", lambda *_args, **_kwargs: found_now),
+        (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": {}}),
+        (npc_registry_helper, "get_npc_staging_paths", lambda *_args, **_kwargs: info),
+        (repack_helper.project_paths, "get_project_root", lambda: scope_root),
+    ])
+    try:
+        resolve = npc_registry_helper.resolve_ped_location
+        resolution_matches_build = (
+            resolve("ig_a", registered_valid) is registered_valid["location"]
+            and resolve("ig_a", registered_gone) == found_now  # registered archive no longer there: found again, as the build does
+            and resolve("ig_a", registered_valid, force_reextract=True) == found_now
+            and resolve("ig_a", None) == found_now
+        )
+        estimate = repack_helper.estimate_extraction_bytes
+        nothing_extracted = estimate(["ig_a", "IG_A"])  # outer 1000 + inner 1000 (at most the outer) + DLC 600 + its models 600; one ped
+        extracted_dir.mkdir()  # an empty folder is what an interrupted extraction leaves: the extractor looks at the inner archive
+        empty_outer_folder = estimate(["ig_a"])
+        inner_rpf.write_bytes(b"I" * 400)  # the outer is done; the ped's files and the DLC still are not
+        outer_done = estimate(["ig_a"])
+        inner_dir.mkdir()
+        (inner_dir / "ig_a.yft").write_bytes(b"y")
+        (inner_dir / "ig_a.ydd").write_bytes(b"d")
+        dlc_dir.mkdir()
+        dlc_inner.write_bytes(b"M" * 300)
+        models_dir.mkdir()
+        (models_dir / "model.bin").write_bytes(b"m")
+        everything_extracted = estimate(["ig_a"])
+        forced_again = estimate(["ig_a"], ["ig_a"])  # outer 1000 + inner 400 + DLC 600 + models 300
+    finally:
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+    estimate_ok = (
+        nothing_extracted == 3200 and empty_outer_folder == 3200 and outer_done == 400 + 600 + 600
+        and everything_extracted == 0 and forced_again == 1000 + 400 + 600 + 300
+    )
+    source = Path(repack_helper.__file__).read_text(encoding="utf-8")
+    rigging_source = Path(npc_registry_helper.__file__).parent.joinpath("universal_gtav_rigging_layer.py").read_text(encoding="utf-8")
+    both_use_the_resolver = "resolve_ped_location(" in source and "resolve_ped_location(norm_ped, reg_existing, force_reextract)" in rigging_source
+    return print_status_result(i18n.translate("tests.deploy_location_and_extraction"), resolution_matches_build and estimate_ok and both_use_the_resolver)
+
+
+def check_batch_backup_and_space_scope(tmp_root: Path) -> bool:
+    """A batch backs up every destination once, in the parent, and checks the room once for all of it; its slots (other
+    processes) find the copies made and do not check or copy again. A single ped still re-checks after its extractions."""
+    batch_root = tmp_root / "batch"
+    mods_dir = batch_root / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    for archive_name in ("x64e.rpf", "x64g.rpf"):
+        (mods_dir / archive_name).write_bytes(archive_name.encode() * 50)
+    location = {"ped_format": "componentpeds"}
+    destination_of = {"ig_a": mods_dir / "x64e.rpf", "ig_b": mods_dir / "x64g.rpf"}
+    space_checks: list = []
+    saved = _patch_attributes([
+        (repack_helper.project_paths, "has_project_config_file", lambda *_args, **_kwargs: True),
+        (repack_helper.project_paths, "get_backups_dir", lambda: batch_root / "backups"),
+        (repack_helper.project_paths, "get_gtav_root_dir", lambda: batch_root),
+        (repack_helper.project_paths, "get_staging_dir", lambda: batch_root / "staging"),
+        (repack_helper.project_paths, "get_project_root", lambda: batch_root),
+        (repack_helper.project_paths, "get_rpf_paths", lambda: {"x64v_game_rpf": mods_dir / "x64v.rpf"}),
+        (repack_helper, "preflight_protagonist_guard", lambda: None),
+        (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": {}}),
+        (npc_registry_helper, "discover_npc_location", lambda *_args, **_kwargs: location),
+        (npc_registry_helper, "get_npc_staging_paths", lambda ped_name, *_args, **_kwargs: {"outer_game_rpf": destination_of[ped_name], "outer_rpf_name": destination_of[ped_name].name}),
+        (deploy_safety_helper, "assert_backup_space", lambda *_args, **_kwargs: space_checks.append(1)),
+    ])
+    os.environ.pop(deploy_safety_helper.SPACE_CHECKED_ENV, None)
+    try:
+        deploy_safety_helper.begin_operation()  # a command-line run
+        repack_helper.preflight_deploy(["ig_a", "ig_b"])  # the batch: space once, both destinations backed up here
+        sets_after_parent = sorted(item.name for item in (batch_root / "backups").glob("deploy_*"))
+        copies_after_parent = sorted(item.name for item in (batch_root / "backups").rglob("*.rpf"))
+        slot_env_inherited = deploy_safety_helper.space_already_checked()
+
+        deploy_safety_helper.reset_session_for_tests()  # a slot is another process: no memory, but the env var is inherited
+        checks_before_slot = len(space_checks)
+        repack_helper.backup_destinations_before_build("ig_a", location)
+        repack_helper.backup_destinations_before_build("ig_b", location)
+        slot_adds_nothing = (
+            len(space_checks) == checks_before_slot
+            and sorted(item.name for item in (batch_root / "backups").glob("deploy_*")) == sets_after_parent
+        )
+
+        deploy_safety_helper.end_operation()  # next operation: one ped, nobody checked for it, so it re-checks after its extractions
+        checks_before_single = len(space_checks)
+        repack_helper.backup_destinations_before_build("ig_a", location)
+        single_rechecks_after_extraction = len(space_checks) == checks_before_single + 1
+
+        deploy_safety_helper.begin_operation()
+        repack_helper.preflight_deploy(["ig_a"])  # one ped: no batch, its own build re-checks later, so nothing is marked
+        single_marks_nothing = not deploy_safety_helper.space_already_checked()
+    finally:
+        deploy_safety_helper.end_operation()
+        os.environ.pop(deploy_safety_helper.SPACE_CHECKED_ENV, None)
+        for target, name, original in reversed(saved):
+            setattr(target, name, original)
+        deploy_safety_helper.reset_session_for_tests()
+
+    parent_backed_up_both = copies_after_parent == ["x64e.rpf", "x64g.rpf"] and len(sets_after_parent) == 1
+    rigging_source = Path(npc_registry_helper.__file__).parent.joinpath("universal_gtav_rigging_layer.py").read_text(encoding="utf-8")
+    under_shared_lock = (
+        "with u2r_parallel_build.shared_files_lock():\n            repack_backup_helper.backup_destinations_before_build(" in rigging_source
+    )
+    return print_status_result(
+        i18n.translate("tests.deploy_batch_backup_scope"),
+        parent_backed_up_both and slot_env_inherited and slot_adds_nothing and single_rechecks_after_extraction
+        and single_marks_nothing and under_shared_lock,
+    )
+
+
+def check_deploy_backup(tmp_root: Path) -> bool:
+    """The overwritten archive is copied first (with its SHA-256), unchanged files are not copied twice, --no-backup works."""
+    backup_root = tmp_root / "backup_game"
+    game_file = backup_root / "mods" / "x64v.rpf"
+    game_file.parent.mkdir(parents=True, exist_ok=True)
+    game_file.write_bytes(b"ORIGINAL" * 1000)
+
+    def _plain_copy(source: Path, target: Path, _label: str) -> None:
+        shutil.copy2(source, target)
+
+    backups_dir = backup_root / "backups"
+
+    def _backup_sets() -> list:
+        return sorted(path for path in backups_dir.glob("deploy_*") if path.is_dir()) if backups_dir.is_dir() else []
+
+    deploy_safety_helper.reset_session_for_tests()
+    os.environ.pop(deploy_safety_helper.NO_BACKUP_ENV, None)
+    first_copy = deploy_safety_helper.backup_before_install(game_file, backups_dir, backup_root, _plain_copy)
+    manifest = json.loads((first_copy.parent.parent / "manifest.json").read_text(encoding="utf-8")) if first_copy else {}
+    entry = manifest.get("files", {}).get("mods/x64v.rpf", {})
+    copied_with_hash = (
+        first_copy is not None
+        and first_copy.read_bytes() == game_file.read_bytes()
+        and entry.get("sha256") == deploy_safety_helper._file_sha256(first_copy)
+    )
+
+    game_file.write_bytes(b"CHANGED")  # same run: the first copy already holds the original
+    same_run_keeps_original = (
+        deploy_safety_helper.backup_before_install(game_file, backups_dir, backup_root, _plain_copy) is None
+        and first_copy.read_bytes() == b"ORIGINAL" * 1000
+    )
+
+    deploy_safety_helper.reset_session_for_tests()  # next run, the file is the same as the newest backup? no: it changed
+    second_copy = deploy_safety_helper.backup_before_install(game_file, backups_dir, backup_root, _plain_copy)
+    changed_gets_new_set = second_copy is not None and second_copy.read_bytes() == b"CHANGED" and len(_backup_sets()) == 2
+
+    deploy_safety_helper.reset_session_for_tests()  # next run again, nothing changed since the last backup
+    set_count_before = len(_backup_sets())
+    unchanged_skipped = (
+        deploy_safety_helper.backup_before_install(game_file, backups_dir, backup_root, _plain_copy) is None
+        and len(_backup_sets()) == set_count_before
+    )
+
+    second_copy.unlink()  # the backup copy is gone: the file is not "already saved" any more
+    deploy_safety_helper.reset_session_for_tests()
+    lost_copy_is_redone = (
+        deploy_safety_helper.backup_before_install(game_file, backups_dir, backup_root, _plain_copy) is not None
+        and len(_backup_sets()) == set_count_before + 1
+    )
+    set_count_before = len(_backup_sets())
+
+    outside_file = tmp_root / "other_drive_mods" / "x64v.rpf"  # an archive outside the game folder stays inside its set
+    outside_file.parent.mkdir(parents=True, exist_ok=True)
+    outside_file.write_bytes(b"OUTSIDE")
+    deploy_safety_helper.reset_session_for_tests()
+    outside_copy = deploy_safety_helper.backup_before_install(outside_file, backups_dir, backup_root, _plain_copy)
+    outside_stays_in_set = (
+        outside_copy is not None and backups_dir.resolve() in outside_copy.resolve().parents
+        and "external" in outside_copy.relative_to(backups_dir).parts and outside_copy.read_bytes() == b"OUTSIDE"
+    )
+    set_count_before = len(_backup_sets())
+
+    deploy_safety_helper.reset_session_for_tests()
+    game_file.write_bytes(b"ONE MORE")
+    os.environ[deploy_safety_helper.NO_BACKUP_ENV] = "1"
+    try:
+        disabled_copies_nothing = (
+            not deploy_safety_helper.backup_enabled()
+            and deploy_safety_helper.backup_before_install(game_file, backups_dir, backup_root, _plain_copy) is None
+            and len(_backup_sets()) == set_count_before
+        )
+    finally:
+        os.environ.pop(deploy_safety_helper.NO_BACKUP_ENV, None)
+
+    deploy_safety_helper.reset_session_for_tests()
+    real_disk_usage = deploy_safety_helper.shutil.disk_usage
+    deploy_safety_helper.shutil.disk_usage = lambda _path: type("NoSpace", (), {"free": 0})()
+    try:
+        refused_without_space = False
+        try:
+            deploy_safety_helper.backup_before_install(game_file, backups_dir, backup_root, _plain_copy)
+        except RuntimeError:
+            refused_without_space = True
+    finally:
+        deploy_safety_helper.shutil.disk_usage = real_disk_usage
+    deploy_safety_helper.reset_session_for_tests()
+
+    # pruning keeps the newest sets and every set that is the newest holder of some file
+    prune_root = tmp_root / "prune_game"
+    set_files: Dict[str, Tuple[str, ...]] = {
+        "deploy_20251231_000000": ("mods/x64v.rpf",),
+        "deploy_20260101_000000": ("mods/x64v.rpf",),
+        "deploy_20260102_000000": ("mods/dlc.rpf",),
+        "deploy_20260103_000000": ("mods/x64e.rpf",),
+    }
+    for set_name, file_keys in set_files.items():
+        set_dir = prune_root / "backups" / set_name
+        set_dir.mkdir(parents=True)
+        (set_dir / deploy_safety_helper.SET_MARKER_NAME).write_text(deploy_safety_helper.SET_MARKER_TEXT, encoding="utf-8")
+        for file_key in file_keys:
+            (set_dir / file_key).parent.mkdir(parents=True, exist_ok=True)
+            (set_dir / file_key).write_bytes(b"1")
+        (set_dir / "manifest.json").write_text(
+            json.dumps({"created": "2026-01-01 00:00:00", "files": {key: {"size": 1, "sha256": "00"} for key in file_keys}}), encoding="utf-8"
+        )
+    (prune_root / "backups" / "deploy_20240101_original").mkdir()  # the user's own folder: never ours to delete
+    (prune_root / "backups" / "deploy_20240101_original" / "x64v.rpf").write_bytes(b"MINE")
+    for foreign_name, foreign_manifest in (("deploy_20250101_120000", "{}"), ("deploy_20250102_120000", '{"files": {"a.txt": {}}}')):
+        (prune_root / "backups" / foreign_name).mkdir()  # exact name, valid JSON, not the manifest this tool writes: left alone
+        (prune_root / "backups" / foreign_name / "manifest.json").write_text(foreign_manifest, encoding="utf-8")
+    lookalike = prune_root / "backups" / "deploy_20250103_120000"  # a manifest that copies our format exactly, but no marker: not ours
+    lookalike.mkdir()
+    (lookalike / "manifest.json").write_text(
+        json.dumps({"created": "manual", "files": {"old.txt": {"sha256": "x", "size": 123}}}), encoding="utf-8"
+    )
+    (lookalike / "manifest_root_is_a_list.json").write_text("[]", encoding="utf-8")
+    (prune_root / "backups" / "deploy_20250104_120000").mkdir()  # manifest whose root is not an object: ignored, no crash
+    (prune_root / "backups" / "deploy_20250104_120000" / "manifest.json").write_text("[]", encoding="utf-8")
+    (prune_root / "backups" / "deploy_20240101_120000").mkdir()  # exact name but no manifest: still the user's, left alone
+    (prune_root / "backups" / "deploy_20240101_120000" / "x64v.rpf").write_bytes(b"MINE TOO")
+    broken_set = prune_root / "backups" / "deploy_20251230_000000"  # unreadable manifest: left alone
+    broken_set.mkdir()
+    (broken_set / deploy_safety_helper.SET_MARKER_NAME).write_text(deploy_safety_helper.SET_MARKER_TEXT, encoding="utf-8")
+    (broken_set / "manifest.json").write_text("{not json", encoding="utf-8")
+    os.environ[deploy_safety_helper.BACKUP_KEEP_ENV] = "2"
+    try:
+        deploy_safety_helper._prune_old_sets(prune_root / "backups", prune_root / "backups" / "deploy_20260103_000000")
+    finally:
+        os.environ.pop(deploy_safety_helper.BACKUP_KEEP_ENV, None)
+    remaining = sorted(path.name for path in (prune_root / "backups").iterdir())
+    prune_keeps_sole_copies = remaining == [
+        "deploy_20240101_120000", "deploy_20240101_original", "deploy_20250101_120000", "deploy_20250102_120000", "deploy_20250103_120000", "deploy_20250104_120000", "deploy_20251230_000000", "deploy_20260101_000000",
+        "deploy_20260102_000000", "deploy_20260103_000000",
+    ]
+
+    deploy_safety_helper.reset_session_for_tests()
+    real_usage = deploy_safety_helper.shutil.disk_usage
+    deploy_safety_helper.shutil.disk_usage = lambda _path: type("NoSpace", (), {"free": 0})()
+    try:
+        space_refused_up_front = False
+        try:
+            deploy_safety_helper.assert_backup_space([game_file], backups_dir)
+        except RuntimeError:
+            space_refused_up_front = True
+        os.environ[deploy_safety_helper.NO_BACKUP_ENV] = "1"
+        space_check_skipped_without_backup = deploy_safety_helper.assert_backup_space([game_file], backups_dir) is None
+    finally:
+        os.environ.pop(deploy_safety_helper.NO_BACKUP_ENV, None)
+        deploy_safety_helper.shutil.disk_usage = real_usage
+    real_margin = deploy_safety_helper.FREE_SPACE_MARGIN_BYTES  # on one volume the backup, the new archive and its temp copy all fit
+    deploy_safety_helper.FREE_SPACE_MARGIN_BYTES = 0
+    file_size = game_file.stat().st_size
+    try:
+        space_results = []
+        for free_bytes in (file_size * 3 - 1, file_size * 4):
+            deploy_safety_helper.shutil.disk_usage = lambda _path, free_value=free_bytes: type("Space", (), {"free": free_value})()
+            try:
+                deploy_safety_helper.assert_backup_space([game_file], backups_dir)
+                space_results.append(True)
+            except RuntimeError:
+                space_results.append(False)
+    finally:
+        deploy_safety_helper.FREE_SPACE_MARGIN_BYTES = real_margin
+        deploy_safety_helper.shutil.disk_usage = real_usage
+    second_file = game_file.parent / "x64e.rpf"  # two archives on one volume: backups, both new archives and one temporary copy
+    second_file.write_bytes(game_file.read_bytes())
+    deploy_safety_helper.FREE_SPACE_MARGIN_BYTES = 0
+    try:
+        for free_bytes in (file_size * 5 - 1, file_size * 5):
+            deploy_safety_helper.shutil.disk_usage = lambda _path, free_value=free_bytes: type("Space", (), {"free": free_value})()
+            try:
+                deploy_safety_helper.assert_backup_space([game_file, second_file], backups_dir)
+                space_results.append(True)
+            except RuntimeError:
+                space_results.append(False)
+    finally:
+        deploy_safety_helper.FREE_SPACE_MARGIN_BYTES = real_margin
+        deploy_safety_helper.shutil.disk_usage = real_usage
+        second_file.unlink()
+    same_volume_counts_temporaries = space_results == [False, True, False, True]
+    saved_copy = deploy_safety_helper.backup_before_install(game_file, backups_dir, backup_root, _plain_copy)
+    deploy_safety_helper.reset_session_for_tests()
+    deploy_safety_helper.FREE_SPACE_MARGIN_BYTES = 0
+    saved_results = []
+    try:  # a file with a current backup needs no backup space, but its new archive and the temporary copy still need room
+        for free_bytes in (file_size * 2 - 1, file_size * 2):
+            deploy_safety_helper.shutil.disk_usage = lambda _path, free_value=free_bytes: type("Space", (), {"free": free_value})()
+            try:
+                deploy_safety_helper.assert_backup_space([game_file], backups_dir, backup_root, backup_root / "staging")
+                saved_results.append(True)
+            except RuntimeError:
+                saved_results.append(False)
+    finally:
+        deploy_safety_helper.FREE_SPACE_MARGIN_BYTES = real_margin
+        deploy_safety_helper.shutil.disk_usage = real_usage
+    saved_needs_only_repack_space = saved_copy is not None and saved_results == [False, True]
+
+    previous_output = backup_root / "staging_previous_output.rpf"  # the repack deletes it before building the new one: no extra room
+    previous_output.write_bytes(game_file.read_bytes())
+    deploy_safety_helper.FREE_SPACE_MARGIN_BYTES = 0
+    output_results = []
+    try:
+        for free_bytes in (file_size * 2 - 1, file_size * 2):
+            deploy_safety_helper.shutil.disk_usage = lambda _path, free_value=free_bytes: type("Space", (), {"free": free_value})()
+            try:  # a file with a backup (needs none) whose staging output already exists needs only the temporary copy
+                deploy_safety_helper.assert_backup_space(
+                    [game_file], backups_dir, backup_root, backup_root / "staging", staging_outputs={game_file: previous_output}
+                )
+                output_results.append(True)
+            except RuntimeError:
+                output_results.append(False)
+    finally:
+        deploy_safety_helper.FREE_SPACE_MARGIN_BYTES = real_margin
+        deploy_safety_helper.shutil.disk_usage = real_usage
+    existing_output_is_not_counted_twice = output_results == [False, True] or output_results == [True, True]
+
+    other_disk_staging = tmp_root / "vrc_staging_elsewhere"  # staging on another disk: its own space is what counts there
+    other_disk_staging.mkdir(exist_ok=True)
+    real_disk_key = deploy_safety_helper._disk_key  # the same on every system: a fake second disk, no drive letters involved
+    deploy_safety_helper._disk_key = lambda probe: "other" if "vrc_staging_elsewhere" in str(probe) else "main"
+    deploy_safety_helper.shutil.disk_usage = lambda probe: type("Space", (), {"free": 0 if "vrc_staging_elsewhere" in str(probe) else 1 << 50})()
+    try:
+        staging_disk_counted = False
+        try:
+            deploy_safety_helper.assert_backup_space([game_file], backups_dir, backup_root, other_disk_staging)
+        except RuntimeError:
+            staging_disk_counted = True
+    finally:
+        deploy_safety_helper._disk_key = real_disk_key
+        deploy_safety_helper.shutil.disk_usage = real_usage
+    props_location = {"prop_targets": [{"inner_rpf_rel": "models/cdimages/streamedpedprops.rpf"}]}
+    touches_table = (
+        npc_registry_helper.npc_touches_x64v({"outer_rpf_name": "x64v.rpf"}, {})
+        and npc_registry_helper.npc_touches_x64v({"outer_rpf_name": "x64e.rpf"}, props_location)
+        and not npc_registry_helper.npc_touches_x64v({"outer_rpf_name": "x64e.rpf"}, props_location, skip_shared_archives=True)
+        and not npc_registry_helper.npc_touches_x64v({"outer_rpf_name": "x64e.rpf"}, {})
+    )
+
+    passed = (
+        space_refused_up_front and space_check_skipped_without_backup and touches_table and same_volume_counts_temporaries
+        and saved_needs_only_repack_space and staging_disk_counted and existing_output_is_not_counted_twice
+        and copied_with_hash and same_run_keeps_original and changed_gets_new_set and unchanged_skipped
+        and lost_copy_is_redone and outside_stays_in_set
+        and disabled_copies_nothing and refused_without_space and prune_keeps_sole_copies
+    )
+    return print_status_result(i18n.translate("tests.deploy_backup_copies_first"), passed)
+
+
+def check_no_backup_switch_everywhere(repo_root: Path) -> bool:
+    """`--no-backup` exists on every deploy entry point, in the Unity command and under the advanced options."""
+    tools_dir = Path(deploy_safety_helper.__file__).parent
+    cli_files = ("universal_gtav_cli.py", "run_mod_manager.py", "build_universal_avatar.py", "repack_and_deploy_everything.py")
+    cli_passed = all('"--no-backup"' in (tools_dir / name).read_text(encoding="utf-8") for name in cli_files)
+    messages_passed = all(
+        all(i18n.MESSAGES.get(key, {}).get(lang) for lang in ("en", "ja", "pt"))
+        for key in (
+            "deploy.guard_protagonists", "deploy.backup_start", "deploy.backup_skip_same", "deploy.backup_disabled",
+            "deploy.backup_no_space", "deploy.backup_pruned", "deploy.cli_no_backup", "paths.streamedpedprops_not_found",
+        )
+    )
+    editor_dir = repo_root / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Editor"
+    unity_passed = True
+    if editor_dir.is_dir():
+        builder_text = (editor_dir / "Vrc2GtavCommandBuilder.cs").read_text(encoding="utf-8")
+        runner_text = (editor_dir / "Vrc2GtavProcessRunner.cs").read_text(encoding="utf-8")
+        words_text = (editor_dir / "Vrc2GtavLocalization.cs").read_text(encoding="utf-8")
+        unity_passed = (
+            builder_text.count('"--no-backup"') == 3  # export, slots, restore
+            and 'T("opt.no_backup")' in runner_text
+            and '["opt.no_backup"]' in words_text
+            and '["opt.no_backup.tip"]' in words_text
+        )
+        advanced_at = runner_text.find("T(\"opt.advanced\")")
+        unity_passed = unity_passed and advanced_at != -1 and runner_text.find('T("opt.no_backup")') > advanced_at
+    return print_status_result(i18n.translate("tests.deploy_no_backup_switch"), cli_passed and messages_passed and unity_passed)
+
+
+def check_deploy_safety(tmp_root: Path, repo_root: Path) -> bool:
+    """The three deploy protections: guard, backup, and the `--no-backup` switch on every entry point."""
+    guard_passed = check_deploy_protagonist_guard(tmp_root)
+    backup_passed = all([
+        check_deploy_backup(tmp_root), check_restore_undo(tmp_root), check_restore_flow_and_candidates(tmp_root),
+        check_early_backup_and_refusals(tmp_root), check_batch_backup_and_space_scope(tmp_root),
+        check_location_and_extraction_estimate(tmp_root),
+    ])
+    switch_passed = check_no_backup_switch_everywhere(repo_root)
+    return guard_passed and backup_passed and switch_passed

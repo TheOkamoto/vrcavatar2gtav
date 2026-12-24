@@ -1228,6 +1228,46 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "コライダーによる押し出し後も PhysBone の角度制限が保たれ、髪が制限を超えて開かない",
         "pt": "O empurrão do colisor mantém o limite de ângulo do PhysBone, e o cabelo não abre além dele",
     },
+    "tests.deploy_protagonist_guard": {
+        "en": "The deploy stops before it brings the vanilla protagonists back, and never blocks a clean game",
+        "ja": "デプロイはバニラの主人公に戻る前に停止し、クリーンなゲームでは止まらない",
+        "pt": "O deploy para antes de trazer os protagonistas vanilla de volta, e nunca bloqueia um jogo limpo",
+    },
+    "tests.deploy_backup_copies_first": {
+        "en": "The archive the deploy overwrites is backed up first (with its SHA-256), once, and --no-backup skips it",
+        "ja": "デプロイが上書きするアーカイブは先に (SHA-256 付きで) 一度だけバックアップされ、--no-backup で省略できる",
+        "pt": "O arquivo que o deploy sobrescreve ganha backup antes (com SHA-256), uma vez só, e --no-backup pula",
+    },
+    "tests.deploy_no_backup_switch": {
+        "en": "--no-backup exists in every deploy command and in the Unity advanced options, in the three languages",
+        "ja": "--no-backup がすべてのデプロイコマンドと Unity の詳細オプションに、3 言語で存在する",
+        "pt": "--no-backup existe em todos os comandos de deploy e nas opções avançadas do Unity, nas três línguas",
+    },
+    "tests.deploy_restore_undo": {
+        "en": "A restore that fails halfway puts the already restored peds back as they were in staging",
+        "ja": "復元が途中で失敗した場合、復元済みの ped はステージングで元の状態に戻される",
+        "pt": "Uma restauração que falha no meio devolve ao staging os peds já restaurados como estavam",
+    },
+    "tests.deploy_restore_flow_candidates": {
+        "en": "A restore whose deploy fails leaves a freshly extracted staging intact, and the space check counts only archives this tool writes",
+        "ja": "デプロイに失敗した復元は展開直後のステージングをそのまま残し、容量チェックはこのツールが書き込むアーカイブだけを数える",
+        "pt": "Uma restauração cujo deploy falha deixa intacto o staging recém-extraído, e a conta de espaço só considera arquivos que a ferramenta grava",
+    },
+    "tests.deploy_early_backup_and_messages": {
+        "en": "The build backs up the real destinations before it writes the registry or ini files, and a refusal is a message with exit code 1",
+        "ja": "ビルドはレジストリや ini を書き込む前に実際の出力先をバックアップし、拒否は終了コード 1 のメッセージとして表示される",
+        "pt": "O build faz o backup dos destinos reais antes de gravar o registro ou os ini, e uma recusa chega como mensagem com código de saída 1",
+    },
+    "tests.deploy_batch_backup_scope": {
+        "en": "A batch backs up every destination once in the parent and checks the room once; its slots copy and check nothing again",
+        "ja": "バッチは親プロセスで全出力先を一度だけバックアップして容量も一度だけ確認し、各スロットは再コピーも再確認もしない",
+        "pt": "Um lote faz o backup de todos os destinos uma vez no processo pai e confere o espaço uma vez; os slots não copiam nem conferem de novo",
+    },
+    "tests.deploy_location_and_extraction": {
+        "en": "The deploy preflight picks a ped's location exactly as the build does and counts the extractions still to be made",
+        "ja": "デプロイ事前チェックはビルドと同じ方法で ped の場所を決め、これから行う展開の容量も数える",
+        "pt": "O preflight do deploy escolhe a localização do ped exatamente como o build e conta as extrações que ainda faltam",
+    },
     "tests.u2r_install_keeps_others": {
         "en": "Installing one character keeps the others' Immobile type and hair joint counts",
         "ja": "キャラクター1体のインストールで他の Immobile タイプと髪の関節数が保たれる",

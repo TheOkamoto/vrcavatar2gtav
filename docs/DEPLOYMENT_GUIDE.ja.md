@@ -185,6 +185,19 @@ GTA V の硬い PBR 陰影や肌のぼかし処理をアニメ調トゥーン描
 
 ---
 
+### 6.1 デプロイが `staging/` から読むもの・主人公ガード・バックアップ
+
+- **デプロイは `staging/` の中身をそのままインストールします。** `mods/` に入る `x64v.rpf` は `staging/x64v_extracted` から作り直され、主人公は `staging/streamedpeds_players_extracted` (NPC・DLC 用のほかの `*_extracted` フォルダも同様) にしかありません。基準は First-Run が展開したバニラのアーカイブで、現在インストール済みの `mods/x64v.rpf` ではありません。
+- **`staging/` を消して NPC をビルドすると、主人公の MOD が元に戻ります。** クリーンなゲームなら問題ありません。First-Run がバニラのアーカイブからすべて展開し、最初のデプロイで `mods/x64v.rpf` が作られます。すでに MOD があるゲームで `streamedpeds_players_extracted` がないと、バニラの `player_zero` / `player_one` / `player_two` に戻ってしまいます。
+- **主人公ガード。** ゲームにインストールするすべてのコマンド (ビルダー、復元、マネージャー、`repack_and_deploy_everything.py`) は、何かを書き込む前に、`mods/x64v.rpf` がまだ存在しないか、3 人の主人公のステージングフォルダがあることを確認し、そうでなければ理由を表示して中止します。`x64e` だけにある NPC を含むすべてのデプロイが対象なので、拒否された実行がレジストリや `.ini` を中途半端に変更することはありません。First-Run が完了したクリーンなゲームでは止まりません。展開が途中で中断された場合は First-Run の再実行を求め、First-Run が修復します。`--force-setup` (First-Run) は意図的に `staging/` をバニラのアーカイブから作り直し、ガードを省略します。その場合はバックアップが保護になります (`--no-backup` では以前の状態が失われます)。拒否されたときの修復に First-Run を使わないでください(バニラから展開されます)。導入済みのアーカイブから展開して再度デプロイしてください:
+  1. `rage extract -o staging/x64v_extracted <GTA V>/mods/x64v.rpf`
+  2. `rage extract -o staging/streamedpeds_players_extracted staging/x64v_extracted/models/cdimages/streamedpeds_players.rpf`
+- **バニラへの復元** は、先にアーカイブをゲームへ導入し、成功してから `.ini` とレジストリのエントリを削除します。途中で失敗した場合、復元済みの ped のステージングの主なファイルは元に戻ります (props と DLC の展開は元に戻りません)。
+- **バックアップ (既定で有効)。** デプロイが上書きするアーカイブ (`x64v.rpf`、`x64e.rpf`、DLC の `dlc.rpf`) は、先に `backups/deploy_<日付>_<時刻>/` にコピーされ、SHA-256 が `manifest.json` に記録されます。直近のバックアップから変わっていないファイルは再コピーせず、新しい 3 セットと、あるファイルの最新コピーを持つ古いセットだけを残します (`VRC2GTAV_BACKUP_KEEP` で 3 を変更可)。対象はアーカイブのみで、デプロイが同期する `.asi` / `.ini` は含みません。ファイルサイズ + 1 GiB の空き容量が必要です (ゲーム・`staging/`・`backups/` が同じドライブにある場合は、新しいアーカイブとその一時コピー分も必要)。足りない場合は、何も変更する前に停止して知らせます。ビルドが上書きするアーカイブを把握した時点 (展開の後、レジストリや `.ini` を書き込む前) でそれらをバックアップするため、容量不足による拒否は最初の書き込みより前になります。バッチ (複数の ped) では親プロセスが先に容量を確認して全バックアップを作り、各スロットはそれを繰り返しません。最初のチェックは一度だけ、最悪のケース (このツールがインストールするアーカイブ (cfg のもの、`x64v`、DLC、登録済み NPC のアーカイブ) のうち前回のバックアップ以降に変わったもの。`mods/` にある他の作者のアドオンは数えません。これからステージングに行う展開 (それぞれ元のアーカイブとほぼ同じ大きさ) も数えます) で行います。`x64e` + `x64v` + `x64g` の合計は 6 GB を超えることがあります。
+- **バックアップなし。** `--no-backup` (`universal_gtav_builder.py`、`build_universal_avatar.py`、`run_mod_manager.py`、`repack_and_deploy_everything.py`) か、Unity パネルの **バックアップなし** (*詳細オプション*) でコピーと、その時間・容量のコストを省けます。ガードはどちらの場合も有効です。`VRC2GTAV_NO_BACKUP=1` を設定するとすべての子プロセスで同じ効果になります。
+- ガードが監視するのは `x64v.rpf` 内の主人公です。DLC アーカイブ (`mppatchesng`、`patchday3ng`、`patchday4ng`) にはガードがありません。そのステージングを削除すると First-Run がバニラの DLC から再作成するため、`staging/` を整理するときは残すか、導入済みの DLC から展開してください。そこではバックアップが安全網です。
+- ヒント: ビルダーの進捗バーは、出力をパイプせず `VRC2GTAV_LOG_FILE` にログファイルを指定したときだけ表示されます。
+
 ## 7. RPF7 再パック・セカンダリ容量制御・`ERR_GEN_ZLIB_2` の防止
 
 [`scripts/common_tools/repack_and_deploy_everything.py`](../scripts/common_tools/repack_and_deploy_everything.py) は `GTA5.exe` 非改変のまま `--keys` 読み取り専用抽出で各アーカイブを再パックし、次のバイナリ保護を適用します:
@@ -258,6 +271,7 @@ Unity エクスポーターも同じフラグで実行します。**生成され
 | `--target-character NAME` | `vrc2gtav.cfg` から解決する `michael` / `franklin` / `trevor` エイリアス |
 | `--slots-json FILE` | 1 回の実行で複数の ped→アバター スロット |
 | `--no-deploy / --no-repack` | ビルドのみ / RPF7 を再パックせずにデプロイ |
+| `--no-backup` | デプロイが上書きする前にゲームのアーカイブを `backups/` にコピーしない (既定で有効、6.1 参照) |
 | `--atlas-only / --skip-atlas` | テクスチャアトラスのみ / 前回のアトラスを再利用 |
 | `--force-reextract` | `.zip` / `.unitypackage` を再展開 |
 | `--atlas-size N / --normal-size N / --secondary-atlas-size N` | アトラスサイズ（既定 `2048`、ノーマル `0` = 既定、`≤64` = フラット） |
@@ -344,7 +358,7 @@ python scripts/common_tools/repack_and_deploy_everything.py
 | **Modular Avatar** (v1.18.7) | `bd_` (Nadena) | Unity (`waifuv4`) 上での衣装/ヘアー非破壊構築 | [GitHub](https://github.com/bdunderscore/modular-avatar) / [Site](https://modular-avatar.nadena.dev/) |
 | **Blender** (4.0.2) | Blender Foundation | リギング・ウェイト転送・ブレンドシェイプ・確認レンダー | [公式サイト](https://www.blender.org/) |
 | **Sollumz** (v2.9.0) | `Skylumz`, `Colton`, `alexguirre` | GTA V `.ydd` / `.yft` / XML 入出力用 Blender アドオン | [GitHub](https://github.com/Sollumz/Sollumz) / [Docs](https://docs.sollumz.org/) |
-| **rage-cli** (`rage` 0.28.1) | `VIRUXE` | `.rpf` 展開・再パック、`--mips 1` `.ytd` 構築、RAGE レンダー | [GitHub](https://github.com/VIRUXE/rage-cli) |
+| **rage-cli** (`rage` 0.31.1) | `VIRUXE` | `.rpf` 展開・再パック、`--mips 1` `.ytd` 構築、RAGE レンダー | [GitHub](https://github.com/VIRUXE/rage-cli) |
 | **RageOpenV** | `Chiheb-Bacha` | GTA V で `mods/` から RPF を読み込む `.asi` プラグイン | [GitHub](https://github.com/Chiheb-Bacha/RageOpenV) |
 | **ScriptHookV** | `Alexander Blade` | `GTAVVToon.asi` / `GTAVPhysBones.asi` 用ランタイム Present・ホットキー基盤 | [公式サイト](https://www.dev-c.com/gtav/scripthookv/) |
 | **Ultimate ASI Loader** | `ThirteenAG` | `.asi` 読み込み用プロキシ DLL (`dinput8.dll`) | [GitHub](https://github.com/ThirteenAG/Ultimate-ASI-Loader) |

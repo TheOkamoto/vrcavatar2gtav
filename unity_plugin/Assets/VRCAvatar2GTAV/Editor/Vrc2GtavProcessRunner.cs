@@ -470,6 +470,8 @@ namespace Vrc2Gtav.Editor
             profile.OutlineHull = EditorGUILayout.ToggleLeft(new GUIContent(T("opt.outline_hull"), T("opt.outline_hull_warn")), profile.OutlineHull);
             if (profile.OutlineHull) EditorGUILayout.HelpBox(T("opt.outline_hull_warn"), MessageType.Warning);
             profile.ForceReextract = EditorGUILayout.ToggleLeft(T("opt.force_reextract"), profile.ForceReextract);
+            globalOpts.NoBackup = EditorGUILayout.ToggleLeft(new GUIContent(T("opt.no_backup"), T("opt.no_backup.tip")), globalOpts.NoBackup);
+            if (globalOpts.NoBackup) EditorGUILayout.HelpBox(T("opt.no_backup.tip"), MessageType.Warning);
             if (!globalOpts.PerProtagonistSlots)
             {
                 DrawBackendAndCliPreview(langMode, paths, currentMode, ref showCliPreview, buildPreviewSpec, onBackendModeChanged);

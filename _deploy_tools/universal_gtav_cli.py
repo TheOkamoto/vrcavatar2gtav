@@ -19,6 +19,17 @@ from typing import Any, Dict, List, Optional
 
 def main(builder, *, destination=None) -> int:
     """Run the builder CLI; `builder` is the universal_gtav_builder module that owns the build functions."""
+    import deploy_safety_helper
+
+    try:
+        return _run(builder, destination)
+    except (deploy_safety_helper.ProtagonistRevertError, deploy_safety_helper.BackupSpaceError) as refusal:
+        print(refusal, flush=True)  # a refusal of the deploy protection is a message, not a traceback
+        return 1
+
+
+def _run(builder, destination=None) -> int:
+    """Body of `main`."""
     build_and_deploy_npc_from_source = builder.build_and_deploy_npc_from_source
     run_in_blender_build = builder.run_in_blender_build
     emit_progress_status = builder.emit_progress_status
@@ -50,6 +61,7 @@ def main(builder, *, destination=None) -> int:
     parser.add_argument("--avatar-name", default="", help="Avatar root GameObject to build when --source is a .unity scene or a prefab holding several avatars")
     parser.add_argument("--no-deploy", action="store_true", help="Build into the work folder only; leave the game files untouched")
     parser.add_argument("--no-repack", action="store_true", help="Deploy loose files but skip repacking the RPF7 archive")
+    parser.add_argument("--no-backup", action="store_true", help="Do not copy the game archives into backups/ before the deploy overwrites them (backup is on by default)")
     parser.add_argument("--atlas-only", action="store_true", help="Only build the texture atlas (.dds/.ytd), no Blender export")
     parser.add_argument("--skip-atlas", action="store_true", help="Reuse the atlas from the previous build and only redo the Blender export")
     parser.add_argument("--force-reextract", action="store_true", help="Re-extract the .zip/.unitypackage even if a previous extraction exists")
@@ -94,6 +106,10 @@ def main(builder, *, destination=None) -> int:
     parser.add_argument("--restore-all", action="store_true", help="Restore all modded peds to Rockstar vanilla")
     parser.add_argument("--lang", choices=["auto", "en", "ja", "pt"], default="auto", help="Message language (auto follows the system)")
     parsed = parser.parse_args()
+    if parsed.no_backup:
+        import deploy_safety_helper
+
+        deploy_safety_helper.disable_backup()
 
     resolved_tex_overrides: Dict[str, str] = {}
     if parsed.texture_overrides:
@@ -168,6 +184,18 @@ def main(builder, *, destination=None) -> int:
 
     # A custom destination owns all writes to game files, including restoration.
     local_deploy = should_deploy and destination is None
+    if local_deploy:
+        # once, up front: nothing (registry, ini files, staging) is touched by a run whose deploy would be refused halfway
+        import deploy_safety_helper
+        import repack_and_deploy_everything as repack_guard
+
+        deploy_safety_helper.begin_operation()  # one command-line run = one operation, whatever the number of peds
+        try:
+            repack_guard.preflight_deploy()
+        except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
+            print(guard_error, flush=True)
+            return 1
+
     if parsed.restore_all or parsed.restore_peds:
         if destination is not None:
             return destination(parsed, [])
@@ -252,6 +280,15 @@ def main(builder, *, destination=None) -> int:
         raise ValueError("--target-ped must specify at least one target")
 
     results = []
+    if local_deploy:  # the peds of this run are known now: their archives enter the space check before anything is written
+        import repack_and_deploy_everything as repack_guard_peds
+
+        try:
+            repack_guard_peds.preflight_deploy(ped_targets, ped_targets[:1] if parsed.force_reextract else None)
+        except RuntimeError as guard_error:
+            print(guard_error, flush=True)
+            return 1
+
     built_peds: List[str] = []
     ped_total = max(1, len(ped_targets))
     cli_build_share = 0.82 if should_repack or (destination is not None and should_deploy) else 0.98

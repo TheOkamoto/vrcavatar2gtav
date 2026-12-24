@@ -1633,6 +1633,12 @@ def build_and_deploy_npc_from_source(
     import u2r_parallel_build
     import vrc2gtav_paths as project_paths
 
+    if deploy and not atlas_only:
+        # before the registry, GTAVPhysBones.ini and GTAVView.ini are written: a refused deploy must leave them as they were
+        import repack_and_deploy_everything as repack_guard
+
+        repack_guard.preflight_deploy([target_ped], [target_ped] if force_reextract else None)  # same rule for every deploy, whatever archive the ped lives in
+
     eff_build_share = float(build_share) if build_share is not None else (0.82 if deploy else 0.98)
     manifest = prepare_universal_npc_build(
         source_spec=source_spec,

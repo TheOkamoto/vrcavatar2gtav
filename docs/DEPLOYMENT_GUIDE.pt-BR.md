@@ -197,6 +197,19 @@ Para substituir a iluminação PBR dura e o filtro borrado de pele do GTA V por 
 
 ---
 
+### 6.1 O que o deploy lê do `staging/`, a guarda dos protagonistas e o backup
+
+- **O deploy instala o que o `staging/` contém.** O `x64v.rpf` que chega em `mods/` é remontado de `staging/x64v_extracted`, e os protagonistas só vivem em `staging/streamedpeds_players_extracted` (mais as outras pastas `*_extracted` de NPCs e DLC). A base é o arquivo vanilla extraído pelo First-Run, não o `mods/x64v.rpf` instalado agora.
+- **Apagar o `staging/` e fazer build de NPC desfaz os mods dos protagonistas.** Num jogo limpo isso não faz mal: o First-Run extrai tudo dos arquivos vanilla e o primeiro deploy cria o `mods/x64v.rpf`. Num jogo que já tem mods, a falta do `streamedpeds_players_extracted` traria de volta o `player_zero` / `player_one` / `player_two` do vanilla.
+- **Guarda dos protagonistas.** Todo comando que instala no jogo (builder, restauração, gerenciador, `repack_and_deploy_everything.py`) confere primeiro, antes de gravar qualquer coisa, que o `mods/x64v.rpf` ainda não existe ou que as pastas de staging dos três protagonistas estão lá; senão ele para com uma explicação. Vale para todo deploy, até para um NPC que mora só no `x64e`, e por isso uma execução recusada nunca deixa o registro ou os `.ini` pela metade. Nunca bloqueia um jogo limpo com o First-Run concluído; depois de uma extração interrompida ela pede para rodar o First-Run de novo, e o First-Run conserta. `--force-setup` (o First-Run) refaz o `staging/` a partir dos arquivos vanilla de propósito e pula a guarda: aí o backup é a sua proteção (com `--no-backup` o estado anterior se perde). **Não** rode o First-Run para consertar uma recusa: ele extrai do arquivo vanilla. Extraia do instalado e rode o deploy de novo:
+  1. `rage extract -o staging/x64v_extracted <GTA V>/mods/x64v.rpf`
+  2. `rage extract -o staging/streamedpeds_players_extracted staging/x64v_extracted/models/cdimages/streamedpeds_players.rpf`
+- **Restaurar ao vanilla** instala os arquivos no jogo primeiro e só remove as entradas de `.ini` e do registro depois que deu certo; se um ped falhar no meio, os arquivos principais do staging dos peds já restaurados voltam como estavam (extrações de props e DLC não são desfeitas).
+- **Backup (ligado por padrão).** Cada arquivo que o deploy vai sobrescrever (`x64v.rpf`, `x64e.rpf`, `dlc.rpf` de DLC) é copiado antes para `backups/deploy_<data>_<hora>/`, com o SHA-256 em `manifest.json`. Arquivo que não mudou desde o backup mais recente não é copiado de novo, e só os 3 conjuntos mais novos ficam, mais qualquer conjunto antigo que ainda guarde a cópia mais recente de algum arquivo (`VRC2GTAV_BACKUP_KEEP` muda o 3). Só os arquivos `.rpf` são cobertos, não os `.asi` / `.ini` que o deploy sincroniza. Precisa de espaço livre do tamanho do arquivo mais 1 GiB (quando o jogo, o `staging/` e o `backups/` estão no mesmo disco, também o espaço do arquivo novo e da cópia temporária); senão a execução para e avisa antes de mudar qualquer coisa. Assim que o build sabe quais arquivos vai sobrescrever (depois das extrações, antes de gravar o registro ou qualquer `.ini`) ele faz o backup deles, então uma recusa por falta de espaço ainda vem antes da primeira gravação. Num lote (vários peds) o processo pai confere o espaço e faz todos os backups primeiro, e os slots não os repetem. A checagem do início é feita uma vez, para o pior caso: os arquivos que esta ferramenta instala (os do cfg, o `x64v`, as DLCs e os arquivos dos NPCs registrados) que mudaram desde o último backup; add-ons de outros autores em `mods/` nunca entram na conta. As extrações que ainda faltam fazer no staging (do tamanho do arquivo de onde cada uma sai) entram também. `x64e` + `x64v` + `x64g` juntos passam de 6 GB.
+- **Sem backup.** `--no-backup` (`universal_gtav_builder.py`, `build_universal_avatar.py`, `run_mod_manager.py`, `repack_and_deploy_everything.py`) ou a caixa **Sem backup** no painel do Unity (*Opções Avançadas*) pula a cópia e o custo de tempo e disco. A guarda continua ligada de qualquer jeito. `VRC2GTAV_NO_BACKUP=1` faz o mesmo para todos os processos filhos.
+- A guarda vigia os protagonistas dentro do `x64v.rpf`. As DLCs (`mppatchesng`, `patchday3ng`, `patchday4ng`) não têm guarda: se você apagar o staging delas, o First-Run as recria da DLC vanilla; mantenha-as (ou extraia da DLC instalada) quando limpar o `staging/`. O backup é a rede de segurança ali.
+- Dica: a barra de progresso do builder só aparece quando a saída não passa por pipe e `VRC2GTAV_LOG_FILE` aponta para um arquivo de log.
+
 ## 7. Empacotamento RPF7, Orçamento Secundário e Prevenção do `ERR_GEN_ZLIB_2`
 
 [`scripts/common_tools/repack_and_deploy_everything.py`](../scripts/common_tools/repack_and_deploy_everything.py) empacota `mppatches.rpf`, `mppatchesng_dlc.rpf`, `streamedpeds_players.rpf`, `streamedpedprops.rpf`, `x64v_modded.rpf`, `x64e.rpf`, `x64g.rpf`, `patchday3ng` e `patchday4ng` usando `--keys` somente leitura (sem alterar `GTA5.exe`) e garantindo:
@@ -276,6 +289,7 @@ O exportador do Unity roda exatamente essas flags; abra a **Prévia do Comando G
 | `--target-character NAME` | Apelido `michael` / `franklin` / `trevor` resolvido pelo `vrc2gtav.cfg` |
 | `--slots-json FILE` | Vários slots ped→avatar numa execução |
 | `--no-deploy / --no-repack` | Só construir / instalar sem reempacotar o RPF7 |
+| `--no-backup` | Não copiar os arquivos do jogo para `backups/` antes de o deploy sobrescrevê-los (ligado por padrão, ver 6.1) |
 | `--atlas-only / --skip-atlas` | Só o atlas de texturas / reaproveitar o último atlas |
 | `--force-reextract` | Extrair de novo o `.zip` / `.unitypackage` |
 | `--atlas-size N / --normal-size N / --secondary-atlas-size N` | Tamanhos de atlas (padrão `2048`; normal `0` = padrão, `≤64` = plano) |
@@ -362,7 +376,7 @@ Este repositório contém **apenas scripts de automação em Python, código C# 
 | **Modular Avatar** (v1.18.7) | `bd_` (Nadena) | Montagem não destrutiva de roupas e cabelos no Unity (`waifuv4`) | [GitHub](https://github.com/bdunderscore/modular-avatar) / [Site](https://modular-avatar.nadena.dev/) |
 | **Blender** (4.0.2) | Blender Foundation | Rigging, transferência de pesos, blendshapes e renders | [Site Oficial](https://www.blender.org/) |
 | **Sollumz** (v2.9.0) | `Skylumz`, `Colton`, `alexguirre` | Add-on do Blender para importação/exportação `.ydd` / `.yft` / XML | [GitHub](https://github.com/Sollumz/Sollumz) / [Docs](https://docs.sollumz.org/) |
-| **rage-cli** (`rage` 0.28.1) | `VIRUXE` | Extração/empacotamento `.rpf`, compilação `.ytd` (`--mips 1`) e renders RAGE | [GitHub](https://github.com/VIRUXE/rage-cli) |
+| **rage-cli** (`rage` 0.31.1) | `VIRUXE` | Extração/empacotamento `.rpf`, compilação `.ytd` (`--mips 1`) e renders RAGE | [GitHub](https://github.com/VIRUXE/rage-cli) |
 | **RageOpenV** | `Chiheb-Bacha` | Plugin `.asi` para carregar RPFs em `mods/` no GTA V | [GitHub](https://github.com/Chiheb-Bacha/RageOpenV) |
 | **ScriptHookV** | `Alexander Blade` | Integração Present/hotkey e nativos para `GTAVVToon.asi` e `GTAVPhysBones.asi` | [Site](https://www.dev-c.com/gtav/scripthookv/) |
 | **Ultimate ASI Loader** | `ThirteenAG` | Proxy DLL (`dinput8.dll`) para carregamento de mods `.asi` | [GitHub](https://github.com/ThirteenAG/Ultimate-ASI-Loader) |

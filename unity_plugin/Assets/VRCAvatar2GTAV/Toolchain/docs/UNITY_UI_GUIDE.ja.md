@@ -75,6 +75,7 @@
 
 ### エクスポート詳細設定 (`Export Options`)
 - **`Deploy built RPFs to GTA V mods/ folder`:** RPF 再パックおよび `.asi` / `.ini` プロファイル配置まで自動で実施します。
+- **`バックアップなし` (詳細オプション):** 既定ではオフです。デプロイが `x64v.rpf`、`x64e.rpf`、DLC の `dlc.rpf` を上書きする前に、古いファイルを `backups/` にコピーします。このチェックボックスはそのコピーを省略します (容量と時間を節約できますが、元のファイルは復元できません)。コマンドに `--no-backup` が追加されます。バニラの主人公に戻ってしまうことへの保護は、どちらの場合も有効です (導入ガイド 6.1 参照)。
 - **`同時に構築するスロット数`:** 複数スロットのビルドで同時に作るアバタースロット数です。`自動（推奨）` は CPU コア数と空き RAM から最大 3 スロットを同時に構築し、重ねるのが安全でない場合は 1 つずつに戻します。1・2・3・4・6・8 から選べます。**リスク:** 1 スロットはピーク時に約 5 GB の RAM を使うことがあり（大きなアバターで 4.9〜5.4 GB を計測）、4 並列では約 20 GB 必要になる場合があります。RAM が足りないと Windows はページファイルを使い（ビルドがかなり遅くなります）、スロットが失敗することもあります。ウィンドウは 3 以上で警告し、空き RAM が必要量を下回るとビルドも警告を出力します。Windows バックエンドのみ有効です（WSL は 1 スロットずつ）。上級者向け: 同じ指定は環境変数 `VRC2GTAV_BUILD_JOBS` でも可能です。
 - **`Import Face Blendshapes from Unity` / `Import Body / Outfit Blendshapes from Unity`:** シーンや `.prefab` の表情・目・`Shrink_*`・Modular Avatar `ShapeChanger` ウェイトをそのまま保持します。
 - **`Natural Eye Blinking (GTA V Eyelids)` & `Blink Strength (0 = Auto)`:** 左右分割型 (`blink_left` + `blink_right`) を含むまばたき用ブレンドシェイプを検出し `GTAVPhysBones.asi` へ関連付けます。

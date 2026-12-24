@@ -1589,6 +1589,7 @@ def test_universal_npc_pipeline() -> bool:
         )
 
         sec_budget_ok = sec_budget_ok and test_suite_rpf7_share_layer.check_identical_files_stored_once(tmp_root)
+        sec_budget_ok = sec_budget_ok and test_suite_rpf7_share_layer.check_deploy_safety(tmp_root, PROJECT_ROOT_DIR)
 
         # Verify build_unitypackage bundles complete Toolchain & produces clean .unitypackage
         pkg_build_stage = tmp_root / "pkg_stage"

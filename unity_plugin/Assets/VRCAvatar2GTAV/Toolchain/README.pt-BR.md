@@ -8,7 +8,7 @@
 [![Jogo: GTA V Legacy](https://img.shields.io/badge/Game-GTA%20V%20Legacy-2ea44f.svg)](docs/DEPLOYMENT_GUIDE.pt-BR.md)
 [![Unity Plugin: VRCAvatar2GTAV](https://img.shields.io/badge/Unity%20Plugin-Tools%20%E2%86%92%20VRCAvatar2GTAV-5865F2.svg)](docs/DEPLOYMENT_GUIDE.pt-BR.md)
 [![Blender: 4.0.2 + Sollumz v2.9.0](https://img.shields.io/badge/Blender-4.0.2%20%2B%20Sollumz%20v2.9.0-orange.svg)](https://docs.sollumz.org/)
-[![rage--cli: 0.28.1](https://img.shields.io/badge/rage--cli-0.28.1-blue.svg)](https://github.com/VIRUXE/rage-cli)
+[![rage--cli: 0.31.1](https://img.shields.io/badge/rage--cli-0.31.1-blue.svg)](https://github.com/VIRUXE/rage-cli)
 [![i18n: EN | JA | PT](https://img.shields.io/badge/i18n-EN%20%7C%20JA%20%7C%20PT-lightgrey.svg)](docs/DEPLOYMENT_GUIDE.pt-BR.md)
 
 [English](README.md) · **Português (BR)** · [日本語](README.ja.md)
@@ -32,7 +32,7 @@
 
 O `vrcavatar2gtav` automatiza a conversão de avatares anime **VRChat (Unity / FBX)** em personagens jogáveis para o **GTA V Legacy**, substituindo **Michael De Santa (`player_zero`)**, **Franklin Clinton (`player_one`)** e **Trevor Philips (`player_two`)**, bem como qualquer **NPC de história/cutscene ou pedestre de rua do GTA V** (`ig_*`, `cs_*`, `a_f_*`, `a_m_*`, etc., direto de GameObjects da cena, `.prefab`, `.unity`, `.zip` ou `.unitypackage`).
 
-Além da automação completa via **Blender 4.0.2**, **Sollumz v2.9.0** e **`rage-cli` 0.28.1**, este repositório traz um **Exportador nativo dentro do Unity Editor** ([`VRCAvatar2GTAV.unitypackage`](VRCAvatar2GTAV.unitypackage)) com perfis em abas por protagonista, shader D3D11 lilToon em tempo real (**`GTAVVToon.asi`**), **VRChat PhysBones multi-ped (`GTAVPhysBones.asi`)**, trava de mip único em `2048px` nos `.ytd`s, **Restauração Seletiva ao Original (Restore Vanilla)** e controle de orçamento RPF7 abaixo de `4.00 GiB`.
+Além da automação completa via **Blender 4.0.2**, **Sollumz v2.9.0** e **`rage-cli` 0.31.1**, este repositório traz um **Exportador nativo dentro do Unity Editor** ([`VRCAvatar2GTAV.unitypackage`](VRCAvatar2GTAV.unitypackage)) com perfis em abas por protagonista, shader D3D11 lilToon em tempo real (**`GTAVVToon.asi`**), **VRChat PhysBones multi-ped (`GTAVPhysBones.asi`)**, trava de mip único em `2048px` nos `.ytd`s, **Restauração Seletiva ao Original (Restore Vanilla)** e controle de orçamento RPF7 abaixo de `4.00 GiB`.
 
 ### Vídeos de Exemplo
 
@@ -145,7 +145,7 @@ Qualquer avatar humanoide do VRChat / BOOTH (ex.: *Shinano*, *Miltina*, *Airi*, 
 - **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)** (ou `OpenIV.asi`) na pasta do GTA V para carregar a pasta `mods/`
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll`, recomendado para hooks de frame/tecla `F10` do `GTAVVToon.asi` e rastreamento de peds no `GTAVPhysBones.asi`)
 - **[Blender 4.0.2](https://www.blender.org/)** com **[Sollumz v2.9.0](https://github.com/Sollumz/Sollumz)** *(baixado automaticamente via `--download-blender` ou botão Setup no Unity)*
-- **`rage-cli` `0.28.1`** ([GitHub](https://github.com/VIRUXE/rage-cli)) para empacotamento RPF7 *(baixado automaticamente via `--download-rage` ou UI do Unity)*
+- **`rage-cli` `0.31.1`** ([GitHub](https://github.com/VIRUXE/rage-cli)) para empacotamento RPF7 *(baixado automaticamente via `--download-rage` ou UI do Unity)*
 - Ambiente **Python 3.10+** com [`requirements.txt`](requirements.txt) (`numpy`, `Pillow`) — serve o do python.org ou o da Microsoft Store (Python 3.x ou o Python Install Manager); o plugin do Unity acha a instalação da Store sozinho e instala o `requirements.txt` pelo botão Download & Setup
 - *(Opcional, para fluxo visual no Unity)* **Unity Editor 2022.3+** (projeto VRChat Creator Companion com pasta `Assets/`)
 - Seus **arquivos de avatar e roupas da BOOTH** legalmente adquiridos
@@ -379,7 +379,7 @@ Todos os modelos 3D, roupas, cabelos, texturas oculares, pacotes Unity e ferrame
 | **Modular Avatar** | `v1.18.7` | `bd_` (Nadena) | [GitHub](https://github.com/bdunderscore/modular-avatar) · [Site](https://modular-avatar.nadena.dev/) |
 | **Blender** | `4.0.2` | Blender Foundation | [Site Oficial](https://www.blender.org/) |
 | **Sollumz** | `v2.9.0` | `Skylumz`, `Colton`, `alexguirre` | [GitHub](https://github.com/Sollumz/Sollumz) · [Docs](https://docs.sollumz.org/) |
-| **rage-cli** | `0.28.1` | `VIRUXE` | [GitHub](https://github.com/VIRUXE/rage-cli) |
+| **rage-cli** | `0.31.1` | `VIRUXE` | [GitHub](https://github.com/VIRUXE/rage-cli) |
 | **RageOpenV** | — | `Chiheb-Bacha` | [GitHub](https://github.com/Chiheb-Bacha/RageOpenV) |
 | **ScriptHookV** | — | `Alexander Blade` | [Site](https://www.dev-c.com/gtav/scripthookv/) |
 | **Ultimate ASI Loader** | — | `ThirteenAG` | [GitHub](https://github.com/ThirteenAG/Ultimate-ASI-Loader) |

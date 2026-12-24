@@ -419,7 +419,7 @@ namespace Vrc2Gtav.Editor
                 return;
             SavePrefs();
             Vrc2GtavConfigDiscovery.SaveToConfig(_paths.RepoRoot, _paths, Vrc2GtavLocalization.ToCliLanguageArg(_langMode));
-            var step = new ProcessStepRequest { StepTitle = btnLabel, Command = Vrc2GtavCommandBuilder.BuildRestoreCommand(_paths, _langMode, pedCsvOrAll) };
+            var step = new ProcessStepRequest { StepTitle = btnLabel, Command = Vrc2GtavCommandBuilder.BuildRestoreCommand(_paths, _langMode, pedCsvOrAll, _options.NoBackup) };
             LaunchQueue(new[] { step }, false);
         }
 

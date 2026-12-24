@@ -787,6 +787,16 @@ def run_interactive_menu() -> None:
         else:
             extra_interactive_blender_args.append("--no-eye-blink")
 
+    if should_apply_and_deploy:  # same up-front check as the command line: nothing is built or registered if the deploy would be refused
+        import deploy_safety_helper
+        import repack_and_deploy_everything as repack_guard
+
+        try:
+            repack_guard.preflight_deploy()
+        except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
+            print(guard_error, flush=True)
+            sys.exit(1)
+
     # Execute the selected pipeline stages
     if should_build_textures:
         textures_success = execute_texture_generation(selected_characters_list)
@@ -929,6 +939,11 @@ def main() -> None:
         "--skip-deploy",
         action="store_true",
         help=project_i18n.translate("manager.cli_skip_deploy"),
+    )
+    argument_parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        help=project_i18n.translate("deploy.cli_no_backup"),
     )
     argument_parser.add_argument(
         "--deploy-only",
@@ -1116,6 +1131,8 @@ def main() -> None:
     )
 
     parsed_arguments = argument_parser.parse_args()
+    if parsed_arguments.no_backup:
+        os.environ["VRC2GTAV_NO_BACKUP"] = "1"  # every child process (repack, builder) inherits it
     active_language = project_i18n.set_active_language(parsed_arguments.lang)
     os.environ[project_i18n.LANG_ENV_VAR] = active_language
     if parsed_arguments.verbose:
@@ -1212,6 +1229,23 @@ def main() -> None:
             and not parsed_arguments.save_assignment
         ):
             sys.exit(0)
+
+    # Nothing is built, registered or patched by a run whose deploy would be refused: check it before the first stage (after the explicit --setup, which is what repairs an interrupted extraction)
+    if not parsed_arguments.skip_deploy and not parsed_arguments.check_env and (
+        parsed_arguments.character is not None
+        or parsed_arguments.deploy_only
+        or parsed_arguments.npc
+        or parsed_arguments.all_npcs
+    ):
+        import deploy_safety_helper
+        import repack_and_deploy_everything as repack_guard
+
+        deploy_safety_helper.begin_operation()  # one command-line run = one operation
+        try:
+            repack_guard.preflight_deploy()
+        except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
+            print(guard_error, flush=True)
+            sys.exit(1)
 
     if parsed_arguments.save_assignment and avatar_overrides and project_paths.has_project_config_file():
         for prot_key, chosen_avatar_id in avatar_overrides.items():
@@ -1392,6 +1426,9 @@ def main() -> None:
     ):
         if parsed_arguments.non_interactive:
             sys.exit(0)
+        import deploy_safety_helper
+
+        deploy_safety_helper.end_operation()  # a command-line run that falls into the menu hands over a clean memory
         run_interactive_menu()
         sys.exit(0)
 
