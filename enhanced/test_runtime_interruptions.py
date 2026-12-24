@@ -420,7 +420,7 @@ class PublicationJournalTest(unittest.TestCase):
         (game / "VToonTrace_normal.bin").write_bytes(b"THE USER PUT THIS ONE")
         with self.assertRaises(sync.RuntimeRefused) as caught:
             sync.recover_publication(game)
-        self.assertEqual(caught.exception.key, "runtime_rollback_failed")
+        self.assertEqual(caught.exception.key, "runtime_recovery_blocked")  # Opus 61 (9): "run it again" would be the same refusal for ever
         self.assertEqual((game / "VToonTrace_normal.bin").read_bytes(), b"THE USER PUT THIS ONE")
         self.assertTrue((game / "VToonTrace_normal.bin.old").is_file())
         self.assertTrue((game / sync.JOURNAL_NAME).is_file())  # and the journal stays: nothing was decided for the user

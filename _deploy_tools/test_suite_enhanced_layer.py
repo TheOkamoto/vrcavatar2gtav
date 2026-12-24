@@ -170,14 +170,14 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
         if steps is not None and found:
             steps.reach(int(found.group(1)) / max(1, int(found.group(2))))
 
-    code, output = run_streaming([sys.executable, "-u", "-X", "utf8", "-B", str(script), "--mode", mode, "--lang", language, "--no-baseline"], str(project_root),
-                                 environment, timeout, heard)  # the unit tests have just passed: the check does not run them again before it begins
+    code, output = run_streaming([sys.executable, "-u", "-X", "utf8", "-B", str(script), "--mode", mode, "--lang", language], str(project_root),
+                                 environment, timeout, heard)  # the check proves its own copy first: the tests that just passed here say nothing of the copies
     if code is None:
         return False, f"no result after {timeout} s (a test is stuck)", []
     completed = subprocess.CompletedProcess([], code, stdout="\n".join(output), stderr="")
     lines = [line.strip() for line in output if line.strip()]
     summary = next((line for line in reversed(lines) if line.startswith(("RESULT", "RESULTADO", "the tests do not pass"))), "")
-    wrong = [re.sub(r"^\[ *\d+/\d+\] ", "", line) for line in lines if re.search(r"\[(PROBLEM|PROBLEMA|SCRIPT|ROTEIRO)\]", line)]
+    wrong = [re.sub(r"^\[ *\d+/\d+\] ", "", line) for line in lines if re.search(r"\[(PROBLEM|PROBLEMA|SCRIPT|ROTEIRO|INFRA)\]", line)]
     if not summary:
         return False, "the mutation check did not finish: " + (completed.stderr.strip().splitlines() or [f"exit code {completed.returncode}"])[-1], wrong
     return completed.returncode == 0, summary, wrong

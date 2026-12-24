@@ -858,6 +858,11 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "A atualização dos arquivos de execução falhou ({reason}) e estes não puderam ser acertados: {files}. A próxima operação deste builder termina de desfazer sozinha; rode-a de novo.",
         "ja": "実行時ファイルの更新に失敗し（{reason}）、次のファイルを元に戻せませんでした: {files}。このビルダーの次の操作が自動的に元に戻します。もう一度実行してください。",
     },
+    "enhanced.runtime_recovery_blocked": {
+        "en": "An earlier update of the run-time files was left unfinished, and there is a file in place of one it has to put back that is not the one it made: {files}. Nothing was changed. Put the previous copy back by hand (rename it over the file) or delete the file, and run the builder again.",
+        "pt": "Uma atualização anterior dos arquivos de execução ficou inacabada, e há um arquivo no lugar de um que ela precisa devolver que não é o que ela fez: {files}. Nada foi alterado. Devolva a cópia anterior à mão (renomeie-a sobre o arquivo) ou apague o arquivo, e rode o builder de novo.",
+        "ja": "以前の実行時ファイル更新が未完了で、元に戻すべきファイルの場所に、その更新が作ったものではないファイルがあります: {files}。何も変更していません。以前のコピーを手動で戻す（ファイル名を変更して上書きする）か、そのファイルを削除してから、もう一度ビルダーを実行してください。",
+    },
     "enhanced.runtime_cleanup_warning": {
         "en": "Run-time files updated, but the previous copy {name} could not be deleted ({error}): delete it by hand before the next build.",
         "pt": "Arquivos de execução atualizados, mas a cópia anterior {name} não pôde ser apagada ({error}): apague-a à mão antes do próximo build.",

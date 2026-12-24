@@ -78,8 +78,8 @@ One operation at a time on a mods folder AND on its run-time folder (two locks t
 folders that share a run-time folder do not overlap either): a restore or a cleanup refuses at once when another runs, a build whose packages are
 ready waits up to an hour (it says so every minute). The lock needs a folder that takes file locks: not a network drive or a synced folder. The game
 and the folder are checked before anything is recovered. What a killed operation left
-(its packing folders in `mods`, scratch folders and half-copied `.new` files, its work folder) is removed by the next one, only what carries
-the builder's mark. The builds of the plugins run one at a time (`staging\enhanced_vtoon\.build.lock`). What is not detected: a source file of a plugin edited and put
+(its packing folders in `mods`, scratch folders, its work folder) is removed by the next one, only what carries the builder's mark; the half-copied
+`.new` files of an update are removed by the recovery of its journal (one that no journal claims is refused before anything is installed, never deleted). The builds of the plugins run one at a time (`staging\enhanced_vtoon\.build.lock`). What is not detected: a source file of a plugin edited and put
 back while it compiles, a package changed by hand while its avatar is being converted, and a partial backup set a killed process leaves (its manifest
 lists only what it copied).
 
@@ -87,7 +87,8 @@ lists only what it copied).
 while the data cannot be made again (another avatar has no package here) is marked as leaving in the registry: its chains and view are taken
 out, its bank stays, and the next restore or build finishes the cleanup. The mark names the archive file the restore left (a process that
 dies between the swap and the registry leaves it right), and the DLC packs the restore left: a pack, or the main archive, put back by hand
-makes the avatar installed again, and the next restore does it again. Data files whose owner the registry cannot show (avatars installed
+makes the avatar installed again (a pack that is gone does not), and the next restore does it again. Every avatar is marked with the packs it is in, and
+a restore that swaps a pack renews the marks of the avatars restored before in it. Data files whose owner the registry cannot show (avatars installed
 by hand, a registry that was lost) are never removed by a restore: `enhanced\clean_runtime.bat` lists them and `--apply` removes them after a
 backup (the plugins, `VToonTrace.ini` and the archives of the avatars stay).
 

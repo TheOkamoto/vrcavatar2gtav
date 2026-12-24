@@ -252,7 +252,7 @@ def backups_base():
         import vrc2gtav_paths
         return vrc2gtav_paths.get_backups_dir()
     except (ImportError, KeyError, OSError, ValueError, RuntimeError, configparser.Error):
-        base = WORK.parent if re.fullmatch(r"run_\d+", WORK.name) else WORK  # inside an operation WORK is a folder of the work folder
+        base = WORK.parent if re.fullmatch(r"run_\d+(_\d+)?", WORK.name) else WORK  # inside an operation WORK is a folder of the work folder
         return base.parent / "backups"
 
 
@@ -662,17 +662,29 @@ def recover_runtime():
 
 
 def settle_registry():
-    """An avatar whose installation began and whose archive was never put in place (the process died before the first swap) was never installed: it
-    is not in the registry. One whose archive is there stays, marked `installing`, until it is built again or restored."""
+    """An avatar whose installation began and whose archive was never put in place (the process died before the first swap) and that never held a bank
+    was never installed: it is not in the registry. One whose archive is there stays, marked `installing`, until it is built again or restored. A
+    restore that swapped the archive and died before saying so is finished here (`restored`)."""
     entries = registry_entries()
-    never = [ped for ped, entry in entries.items() if entry["installing"] and kind_of(ped) and not (MODS / kind_of(ped)[0]).is_file()]
+    away = restored(entries)
+    never, finished = [], []
+    for ped, entry in entries.items():
+        if not entry["installing"]:
+            continue
+        if ped in away:  # the restore swapped its archive and died before the note that says so: it is restored
+            finished.append(ped)
+        elif kind_of(ped) and not (MODS / kind_of(ped)[0]).is_file():
+            (finished if entry["runtime_id"] or entry["earlier_ids"] else never).append(ped)  # one that held a bank is not forgotten: the data still have it
     if never:
         remember(never, remove=True)
+    if finished:
+        remember(finished, installing=False)
 
 
 def clear_temporaries():
     """What a killed operation left in the game folders: the folders of its packings (copies of multi-GB archives), the scratch folders of
-    the run-time files and the half-copied `.new` files. Only the builder's own (its mark, its names); called with the lock held."""
+    the run-time files. Only the builder's own (its mark, its names); called with the lock held. (The half-copied `.new` files of an update are the
+    business of its journal: `recover_publication`.)"""
     parents = [MODS, *(MODS / "update" / "x64" / "dlcpacks").glob("*")]
     for parent in parents:
         for folder in parent.glob(TEMPORARY_PREFIX + "*"):
@@ -838,7 +850,7 @@ def restored(entries):
     the files the archive may be (`old|new` while another build swaps the archive an avatar was restored in). A DLC pack the restore left that is another
     file now (a mod put back by hand) makes it installed as well."""
     return {ped for ped, entry in entries.items()
-            if entry["leaving"] and archive_identity(ped) in (None, *(entry["restored_with"] or "").split("|")) and not packs_changed(entry)}
+            if entry["leaving"] and (archive_identity(ped) is None or same_identity(archive_identity(ped), entry["restored_with"])) and not packs_changed(entry)}
 
 
 def unfinished_peds():
@@ -1189,6 +1201,7 @@ def prepare_runtime(packages, batch, report=say, expected=None):
     root = runtime_root()
     npcs_dir = next(iter(packages.values()))[0].parent.parent
     leaving = leaving_peds() - set(batch)
+    banks = set(runtime_sync.installed_runtime(root)["ids"])  # the banks of the data the plan is judged against: before the data are made, not after
     try:
         entries, problems = runtime_plan(npcs_dir, set(batch))
         if any(problems.values()):
@@ -1211,7 +1224,7 @@ def prepare_runtime(packages, batch, report=say, expected=None):
     except (OSError, ValueError, subprocess.CalledProcessError) as failure:
         refuse("runtime_invalid", reason=str(failure))
     prepared.fingerprints, prepared.leaving, prepared.entries = fingerprints, set(leaving), entries
-    prepared.banks = set(runtime_sync.installed_runtime(root)["ids"])  # the banks of the data the plan was judged against
+    prepared.banks = banks
     return prepared, entries
 
 
@@ -1337,7 +1350,7 @@ def early_preflight(options, peds):
     try:
         check_game_closed()
         check_runtime_root()
-        with locked():  # what a killed operation left is dealt with BEFORE the checks that read the installed data: they would refuse the very state it left
+        with locked(LOCK_WAIT_SECONDS):  # what a killed operation left is dealt with BEFORE the checks that read the installed data: they would refuse the very state it left
             clear_temporaries()
             recover_runtime()
         groups = group_peds(peds)
@@ -1414,9 +1427,20 @@ def publish(target, folder):
         install_staged(target, staged)
 
 
+def owns_file(ped, name):
+    """The file of a DLC pack (`name`, a path inside it) is a file of the avatar `ped`."""
+    parts = Path(name).parts
+    return bool(parts) and (parts[0] == ped or Path(name).stem == ped)
+
+
 def packs_changed(entry):
     """A DLC pack a restore left is another file now (a mod put back by hand). A build that repacks it renews the mark first (`renew_pack_marks`)."""
-    return any(file_identity(MODS / name) not in identity.split("|") for name, identity in entry["restored_packs"].items())
+    return any(file_identity(MODS / name) is not None and not same_identity(file_identity(MODS / name), identity) for name, identity in entry["restored_packs"].items())
+
+
+def same_identity(current, recorded):
+    """The file is one of those the mark names (`a|b`). A mark made before the file index was part of the identity (`size:time`) still counts."""
+    return any(current == option or (option.count(":") == 1 and current.rsplit(":", 1)[0] == option) for option in (recorded or "").split("|"))
 
 
 def renew_pack_marks(pack, identity):
@@ -1470,9 +1494,11 @@ def restore_peds(all_peds, names, dry):
     for (outer, nested), group in (group_peds(todo) if todo else {}).items():
         changes[ENHANCED / outer] = {nested: [pattern for ped in group
                                             for pattern in (ped + ".yft", ped + "/*.ydd", ped + "/*.ytd")]}
-    if todo:
-        changes.update(find_dlc_overrides(todo))
+    dlc_overrides = find_dlc_overrides(todo) if todo else {}
+    changes.update(dlc_overrides)
     targets = {original: MODS / original.relative_to(ENHANCED) for original in changes}
+    pack_owners = {targets[original].relative_to(MODS).as_posix(): {ped for ped in todo if any(owns_file(ped, name) for files in nested.values() for name in files)} or set(todo)
+                   for original, nested in dlc_overrides.items()}  # which avatars each pack holds (all of them when the files do not say)
     for original, target in targets.items():
         if not target.is_file():
             owners = [ped for ped in todo if (kind_of(ped) or ("",))[0] == target.name]
@@ -1522,14 +1548,17 @@ def restore_peds(all_peds, names, dry):
         left = sorted(ped for ped in leaves if ped in entries)
         snapshot = registry_entries()
         packs = {target.relative_to(MODS).as_posix(): file_identity(new) for target, new in staged if target.parent != MODS}
-        # said before the first swap: which files the restore leaves (the DLC packs, with the identity they will have) and that it is under way for the avatars
-        # whose archive is there: a restore that dies between the packs and the archive does not leave them looking untouched
-        remember([ped for ped in left if kind_of(ped) and (MODS / kind_of(ped)[0]).is_file()], installing=True)
-        if packs and left:
-            remember(left, restored_packs=packs)
         swapped_any = False
         try:
+            # said before the first swap: which packs each avatar is restored in (the identity they will have) and that the restore is under way for the avatars
+            # whose archive is there: a restore that dies between the packs and the archive does not leave them looking untouched
+            remember([ped for ped in left if kind_of(ped) and (MODS / kind_of(ped)[0]).is_file()], installing=True)
+            for ped in left:
+                remember([ped], restored_packs={pack: identity for pack, identity in packs.items() if ped in pack_owners.get(pack, ())})
             for target, new in staged:
+                pack = target.relative_to(MODS).as_posix() if target.parent != MODS else None
+                if pack:  # the avatars restored before that are in this pack too keep their mark: it names the file that is there and the one that will be
+                    renew_pack_marks(pack, f"{file_identity(target)}|{file_identity(new)}")
                 before = file_identity(target)
                 done = [ped for ped in leaves if ped in entries and (kind_of(ped) or ("",))[0] == target.name]
                 if done:  # said before the swap, naming the file it leaves: a process that dies in between does not leave a restored avatar installed
@@ -1538,6 +1567,8 @@ def restore_peds(all_peds, names, dry):
                     install_main_archive(target, new)
                 finally:
                     swapped_any = swapped_any or file_identity(target) != before
+                if pack:
+                    renew_pack_marks(pack, file_identity(target))
                 if done:  # and after each archive: a restore that stops halfway has said what it already did
                     remember(done, leaving=True, installing=False)
         except BaseException:
@@ -1545,7 +1576,7 @@ def restore_peds(all_peds, names, dry):
                 with contextlib.suppress(OSError):
                     put_back(snapshot, left)
             raise
-    remember([ped for ped in leaves if ped in entries], leaving=True, installing=False)  # restored; the bank may still be in the data until the sync says it is not
+    remember([ped for ped in {*leaves, *pending} if ped in entries], leaving=True, installing=False)  # restored; the bank may still be in the data until the sync says it is not
     code = runtime_after_restore(sorted(set(leaves) | pending), say)
     if code == 0:
         say(100.0, message("done"))  # only now: the run-time files are the last thing a restore does
@@ -1589,7 +1620,8 @@ def group_peds(peds):
 
 
 def replace(peds, *, dry=False, packages=None, loose=False):
-    """One operation: alone on the mods folder, its backups share a set, and a refusal for lack of room comes before the first archive is touched."""
+    """One operation: alone on the mods folder, its backups share a set, and a refusal for lack of room comes before the first archive is touched.
+    A mods folder that is a copy (not named `mods`) is refused here as everywhere else (`check_runtime_root`), the direct command included."""
     deploy_safety_helper.begin_operation()
     try:
         if dry:

@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts" / "common_tools"))
-from mutation_cases import CASES, CONTROL  # noqa: E402
+from mutation_cases import CASES, CONTROL, Case  # noqa: E402
 
 try:
     import terminal_progress  # the apt-style bar of the project's tools (not there in a checkout without them: no bar)
@@ -33,25 +33,33 @@ except ImportError:
 TOOLCHAIN = "unity_plugin/Assets/VRCAvatar2GTAV/Toolchain"
 DIRECTORIES = ("enhanced", "scripts", "_deploy_tools", TOOLCHAIN + "/_deploy_tools", TOOLCHAIN + "/scripts/common_tools")  # what the tests read, the mirrors included
 MENTIONS = ("replace_avatar", "runtime_sync", "clean_runtime", "plugin_manifest")  # the code the cases change: only the tests that talk about it can notice
-SKIPPED_TESTS = ("test_mutation_cases", "test_progress_bars")  # they test this tooling: the first reads the text of the cases from the mutated copy, it would "notice" every mutation by itself
+SKIPPED_TESTS = ("test_mutation_cases", "test_progress_bars", "test_runtime_death")  # they test this tooling: the first reads the text of the cases from the mutated copy, it would "notice" every mutation by itself; the last starts dozens of processes per run (it is for the suite)
 TEXT = {
     "en": {"ok": "[OK]       ", "problem": "[PROBLEM]  ", "script": "[SCRIPT]   ", "infra": "[INFRA]    ", "problem_why": "NO test noticed it",
            "script_why": "the text of the case is not in the code", "infra_why": "the run did not end as it should", "control_why": "the neutral control was noticed: the tests compare the text of the code, not what it does",
            "result": "RESULT: {ok} protections covered, {problem} without a test, {script} cases that no longer match the code, {infra} runs that failed by themselves ({seconds} s)",
            "head": "Each item breaks ONE protection of the code in a copy of the repository and runs the tests that talk about it.\n"
                    " A test that complains is GOOD: it means the tests protect that part. [PROBLEM] = nobody noticed (a test is missing); [SCRIPT] = the case must be rewritten;\n"
-                   " [INFRA] = the run itself failed (import error, timeout, a crash). The last item is a neutral change (a space): it must NOT be noticed."},
+                   " [INFRA] = the run itself failed (import error, timeout, a crash). The last items are neutral changes (a space, a comment at the end of each file): they must NOT be noticed."},
     "pt": {"ok": "[OK]       ", "problem": "[PROBLEMA] ", "script": "[ROTEIRO]  ", "infra": "[INFRA]    ", "problem_why": "NENHUM teste percebeu",
            "script_why": "o texto do caso não está no código", "infra_why": "a execução não terminou como devia",
            "control_why": "o controle neutro foi percebido: os testes comparam o texto do código, não o que ele faz",
            "result": "RESULTADO: {ok} proteções cobertas, {problem} sem teste, {script} casos que não batem mais com o código, {infra} execuções que falharam sozinhas ({seconds} s)",
            "head": "Cada item estraga UMA proteção do código numa cópia do repositório e roda os testes que falam dela.\n"
                    " Se um teste reclamar, isso é BOM: quer dizer que os testes protegem aquela parte. [PROBLEMA] = nenhum teste percebeu (falta teste); [ROTEIRO] = o caso precisa ser reescrito;\n"
-                   " [INFRA] = a própria execução falhou (erro de importação, tempo esgotado, queda). O último item é uma mudança neutra (um espaço): ELE NÃO PODE ser percebido."},
+                   " [INFRA] = a própria execução falhou (erro de importação, tempo esgotado, queda). Os últimos itens são mudanças neutras (um espaço, um comentário no fim de cada arquivo): ELES NÃO PODEM ser percebidos."},
 }
 lock = threading.Lock()
 BAR_LABEL = {"en": "Mutations", "pt": "Mutações"}
 FIRST_FAILURE = re.compile(r"(?m)^(?:FAIL|ERROR): (\S+) \((.+)\)$")
+ENVIRONMENT_ERRORS = re.compile(r"Errno 28|No space left|MemoryError|TimeoutError|Too many open files|Errno 24|Errno 13|WinError 5\b|WinError 32\b")  # the machine, not the code
+NEUTRAL_TAIL = "\n# neutral control: a comment at the end of the file changes nothing\n"
+
+
+def controls(cases):
+    """The changes that do nothing: one in the file of the control and one at the end of every other file the cases change (each of them must NOT be noticed)."""
+    return [CONTROL] + [Case(f"neutral control (end of {path})", f"controle neutro (fim de {path})", path, None, NEUTRAL_TAIL, False)
+                        for path in sorted({case.path for case in cases} - {CONTROL.path})]
 
 
 def report(percent):
@@ -96,6 +104,9 @@ def classify(run):
     if found is None or "_FailedTest" in found.group(2):
         last = [line for line in run.stderr.splitlines() if line.strip()][-1:] or ["no output"]
         return "infra", last[0][:120]
+    block = run.stderr[found.end():].split("\n======", 1)[0]
+    if found.group(1) in ("setUpClass", "setUpModule", "tearDownClass", "tearDownModule") or ENVIRONMENT_ERRORS.search(block):
+        return "infra", f"{found.group(1)}: {block.strip().splitlines()[-1][:100] if block.strip() else ''}"  # a test that could not even start, or the disk/memory of the machine
     return "noticed", found.group(1)
 
 
@@ -103,9 +114,9 @@ def judge(case, control, copy, modules, words):
     """(result, detail) of one case in the copy: "ok" | "problem" | "script" | "infra"."""
     path = copy / case.path
     original = path.read_text(encoding="utf8")
-    if original.count(case.old) != 1:
+    if case.old is not None and original.count(case.old) != 1:
         return "script", words["script_why"]
-    path.write_text(original.replace(case.old, case.new), encoding="utf8", newline="\n")
+    path.write_text(original + case.new if case.old is None else original.replace(case.old, case.new), encoding="utf8", newline="\n")
     try:
         run = run_tests(copy, modules)
     except subprocess.TimeoutExpired:
@@ -160,7 +171,8 @@ def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline
     jobs, outcomes = queue.Queue(), []
     try:
         print(" " + words["head"], flush=True)
-        print(f" {len(cases) + 1} / {len(modules)} / {workers}\n", flush=True)
+        every_control = controls(cases)
+        print(f" {len(cases) + len(every_control)} / {len(modules)} / {workers}\n", flush=True)
         copies = []
         for index in range(workers):
             copies.append(make_copy(base, index))
@@ -173,8 +185,9 @@ def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline
         report(15)
         for case in cases:
             jobs.put((case, False))
-        jobs.put((CONTROL, True))
-        threads = [threading.Thread(target=worker, args=(copy, jobs, modules, outcomes, len(cases) + 1, words, log)) for copy in copies]
+        for control in every_control:
+            jobs.put((control, True))
+        threads = [threading.Thread(target=worker, args=(copy, jobs, modules, outcomes, len(cases) + len(every_control), words, log)) for copy in copies]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -186,8 +199,8 @@ def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline
     count = {kind: sum(1 for result, _name in outcomes if result == kind) for kind in ("ok", "problem", "script", "infra")}
     summary = words["result"].format(seconds=f"{time.time() - started:.0f}", **count)
     wrong = [f"{words[result].strip()} {name}" for result, name in outcomes if result != "ok"]
-    if len(outcomes) != len(cases) + 1:  # a worker died with its case: the check did not judge everything it was asked to
-        wrong.append(f"{words['infra'].strip()} {len(cases) + 1 - len(outcomes)}")
+    if len(outcomes) != len(cases) + len(every_control):  # a worker died with its case: the check did not judge everything it was asked to
+        wrong.append(f"{words['infra'].strip()} {len(cases) + len(every_control) - len(outcomes)}")
     return not wrong, summary, wrong
 
 

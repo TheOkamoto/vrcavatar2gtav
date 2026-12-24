@@ -19,6 +19,7 @@ or with parameters of a particular avatar can never be committed as the release.
     python plugin_manifest.py check [folder]
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -178,7 +179,24 @@ def vouch(plugin, trees):
 
 
 def update(source, folder, repo=REPO):
-    """Copies the plugins the stamps vouch for into `folder` and writes plugins.json there."""
+    """Copies the plugins the stamps vouch for into `folder` and writes plugins.json there. Not while a build of the plugins runs in `source` (the lock the
+    build scripts take): the plugin being compiled is not the one the stamp describes."""
+    lock = Path(source) / ".build.lock"
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise SystemExit(f"a build of the plugins is running in {source}. If none is, delete the folder {lock} and run this again.")
+    except OSError:
+        lock = None  # a folder that cannot hold a lock (it is read-only): there is no build writing there either
+    try:
+        return update_locked(source, folder, repo)
+    finally:
+        if lock is not None:
+            with contextlib.suppress(OSError):
+                lock.rmdir()
+
+
+def update_locked(source, folder, repo=REPO):
     trees = source_trees(repo)
     if dirty_sources(repo):  # the sources the stamps name must be what is committed now
         raise SystemExit("the plugin sources have changes that are not committed")
@@ -200,10 +218,10 @@ def update(source, folder, repo=REPO):
     leftovers = [folder / (name + suffix) for name in contents for suffix in (".new", ".old") if (folder / (name + suffix)).exists()]
     if leftovers:
         raise SystemExit("an earlier update left " + ", ".join(path.name for path in leftovers) + f" in {folder}: look at them and delete them first")
-    for name, data in contents.items():  # all of them are good: written aside, then swapped in with a way back, the manifest last
-        (folder / (name + ".new")).write_bytes(data)
     done = []
     try:
+        for name, data in contents.items():  # all of them are good: written aside, then swapped in with a way back, the manifest last
+            (folder / (name + ".new")).write_bytes(data)  # inside the try: a disk that fills on the second leaves no orphan the next update would refuse
         for name in contents:
             target = folder / name
             if target.exists():
@@ -213,11 +231,13 @@ def update(source, folder, repo=REPO):
     except BaseException:
         for name in contents:  # what was swapped goes back (the plugins and the manifest are one set: a mixed folder is refused by the builder)
             target, old = folder / name, folder / (name + ".old")
-            if old.exists():
-                os.replace(old, target)
-            elif name in done:
-                target.unlink(missing_ok=True)
-            (folder / (name + ".new")).unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # one that cannot go back does not stop the others: it is left as it is, with its .old beside it
+                if old.exists():
+                    os.replace(old, target)
+                elif name in done:
+                    target.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                (folder / (name + ".new")).unlink(missing_ok=True)
         raise
     for name in contents:
         (folder / (name + ".old")).unlink(missing_ok=True)
