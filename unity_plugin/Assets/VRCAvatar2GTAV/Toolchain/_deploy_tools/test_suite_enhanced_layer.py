@@ -32,7 +32,9 @@ def enhanced_tests_folder(project_root: Path = PROJECT_ROOT) -> Path:
 
 def failure_details(report):
     """['ERROR: name', 'ValueError: why', ...]: the header of every failing test and the last line of its traceback (the cause)."""
-    details, blocks = [], re.split(r"(?m)^=+$", "\n".join(report))
+    text = "\n".join(report)
+    summary = re.search(r"(?m)^-{20,}\nRan \d+ test", text)  # the unittest footer is not part of the last failure
+    details, blocks = [], re.split(r"(?m)^=+$", text[:summary.start()] if summary else text)
     for block in blocks:
         lines = [line for line in block.strip().splitlines() if line.strip()]
         if lines and re.match(r"^(ERROR|FAIL): ", lines[0]):
@@ -56,6 +58,8 @@ def run_enhanced_unit_tests(project_root: Path = PROJECT_ROOT, timeout: int = TE
     ran = next((line for line in reversed(report) if line.startswith("Ran ")), "")
     if not ran:  # the run did not get to the end (an import that fails, a crash): say why instead of "no result"
         return False, "the tests did not run: " + (report[-1] if report else f"exit code {completed.returncode}"), report[-6:]
+    if re.fullmatch(r"Ran 0 tests? in .*", ran):  # a folder of empty test files is not a folder of passing tests
+        return False, "the test files hold no tests (Ran 0 tests)", []
     return completed.returncode == 0, f"{ran}; {summary}".strip("; "), failure_details(report)
 
 

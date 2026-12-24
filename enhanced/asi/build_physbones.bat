@@ -11,6 +11,7 @@ for /f "usebackq delims=" %%I in (`"%vswhere%" -latest -products * -requires Mic
 if not exist "%vcvars%" goto failed
 call "%vcvars%" >NUL <NUL || goto failed
 cl.exe /nologo /O2 /EHsc /std:c++17 /LD "%src%gtav_physbones.cpp" /Fe:"%out%\GTAVPhysBones.asi" /Fo:"%out%\\" user32.lib <NUL || goto failed
+python -X utf8 "%~dp0..\plugin_manifest.py" stamp "%out%\GTAVPhysBones.asi" || goto failed
 del /q "%out%\gtav_physbones.obj" "%out%\GTAVPhysBones.exp" "%out%\GTAVPhysBones.lib" 2>NUL
 popd
 exit /b 0

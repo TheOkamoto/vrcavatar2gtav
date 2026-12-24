@@ -110,33 +110,45 @@ def is_usable(folder, filters=True):
             and (not filters or (folder / "5_rpf_package" / "VToonTrace.txt").is_file()))
 
 
+FINGERPRINT_VERSION = "v2:"  # a fingerprint without it was made by the first algorithm (`legacy_fingerprint`)
+
+
+def char_sections(profile):
+    """The ini of a profile folder read as the generator reads it (with its defaults), and its character sections."""
+    profiles = profile_module()
+    ini = configparser.ConfigParser(defaults=profiles.INI_DEFAULTS, interpolation=None)
+    try:
+        with (profile / "GTAVVToon.ini").open(encoding="utf-8-sig") as stream:
+            ini.read_file(stream)
+    except (OSError, configparser.Error):
+        return ini, []
+    return ini, [name for name in ini.sections() if name.startswith("Char_")]
+
+
 def package_inputs(folder):
     """[(label, path)] of everything the generator and the sync read from a package, in a fixed order: the profile folder it picks (the
-    newest ini of the two candidates), the ini, the masks, the manifest, the normal and second bump images those name, the draw filter,
-    the chains and the point of view."""
+    newest ini of the two candidates), the ini, the masks, the manifest, the normal, second bump and emission images those name (found
+    with the generator's own resolvers), the draw filter, the chains and the point of view."""
     folder = Path(folder)
     package = folder / "5_rpf_package"
-    profile = profile_module().profile_folder(folder)
+    profiles = profile_module()
+    profile = profiles.profile_folder(folder)
     manifest = folder / "3_textures_gtav" / "atlas_manifest.json"
     parts = [("ini", profile / "GTAVVToon.ini"), ("manifest", manifest), ("filter", package / "VToonTrace.txt"),
              ("chains", package / "GTAVPhysBones.ini"), ("view", package / "GTAVView.ini")]
     parts += [("mask:" + path.name, path) for path in sorted((profile / "vtoon_profiles").glob("*"))]
     try:
-        normal = profile_module().resolve_normal_path(folder, json.loads(manifest.read_text("utf-8-sig")))
+        normal = profiles.resolve_normal_path(folder, json.loads(manifest.read_text("utf-8-sig")))
     except (OSError, ValueError, AttributeError):
         normal = None
     if normal is not None:
         parts.append(("normal:" + normal.name, normal))  # the manifest only names the image: its bytes are what the data is made of
-    ini = configparser.ConfigParser(interpolation=None)
-    try:
-        with (profile / "GTAVVToon.ini").open(encoding="utf-8-sig") as stream:
-            ini.read_file(stream)
-    except (OSError, configparser.Error):
-        pass
-    for section in ini.sections():
-        relative = ini[section].get("bump2nd_png", "").strip().replace("\\", "/")
-        if relative:
-            parts.append(("bump2nd:" + relative, profile / relative))
+    ini, sections = char_sections(profile)
+    for section in sections:
+        for label, resolve in (("bump2nd", profiles.resolve_bump2nd_path), ("emission", profiles.resolve_emission_path)):
+            found = resolve(profile, ini, section)
+            if found is not None:
+                parts.append((f"{label}:{section}:{found.name}", found))
     return profile, parts
 
 
@@ -149,7 +161,30 @@ def package_fingerprint(folder):
     for label, path in parts:
         hasher.update(label.encode("utf-8") + b"\0")
         hasher.update(path.read_bytes() if path.is_file() else b"<missing>")
+    return FINGERPRINT_VERSION + hasher.hexdigest()
+
+
+def legacy_fingerprint(folder):
+    """The first algorithm (names and bytes of the ini, manifest, filter, chains, view and masks): only to recognise the packages of the
+    registries it wrote, which are then given the current kind of fingerprint."""
+    folder = Path(folder)
+    package = folder / "5_rpf_package"
+    profile = profile_module().profile_folder(folder)
+    parts = [profile / "GTAVVToon.ini", folder / "3_textures_gtav" / "atlas_manifest.json", package / "VToonTrace.txt",
+             package / "GTAVPhysBones.ini", package / "GTAVView.ini", *sorted((profile / "vtoon_profiles").glob("*"))]
+    hasher = hashlib.sha256()
+    for path in parts:
+        hasher.update(path.name.encode("utf-8") + b"\0")
+        if path.is_file():
+            hasher.update(path.read_bytes())
     return hasher.hexdigest()
+
+
+def same_package(folder, recorded):
+    """The package in `folder` is the one the registry recorded (a fingerprint of either algorithm)."""
+    if recorded.startswith(FINGERPRINT_VERSION):
+        return package_fingerprint(folder) == recorded
+    return legacy_fingerprint(folder) == recorded
 
 
 def entry_char_ids(entries):
@@ -174,17 +209,31 @@ def entry_char_ids(entries):
 
 # ---- what is installed ----------------------------------------------------------------------------------------------------------------------
 
-def read_text_tolerant(path):
-    """The text of a file the user may have saved in the system code page: UTF-8 when it is, Latin-1 otherwise (never an error)."""
+def read_text_encoding(path):
+    """(text, encoding) of a file the user may have saved in the system code page: UTF-8 when it is, Latin-1 otherwise (never an error)."""
     data = Path(path).read_bytes()
     try:
-        return data.decode("utf-8-sig")
+        return data.decode("utf-8-sig"), "utf-8"
     except UnicodeDecodeError:
-        return data.decode("latin-1")
+        return data.decode("latin-1"), "latin-1"
 
 
-def read_profile_ids(path):
-    """The character ids of a VToonTrace_profiles.bin, judged as the plugin judges the file (`ParseProfiles`): ValueError says what is wrong."""
+def read_text_tolerant(path):
+    return read_text_encoding(path)[0]
+
+
+def encode_like(text, encoding):
+    """`text` as bytes in the encoding the file it replaces had (what the plugin reads is bytes, not characters), UTF-8 when it does not fit."""
+    if encoding == "latin-1":
+        try:
+            return text.encode("latin-1")
+        except UnicodeEncodeError:
+            pass
+    return text.encode("utf-8")
+
+
+def read_profile_header(path):
+    """(ids, header words) of a VToonTrace_profiles.bin, judged as the plugin judges the file (`ParseProfiles`): ValueError says what is wrong."""
     path = Path(path)
     size = path.stat().st_size
     with path.open("rb") as stream:
@@ -207,33 +256,60 @@ def read_profile_ids(path):
         raise ValueError(f"character ids {list(ids)}")
     if any(not 0 < blob <= PROFILE_MAX_BLOB_BYTES for blob in words[4:8]) or words[12] > PROFILE_MAX_BLOB_BYTES or (not words[12] and words[13]):
         raise ValueError("the sizes of the data files it describes")
-    return set(ids)
+    return set(ids), words
+
+
+def read_profile_ids(path):
+    return read_profile_header(path)[0]
+
+
+def own_format_ids(path):
+    """The ids of a profile file of ANOTHER format (an older or newer builder wrote it), as far as its own header says: the magic, the
+    number of banks and the id table are all it takes. None when even that is not there."""
+    try:
+        with Path(path).open("rb") as stream:
+            head = stream.read(4 * PROFILE_HEADER_WORDS + 4 * MAX_AVATARS)
+        words = struct.unpack_from(f"<{PROFILE_HEADER_WORDS}I", head)
+        if words[0] != PROFILE_MAGIC or not 1 <= words[1] <= MAX_AVATARS:
+            return None
+        ids = struct.unpack_from(f"<{words[1]}I", head, 4 * PROFILE_HEADER_WORDS)
+    except (OSError, struct.error):
+        return None
+    return set(ids) if all(char_id in CHAR_ID_RANGE for char_id in ids) and len(set(ids)) == len(ids) else None
 
 
 def installed_runtime(root):
-    """The avatars the installed data speaks of: {"ids": char ids of the profile banks, "models": peds named by the chains,
-    "unreadable": why the profile file cannot be read ("" when it can, or when there is none)}."""
+    """The avatars the installed data speaks of: {"ids": char ids of the profile banks, "models": peds named by the chains and by the view,
+    "unreadable": why the profile file cannot be read ("" when it can, or when there is none), "format": True when the file is of another
+    format but its own header still names its banks (a regenerable file, not a foreign one)}."""
     root = Path(root)
-    ids, models, unreadable = set(), set(), ""
+    ids, models, unreadable, other_format = set(), set(), "", False
     profiles = root / "VToonTrace_profiles.bin"
     if profiles.is_file():
         try:
             ids = read_profile_ids(profiles)
         except (OSError, ValueError, struct.error) as problem:
+            ids = own_format_ids(profiles) or set()
+            other_format = bool(ids)
             unreadable = str(problem) or "unreadable"
     physbones = root / "GTAVPhysBones.ini"
     if physbones.is_file():
         for found in re.finditer(r"(?m)^[ \t]*(?:target_ped_model|model)[ \t]*=[ \t]*(.+?)[ \t]*$", read_text_tolerant(physbones)):
             models.update(name.strip() for name in found.group(1).split(",") if name.strip() and name.strip().lower() != "all")
-    return {"ids": ids, "models": models, "unreadable": unreadable}
+    view = root / "GTAVView.ini"
+    if view.is_file():
+        models.update(name.strip() for name in re.findall(r"(?m)^[ \t]*\[([^\]\n]*)\]", read_text_tolerant(view)) if name.strip())
+    return {"ids": ids, "models": models, "unreadable": "" if other_format else unreadable, "format": other_format,
+            "problem": unreadable}
 
 
 def check_covered(root, names, ids=None, dropping=(), known_ids=None):
     """Refuses a build whose data would leave out an avatar the installed data still speaks of (it would lose its VToon and chains).
 
-    `names` are the peds the new data will hold; `ids` ({ped: character id}, optional) their ids; `known_ids` ({ped: id}) what the registry
-    recorded when each avatar was installed, which tells which installed id belongs to an avatar that is rebuilt (its id may change) or
-    that leaves. `dropping` are avatars that are leaving on purpose (they were just restored): the data may stop speaking of them."""
+    `names` are the peds the new data will hold; `ids` ({ped: character id}, optional) their ids; `known_ids` ({ped: id}) the ids the
+    registry confirmed for each avatar's bank in the installed data, which tell which bank is whose even when an avatar is rebuilt with
+    another id. `dropping` are avatars that leave on purpose (they were restored): their banks and chains may go. A bank whose owner cannot
+    be shown is never allowed to go: the data is kept and the user is told how to clean it."""
     installed = installed_runtime(root)
     if installed["unreadable"]:
         raise RuntimeRefused("runtime_invalid", reason=f"{Path(root) / 'VToonTrace_profiles.bin'} is not a profile file this builder can read ({installed['unreadable']})")
@@ -242,10 +318,7 @@ def check_covered(root, names, ids=None, dropping=(), known_ids=None):
     if ids is not None:  # the chains may be incomplete (an avatar without any): the banks of the profile file are checked as well
         registered = known_ids or {}
         covered = set(ids.values()) | {registered[ped] for ped in set(names) | leaving if registered.get(ped)}
-        unplaced = sum(1 for ped in leaving if not registered.get(ped))  # their ids are not known: that many may leave
-        missing = sorted(installed["ids"] - covered)
-        if len(missing) > unplaced:
-            unknown += [f"char id {char_id}" for char_id in missing]
+        unknown += [f"char id {char_id}" for char_id in sorted(installed["ids"] - covered)]
     if unknown:
         raise RuntimeRefused("runtime_unknown_installed", names=", ".join(unknown), path=Path(root))
 
@@ -279,6 +352,8 @@ def parse_draw_filter(text, name="draw filter"):
     for indices, stride, size in geometries:
         if stride not in FILTER_STRIDES or not 0 < indices < 1 << 32 or not 0 < size < 1 << 32 or size % stride:
             refuse(f"geometry '{indices} {stride} {size}' (the plugin draws strides {FILTER_STRIDES} and whole vertices)")
+        if indices not in counts:  # the plugin looks for the index count first: a row whose count is not listed can never be drawn
+            refuse(f"geometry '{indices} {stride} {size}' has an index count that is not in the list of counts")
     return counts, mode, geometries
 
 
@@ -320,12 +395,19 @@ def split_names(value):
     return [name.strip() for name in (value or "").split(",") if name.strip()]
 
 
+SECTION_START = r"(?m)^(?=[ \t]*\[[^\]\n]*\])"  # the plugin trims the line first; `[Chain_0` with no closing bracket is plain text
+
+
+def section_name(part):
+    return re.match(r"[ \t]*\[([^\]\n]*)\]", part).group(1).strip()
+
+
 def split_physbones(text):
     """(header, [General] section, {kind: [sections]}) of a GTAVPhysBones.ini; the sections of no kind are under `OTHER`."""
-    parts = re.split(r"(?m)^(?=\[)", text.replace("\r\n", "\n"))
+    parts = re.split(SECTION_START, text.replace("\r\n", "\n"))
     body, general = {kind: [] for kind in (*KINDS, OTHER)}, None
     for part in parts[1:]:
-        name = re.match(r"\[([^\]]+)\]", part).group(1).strip()
+        name = section_name(part)
         if name == "General":
             general = general or part
             continue
@@ -357,7 +439,7 @@ def join_physbones(header, general, models, body):
     out = header.rstrip("\n") + "\n\n" + general.rstrip("\n") + "\n\n"
     for kind in KINDS:
         for index, part in enumerate(body[kind]):
-            out += re.sub(r"^\[[^\]]+\]", f"[{kind}_{index}]", part).rstrip("\n") + "\n\n"
+            out += re.sub(r"^[ \t]*\[[^\]\n]*\]", f"[{kind}_{index}]", part, count=1).rstrip("\n") + "\n\n"
     for part in body.get(OTHER, []):
         out += part.rstrip("\n") + "\n\n"
     return out
@@ -399,8 +481,7 @@ def strip_physbones(text, peds):
 
 def split_view(text):
     """[(ped, section text)] of a GTAVView.ini."""
-    return [(re.match(r"\[([^\]]+)\]", part).group(1), part.rstrip("\n") + "\n")
-            for part in re.split(r"(?m)^(?=\[)", text.replace("\r\n", "\n"))[1:]]
+    return [(section_name(part), part.rstrip("\n") + "\n") for part in re.split(SECTION_START, text.replace("\r\n", "\n"))[1:]]
 
 
 def merge_view(texts):
@@ -488,14 +569,16 @@ def validate(root, entries, ids_of=None, dropping=(), known_ids=None, filters=Tr
 
 def check_plugins(plugin_dir):
     """The compiled plugins that are about to be installed are the ones their manifest describes and read the data format this builder
-    writes (a plugin of an older format refuses the new data files and draws no VToon for anybody). Without a manifest nothing is checked."""
+    writes (a plugin of an older format refuses the new data files and draws no VToon for anybody). Both must be there when there is a
+    manifest. A folder without one (a folder the user names) is not checked."""
     manifest_path = Path(plugin_dir) / PLUGIN_MANIFEST
     if not manifest_path.is_file():
         return
     try:
         manifest = json.loads(manifest_path.read_text("utf-8-sig"))
-        built_for = manifest["format"]
-        files = manifest["files"]
+        built_for, files = manifest["format"], manifest["files"]
+        if not isinstance(built_for, dict) or not isinstance(files, dict):
+            raise TypeError("'format' and 'files' must be objects")
     except (OSError, ValueError, KeyError, TypeError) as problem:
         raise RuntimeRefused("runtime_plugin_invalid", name=PLUGIN_MANIFEST, reason=str(problem))
     current = {"magic": PROFILE_MAGIC, "fields": PROFILE_FIELDS, "slots": PROFILE_SLOTS, "max_banks": MAX_AVATARS}
@@ -503,8 +586,28 @@ def check_plugins(plugin_dir):
         raise RuntimeRefused("runtime_plugin_invalid", name=PLUGIN_MANIFEST, reason=f"built for the data format {built_for}, this builder writes {current}")
     for name in PLUGINS:
         plugin = Path(plugin_dir) / name
-        if plugin.is_file() and digest(plugin) != (files.get(name) or {}).get("sha256"):
+        if not plugin.is_file():
+            raise RuntimeRefused("runtime_plugin_invalid", name=name, reason=f"it is not in {plugin_dir}, and {PLUGIN_MANIFEST} lists it")
+        entry = files.get(name)
+        if digest(plugin) != (entry.get("sha256") if isinstance(entry, dict) else None):
             raise RuntimeRefused("runtime_plugin_invalid", name=name, reason=f"it is not the file {PLUGIN_MANIFEST} describes: run enhanced\\runtime\\update_plugins.bat")
+
+
+def managed_names():
+    """Every file of the game folder the builder writes or replaces (the plugins included)."""
+    return [*installed_names(), *PLUGINS]
+
+
+def find_leftovers(root):
+    """The `.old` files an update that could not be completed left beside the installed files: each is the way back of that update."""
+    return [beside(Path(root) / name, ".old") for name in managed_names() if beside(Path(root) / name, ".old").exists()]
+
+
+def check_no_leftovers(root):
+    """Refuses before anything is written when an earlier update left its way back beside the files (it would be overwritten)."""
+    leftovers = find_leftovers(root)
+    if leftovers:
+        raise RuntimeRefused("runtime_leftover", names=", ".join(str(path) for path in leftovers))
 
 
 # ---- generation and publication ---------------------------------------------------------------------------------------------------------------
@@ -554,21 +657,35 @@ def beside(target, suffix):
     return target.with_name(target.name + suffix)
 
 
+def describe_unrecovered(entries):
+    """'name (previous copy beside it as name.old)' or 'name (new file: delete it)' for each file a rollback could not put right."""
+    pieces = []
+    for target, old in dict(entries).items():
+        pieces.append(f"{target.name} (previous copy beside it as {old.name}: rename it back)" if old is not None else f"{target.name} (a new file: delete it)")
+    return ", ".join(pieces)
+
+
 def publish_all(pairs, replace=os.replace, removals=(), warn=None):
     """Puts every `source` at its `target` and takes the `removals` away, all or nothing; returns the names changed.
 
     Every new file is first copied beside its target (`.new`), then the swaps go one by one, the old file kept beside it (`.old`) until the end;
     a removal is a swap to a `.old` too. When one step fails the ones already done are put back and the error is raised again; what could
-    not be put back is named in a RuntimeRefused (its `.old` is the way back by hand). A `.old` left by an earlier failure is never
-    overwritten: the run is refused until it is dealt with. `warn(name, error)` is told about a `.old` that could not be deleted at the end
-    (the files are installed: that is not a failure)."""
+    not be put back is named in a RuntimeRefused (its `.old` is the way back by hand; a new file that stays is to be deleted). A `.old` left
+    by an earlier failure is never overwritten: the run is refused until it is dealt with. A `.old` that could not be deleted at the end
+    (the files are installed: not a failure) is renamed `.stale` when it can, and `warn(name, error)` hears of it when it cannot."""
     todo = [(Path(source), Path(target)) for source, target in pairs if not same_bytes(source, target)]
     removing = [Path(target) for target in removals if Path(target).is_file()]
-    leftovers = [beside(target, ".old") for target in [target for _source, target in todo] + removing if beside(target, ".old").exists()]
+    touched = [target for _source, target in todo] + removing
+    for target in touched:
+        try:
+            beside(target, ".stale").unlink(missing_ok=True)  # the leftover of a cleanup that could not finish earlier
+        except OSError:
+            pass
+    leftovers = [beside(target, ".old") for target in touched if beside(target, ".old").exists()]
     if leftovers:
         raise RuntimeRefused("runtime_leftover", names=", ".join(str(path) for path in leftovers))
     staged, swapped, finished = [], [], False
-    unrecovered = []
+    unrecovered = {}
     try:
         for source, target in todo:
             new = beside(target, ".new")
@@ -586,7 +703,7 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None):
                     try:
                         replace(old, target)
                     except OSError:
-                        unrecovered.append(target.name)
+                        unrecovered[target] = old
                 raise
             swapped.append((target, old, False))
         for target in removing:
@@ -602,9 +719,9 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None):
                 else:
                     target.unlink()
             except OSError:
-                unrecovered.append(target.name)  # the .old file stays beside the target: it is the way back by hand
+                unrecovered[target] = old  # the .old file stays beside the target: it is the way back by hand
         if unrecovered and isinstance(failure, Exception):
-            raise RuntimeRefused("runtime_rollback_failed", reason=str(failure), files=", ".join(dict.fromkeys(unrecovered))) from failure
+            raise RuntimeRefused("runtime_rollback_failed", reason=str(failure), files=describe_unrecovered(unrecovered.items())) from failure
         raise
     finally:
         for _target, new in staged:
@@ -614,45 +731,93 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None):
                 pass
         if finished:
             for target, old, _removed in swapped:
-                if old is not None:
+                if old is None:
+                    continue
+                try:
+                    old.unlink(missing_ok=True)
+                except OSError as problem:
                     try:
-                        old.unlink(missing_ok=True)
-                    except OSError as problem:
+                        replace(old, beside(target, ".stale"))  # out of the way of the next update, which would refuse a .old
+                    except OSError:
                         if warn:
                             warn(old.name, problem)
     return [target.name + (" (removed)" if removed else "") for target, _old, removed in swapped]
 
 
-def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.replace, ids_of=None, dropping=(), progress=None,
-                 known_ids=None, scratch_parent=None):
-    """Updates the run-time files of `root`; `entries` is [(ped name, avatar folder)] of every installed avatar.
+def check_generated(outputs, ids):
+    """What the generator made is what the plugin will accept, before it is published: the profile file passes the plugin's own checks, names
+    exactly the avatars of the build, and describes the sizes of the data files and of the fur file that were made with it."""
+    profiles = outputs.get("VToonTrace_profiles.bin")
+    if profiles is None:
+        raise RuntimeRefused("runtime_invalid", reason="the profile generator made no VToonTrace_profiles.bin")
+    try:
+        banks, words = read_profile_header(profiles)
+    except (OSError, ValueError) as problem:
+        raise RuntimeRefused("runtime_invalid", reason=f"the profile file the generator made is not one the plugin accepts ({problem})")
+    if banks != set(ids.values()):
+        raise RuntimeRefused("runtime_invalid", reason=f"the profile file holds the ids {sorted(banks)}, the avatars of this build have {sorted(ids.values())}")
+    for position, name in enumerate(("VToonTrace_panels.bin", "VToonTrace_normal.bin", "VToonTrace_bump2nd.bin", "VToonTrace_emission.bin")):
+        size = Path(outputs[name]).stat().st_size
+        if size != words[4 + position]:
+            raise RuntimeRefused("runtime_invalid", reason=f"{name} is {size} bytes, the profile file says {words[4 + position]}")
+        if size > PROFILE_MAX_BLOB_BYTES:
+            raise RuntimeRefused("runtime_invalid", reason=f"{name} is {size >> 20} MiB, the plugin takes {PROFILE_MAX_BLOB_BYTES >> 20}")
+    fur = Path(outputs[FUR_FILE[1]]).stat().st_size if FUR_FILE[1] in outputs else 0
+    if fur != words[12]:
+        raise RuntimeRefused("runtime_invalid", reason=f"the fur file is {fur} bytes, the profile file says {words[12]}")
 
-    Returns {"changed": [names], "missing_plugins": [names], "warnings": [(name, error)]}. Raises RuntimeRefused before generating anything
-    when the data cannot represent the avatars, and leaves the files as they were when the generation or a swap fails.
 
-    `progress(fraction, step)` is told where the work is: "generate" (the data files are being built, the long part), "publish" (the swaps).
-    `scratch_parent` is where the data files are produced (by default the game folder, beside the files they replace)."""
-    step = progress or (lambda _fraction, _name: None)
+class Prepared:
+    """The run-time files of a build, made and checked in a scratch folder and ready to be published: everything that can fail without
+    touching the game folder has happened. Use as a context manager (the scratch folder goes away when it ends)."""
+
+    def __init__(self, root, plugin_dir, pairs, removals, missing_plugins, ids, scratch):
+        self.root, self.plugin_dir, self.pairs, self.removals = Path(root), Path(plugin_dir), pairs, removals
+        self.missing_plugins, self.ids, self.scratch = missing_plugins, ids, scratch
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.scratch.cleanup()
+
+    def publish(self, replace=os.replace, progress=None):
+        """Swaps the files in, all or nothing. Returns {"changed", "missing_plugins", "warnings"}."""
+        (progress or (lambda _fraction, _name: None))(0.8, "publish")
+        warnings = []
+        self.root.mkdir(parents=True, exist_ok=True)
+        changed = publish_all(self.pairs, replace, self.removals, lambda name, problem: warnings.append((name, problem)))
+        return {"changed": changed, "missing_plugins": self.missing_plugins, "warnings": warnings}
+
+
+def prepare(root, entries, plugin_dir, generate=generate_data, ids_of=None, dropping=(), progress=None, known_ids=None, scratch_parent=None):
+    """Everything about the run-time files of `root` that can be done without writing to it: the checks (`validate`, the plugins, an earlier
+    update's leftovers), the generation of the data files in a scratch folder and the check of what was generated.
+
+    `entries` is [(ped name, avatar folder)] of every installed avatar. Raises RuntimeRefused when something is wrong, with the game
+    folder untouched. `progress(fraction, step)` hears "generate" (the long part). `scratch_parent` is where the data files are made (by
+    default the game folder; the builder uses its work folder, so the game's disk only has to hold the finished files)."""
     root = Path(root)
-    validate(root, entries, ids_of, dropping, known_ids)
+    ids = validate(root, entries, ids_of, dropping, known_ids)
     check_plugins(plugin_dir)
-    root.mkdir(parents=True, exist_ok=True)
-    warnings = []
-    step(0.0, "generate")
+    check_no_leftovers(root)
+    (progress or (lambda _fraction, _name: None))(0.0, "generate")
     if scratch_parent is not None:
         Path(scratch_parent).mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=scratch_parent or root, prefix=".runtime_") as scratch_name:
-        scratch = Path(scratch_name)
-        outputs = dict(generate(entries, scratch))
-        step(0.8, "publish")
+    scratch = tempfile.TemporaryDirectory(dir=scratch_parent if scratch_parent is not None else (root if root.is_dir() else None), prefix=".runtime_")
+    try:
+        folder = Path(scratch.name)
+        outputs = dict(generate(entries, folder))
+        check_generated(outputs, ids)
         filters, chains, views = read_package_texts(entries)
-        installed_chains = root / "GTAVPhysBones.ini"
-        removals = []
+        removals, encodings = [], {"VToonTrace.ini": "latin-1"}
         side = {"VToonTrace.txt": merge_draw_filters(filters, [ped for ped, _folder in entries])}
-        installed_text = read_text_tolerant(installed_chains) if installed_chains.is_file() else None
+        installed_chains = root / "GTAVPhysBones.ini"
+        installed_text, installed_encoding = read_text_encoding(installed_chains) if installed_chains.is_file() else (None, "utf-8")
         if chains or (installed_text is not None and split_physbones(installed_text)[1] is not None):
             # no chains left keeps the file with the options the user tuned and no chain (a stale chain would move the wrong ped)
             side["GTAVPhysBones.ini"] = merge_physbones(chains, installed_text)
+            encodings["GTAVPhysBones.ini"] = installed_encoding
         elif installed_text is not None:
             removals.append(installed_chains)
         view = merge_view(views)
@@ -666,8 +831,8 @@ def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.r
         if merged != before:  # nothing to add: the file the user has stays byte for byte as it is
             side["VToonTrace.ini"] = merged
         for name, text in side.items():
-            path = scratch / name
-            path.write_bytes(text.encode("latin-1" if name == "VToonTrace.ini" else "utf-8"))
+            path = folder / name
+            path.write_bytes(encode_like(text, encodings.get(name, "utf-8")))
             outputs[name] = path
         order = [name for name in DATA_FILES.values() if name != "VToonTrace_profiles.bin"]
         order += [FUR_FILE[1], "VToonTrace_profiles.bin", *side]  # the file that describes the data goes after the data it describes
@@ -681,8 +846,18 @@ def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.r
                 pairs.append((source, root / name))  # the plugins go last
             elif not (root / name).is_file():
                 missing_plugins.append(name)
-        changed = publish_all(pairs, replace, removals, lambda name, problem: warnings.append((name, problem)))
-    return {"changed": changed, "missing_plugins": missing_plugins, "warnings": warnings}
+    except BaseException:
+        scratch.cleanup()
+        raise
+    return Prepared(root, plugin_dir, pairs, removals, missing_plugins, ids, scratch)
+
+
+def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.replace, ids_of=None, dropping=(), progress=None,
+                 known_ids=None, scratch_parent=None):
+    """Updates the run-time files of `root` (`prepare` and `publish` in one go; the builder keeps them apart so that the files are ready
+    before the first archive is written). Returns {"changed", "missing_plugins", "warnings"}."""
+    with prepare(root, entries, plugin_dir, generate, ids_of, dropping, progress, known_ids, scratch_parent) as prepared:
+        return prepared.publish(replace, progress)
 
 
 # ---- when an avatar is restored ---------------------------------------------------------------------------------------------------------------
@@ -690,25 +865,25 @@ def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.r
 def strip_peds(root, peds, replace=os.replace, warn=None):
     """Takes the chains and the point of view of `peds` out of the installed files, together or not at all; returns the names changed."""
     root = Path(root)
-    new_texts, removals = {}, []
+    new_texts, removals, encodings = {}, [], {}
     for name, strip in (("GTAVPhysBones.ini", strip_physbones), ("GTAVView.ini", strip_view)):
         path = root / name
         if not path.is_file():
             continue
-        text = read_text_tolerant(path)
+        text, encoding = read_text_encoding(path)
         new = strip(text, set(peds))
         if new is not None and new in (text, text.replace("\r\n", "\n")):
             continue
         if new is None:
             removals.append(path)
         else:
-            new_texts[name] = new
+            new_texts[name], encodings[name] = new, encoding
     if not new_texts and not removals:
         return []
     with tempfile.TemporaryDirectory(dir=root, prefix=".runtime_") as scratch_name:
         pairs = []
         for name, text in new_texts.items():
-            (Path(scratch_name) / name).write_bytes(text.encode("utf-8"))
+            (Path(scratch_name) / name).write_bytes(encode_like(text, encodings[name]))
             pairs.append((Path(scratch_name) / name, root / name))
         return [name.replace(" (removed)", "") for name in publish_all(pairs, replace, removals, warn)]
 

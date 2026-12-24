@@ -162,6 +162,23 @@ class BuilderTest(unittest.TestCase):
             self.assertEqual(builder.main(), 1)
         self.assertEqual(os.environ["VRC2GTAV_BUILD_GEN9"], "E:\\Other")
 
+    def test_no_backup_belongs_to_the_run_that_asked_for_item(self):
+        """Audit 57 (18): the switch used to stay on for the next build of the same process."""
+        os.environ.pop("VRC2GTAV_NO_BACKUP", None)
+        self.run_cli("--source", "scene.unity", "--target-ped", "player_zero", "--no-backup")
+        self.assertNotIn("VRC2GTAV_NO_BACKUP", os.environ)
+        seen = []
+        self.preflight().side_effect = lambda options, peds: seen.append(os.environ.get("VRC2GTAV_NO_BACKUP"))
+        self.run_cli("--source", "scene.unity", "--target-ped", "player_zero")
+        self.assertEqual(seen, [None])  # the second run has its backups
+
+    def test_target_character_is_resolved_by_the_common_builder_before_the_preflight(self):
+        import vrc2gtav_paths as paths
+        with patch.object(paths, "get_character_paths", return_value={"ped_name": "IG_Denise", "unity_scene": "scene.unity"}), \
+                patch.object(paths, "character_marshmallow_choice", return_value=None):
+            self.run_cli("--target-character", "denise", "--source", "scene.unity")
+        self.assertEqual(self.preflight().call_args.args[1], ["ig_denise"])
+
     def test_the_dlc_search_of_one_run_is_not_kept_for_the_next(self):
         builder.gen9._dlc_cache["leftover"] = {}
         self.run_cli("--source", "scene.unity", "--target-ped", "player_zero")

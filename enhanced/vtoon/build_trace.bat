@@ -18,7 +18,11 @@ dxc.exe -T ps_6_0 -E MainUV -WX "%src%vtoon_preview.hlsl" -Fh vtoon_preview.inc 
 dxc.exe -T ps_6_0 -E MainAtlas -WX "%src%vtoon_atlas.hlsl" -Fh vtoon_atlas.inc -Vn g_atlasPreview || goto failed
 dxc.exe -T ps_6_0 -E MainInputs -WX "%src%vtoon_inputs.hlsl" -Fh vtoon_inputs.inc -Vn g_inputPreview || goto failed
 set "flags=/I. /nologo /O2 /EHsc /std:c++17 /MT /W4 /utf-8"
-if not defined VTOON_PACKAGE set "VTOON_PACKAGE=%out%\..\..\npcs\player_zero"
+rem Without a package named, the diagnostic shader is compiled against a neutral one (neutral_package.py), not against an avatar's numbers.
+if not defined VTOON_PACKAGE (
+  python -X utf8 "%src%neutral_package.py" "%out%\neutral_package" || goto failed
+  set "VTOON_PACKAGE=%out%\neutral_package"
+)
 if not defined VTOON_PED_NAME set "VTOON_PED_NAME=player_zero"
 if defined VTOON_EXTRA_PED2 if not defined VTOON_EXTRA_PED (
   echo VTOON_EXTRA_PED2 needs VTOON_EXTRA_PED to be set first
@@ -69,6 +73,7 @@ dxc.exe -T cs_6_0 -E MainMaskLayoutTest -WX "%src%vtoon_mask_layout_test.hlsl" -
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe.inc -Vn g_cbProbeOpaque || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D PROBE_ALPHA=1 -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe_alpha.inc -Vn g_cbProbeAlpha || goto failed
 cl.exe %flags% /LD "%src%vtoon_asi.cpp" /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib || goto failed
+python -X utf8 "%src%..\plugin_manifest.py" stamp VToonTrace.asi || goto failed
 rem The ASI reads these four files from its own folder (see ReadSidecar), so they ship beside it and the ASI stays small.
 copy /y vtoon_panels.bin VToonTrace_panels.bin >nul || goto failed
 copy /y vtoon_normal.bin VToonTrace_normal.bin >nul || goto failed

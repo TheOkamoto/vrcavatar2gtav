@@ -23,10 +23,14 @@ class RuntimePluginsTest(unittest.TestCase):
             header_offset = int.from_bytes(data[0x3C:0x40], "little")
             self.assertEqual(data[header_offset:header_offset + 4], b"PE\0\0", name)
 
-    def test_the_script_that_refreshes_them_names_the_same_files(self):
+    def test_the_script_that_refreshes_them_runs_the_checked_update_and_the_build_scripts_stamp_what_they_build(self):
         script = (FOLDER / "update_plugins.bat").read_text("ascii")
-        for name in sync.PLUGINS:
-            self.assertIn(name, script)
+        self.assertIn("plugin_manifest.py", script)
+        self.assertIn(" update", script)
+        for name, relative in sync.PLUGIN_BUILDERS.items():
+            build = (FOLDER.parent / relative.split("\\", 1)[1].replace("\\", "/")).read_text("ascii", errors="replace")
+            self.assertIn("plugin_manifest.py", build, name)
+            self.assertIn(" stamp ", build, name)
 
     def test_each_plugin_has_its_build_script(self):
         enhanced = FOLDER.parent

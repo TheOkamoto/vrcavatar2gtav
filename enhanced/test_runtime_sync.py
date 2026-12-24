@@ -63,29 +63,30 @@ def ids_of(entries):
 
 
 def fake_generate(entries, scratch, with_fur=False):
+    """What the profile generator leaves: the four data files and the profile file that describes them (sizes included), and the fur file."""
     names = [*sync.DATA_FILES, *([sync.FUR_FILE[0]] if with_fur else [])]
     for name in names:
-        (Path(scratch) / name).write_bytes(f"DATA {name} {[ped for ped, _folder in entries]}".encode())
-    write_profiles(Path(scratch) / "vtoon_profiles.bin", list(ids_of(entries).values()))  # the real header: the next run reads it back
+        (Path(scratch) / name).write_bytes(f"DATA {name} {[ped for ped, _folder in entries]}".encode().ljust(100, b"."))
+    write_profiles(Path(scratch) / "vtoon_profiles.bin", list(ids_of(entries).values()), fur=100 if with_fur else 0)  # the real header: the next run reads it back
     return {**{target: Path(scratch) / source for source, target in sync.DATA_FILES.items()},
             **({sync.FUR_FILE[1]: Path(scratch) / sync.FUR_FILE[0]} if with_fur else {})}
 
 
-def write_profiles(path, ids):
+def write_profiles(path, ids, fur=0):
     """A profile file of the real layout (what `ParseProfiles` of the plugin accepts): the 16 header words (magic, banks, fields, slots,
     the sizes and CRCs of the four data files, the fur size and CRC), the character ids padded to four, one block of zeros per bank."""
     header = struct.pack("<16I", sync.PROFILE_MAGIC, len(ids), sync.PROFILE_FIELDS, sync.PROFILE_SLOTS, 100, 100, 100, 100,
-                         1, 1, 1, 1, 0, 0, 0, 0)
+                         1, 1, 1, 1, fur, 1 if fur else 0, 0, 0)
     body = struct.pack(f"<{len(ids)}I", *ids) + bytes(4 * (-len(ids) % 4)) + bytes(4 * sync.PROFILE_BLOCK_WORDS * len(ids))
     Path(path).write_bytes(header + body)
 
 
 class MergeTest(unittest.TestCase):
     def test_draw_filters_join_counts_mode_and_geometries(self):
-        first = "7116\n46122\nvtoon-forward\n7116 72 117792\n57999 72 838800\n"
-        second = "7116\n24\nvtoon-forward\n24 64 1280\n57999 72 838800\n"
+        first = "7116\n57999\nvtoon-forward\n7116 72 117792\n57999 72 838800\n"
+        second = "7116\n24\nvtoon-forward\n24 64 1280\n7116 72 117792\n"
         merged = sync.merge_draw_filters([first, second]).splitlines()
-        self.assertEqual(merged, ["24", "7116", "46122", "vtoon-forward", "24 64 1280", "57999 72 838800", "7116 72 117792"])
+        self.assertEqual(merged, ["24", "7116", "57999", "vtoon-forward", "24 64 1280", "57999 72 838800", "7116 72 117792"])
 
     def test_draw_filter_without_mode_is_refused(self):
         with self.assertRaises(sync.RuntimeRefused):
@@ -104,7 +105,7 @@ class MergeTest(unittest.TestCase):
 
     def test_two_filters_that_fit_alone_but_not_together_are_refused(self):
         first = "\n".join(str(number) for number in range(1, 41)) + "\nvtoon-forward\n5 72 7200\n"
-        second = "\n".join(str(number) for number in range(100, 140)) + "\nvtoon-forward\n6 72 7200\n"
+        second = "\n".join(str(number) for number in range(100, 140)) + "\nvtoon-forward\n100 72 7200\n"
         sync.merge_draw_filters([first])
         sync.merge_draw_filters([second])
         with self.assertRaises(sync.RuntimeRefused):
@@ -239,9 +240,9 @@ class CoverageTest(unittest.TestCase):
 
     def test_avatar_that_was_just_restored_may_leave_the_data(self):
         self.install(ids=(1, 2, 3), models=("player_zero", "player_one", "player_two"))
-        sync.check_covered(self.root, ["player_zero", "player_one"], dropping={"player_two"})
+        sync.check_covered(self.root, ["player_zero", "player_one"], dropping={"player_two"}, known_ids={"player_two": 3})
         with self.assertRaises(sync.RuntimeRefused):  # an avatar that is not leaving still has to be there
-            sync.check_covered(self.root, ["player_zero"], dropping={"player_two"})
+            sync.check_covered(self.root, ["player_zero"], dropping={"player_two"}, known_ids={"player_two": 3})
 
     def test_unreadable_profile_file_is_refused_not_overwritten(self):
         (self.root / "VToonTrace_profiles.bin").write_bytes(b"not a profile file")
@@ -463,7 +464,8 @@ class SyncTest(unittest.TestCase):
         remaining = self.entries[:1]
         with self.assertRaises(sync.RuntimeRefused):  # without saying one left, the data would lose it
             sync.sync_runtime(self.game, remaining, self.plugins, generate=fake_generate, ids_of=ids_of)
-        result = sync.sync_runtime(self.game, remaining, self.plugins, generate=fake_generate, ids_of=ids_of, dropping={"ig_amandatownley"})
+        result = sync.sync_runtime(self.game, remaining, self.plugins, generate=fake_generate, ids_of=ids_of, dropping={"ig_amandatownley"},
+                                   known_ids={"player_zero": 1, "ig_amandatownley": 2})  # the registry says which bank was whose
         self.assertIn("VToonTrace_profiles.bin", result["changed"])
         self.assertEqual(sync.installed_runtime(self.game)["models"], {"player_zero"})
         self.assertEqual(sync.installed_runtime(self.game)["ids"], {1})

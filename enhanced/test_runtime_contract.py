@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from enhanced import replace_avatar  # noqa: F401  (puts scripts/common_tools on sys.path)
 from enhanced import runtime_sync as sync
+from enhanced import test_runtime_sync as sync_test
 
 GOOD = "7116\n24\nvtoon-forward\n24 64 1280\n7116 72 7200\n"
 HEADER_FILE = Path(__file__).resolve().parent / "vtoon" / "vtoon_bump_gen9.hpp"
@@ -174,11 +175,11 @@ class CoverageByRegistryTest(unittest.TestCase):
         sync.check_covered(self.root, ["player_zero", "ig_denise"], {"player_zero": 1, "ig_denise": 3}, dropping={"player_one"},
                            known_ids={"player_zero": 1, "player_one": 2})
 
-    def test_avatar_that_leaves_without_recorded_id_frees_one_bank(self):
+    def test_avatar_that_leaves_without_recorded_id_frees_no_bank(self):
+        """A bank is only let go when the registry shows whose it is: a count of avatars leaving proves nothing about which bank is theirs."""
         self.install([1, 2])
-        sync.check_covered(self.root, ["player_zero"], {"player_zero": 1}, dropping={"player_one"})  # one bank is its
-        self.install([1, 2, 3])
-        self.assertIn("char id", self.refused(["player_zero"], {"player_zero": 1}, dropping={"player_one"}))  # but not two
+        self.assertIn("char id 2", self.refused(["player_zero"], {"player_zero": 1}, dropping={"player_one"}))
+        sync.check_covered(self.root, ["player_zero"], {"player_zero": 1}, dropping={"player_one"}, known_ids={"player_one": 2})
 
     def test_the_chains_still_name_the_avatars_when_no_ids_are_known_yet(self):
         self.install([1], models=("player_zero", "ig_denise"))
@@ -250,7 +251,8 @@ class PublishFailureTest(unittest.TestCase):
         self.assertIn("b is open", caught.exception.values["reason"])
         self.assertEqual((self.game / "a.bin").read_bytes(), b"OLD a.bin")  # what could be put back was
 
-    def test_previous_copy_that_cannot_get_deleted_afterwards_is_warning_not_failure(self):
+    def test_previous_copy_that_cannot_get_deleted_afterwards_is_moved_out_of_the_way(self):
+        """The files are installed: that `.old` is not a way back any more, and it must not make the next update refuse."""
         warned = []
         real_unlink = Path.unlink
 
@@ -263,6 +265,30 @@ class PublishFailureTest(unittest.TestCase):
             changed = sync.publish_all(self.pairs, warn=lambda name, problem: warned.append(name))
         self.assertEqual(changed, ["a.bin", "b.bin"])
         self.assertEqual((self.game / "a.bin").read_bytes(), b"NEW a.bin")  # installed
+        self.assertEqual(warned, [])
+        self.assertTrue((self.game / "a.bin.stale").is_file())
+        self.assertFalse((self.game / "a.bin.old").exists())
+        (self.source / "a.bin").write_bytes(b"NEWER a.bin")  # the next update goes through and tidies the leftover
+        self.assertEqual(sync.publish_all(self.pairs), ["a.bin"])
+        self.assertFalse((self.game / "a.bin.stale").exists())
+
+    def test_previous_copy_that_cannot_even_get_moved_is_warning_not_failure(self):
+        warned = []
+        real_unlink = Path.unlink
+
+        def unlink(path, missing_ok=False):
+            if path.name == "a.bin.old":
+                raise PermissionError("locked")
+            real_unlink(path, missing_ok=missing_ok)
+
+        def replace(source, target):
+            if str(target).endswith(".stale"):
+                raise PermissionError("locked too")
+            os.replace(source, target)
+
+        with patch.object(Path, "unlink", unlink):
+            changed = sync.publish_all(self.pairs, replace, warn=lambda name, problem: warned.append(name))
+        self.assertEqual(changed, ["a.bin", "b.bin"])
         self.assertEqual(warned, ["a.bin.old"])
 
     def test_removal_goes_with_the_others_and_comes_back_when_later_step_fails(self):
@@ -294,6 +320,56 @@ class PublishFailureTest(unittest.TestCase):
             sync.publish_all(self.pairs, replace)
         self.assertEqual((self.game / "a.bin").read_bytes(), b"OLD a.bin")
         self.assertEqual(self.folder(), ["a.bin", "b.bin"])
+
+
+class PrepareTest(unittest.TestCase):
+    """`prepare` is where everything that can fail without touching the game folder happens: it must happen before the generator runs."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.game = self.root / "game"
+        self.game.mkdir()
+        self.plugins = self.root / "plugins"
+        self.plugins.mkdir()
+        self.package = self.root / "npcs" / "player_zero"
+        (self.package / "5_rpf_package").mkdir(parents=True)
+        (self.package / "5_rpf_package" / "VToonTrace.txt").write_text(GOOD)
+        self.made = []
+
+    def generate(self, entries, scratch):
+        self.made.append(scratch)
+        return sync_test.fake_generate(entries, scratch)
+
+    def prepare(self, **kwargs):
+        return sync.prepare(self.game, [("player_zero", self.package)], self.plugins, generate=self.generate,
+                            ids_of=lambda entries: {"player_zero": 1}, **kwargs)
+
+    def test_update_that_left_its_way_back_is_refused_before_the_generator_runs(self):
+        (self.game / "VToonTrace_panels.bin.old").write_bytes(b"THE WAY BACK")
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            self.prepare()
+        self.assertEqual(caught.exception.key, "runtime_leftover")
+        self.assertEqual(self.made, [])
+
+    def test_plugin_that_is_not_the_expected_one_is_refused_before_the_generator_runs(self):
+        (self.plugins / sync.PLUGIN_MANIFEST).write_text("[]")
+        with self.assertRaises(sync.RuntimeRefused):
+            self.prepare()
+        self.assertEqual(self.made, [])
+
+    def test_nothing_is_written_to_the_game_folder_until_publish(self):
+        with self.prepare(scratch_parent=self.root / "work") as prepared:  # the builder names its work folder
+            self.assertEqual([item.name for item in self.game.iterdir()], [])
+            prepared.publish()
+            self.assertIn("VToonTrace_profiles.bin", [item.name for item in self.game.iterdir()])
+
+    def test_the_scratch_folder_goes_away_with_the_prepared_files(self):
+        with self.prepare(scratch_parent=self.root / "work") as prepared:
+            scratch = prepared.scratch.name
+            self.assertTrue(Path(scratch).is_dir())
+        self.assertFalse(Path(scratch).exists())
 
 
 class InstalledFilesTest(unittest.TestCase):
@@ -383,7 +459,7 @@ class SyncOutputTest(unittest.TestCase):
         self.run_sync()
         self.assertIn("[player_zero]", (self.game / "GTAVView.ini").read_text("utf-8"))
         self.entries.pop(0)  # player_zero was restored; player_one has no point of view
-        self.run_sync(dropping={"player_zero"})
+        self.run_sync(dropping={"player_zero"}, known_ids={"player_zero": 1, "player_one": 2})
         self.assertFalse((self.game / "GTAVView.ini").exists())
 
     def test_the_chains_of_avatar_that_left_do_not_stay_either_and_the_options_of_the_user_do(self):
@@ -393,7 +469,7 @@ class SyncOutputTest(unittest.TestCase):
         installed = self.game / "GTAVPhysBones.ini"
         installed.write_text(installed.read_text("utf-8").replace("enabled = 1", "enabled = 0"), "utf-8")
         self.entries.pop(0)
-        self.run_sync(dropping={"player_zero"})
+        self.run_sync(dropping={"player_zero"}, known_ids={"player_zero": 1, "player_one": 2})
         text = installed.read_text("utf-8")
         self.assertNotIn("model = player_zero", text)
         self.assertIn("enabled = 0", text)  # what the user tuned is kept
@@ -468,32 +544,12 @@ class PluginManifestTest(unittest.TestCase):
     def test_the_manifest_committed_with_the_plugins_describes_them(self):
         """What is committed in enhanced/runtime is what plugin_manifest wrote for those very files."""
         import json
-        if os.environ.get("VRC2GTAV_ENHANCED_ASI_DIR"):
-            self.skipTest("the plugins come from another folder")
         manifest = json.loads((self.FOLDER / sync.PLUGIN_MANIFEST).read_text("utf-8"))
         self.assertEqual(manifest["format"], {"magic": sync.PROFILE_MAGIC, "fields": sync.PROFILE_FIELDS, "slots": sync.PROFILE_SLOTS,
                                               "max_banks": sync.MAX_AVATARS})
         for name in sync.PLUGINS:
             self.assertEqual(manifest["files"][name]["sha256"], sync.digest(self.FOLDER / name), name)
         sync.check_plugins(self.FOLDER)
-
-    def test_the_manifest_is_written_for_the_files_and_refuses_sources_that_are_not_committed(self):
-        from enhanced import plugin_manifest
-        with patch.object(plugin_manifest, "dirty_sources", return_value=[" M enhanced/vtoon/vtoon_deferred.hlsl"]), \
-                self.assertRaises(SystemExit) as caught:
-            plugin_manifest.write(self.plugins)
-        self.assertIn("vtoon_deferred.hlsl", str(caught.exception))
-        self.assertFalse((self.plugins / sync.PLUGIN_MANIFEST).exists())
-        with patch.object(plugin_manifest, "dirty_sources", return_value=[]), patch.object(plugin_manifest, "source_trees", return_value={}):
-            written = plugin_manifest.write(self.plugins)
-        self.assertEqual(sorted(written["files"]), sorted(sync.PLUGINS))
-        sync.check_plugins(self.plugins)
-
-    def test_the_script_that_refreshes_the_plugins_refuses_tree_that_is_not_clean(self):
-        script = (self.FOLDER / "update_plugins.bat").read_text("ascii")
-        self.assertIn("dirty_sources", script)
-        self.assertIn("plugin_manifest.py", script)
-        self.assertLess(script.index("dirty_sources"), script.index("copy /y"))  # refused before anything is copied
 
 
 if __name__ == "__main__":

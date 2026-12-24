@@ -50,15 +50,28 @@ yours are never changed) and the two plugins, copied from `enhanced\runtime` (th
 `VRC2GTAV_ENHANCED_ASI_DIR` when they differ. After changing the plugin sources, `vtoon\build_trace.bat` builds `VToonTrace.asi` and
 `asi\build_physbones.bat` builds `GTAVPhysBones.asi` into `staging\enhanced_vtoon`; `runtime\update_plugins.bat` copies them into
 `enhanced\runtime` and writes `plugins.json` there (their hashes and the data format they read; the builder refuses a plugin that does not
-match). Commit the plugin sources first: `update_plugins.bat` refuses a tree with uncommitted changes, so a plugin is never built from code
-that is not in a commit. The data of all avatars lives in the
+match, or that is missing). Both build scripts stamp the plugin they compile with the git tree of its sources (`enhanced/vtoon`,
+`enhanced/asi`, `scripts/vtoon_asi`, `scripts/physbones_asi`) and whatever was not committed in them; `update_plugins.bat` copies a plugin only
+when its stamp is clean, belongs to the file and names the sources checked out now, so a plugin built with uncommitted changes (a probe) can
+never be committed as the release, even if the changes are put away afterwards. Order: commit the sources, build both plugins, run
+`update_plugins.bat`, commit the plugins. Without a package named, `build_trace.bat` compiles the diagnostic shader against a neutral package
+(`vtoon\neutral_package.py`), so the plugin carries the numbers of no avatar. The data of all avatars lives in the
 same files, so a build is refused, before anything is written, when it would leave out an avatar the installed data still speaks of: build the
 avatars together, in the same builder folder. The game must be closed. The build runs in two parts: every avatar is converted first (that is
-what makes its draw filter), the data are checked against those definitive filters, and only then is anything written to the game folder. Every
-file the builder replaces is saved first (`backups/enhanced` for the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns
-it off). The run-time files are published all together or not at all: when a step fails the earlier ones are put back, and a file that could
-not be put back is named, with its previous copy beside it as `.old`. The archives are written before the run-time files and are not
-undone by a failure of the latter: the message then says so and the next build repeats the run-time update.
+what makes its draw filter); then the run-time data files and the DLC packs are made in the work folder and everything is checked (the data
+against those definitive filters, the plugins, the leftovers of an earlier update, what the generator made); only then are the backups
+saved (`backups/enhanced` for the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns it off) and the archives written,
+so a refused build leaves nothing behind. The run-time files are published all together or not at all: when a step fails the earlier ones
+are put back, and a file that could not be put back is named (a previous copy beside it as `.old` is to be renamed back, a new file to be
+deleted). The archives are written before the run-time files and are not undone by a failure of the latter; the registry
+(`mods/vrc2gtav_peds.json`) keeps, for each avatar, the id of its package and the id of the bank the run-time files hold, which changes only
+when they have been updated, so the same command can simply be repeated.
+
+`--restore-peds` and `--restore-all` give the peds back to the game's own files and take them out of the run-time data. An avatar restored
+while the data cannot be made again (another avatar has no package here) is marked as leaving in the registry: its chains and view are taken
+out, its bank stays, and the next restore or build finishes the cleanup. Data files whose owner the registry cannot show (avatars installed
+by hand, a registry that was lost) are never removed by a restore: `enhanced\clean_runtime.bat` lists them and `--apply` removes them after a
+backup (the plugins, `VToonTrace.ini` and the archives of the avatars stay).
 
 `--no-deploy` stops before Gen9 conversion. `--no-repack` writes loose Gen9 files under
 `mods/loose` for inspection. Only packed deployments are tracked by `--restore-all`.

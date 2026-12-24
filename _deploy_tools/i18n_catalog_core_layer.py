@@ -809,9 +809,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "描画フィルタなし（変換で VToon が受け付けるメッシュが見つかりませんでした。ログの [VToon] 行を参照）: {peds}",
     },
     "enhanced.runtime_failed": {
-        "en": "The archives are installed, but the run-time data in {path} could not be updated: {reason}. The VToon data, draw filter and chains there are the previous ones: fix the cause and build again.",
-        "pt": "Os arquivos estão instalados, mas os dados de execução em {path} não puderam ser atualizados: {reason}. Os dados do VToon, o filtro de desenho e as cadeias de lá são os anteriores: corrija a causa e construa de novo.",
-        "ja": "アーカイブはインストールされましたが、{path} の実行時データを更新できませんでした: {reason}。そこの VToon データ、描画フィルタ、チェーンは以前のままです。原因を修正して再度構築してください。",
+        "en": "The archives are installed, but the run-time data in {path} could not be updated: {reason}. The VToon data, draw filter and chains there are the previous ones, and the registry still says what they hold: fix the cause and build again.",
+        "pt": "Os arquivos estão instalados, mas os dados de execução em {path} não puderam ser atualizados: {reason}. Os dados do VToon, o filtro de desenho e as cadeias de lá são os anteriores e o registro continua dizendo o que eles guardam: corrija a causa e construa de novo.",
+        "ja": "アーカイブはインストールされましたが、{path} の実行時データを更新できませんでした: {reason}。そこの VToon データ、描画フィルタ、チェーンは以前のままで、登録情報も以前の内容を指しています。原因を修正して再度構築してください。",
     },
     "enhanced.runtime_removed": {
         "en": "No avatar of the builder is installed any more: run-time data removed ({files})",
@@ -854,9 +854,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "前回の更新で {names} がインストール済みファイルの隣に残っています。完了しなかった更新の復元用です。内容を確認し、正しいファイルを戻すか削除してから、再度構築してください。何も変更されていません。",
     },
     "enhanced.runtime_rollback_failed": {
-        "en": "Updating the run-time files failed ({reason}) and these could not be put back: {files}. The previous version of each one is beside it with the extension .old: rename it back to restore it.",
-        "pt": "A atualização dos arquivos de execução falhou ({reason}) e estes não puderam ser devolvidos: {files}. A versão anterior de cada um está ao lado, com a extensão .old: renomeie-a de volta para restaurar.",
-        "ja": "実行時ファイルの更新に失敗し（{reason}）、次のファイルを元に戻せませんでした: {files}。それぞれの以前のバージョンは拡張子 .old で隣にあります。名前を戻して復元してください。",
+        "en": "Updating the run-time files failed ({reason}) and these could not be put right: {files}.",
+        "pt": "A atualização dos arquivos de execução falhou ({reason}) e estes não puderam ser acertados: {files}.",
+        "ja": "実行時ファイルの更新に失敗し（{reason}）、次のファイルを元に戻せませんでした: {files}。",
     },
     "enhanced.runtime_cleanup_warning": {
         "en": "Run-time files updated, but the previous copy {name} could not be deleted ({error}): delete it by hand before the next build.",
@@ -869,9 +869,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "プラグイン {name} はこのビルダーが想定するものではありません: {reason}。何も変更されていません。",
     },
     "enhanced.runtime_changed": {
-        "en": "The package of {peds} changed while the build was running, so the data would not describe what was installed. Build again.",
-        "pt": "O pacote de {peds} mudou durante o build, então os dados não descreveriam o que foi instalado. Construa de novo.",
-        "ja": "ビルド中に {peds} のパッケージが変更されたため、データがインストールされた内容と一致しません。もう一度構築してください。",
+        "en": "The package of {peds} changed while the build was running, so the data would not describe what was installed. Build again. Nothing was changed.",
+        "pt": "O pacote de {peds} mudou durante o build, então os dados não descreveriam o que foi instalado. Construa de novo. Nada foi alterado.",
+        "ja": "ビルド中に {peds} のパッケージが変更されたため、データがインストールされた内容と一致しません。もう一度構築してください。何も変更されていません。",
     },
     "enhanced.registry_unreadable": {
         "en": "The registry {path} of the avatars this builder installed cannot be read ({reason}). Fix or delete it (the installed avatars stay as they are) and build again, all the avatars together. Nothing was changed.",
@@ -894,14 +894,44 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "{peds} を復元しましたが、{path} の実行時ファイルを更新できませんでした: {reason}。チェーンと視点が残っている可能性があります。原因を修正して再度復元してください。",
     },
     "enhanced.runtime_reason_unregistered": {
-        "en": "no registry of installed avatars: the data files may belong to avatars this builder did not install",
-        "pt": "não há registro de avatares instalados: os arquivos de dados podem ser de avatares que este builder não instalou",
-        "ja": "インストール済みアバターの登録がないため、データファイルはこのビルダーが入れていないアバターのものかもしれません",
+        "en": "no registry of installed avatars: the data files may belong to avatars this builder did not install (enhanced\\\\clean_runtime.bat lists them and removes them with --apply, after a backup)",
+        "pt": "não há registro de avatares instalados: os arquivos de dados podem ser de avatares que este builder não instalou (enhanced\\\\clean_runtime.bat os lista e remove com --apply, depois de um backup)",
+        "ja": "インストール済みアバターの登録がないため、データファイルはこのビルダーが入れていないアバターのものかもしれません（enhanced\\\\clean_runtime.bat で一覧表示でき、--apply でバックアップ後に削除できます）",
     },
     "enhanced.runtime_reason_unmanaged": {
-        "en": "the installed data also names avatars this builder did not install ({names})",
-        "pt": "os dados instalados também citam avatares que este builder não instalou ({names})",
-        "ja": "インストール済みのデータには、このビルダーが入れていないアバター（{names}）も含まれています",
+        "en": "the installed data also names avatars or banks this builder cannot tie to an installed avatar ({names}); enhanced\\\\clean_runtime.bat lists them and removes them with --apply, after a backup",
+        "pt": "os dados instalados também citam avatares ou bancos que este builder não consegue ligar a um avatar instalado ({names}); enhanced\\\\clean_runtime.bat os lista e remove com --apply, depois de um backup",
+        "ja": "インストール済みのデータには、このビルダーがインストール済みアバターと結び付けられないアバターまたはバンク（{names}）も含まれています。enhanced\\\\clean_runtime.bat で一覧表示でき、--apply でバックアップ後に削除できます",
+    },
+    "enhanced.restore_nothing_registered": {
+        "en": "No avatar installed by this builder is registered, so there is nothing to restore by name. If data files of avatars installed by hand are left in {path}, enhanced\\\\clean_runtime.bat lists them and --apply removes them (after a backup).",
+        "pt": "Nenhum avatar instalado por este builder está registrado, então não há o que restaurar pelo nome. Se sobraram arquivos de dados de avatares instalados à mão em {path}, enhanced\\\\clean_runtime.bat os lista e --apply os remove (depois de um backup).",
+        "ja": "このビルダーがインストールしたアバターは登録されていないため、名前で復元するものはありません。手動でインストールしたアバターのデータファイルが {path} に残っている場合は、enhanced\\\\clean_runtime.bat で一覧表示でき、--apply で（バックアップ後に）削除できます。",
+    },
+    "enhanced.restore_nothing_done": {
+        "en": "Nothing to restore: none of the requested avatars has its archive installed. Nothing was changed.",
+        "pt": "Nada a restaurar: nenhum dos avatares pedidos tem o arquivo instalado. Nada foi alterado.",
+        "ja": "復元するものはありません。指定されたアバターのアーカイブはインストールされていません。何も変更されていません。",
+    },
+    "enhanced.clean_listing": {
+        "en": "Run-time files of the builder in {path}: {files}. They hold the banks of the avatars with the ids {ids} and name {names}.",
+        "pt": "Arquivos de execução do builder em {path}: {files}. Eles guardam os bancos dos avatares com os ids {ids} e citam {names}.",
+        "ja": "{path} にあるビルダーの実行時ファイル: {files}。ID {ids} のアバターのバンクを保持し、{names} を参照しています。",
+    },
+    "enhanced.clean_nothing": {
+        "en": "No run-time data file of the builder in {path}: nothing to clean.",
+        "pt": "Não há arquivo de dados de execução do builder em {path}: nada a limpar.",
+        "ja": "{path} にビルダーの実行時データファイルはありません。クリーンアップするものはありません。",
+    },
+    "enhanced.clean_need_apply": {
+        "en": "Nothing was removed. Run it again with --apply to save these files in the backups folder and remove them (the plugins and VToonTrace.ini stay; the avatars' archives are not touched).",
+        "pt": "Nada foi removido. Rode de novo com --apply para guardar esses arquivos na pasta de backups e removê-los (os plugins e o VToonTrace.ini ficam; os arquivos dos avatares não são tocados).",
+        "ja": "何も削除していません。--apply を付けて再実行すると、これらのファイルをバックアップフォルダに保存してから削除します（プラグインと VToonTrace.ini は残り、アバターのアーカイブには触れません）。",
+    },
+    "enhanced.clean_done": {
+        "en": "Removed from {path}: {files}. They were saved first in {backups}. The next build makes them again.",
+        "pt": "Removidos de {path}: {files}. Foram guardados antes em {backups}. O próximo build os refaz.",
+        "ja": "{path} から削除しました: {files}。事前に {backups} へ保存してあります。次回のビルドで再作成されます。",
     },
     "builder.verbosity_notice": {
         "en": "Detailed output is on. Use --quiet to hide the details.",

@@ -1,0 +1,562 @@
+"""What audit 57 found: the provenance of the plugins, the cleanup tool, the suite layer, the formats and the proofs the mutations missed."""
+
+import contextlib
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+from enhanced import clean_runtime
+from enhanced import plugin_manifest
+from enhanced import replace_avatar as replacement
+from enhanced import runtime_sync as sync
+from enhanced import test_runtime_sync as sync_test
+from enhanced.test_runtime_contract import GOOD, profile_bytes
+from enhanced.test_runtime_plan import GOOD_FILTER, PlanFixture
+
+import test_suite_enhanced_layer as layer
+
+
+class StampTest(unittest.TestCase):
+    """Where a plugin comes from is vouched for when it is built, and checked when it is committed."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.build, self.release = self.root / "build", self.root / "release"
+        self.build.mkdir()
+        self.release.mkdir()
+        for name in sync.PLUGINS:
+            (self.build / name).write_bytes(name.encode() + b" compiled")
+        self.trees = {folder: f"tree-{index}" for index, folder in enumerate(plugin_manifest.SOURCES)}
+        self.dirty = []
+        enter = contextlib.ExitStack()
+        self.addCleanup(enter.close)
+        enter.enter_context(patch.object(plugin_manifest, "source_trees", lambda repo=None: dict(self.trees)))
+        enter.enter_context(patch.object(plugin_manifest, "dirty_sources", lambda repo=None: list(self.dirty)))
+
+    def stamp_all(self):
+        for name in sync.PLUGINS:
+            plugin_manifest.stamp(self.build / name)
+
+    def refused(self):
+        with self.assertRaises(SystemExit) as caught:
+            plugin_manifest.update(self.build, self.release)
+        self.assertEqual(list(self.release.iterdir()), [])  # nothing was copied
+        return str(caught.exception)
+
+    def test_clean_stamped_build_is_copied_and_described(self):
+        self.stamp_all()
+        manifest = plugin_manifest.update(self.build, self.release)
+        self.assertEqual(sorted(manifest["files"]), sorted(sync.PLUGINS))
+        self.assertEqual(manifest["sources"], self.trees)
+        sync.check_plugins(self.release)
+
+    def test_every_folder_plugin_is_compiled_from_is_in_the_sources(self):
+        repo = Path(__file__).resolve().parents[1]
+        for folder in ("enhanced/vtoon", "enhanced/asi", "scripts/vtoon_asi", "scripts/physbones_asi"):
+            self.assertIn(folder, plugin_manifest.SOURCES)
+            self.assertTrue((repo / folder).is_dir(), folder)
+        self.assertIn("scripts/physbones_asi", plugin_manifest.SOURCES)  # GTAVPhysBones.asi is built from there, not from enhanced/asi
+
+    def test_plugin_with_no_stamp_is_refused(self):
+        self.assertIn("no build stamp", self.refused())
+
+    def test_build_made_with_uncommitted_changes_is_refused_even_after_they_are_put_away(self):
+        """Audit 57 (6): compile with the probe, stash it, run the update: the checkout is clean, the plugin is not."""
+        self.dirty = [" M enhanced/vtoon/vtoon_deferred.hlsl"]
+        self.stamp_all()
+        self.dirty = []  # the probe was stashed afterwards
+        text = self.refused()
+        self.assertIn("vtoon_deferred.hlsl", text)
+
+    def test_plugin_that_is_not_the_file_that_was_stamped_is_refused(self):
+        self.stamp_all()
+        (self.build / "VToonTrace.asi").write_bytes(b"another build")
+        self.assertIn("not the file its build stamp describes", self.refused())
+
+    def test_plugin_built_from_other_sources_than_the_checked_out_ones_is_refused(self):
+        self.stamp_all()
+        self.trees["enhanced/vtoon"] = "a newer commit"
+        self.assertIn("other sources", self.refused())
+
+    def test_plugin_built_for_another_data_format_is_refused(self):
+        self.stamp_all()
+        record = json.loads(plugin_manifest.stamp_path(self.build / "VToonTrace.asi").read_text())
+        record["format"]["fields"] -= 1
+        plugin_manifest.stamp_path(self.build / "VToonTrace.asi").write_text(json.dumps(record))
+        self.assertIn("data format", self.refused())
+
+    def test_uncommitted_changes_now_refuse_the_update_too(self):
+        self.stamp_all()
+        self.dirty = [" M scripts/physbones_asi/gtav_physbones.cpp"]
+        with self.assertRaises(SystemExit):
+            plugin_manifest.update(self.build, self.release)
+
+    def test_git_that_cannot_answer_is_error_not_clean_tree(self):
+        with contextlib.ExitStack() as stack:
+            for name in ("source_trees", "dirty_sources"):
+                stack.close()
+        with patch.object(plugin_manifest.subprocess, "run", side_effect=OSError("no git")):
+            with self.assertRaises(SystemExit):
+                plugin_manifest.run_git("status")
+        failed = type("Result", (), {"returncode": 128, "stdout": "", "stderr": "dubious ownership"})()
+        with patch.object(plugin_manifest.subprocess, "run", return_value=failed), self.assertRaises(SystemExit) as caught:
+            plugin_manifest.run_git("status")
+        self.assertIn("dubious ownership", str(caught.exception))
+
+    def test_the_build_scripts_stamp_what_they_compile(self):
+        for relative, name in (("vtoon/build_trace.bat", "VToonTrace.asi"), ("asi/build_physbones.bat", "GTAVPhysBones.asi")):
+            text = (Path(__file__).resolve().parent / relative).read_text("ascii", errors="replace")
+            line = next(line for line in text.splitlines() if " stamp " in line)
+            self.assertIn(name, line)
+            self.assertIn("|| goto failed", line)  # a build that cannot be stamped fails
+
+
+class CleanRuntimeTest(PlanFixture):
+    def setUp(self):
+        super().setUp()
+        self.patches.enter_context(patch.object(replacement, "game_is_running", return_value=False))
+        for name in (*sync.DATA_FILES.values(), "VToonTrace.txt", "GTAVPhysBones.ini", "GTAVView.ini", "VToonTrace.ini", *sync.PLUGINS):
+            (self.game / name).write_bytes(b"X")
+        sync_test.write_profiles(self.game / "VToonTrace_profiles.bin", [1, 2, 3])
+        (self.game / "GTAVPhysBones.ini").write_text("[General]\ntarget_ped_model = player_zero\n", "utf-8")
+
+    def run_tool(self, *arguments):
+        with contextlib.redirect_stdout(self.output):
+            code = clean_runtime.main(["--lang", "en", *arguments])
+        return code, self.output.getvalue()
+
+    def test_without_apply_item_lists_what_is_there_and_removes_nothing(self):
+        code, text = self.run_tool()
+        self.assertEqual(code, 0)
+        self.assertIn("VToonTrace_panels.bin", text)
+        self.assertIn("1, 2, 3", text)  # the banks it holds
+        self.assertIn("player_zero", text)
+        self.assertIn("--apply", text)
+        self.assertTrue((self.game / "VToonTrace_panels.bin").is_file())
+
+    def test_apply_saves_the_files_removes_only_the_data_and_forgets_what_they_held(self):
+        self.install("ig_denise")
+        replacement.remember(["player_one"], leaving=True)
+        code, text = self.run_tool("--apply")
+        self.assertEqual(code, 0)
+        for name in (*sync.DATA_FILES.values(), "VToonTrace.txt", "GTAVPhysBones.ini", "GTAVView.ini"):
+            self.assertFalse((self.game / name).exists(), name)
+        self.assertTrue((self.game / "VToonTrace.ini").is_file())  # the user's ini and the plugins stay
+        self.assertTrue((self.game / "VToonTrace.asi").is_file())
+        saved = {path.name for path in replacement.runtime_backups_dir().rglob("*") if path.is_file()}
+        self.assertIn("VToonTrace_profiles.bin", saved)
+        self.assertIn("removed", text.lower())
+        entries = replacement.registry_entries()
+        self.assertEqual(sorted(entries), ["ig_denise"])  # the pending avatar is gone, the installed one stays
+        self.assertIsNone(entries["ig_denise"]["runtime_id"])  # and nothing is confirmed any more: the next build makes the data again
+
+    def test_nothing_to_clean_says_and(self):
+        for name in (*sync.DATA_FILES.values(), "VToonTrace.txt", "GTAVPhysBones.ini", "GTAVView.ini"):
+            (self.game / name).unlink()
+        code, text = self.run_tool("--apply")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to clean", text)
+
+    def test_the_game_open_stops_the_removal(self):
+        with patch.object(replacement, "game_is_running", return_value=True):
+            with self.assertRaises(SystemExit):
+                self.run_tool("--apply")
+        self.assertTrue((self.game / "VToonTrace_panels.bin").is_file())
+
+    def test_mods_folder_that_is_copy_is_refused_here_too(self):
+        with patch.object(replacement, "MODS", self.game / "mods_test"):
+            with self.assertRaises(SystemExit):
+                self.run_tool("--apply")
+        self.assertTrue((self.game / "VToonTrace_panels.bin").is_file())
+
+
+class SuiteLayerTest(unittest.TestCase):
+    def project(self, source):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "enhanced").mkdir()
+        (Path(folder.name) / "enhanced" / "test_case.py").write_text(source)
+        return Path(folder.name)
+
+    def test_the_cause_of_single_failure_is_shown_not_the_footer_of_the_run(self):
+        root = self.project("import unittest\nclass A(unittest.TestCase):\n    def test_one(self):\n        raise ValueError('THE REAL CAUSE')\n")
+        passed, summary, lines = layer.run_enhanced_unit_tests(root)
+        self.assertFalse(passed)
+        self.assertTrue(any("test_one" in line for line in lines))
+        self.assertTrue(any("THE REAL CAUSE" in line for line in lines))
+        self.assertFalse(any(line.strip().startswith("FAILED") for line in lines))
+
+    def test_two_failures_each_show_their_own_cause(self):
+        root = self.project("import unittest\nclass A(unittest.TestCase):\n    def test(self):\n        raise ValueError('CAUSE ONE')\n    def test_b(self):\n        raise KeyError('CAUSE TWO')\n")
+        _passed, _summary, lines = layer.run_enhanced_unit_tests(root)
+        text = "\n".join(lines)
+        self.assertIn("CAUSE ONE", text)
+        self.assertIn("CAUSE TWO", text)
+
+    def test_folder_of_empty_test_files_is_not_pass(self):
+        root = self.project("import unittest\n")
+        passed, summary, _lines = layer.run_enhanced_unit_tests(root)
+        self.assertFalse(passed)
+        self.assertIn("no tests", summary)
+
+    def test_passing_tests_pass(self):
+        root = self.project("import unittest\nclass A(unittest.TestCase):\n    def test(self):\n        pass\n")
+        passed, summary, lines = layer.run_enhanced_unit_tests(root)
+        self.assertTrue(passed, summary)
+        self.assertEqual(lines, [])
+
+    def test_test_that_hangs_ends_with_timeout(self):
+        root = self.project("import time, unittest\nclass A(unittest.TestCase):\n    def test(self):\n        time.sleep(30)\n")
+        passed, summary, _lines = layer.run_enhanced_unit_tests(root, timeout=2)
+        self.assertFalse(passed)
+        self.assertIn("stuck", summary)
+
+    def test_enhanced_folder_without_any_test_file_fails_and_no_folder_passes(self):
+        def must_not_run(*args, **kwargs):
+            raise AssertionError("the tests of the folder were run")
+
+        with tempfile.TemporaryDirectory() as folder:
+            enhanced = Path(folder) / "enhanced"
+            with patch.object(layer, "enhanced_tests_folder", lambda root=None: enhanced), patch.object(layer, "run_enhanced_unit_tests", must_not_run), \
+                    patch.object(layer, "print_status_result", lambda label, passed, text: passed):
+                self.assertTrue(layer.test_enhanced_unit_tests())  # no enhanced/: the Legacy checkout
+                enhanced.mkdir()
+                self.assertFalse(layer.test_enhanced_unit_tests())  # the folder is there and holds no test
+
+
+class FormatTest(unittest.TestCase):
+    """A profile file of another format is regenerable, one that is not a profile file is refused, and a plugin folder is checked whole."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def test_file_of_older_format_still_names_its_banks_and_is_not_foreign(self):
+        data = bytearray(profile_bytes((1, 2)))
+        struct.pack_into("<I", data, 8, sync.PROFILE_FIELDS - 1)  # one field less, as an older builder wrote it
+        (self.root / "VToonTrace_profiles.bin").write_bytes(bytes(data))
+        found = sync.installed_runtime(self.root)
+        self.assertEqual(found["ids"], {1, 2})
+        self.assertTrue(found["format"])
+        self.assertEqual(found["unreadable"], "")
+        sync.check_covered(self.root, ["player_zero", "player_one"], {"player_zero": 1, "player_one": 2})  # a rebuild goes ahead
+        with self.assertRaises(sync.RuntimeRefused):
+            sync.check_covered(self.root, ["player_zero"], {"player_zero": 1})  # and the banks are still protected
+
+    def test_file_that_is_not_profile_file_at_all_is_refused_with_the_reason(self):
+        (self.root / "VToonTrace_profiles.bin").write_bytes(b"not a profile file" * 10)
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.check_covered(self.root, ["player_zero"], {"player_zero": 1})
+        self.assertIn("magic", caught.exception.values["reason"])
+
+    def test_the_names_of_the_view_count_as_installed_avatars(self):
+        (self.root / "GTAVView.ini").write_text("[player_zero]\nx = 1\n\n  [ig_stranger]\nx = 2\n", "utf-8")
+        self.assertEqual(sync.installed_runtime(self.root)["models"], {"player_zero", "ig_stranger"})
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.check_covered(self.root, ["player_zero"])
+        self.assertIn("ig_stranger", caught.exception.values["names"])
+
+    def test_row_whose_index_count_is_not_in_the_list_can_never_get_drawn(self):
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.parse_draw_filter("12\nvtoon-forward\n24 64 1280\n", "ig_denise")
+        self.assertIn("not in the list of counts", caught.exception.values["reason"])
+        sync.parse_draw_filter("12\n24\nvtoon-forward\n24 64 1280\n12 72 720\n")
+
+    def test_the_limits_of_the_plugin_are_these_numbers(self):
+        """The limits are written here as numbers, not taken from the constants they test: 63 index counts, 256 geometries, 16 avatars."""
+        counts = "\n".join(str(number) for number in range(1, 64)) + "\nvtoon-forward\n1 72 72\n"
+        sync.merge_draw_filters([counts])  # 63 fit
+        with self.assertRaises(sync.RuntimeRefused):
+            sync.merge_draw_filters([counts.replace("\nvtoon-forward", "\n64\nvtoon-forward")])  # 64 do not
+        rows = lambda amount: "1\nvtoon-forward\n" + "\n".join(f"1 72 {72 * (index + 1)}" for index in range(amount)) + "\n"
+        sync.merge_draw_filters([rows(256)])
+        with self.assertRaises(sync.RuntimeRefused):
+            sync.merge_draw_filters([rows(257)])
+        self.assertEqual((sync.MAX_COUNTS, sync.MAX_GEOMETRIES, sync.MAX_AVATARS), (63, 256, 16))
+
+    def test_manifest_that_is_not_object_is_refused_not_traceback(self):
+        plugins = self.root / "plugins"
+        plugins.mkdir()
+        for name in sync.PLUGINS:
+            (plugins / name).write_bytes(b"x")
+        for bad in ('{"format": {}, "files": []}', '{"format": [], "files": {}}', "[]", '{"format": {}, "files": {"VToonTrace.asi": 5}}'):
+            (plugins / sync.PLUGIN_MANIFEST).write_text(bad)
+            with self.subTest(bad), self.assertRaises(sync.RuntimeRefused):
+                sync.check_plugins(plugins)
+
+    def test_plugin_that_the_manifest_lists_and_is_missing_is_refused(self):
+        plugins = self.root / "plugins"
+        plugins.mkdir()
+        (plugins / "VToonTrace.asi").write_bytes(b"x")
+        (plugins / sync.PLUGIN_MANIFEST).write_text(json.dumps({
+            "format": {"magic": sync.PROFILE_MAGIC, "fields": sync.PROFILE_FIELDS, "slots": sync.PROFILE_SLOTS, "max_banks": sync.MAX_AVATARS},
+            "files": {"VToonTrace.asi": {"sha256": sync.digest(plugins / "VToonTrace.asi")}, "GTAVPhysBones.asi": {"sha256": "0"}}}))
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.check_plugins(plugins)
+        self.assertIn("GTAVPhysBones.asi", caught.exception.values["name"])
+
+    def test_sections_headers_that_the_plugin_reads_are_read_here_and_broken_ones_do_not_crash(self):
+        text = "[General]\ntarget_ped_model = player_zero\n  [Chain_0]\nmodel = player_zero\n[Chain_1\nmodel = player_zero\n[]\n[Chain_2]\nmodel = player_one\n"
+        header, general, body = sync.split_physbones(text)
+        self.assertEqual(len(body["Chain"]), 2)  # the indented header counts; `[Chain_1` with no closing bracket is plain text of the section before
+        self.assertEqual(len(body["Other"]), 1)  # `[]` is a section of no kind
+        stripped = sync.strip_physbones(text, {"player_zero"})
+        self.assertNotIn("player_zero", stripped)  # the indented chain of player_zero went, and the other chain moved up to [Chain_0]
+        self.assertIn("model = player_one", stripped)
+        self.assertEqual(sync.split_view("[player_zero]\nx = 1\n[\n[]\n"), [("player_zero", "[player_zero]\nx = 1\n[\n"), ("", "[]\n")])
+
+    def test_what_the_user_saved_in_the_system_code_page_is_written_back_the_same_way(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "GTAVPhysBones.ini"
+            path.write_bytes("; caf\xe9\n[General]\ntarget_ped_model = player_zero,player_one\n[Chain_0]\nmodel = player_zero\n".encode("latin-1"))
+            sync.strip_peds(folder, {"player_zero"})
+            self.assertIn("caf\xe9".encode("latin-1"), path.read_bytes())  # not turned into two UTF-8 bytes
+            self.assertNotIn(b"\xc3\xa9", path.read_bytes())
+            self.assertEqual(sync.encode_like("é", "latin-1"), b"\xe9")
+            self.assertEqual(sync.encode_like("\u3042", "latin-1"), "\u3042".encode("utf-8"))  # what does not fit goes as UTF-8
+
+
+class GeneratedOutputTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def outputs(self, ids=(1, 2), sizes=(100, 100, 100, 100), fur=0, header_fur=None):
+        files = {}
+        for source, target in sync.DATA_FILES.items():
+            files[target] = self.root / source
+        for path, size in zip(files.values(), sizes):
+            path.write_bytes(b"x" * size)
+        sync_test.write_profiles(self.root / "vtoon_profiles.bin", list(ids), fur=fur if header_fur is None else header_fur)
+        files["VToonTrace_profiles.bin"] = self.root / "vtoon_profiles.bin"
+        if fur:
+            (self.root / "vtoon_fur.bin").write_bytes(b"x" * fur)
+            files[sync.FUR_FILE[1]] = self.root / "vtoon_fur.bin"
+        return files
+
+    def refused(self, outputs, ids):
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.check_generated(outputs, ids)
+        return caught.exception.values["reason"]
+
+    def test_what_matches_the_profile_file_passes(self):
+        sync.check_generated(self.outputs(), {"a": 1, "b": 2})
+        sync.check_generated(self.outputs(fur=100), {"a": 1, "b": 2})
+
+    def test_profile_file_for_other_avatars_than_the_build_is_refused(self):
+        self.assertIn("ids", self.refused(self.outputs(ids=(1, 31)), {"a": 1, "b": 2}))
+
+    def test_data_file_of_another_size_than_the_header_says_is_refused(self):
+        self.assertIn("VToonTrace_bump2nd.bin", self.refused(self.outputs(sizes=(100, 100, 99, 100)), {"a": 1, "b": 2}))
+
+    def test_fur_file_the_header_does_not_describe_is_refused(self):
+        self.assertIn("fur", self.refused(self.outputs(fur=100, header_fur=0), {"a": 1, "b": 2}))
+        outputs = self.outputs(fur=100)
+        del outputs[sync.FUR_FILE[1]]
+        self.assertIn("fur", self.refused(outputs, {"a": 1, "b": 2}))
+
+    def test_profile_file_the_plugin_would_refuse_is_refused_before_item_is_published(self):
+        outputs = self.outputs()
+        outputs["VToonTrace_profiles.bin"].write_bytes(profile_bytes((1, 2), magic=0))
+        self.assertIn("magic", self.refused(outputs, {"a": 1, "b": 2}))
+
+    def test_generator_that_made_no_profile_file_is_refused(self):
+        outputs = self.outputs()
+        del outputs["VToonTrace_profiles.bin"]
+        self.assertIn("no VToonTrace_profiles.bin", self.refused(outputs, {"a": 1}))
+
+
+class HardeningTest(PlanFixture):
+    def setUp(self):
+        super().setUp()
+        enter = self.patches.enter_context
+        enter(patch.object(replacement, "avatar_inputs", lambda ped, packages=None, atlas_slot=None: {}))  # no real avatar files in these
+        enter(patch.object(replacement, "body_name", lambda ped, packages=None: "uppr_000_u.ydd"))
+
+    def test_the_game_open_stops_the_replace_before_the_checks_of_the_data(self):
+        with patch.object(replacement, "game_is_running", return_value=True):
+            text = self.refused(replacement.replace_peds, ["player_zero"], packages=self.packages("player_zero"), dry=False)
+        self.assertIn("GTA V Enhanced", text)
+
+    def test_mods_folder_that_is_copy_stops_replace_before_anything_else(self):
+        self.make_package("ig_denise", draw_filter=False)
+        with patch.object(replacement, "MODS", self.game / "mods_test"), patch.object(replacement, "game_is_running", return_value=False), \
+                patch.object(replacement, "find_dlc_overrides", return_value={}), patch.object(replacement, "rage", side_effect=AssertionError("converting")):
+            text = self.refused(replacement.replace_peds, ["ig_denise"], packages=self.packages("ig_denise"))
+        self.assertIn("VRC2GTAV_ENHANCED_RUNTIME_DIR", text)  # and not for another reason
+
+    def test_the_room_of_the_data_files_is_counted_in_build_over_installed_avatars(self):
+        self.install("player_zero")
+        self.make_package("player_zero")
+        self.make_package("ig_denise", draw_filter=False)
+        seen = {}
+        with patch.object(replacement, "game_is_running", return_value=False), patch.object(replacement, "find_dlc_overrides", return_value={}), \
+                patch.object(replacement, "check_room_for_batch", lambda *args, **kwargs: seen.update(args=args)), \
+                patch.object(replacement, "rage", side_effect=SystemExit(7)), patch.object(replacement, "build_dummy_texture"), \
+                patch.dict(os.environ, {"VRC2GTAV_WORK_DIR": str(self.root / "work")}), contextlib.redirect_stdout(StringIO()):
+            with self.assertRaises(SystemExit):
+                replacement.replace_peds(["ig_denise"], packages=self.packages("ig_denise"))
+        self.assertGreater(seen["args"][4], 0)  # `regenerate`: the files describe the avatars installed already, too
+
+    def test_the_search_of_the_dlc_packs_is_made_again_when_pack_changes(self):
+        pack = self.game / "update" / "x64" / "dlcpacks" / "pack_a" / "dlc.rpf"
+        pack.parent.mkdir(parents=True)
+        pack.write_bytes(b"ONE")
+        replacement._dlc_cache.clear()
+        self.addCleanup(replacement._dlc_cache.clear)
+        result = type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        with patch.object(replacement.subprocess, "run", return_value=result) as runner:
+            replacement.find_dlc_overrides(["player_two"])
+            replacement.find_dlc_overrides(["player_two"])
+            self.assertEqual(runner.call_count, 1)
+            pack.write_bytes(b"A LONGER VERSION")  # a pack changed during a long build
+            replacement.find_dlc_overrides(["player_two"])
+            self.assertEqual(runner.call_count, 2)
+
+    def test_package_whose_fingerprint_cannot_get_made_is_refused_not_given_the_old_one(self):
+        self.install("ig_denise")
+        self.fingerprints.pop("ig_denise")  # the fixture raises KeyError for it, as the real one raises for a package without a profile export
+        with patch.object(sync, "package_fingerprint", side_effect=FileNotFoundError("Missing VToon export")):
+            text = self.refused(replacement.fingerprints_of, ["ig_denise"], self.packages("ig_denise"))
+        self.assertIn("Missing VToon export", text)
+
+    def test_early_check_refuses_banks_that_the_new_avatars_cannot_explain(self):
+        """Audit 57 (9): five banks installed by hand and one new avatar: it cannot be the owner of all five, and the Unity export is not worth it."""
+        sync_test.write_profiles(self.game / "VToonTrace_profiles.bin", [1, 2, 3, 4, 5])
+        text = self.refused(replacement.precheck_runtime, None, ["ig_denise"], "early")
+        self.assertIn("char id", text)
+        replacement.precheck_runtime(None, ["player_zero", "player_one", "player_two", "ig_amandatownley", "ig_denise"], "early")  # five newcomers could
+
+    def test_archive_deleted_by_hand_leaves_the_data_with_the_next_build(self):
+        """Audit 57 (2): `x64v.rpf` gone, the data still hold the protagonists: building a story ped must not be refused for them."""
+        self.install("player_zero", "ig_denise")
+        sync_test.write_profiles(self.game / "VToonTrace_profiles.bin", [self.char_ids["player_zero"], self.char_ids["ig_denise"]])
+        (self.mods / "x64v.rpf").unlink()
+        self.make_package("ig_denise")
+        with contextlib.redirect_stdout(StringIO()):
+            entries = replacement.precheck_runtime(self.packages("ig_denise"), ["ig_denise"], "final")
+        self.assertEqual([ped for ped, _folder in entries], ["ig_denise"])  # the protagonist is not asked for, and its bank may leave
+
+    def test_the_forgotten_avatars_are_told_once_not_at_every_look(self):
+        self.install("player_zero")
+        (self.mods / "x64v.rpf").unlink()
+        with contextlib.redirect_stdout(self.output):
+            replacement.installed_registry()
+            replacement.installed_registry()
+            replacement.leaving_peds()
+        self.assertEqual(self.output.getvalue().count("player_zero"), 1)
+
+    def test_leftover_of_earlier_run_is_cleared_before_the_room_is_counted_and_chosen_folder_is_not(self):
+        leftovers = replacement.WORK / "old"
+        leftovers.mkdir(parents=True)
+        (leftovers / "big.bin").write_bytes(b"x")
+        with patch.dict(os.environ):
+            os.environ.pop("VRC2GTAV_WORK_DIR", None)
+            replacement.clear_work()
+            self.assertFalse(replacement.WORK.exists())
+            leftovers.mkdir(parents=True)
+            os.environ["VRC2GTAV_WORK_DIR"] = str(replacement.WORK)
+            replacement.clear_work()
+            self.assertTrue(leftovers.exists())  # the caller's own folder is never emptied
+            del os.environ["VRC2GTAV_WORK_DIR"]
+            os.environ["VRC2GTAV_KEEP_WORK"] = "1"
+            replacement.clear_work()
+            self.assertTrue(leftovers.exists())
+
+    def test_the_preflight_counts_the_backups_of_its_own_run(self):
+        events = []
+        with patch.object(replacement, "check_game_closed"), patch.object(replacement, "check_runtime_root"), patch.object(replacement, "check_registered_archives"), \
+                patch.object(replacement, "precheck_runtime"), patch.object(replacement, "find_dlc_overrides", return_value={}), \
+                patch.object(replacement, "check_room_for_batch", lambda *args, **kwargs: events.append(deploy_pinned())):
+            from enhanced.replace_avatar import deploy_safety_helper as helper
+
+            def deploy_pinned():
+                return helper.is_operation_pinned()
+
+            replacement.early_preflight(None, ["player_zero"])
+        self.assertEqual(events, [True])  # a session left by an earlier run in the process is not what it looks at
+        self.assertFalse(replacement.deploy_safety_helper.is_operation_pinned())
+
+
+class FingerprintMigrationTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            sync.profile_module()
+        except ImportError:
+            self.skipTest("the profile generator needs Pillow")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.avatar = Path(folder.name) / "npcs" / "player_zero"
+
+    def write(self, relative, text):
+        path = self.avatar / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, "utf-8")
+
+    def package(self, ini="[Char_1]\n"):
+        self.write("3_textures_gtav/atlas_manifest.json", "{}")
+        self.write("3_textures_gtav/GTAVVToon.ini", ini)
+        self.write("3_textures_gtav/vtoon_profiles/vtoon_lut_player_zero.png", "LUT")
+        self.write("5_rpf_package/VToonTrace.txt", GOOD)
+
+    def test_registry_written_by_the_first_algorithm_still_recognises_its_package(self):
+        self.package()
+        old = sync.legacy_fingerprint(self.avatar)
+        self.assertFalse(old.startswith(sync.FINGERPRINT_VERSION))
+        self.assertTrue(sync.same_package(self.avatar, old))  # not "the package changed"
+        self.assertTrue(sync.package_fingerprint(self.avatar).startswith(sync.FINGERPRINT_VERSION))
+        self.assertTrue(sync.same_package(self.avatar, sync.package_fingerprint(self.avatar)))
+        self.write("5_rpf_package/VToonTrace.txt", GOOD.replace("7116", "7117"))
+        self.assertFalse(sync.same_package(self.avatar, old))  # and a package that did change is still noticed
+
+    def test_images_the_ini_names_outside_the_masks_folder_are_part_of_the_package(self):
+        self.package("[Char_1]\nbump2nd_png = extras/strip.png\nemis_png = extras/glow.png\n")
+        self.write("3_textures_gtav/extras/strip.png", "STRIP ONE")
+        self.write("3_textures_gtav/extras/glow.png", "GLOW ONE")
+        before = sync.package_fingerprint(self.avatar)
+        self.write("3_textures_gtav/extras/strip.png", "STRIP TWO")
+        second = sync.package_fingerprint(self.avatar)
+        self.assertNotEqual(second, before)  # not in vtoon_profiles/: only the ini's own mention can catch it
+        self.write("3_textures_gtav/extras/glow.png", "GLOW TWO")
+        self.assertNotEqual(sync.package_fingerprint(self.avatar), second)
+
+
+class NeutralPackageTest(unittest.TestCase):
+    """The diagnostic shader is compiled against a neutral package, so the committed plugin carries the numbers of no avatar."""
+
+    def test_the_generator_accepts_the_neutral_package_and_the_numbers_are_the_neutral_ones(self):
+        try:
+            generator = sync.profile_module()
+        except ImportError:
+            self.skipTest("the profile generator needs Pillow")
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "vtoon"))
+        try:
+            import neutral_package
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as folder:
+            neutral_package.write(folder)
+            hlsli = generator.generate(Path(folder), neutral_package.PED)
+        self.assertIn("vtoonCharacterId = 1u", hlsli)
+        self.assertIn("vtoonMainBumpiness = 0.0000000", hlsli)  # no normal map
+        self.assertIn("vtoonHasBump2nd = 0", hlsli)
+
+    def test_the_build_script_uses_item_when_no_package_is_named(self):
+        text = (Path(__file__).resolve().parent / "vtoon" / "build_trace.bat").read_text("ascii", errors="replace")
+        self.assertIn("neutral_package.py", text)
+        self.assertNotIn("npcs\\player_zero", text)  # no avatar of the builder folder is assumed any more
+
+
+if __name__ == "__main__":
+    unittest.main()

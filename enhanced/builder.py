@@ -39,12 +39,13 @@ def apply_verbosity():
 
 
 EDITION_VARIABLE = "VRC2GTAV_BUILD_GEN9"
+BACKUP_VARIABLE = "VRC2GTAV_NO_BACKUP"  # `--no-backup` sets it for the process and the common code never puts it back
 
 
 def enter_enhanced_mode():
     """The common builder reads the edition from VRC2GTAV_BUILD_GEN9: it is set here, so an import of main() works like the script, and
-    the processes the builder starts (parallel slots, Blender) inherit it. Returns what the variable held, for `leave_enhanced_mode`."""
-    previous = os.environ.get(EDITION_VARIABLE)
+    the processes the builder starts (parallel slots, Blender) inherit it. Returns what the variables of the run held, for `leave_enhanced_mode`."""
+    previous = (os.environ.get(EDITION_VARIABLE), os.environ.get(BACKUP_VARIABLE))
     os.environ[EDITION_VARIABLE] = str(gen9.ENHANCED.resolve())
     import vrc2gtav_paths
     vrc2gtav_paths.invalidate_config_cache()
@@ -52,12 +53,15 @@ def enter_enhanced_mode():
 
 
 def leave_enhanced_mode(previous):
-    """Puts the edition back as it was, so a Legacy operation of the same process is not taken for an Enhanced one (the guard of the
-    protagonists is skipped, and the project root is the Enhanced one, while this variable is set)."""
-    if previous is None:
-        os.environ.pop(EDITION_VARIABLE, None)
-    else:
-        os.environ[EDITION_VARIABLE] = previous
+    """Puts the edition (and the `--no-backup` switch) back as they were, so a Legacy operation, or another build, of the same process is not
+    taken for an Enhanced one (the guard of the protagonists is skipped, and the project root is the Enhanced one, while the first is set) nor
+    run without its backups."""
+    edition, no_backup = previous
+    for name, value in ((EDITION_VARIABLE, edition), (BACKUP_VARIABLE, no_backup)):
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
     import vrc2gtav_paths
     vrc2gtav_paths.invalidate_config_cache()
     gen9._dlc_cache.clear()  # a search of the DLC packs belongs to one run
