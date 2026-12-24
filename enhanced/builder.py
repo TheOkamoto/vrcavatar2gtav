@@ -38,16 +38,40 @@ def apply_verbosity():
     return verbose
 
 
+EDITION_VARIABLE = "VRC2GTAV_BUILD_GEN9"
+
+
 def enter_enhanced_mode():
     """The common builder reads the edition from VRC2GTAV_BUILD_GEN9: it is set here, so an import of main() works like the script, and
-    the processes the builder starts (parallel slots, Blender) inherit it."""
-    os.environ["VRC2GTAV_BUILD_GEN9"] = str(gen9.ENHANCED.resolve())
+    the processes the builder starts (parallel slots, Blender) inherit it. Returns what the variable held, for `leave_enhanced_mode`."""
+    previous = os.environ.get(EDITION_VARIABLE)
+    os.environ[EDITION_VARIABLE] = str(gen9.ENHANCED.resolve())
     import vrc2gtav_paths
     vrc2gtav_paths.invalidate_config_cache()
+    return previous
+
+
+def leave_enhanced_mode(previous):
+    """Puts the edition back as it was, so a Legacy operation of the same process is not taken for an Enhanced one (the guard of the
+    protagonists is skipped, and the project root is the Enhanced one, while this variable is set)."""
+    if previous is None:
+        os.environ.pop(EDITION_VARIABLE, None)
+    else:
+        os.environ[EDITION_VARIABLE] = previous
+    import vrc2gtav_paths
+    vrc2gtav_paths.invalidate_config_cache()
+    gen9._dlc_cache.clear()  # a search of the DLC packs belongs to one run
 
 
 def main():
-    enter_enhanced_mode()
+    previous_edition = enter_enhanced_mode()
+    try:
+        return run_builder()
+    finally:
+        leave_enhanced_mode(previous_edition)
+
+
+def run_builder():
     verbose = apply_verbosity()
     with gen9.terminal_progress.progress_bar(lambda: gen9.project_i18n.translate("progress.bar_label")):
         # inside the bar: the notice then reaches the mirrored log file too
@@ -57,9 +81,8 @@ def main():
         # corrupting the live console mirror when the next progress line arrives.
         mirror = os.environ.pop("VRC2GTAV_LOG_FILE", None) if gen9.terminal_progress._active else None
         try:
-            if not {"-h", "--help"} & set(sys.argv):
-                gen9.early_preflight(sys.argv[1:])  # what already tells the install would be refused, before the long build
-            return universal_gtav_cli.main(universal_gtav_builder, destination=destination)
+            # the common builder asks `early_preflight` once it knows the peds of the run: before the (long) build, nothing built or written
+            return universal_gtav_cli.main(universal_gtav_builder, destination=destination, preflight=gen9.early_preflight)
         except Exception:
             # Record the traceback before the progress context closes its mirror.
             import traceback

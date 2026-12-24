@@ -347,9 +347,10 @@ class BatchSafetyTest(PublishFixture):
     def test_batch_refusal_comes_before_any_copy_or_change(self):
         self.target.write_bytes(b"OLD MOD")
         other = self.second_archive()
-        with patch.object(self.helper, "assert_backup_space", side_effect=self.helper.BackupSpaceError("no room")):
-            with self.assertRaises(self.helper.BackupSpaceError):
+        with patch.object(replacement, "disk_free", return_value=0), contextlib.redirect_stdout(StringIO()):
+            with self.assertRaises(SystemExit) as caught:
                 replacement.protect_batch([self.target, other])
+        self.assertEqual(caught.exception.code, 1)
         self.assertEqual(self.saved_copies(), [])
         self.assertEqual((self.target.read_bytes(), other.read_bytes()), (b"OLD MOD", b"OLD PROTAGONISTS"))
 

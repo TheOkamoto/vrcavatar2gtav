@@ -55,7 +55,7 @@ shape = jaw
 model = ig_amandatownley
 kind = look
 """
-FILTER_TEXT = "7116\nvtoon-forward\n7116 72 1\n"
+FILTER_TEXT = "7116\nvtoon-forward\n7116 72 7200\n"
 
 
 def ids_of(entries):
@@ -72,9 +72,12 @@ def fake_generate(entries, scratch, with_fur=False):
 
 
 def write_profiles(path, ids):
-    """A profile file header of the real layout: 16 words (the second is the number of banks), then the character ids."""
-    header = struct.pack("<16I", 0x464F5250, len(ids), 29, 16, *([0] * 12))
-    Path(path).write_bytes(header + struct.pack(f"<{len(ids)}I", *ids) + bytes(4 * (-len(ids) % 4)))
+    """A profile file of the real layout (what `ParseProfiles` of the plugin accepts): the 16 header words (magic, banks, fields, slots,
+    the sizes and CRCs of the four data files, the fur size and CRC), the character ids padded to four, one block of zeros per bank."""
+    header = struct.pack("<16I", sync.PROFILE_MAGIC, len(ids), sync.PROFILE_FIELDS, sync.PROFILE_SLOTS, 100, 100, 100, 100,
+                         1, 1, 1, 1, 0, 0, 0, 0)
+    body = struct.pack(f"<{len(ids)}I", *ids) + bytes(4 * (-len(ids) % 4)) + bytes(4 * sync.PROFILE_BLOCK_WORDS * len(ids))
+    Path(path).write_bytes(header + body)
 
 
 class MergeTest(unittest.TestCase):
@@ -93,15 +96,15 @@ class MergeTest(unittest.TestCase):
         with self.assertRaises(sync.RuntimeRefused) as caught:
             sync.merge_draw_filters([many_counts])
         self.assertEqual(caught.exception.key, "runtime_invalid")
-        many_geometries = "5\nvtoon-forward\n" + "\n".join(f"5 72 {size}" for size in range(sync.MAX_GEOMETRIES + 1)) + "\n"
+        many_geometries = "5\nvtoon-forward\n" + "\n".join(f"5 72 {72 * (size + 1)}" for size in range(sync.MAX_GEOMETRIES + 1)) + "\n"
         with self.assertRaises(sync.RuntimeRefused):
             sync.merge_draw_filters([many_geometries])
-        at_the_limit = "\n".join(str(number) for number in range(1, sync.MAX_COUNTS + 1)) + "\nvtoon-forward\n"
+        at_the_limit = "\n".join(str(number) for number in range(1, sync.MAX_COUNTS + 1)) + "\nvtoon-forward\n5 72 7200\n"
         self.assertIn("vtoon-forward", sync.merge_draw_filters([at_the_limit]))  # the limit itself fits
 
     def test_two_filters_that_fit_alone_but_not_together_are_refused(self):
-        first = "\n".join(str(number) for number in range(1, 41)) + "\nvtoon-forward\n"
-        second = "\n".join(str(number) for number in range(100, 140)) + "\nvtoon-forward\n"
+        first = "\n".join(str(number) for number in range(1, 41)) + "\nvtoon-forward\n5 72 7200\n"
+        second = "\n".join(str(number) for number in range(100, 140)) + "\nvtoon-forward\n6 72 7200\n"
         sync.merge_draw_filters([first])
         sync.merge_draw_filters([second])
         with self.assertRaises(sync.RuntimeRefused):
@@ -309,8 +312,10 @@ class PublishAllTest(unittest.TestCase):
                 raise PermissionError("cannot put back")
             os.replace(source, target)
 
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(sync.RuntimeRefused) as caught:
             sync.publish_all(self.pairs, replace)
+        self.assertEqual(caught.exception.key, "runtime_rollback_failed")  # the message says which file could not be put back
+        self.assertIn("first.bin", caught.exception.values["files"])
         self.assertTrue((self.game / "first.bin.old").is_file())  # the way back by hand
 
 
@@ -348,7 +353,7 @@ class SyncTest(unittest.TestCase):
             self.assertTrue((self.game / name).is_file(), name)
             self.assertIn(name, first["changed"])
         self.assertEqual((self.game / "VToonTrace.asi").read_bytes(), b"ASI ONE")
-        self.assertEqual(self.run_sync(), {"changed": [], "missing_plugins": []})
+        self.assertEqual(self.run_sync(), {"changed": [], "missing_plugins": [], "warnings": []})
         self.assertEqual([item.name for item in self.game.iterdir() if item.name.startswith(".") or item.suffix in (".new", ".old")], [])
 
     def test_the_profile_file_goes_after_the_data_described_and_the_plugins_last(self):
@@ -368,7 +373,7 @@ class SyncTest(unittest.TestCase):
         self.run_sync()
         before = {item.name: item.read_bytes() for item in self.game.iterdir()}
         (self.plugins / "VToonTrace.asi").write_bytes(b"ASI NEWER")  # the new plugin is the last swap
-        (self.entries[0][1] / "5_rpf_package" / "VToonTrace.txt").write_text("7116\n9999\nvtoon-forward\n7116 72 1\n", "ascii")
+        (self.entries[0][1] / "5_rpf_package" / "VToonTrace.txt").write_text("7116\n9999\nvtoon-forward\n7116 72 7200\n", "ascii")
 
         def replace(source, target):
             if Path(target).name == "VToonTrace.asi" and Path(source).name.endswith(".new"):

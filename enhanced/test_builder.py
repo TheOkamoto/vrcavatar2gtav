@@ -24,7 +24,6 @@ class BuilderTest(unittest.TestCase):
         self.replace = stack.enter_context(patch.object(builder.gen9, "replace", return_value=0))
         stack.enter_context(patch.object(builder.gen9, "early_preflight"))  # the checks of the game folder have their own tests
         stack.enter_context(patch.dict(os.environ))  # main() sets the edition for the processes it starts: not for the next test
-        stack.enter_context(patch.object(builder, "enter_enhanced_mode"))
         for name in ("restore_peds_to_vanilla", "repack_and_deploy_built_peds"):
             stack.enter_context(patch.object(vanilla, name, side_effect=AssertionError(name)))
 
@@ -107,6 +106,66 @@ class BuilderTest(unittest.TestCase):
             self.assertEqual(opts["animator_options"]["layer_overrides"]["ndmf_bake"], "bake.json")
             self.replace.assert_called_with(["player_zero"], loose=False,
                 packages={"player_zero": (Path("temp/package"), Path("temp/atlas.ytd"))})
+
+    def preflight(self):
+        return builder.gen9.early_preflight
+
+    def test_the_preflight_is_asked_with_the_peds_the_common_builder_resolved(self):
+        self.run_cli("--source", "scene.unity", "--target-ped", "IG_Denise.yft, player_zero", "--animator-ndmf-bake", "bake.json")
+        options, peds = self.preflight().call_args.args
+        self.assertEqual(peds, ["ig_denise", "player_zero"])  # normalized as the build normalizes them, not as they were typed
+        self.assertFalse(options.no_deploy)
+
+    def test_the_preflight_follows_the_slots_file_and_its_normalization(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, patch.object(vanilla, "run_multi_slot_builds", return_value=[self.result]):
+            slots = Path(folder) / "slots.json"
+            slots.write_text(json.dumps({"slots": [{"target_ped": "IG_Denise", "source": "a"}, {"target_ped": "player_one", "source": "b"}]}), "utf8")
+            self.run_cli("--slots-json", str(slots), "--target-ped", "player_zero")
+        self.assertEqual(self.preflight().call_args.args[1], ["ig_denise", "player_one"])  # the slots win, as in the common builder
+
+    def test_the_preflight_is_not_asked_when_nothing_is_installed(self):
+        for option in ("--no-deploy", "--atlas-only", "--no-repack"):
+            self.run_cli("--source", "scene.unity", "--target-ped", "player_zero", option)
+        with patch.object(builder.gen9, "restore", return_value=0):  # never the real one: it would work on the real game folder
+            self.run_cli("--restore-peds", "player_zero")
+        self.preflight().assert_not_called()  # a loose copy, a build only and a restore ask nothing of the install checks
+
+    def test_no_backup_is_already_in_effect_when_the_preflight_counts_the_room(self):
+        import deploy_safety_helper
+        seen = []
+        self.preflight().side_effect = lambda options, peds: seen.append(deploy_safety_helper.backup_enabled())
+        self.run_cli("--source", "scene.unity", "--target-ped", "player_zero", "--no-backup")
+        self.assertEqual(seen, [False])
+
+    def test_refusal_of_the_preflight_is_message_not_traceback(self):
+        import deploy_safety_helper
+        self.preflight().side_effect = deploy_safety_helper.BackupSpaceError("no room for the backups")
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown), patch.object(sys, "argv", ["builder.py", "--source", "scene.unity", "--target-ped", "player_zero"]):
+            self.assertEqual(builder.main(), 1)
+        self.assertIn("no room for the backups", shown.getvalue())
+        self.assertNotIn("Traceback", shown.getvalue())
+        self.build.assert_not_called()  # and nothing was built
+
+    def test_the_edition_is_set_during_the_run_and_put_back_after_item(self):
+        seen = []
+        self.preflight().side_effect = lambda options, peds: seen.append(os.environ.get("VRC2GTAV_BUILD_GEN9"))
+        os.environ.pop("VRC2GTAV_BUILD_GEN9", None)
+        self.run_cli("--source", "scene.unity", "--target-ped", "player_zero")
+        self.assertEqual(seen, [str(builder.gen9.ENHANCED.resolve())])
+        self.assertNotIn("VRC2GTAV_BUILD_GEN9", os.environ)  # a Legacy operation of the same process is not an Enhanced one
+        os.environ["VRC2GTAV_BUILD_GEN9"] = "E:\\Other"
+        self.preflight().side_effect = RuntimeError("boom")  # even a run that fails
+        with patch.object(sys, "argv", ["builder.py", "--source", "scene.unity", "--target-ped", "player_zero"]):
+            self.assertEqual(builder.main(), 1)
+        self.assertEqual(os.environ["VRC2GTAV_BUILD_GEN9"], "E:\\Other")
+
+    def test_the_dlc_search_of_one_run_is_not_kept_for_the_next(self):
+        builder.gen9._dlc_cache["leftover"] = {}
+        self.run_cli("--source", "scene.unity", "--target-ped", "player_zero")
+        self.assertEqual(builder.gen9._dlc_cache, {})
 
     def test_slots(self):
         with patch.object(vanilla, "run_multi_slot_builds", return_value=[self.result]) as slots:

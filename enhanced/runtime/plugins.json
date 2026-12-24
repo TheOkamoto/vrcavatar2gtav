@@ -1,0 +1,22 @@
+{
+  "format": {
+    "magic": 826560598,
+    "fields": 29,
+    "slots": 16,
+    "max_banks": 16
+  },
+  "files": {
+    "VToonTrace.asi": {
+      "sha256": "49ec3b3f46258333842b93c29b342fb682430c058ba3626ea62916403230a6db",
+      "size": 854016
+    },
+    "GTAVPhysBones.asi": {
+      "sha256": "3ee1fd8a6bf90ddaf88b81bf2c1bd7e693cf64bef3f3eccbe3e97f34b5f657ca",
+      "size": 5988352
+    }
+  },
+  "sources": {
+    "enhanced/vtoon": "2781f33f1a281906f62714c8fc359241f3f853f7",
+    "enhanced/asi": "46aeda46bc8fd8cbc3d950bfc91c81a244fae866"
+  }
+}

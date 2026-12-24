@@ -11,11 +11,13 @@ Two rules keep a game folder usable:
 1. Nothing is written until everything that can be known beforehand has been checked (`validate`): the data files describe ALL the installed
    avatars or the build is refused, never half of them.
 2. The files are produced in a scratch folder and swapped in one by one with a way back (`publish_all`): the plugin refuses a set of data
-   files that do not belong together and then draws no VToon for anybody, so a failure in the middle puts the old files back.
+   files that do not belong together and then draws no VToon for anybody, so a failure in the middle puts the old files back. A file that
+   must go away (the fur data of an avatar that left) goes through the same transaction.
 """
 import configparser
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -43,6 +45,20 @@ PROTAGONISTS = ("player_zero", "player_one", "player_two")  # Michael, Franklin,
 MAX_AVATARS = 16  # banks of the profile data (vtoon_gen9_profiles.MAX_PROFILE_BANKS)
 MAX_COUNTS = 63  # the plugin keeps 64 numbers and reads the trace mode right after them
 MAX_GEOMETRIES = 256
+# The format of VToonTrace_profiles.bin as the plugin checks it (ParseProfiles in vtoon_bump_gen9.hpp); the tests tie these numbers to the
+# generator and to that header, so a format change cannot go unnoticed here.
+PROFILE_MAGIC = 0x31445056  # "VPD1"
+PROFILE_FIELDS = 29
+PROFILE_SLOTS = 16
+PROFILE_HEADER_WORDS = 16
+PROFILE_BLOCK_WORDS = 12 + PROFILE_FIELDS * PROFILE_SLOTS * 4
+PROFILE_MAX_BLOB_BYTES = 512 << 20
+CHAR_ID_RANGE = range(1, 32)  # the ids the game tags avatars with
+KNOWN_MODES = ("preview-atlas", "preview-inputs", "preview-uv", "vtoon-lit", "vtoon-untagged", "vtoon-forward", "vtoon-parity",
+               "vtoon-material", "probe-cb", "probe-cb-alpha", "probe-deferred")  # what the plugin recognises on the trace mode line
+FILTER_STRIDES = (64, 72)  # the vertex sizes the plugin draws
+MODE_LENGTH = 31  # the plugin reads the mode into 32 characters
+PLUGIN_MANIFEST = "plugins.json"  # next to the compiled plugins: their hashes and the data format they were built for
 
 
 class RuntimeRefused(RuntimeError):
@@ -85,26 +101,54 @@ def profile_module():
     return _profiles_module
 
 
-def is_usable(folder):
-    """The package has what the sync needs from it: the manifest, the package folder and a draw filter."""
+def is_usable(folder, filters=True):
+    """The package has what the sync needs from it: the manifest, the package folder and (`filters`) the draw filter.
+
+    The draw filter is made by the conversion of the build itself: a package that has just been exported does not have it yet."""
     folder = Path(folder)
     return ((folder / "3_textures_gtav" / "atlas_manifest.json").is_file() and (folder / "5_rpf_package").is_dir()
-            and (folder / "5_rpf_package" / "VToonTrace.txt").is_file())
+            and (not filters or (folder / "5_rpf_package" / "VToonTrace.txt").is_file()))
 
 
-def package_fingerprint(folder):
-    """What an avatar is made of for the run-time data: the profile ini and masks, the manifest, the draw filter, chains and view.
-    Recorded when the avatar is installed; a package that no longer matches is not the one that is installed."""
+def package_inputs(folder):
+    """[(label, path)] of everything the generator and the sync read from a package, in a fixed order: the profile folder it picks (the
+    newest ini of the two candidates), the ini, the masks, the manifest, the normal and second bump images those name, the draw filter,
+    the chains and the point of view."""
     folder = Path(folder)
     package = folder / "5_rpf_package"
     profile = profile_module().profile_folder(folder)
-    parts = [profile / "GTAVVToon.ini", folder / "3_textures_gtav" / "atlas_manifest.json", package / "VToonTrace.txt",
-             package / "GTAVPhysBones.ini", package / "GTAVView.ini", *sorted((profile / "vtoon_profiles").glob("*"))]
+    manifest = folder / "3_textures_gtav" / "atlas_manifest.json"
+    parts = [("ini", profile / "GTAVVToon.ini"), ("manifest", manifest), ("filter", package / "VToonTrace.txt"),
+             ("chains", package / "GTAVPhysBones.ini"), ("view", package / "GTAVView.ini")]
+    parts += [("mask:" + path.name, path) for path in sorted((profile / "vtoon_profiles").glob("*"))]
+    try:
+        normal = profile_module().resolve_normal_path(folder, json.loads(manifest.read_text("utf-8-sig")))
+    except (OSError, ValueError, AttributeError):
+        normal = None
+    if normal is not None:
+        parts.append(("normal:" + normal.name, normal))  # the manifest only names the image: its bytes are what the data is made of
+    ini = configparser.ConfigParser(interpolation=None)
+    try:
+        with (profile / "GTAVVToon.ini").open(encoding="utf-8-sig") as stream:
+            ini.read_file(stream)
+    except (OSError, configparser.Error):
+        pass
+    for section in ini.sections():
+        relative = ini[section].get("bump2nd_png", "").strip().replace("\\", "/")
+        if relative:
+            parts.append(("bump2nd:" + relative, profile / relative))
+    return profile, parts
+
+
+def package_fingerprint(folder):
+    """What an avatar is made of for the run-time data (see `package_inputs`). Recorded when the avatar is installed; a package that no
+    longer matches is not the one that is installed."""
+    profile, parts = package_inputs(folder)
     hasher = hashlib.sha256()
-    for path in parts:
-        hasher.update(path.name.encode("utf-8") + b"\0")
-        if path.is_file():
-            hasher.update(path.read_bytes())
+    hasher.update(b"profile-folder\0" + profile.name.encode("utf-8") + b"\0")
+    for label, path in parts:
+        hasher.update(label.encode("utf-8") + b"\0")
+        hasher.update(path.read_bytes() if path.is_file() else b"<missing>")
     return hasher.hexdigest()
 
 
@@ -130,85 +174,163 @@ def entry_char_ids(entries):
 
 # ---- what is installed ----------------------------------------------------------------------------------------------------------------------
 
+def read_text_tolerant(path):
+    """The text of a file the user may have saved in the system code page: UTF-8 when it is, Latin-1 otherwise (never an error)."""
+    data = Path(path).read_bytes()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
+def read_profile_ids(path):
+    """The character ids of a VToonTrace_profiles.bin, judged as the plugin judges the file (`ParseProfiles`): ValueError says what is wrong."""
+    path = Path(path)
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        head = stream.read(4 * PROFILE_HEADER_WORDS + 4 * MAX_AVATARS)
+    if len(head) < 4 * PROFILE_HEADER_WORDS:
+        raise ValueError("shorter than its header")
+    words = struct.unpack_from(f"<{PROFILE_HEADER_WORDS}I", head)
+    if words[0] != PROFILE_MAGIC:
+        raise ValueError(f"magic {words[0]:#010x} instead of {PROFILE_MAGIC:#010x}")
+    banks = words[1]
+    if not 1 <= banks <= MAX_AVATARS:
+        raise ValueError(f"{banks} banks")
+    if words[2] != PROFILE_FIELDS or words[3] != PROFILE_SLOTS:
+        raise ValueError(f"{words[2]} fields and {words[3]} slots instead of {PROFILE_FIELDS} and {PROFILE_SLOTS}")
+    expected = 4 * (PROFILE_HEADER_WORDS + ((banks + 3) & ~3) + banks * PROFILE_BLOCK_WORDS)
+    if size != expected:
+        raise ValueError(f"{size} bytes instead of {expected}")
+    ids = struct.unpack_from(f"<{banks}I", head, 4 * PROFILE_HEADER_WORDS)
+    if any(char_id not in CHAR_ID_RANGE for char_id in ids) or len(set(ids)) != banks:
+        raise ValueError(f"character ids {list(ids)}")
+    if any(not 0 < blob <= PROFILE_MAX_BLOB_BYTES for blob in words[4:8]) or words[12] > PROFILE_MAX_BLOB_BYTES or (not words[12] and words[13]):
+        raise ValueError("the sizes of the data files it describes")
+    return set(ids)
+
+
 def installed_runtime(root):
-    """The avatars the installed data speaks of: {"ids": char ids of the profile banks, "models": peds named by the chains, "unreadable": bool}."""
+    """The avatars the installed data speaks of: {"ids": char ids of the profile banks, "models": peds named by the chains,
+    "unreadable": why the profile file cannot be read ("" when it can, or when there is none)}."""
     root = Path(root)
-    ids, models, unreadable = set(), set(), False
+    ids, models, unreadable = set(), set(), ""
     profiles = root / "VToonTrace_profiles.bin"
     if profiles.is_file():
         try:
-            head = profiles.read_bytes()[:64 + 4 * MAX_AVATARS]
-            banks = struct.unpack_from("<I", head, 4)[0]
-            if not 1 <= banks <= MAX_AVATARS:
-                raise ValueError(banks)
-            ids = set(struct.unpack_from(f"<{banks}I", head, 64))
-        except (struct.error, ValueError):
-            unreadable = True
+            ids = read_profile_ids(profiles)
+        except (OSError, ValueError, struct.error) as problem:
+            unreadable = str(problem) or "unreadable"
     physbones = root / "GTAVPhysBones.ini"
     if physbones.is_file():
-        text = physbones.read_text("utf-8-sig", errors="replace")
-        for found in re.finditer(r"(?m)^[ \t]*(?:target_ped_model|model)[ \t]*=[ \t]*(.+?)[ \t]*$", text):
+        for found in re.finditer(r"(?m)^[ \t]*(?:target_ped_model|model)[ \t]*=[ \t]*(.+?)[ \t]*$", read_text_tolerant(physbones)):
             models.update(name.strip() for name in found.group(1).split(",") if name.strip() and name.strip().lower() != "all")
     return {"ids": ids, "models": models, "unreadable": unreadable}
 
 
-def check_covered(root, names, ids=None, dropping=()):
+def check_covered(root, names, ids=None, dropping=(), known_ids=None):
     """Refuses a build whose data would leave out an avatar the installed data still speaks of (it would lose its VToon and chains).
 
-    `names` are the peds the new data will hold; `ids` (optional) their character ids, used when the installed data names no models.
-    `dropping` are avatars that are leaving on purpose (they were just restored): the data may stop speaking of them."""
+    `names` are the peds the new data will hold; `ids` ({ped: character id}, optional) their ids; `known_ids` ({ped: id}) what the registry
+    recorded when each avatar was installed, which tells which installed id belongs to an avatar that is rebuilt (its id may change) or
+    that leaves. `dropping` are avatars that are leaving on purpose (they were just restored): the data may stop speaking of them."""
     installed = installed_runtime(root)
     if installed["unreadable"]:
-        raise RuntimeRefused("runtime_invalid", reason=f"{Path(root) / 'VToonTrace_profiles.bin'} is not a profile file this builder can read")
-    unknown = sorted(installed["models"] - set(names) - set(dropping))
-    if not installed["models"] and ids is not None and not dropping:
-        unknown = [f"char id {char_id}" for char_id in sorted(installed["ids"] - set(ids.values()))]
+        raise RuntimeRefused("runtime_invalid", reason=f"{Path(root) / 'VToonTrace_profiles.bin'} is not a profile file this builder can read ({installed['unreadable']})")
+    leaving = set(dropping)
+    unknown = sorted(installed["models"] - set(names) - leaving)
+    if ids is not None:  # the chains may be incomplete (an avatar without any): the banks of the profile file are checked as well
+        registered = known_ids or {}
+        covered = set(ids.values()) | {registered[ped] for ped in set(names) | leaving if registered.get(ped)}
+        unplaced = sum(1 for ped in leaving if not registered.get(ped))  # their ids are not known: that many may leave
+        missing = sorted(installed["ids"] - covered)
+        if len(missing) > unplaced:
+            unknown += [f"char id {char_id}" for char_id in missing]
     if unknown:
         raise RuntimeRefused("runtime_unknown_installed", names=", ".join(unknown), path=Path(root))
 
 
 # ---- merges ---------------------------------------------------------------------------------------------------------------------------------
 
-def merge_draw_filters(texts):
+def parse_draw_filter(text, name="draw filter"):
+    """(counts, mode, geometries) of one VToonTrace.txt, read as the plugin reads it: index counts (none zero), the trace mode, then
+    `indices stride bytes` rows with a stride it draws and a whole number of vertices. RuntimeRefused says what is wrong."""
+    def refuse(reason):
+        raise RuntimeRefused("runtime_invalid", reason=f"{name}: {reason}")
+
+    tokens, position, counts = text.split(), 0, []
+    while position < len(tokens) and re.fullmatch(r"\d+", tokens[position]):
+        value = int(tokens[position])
+        if not 0 < value < 1 << 32:
+            refuse(f"index count {tokens[position]}")
+        counts.append(value)
+        position += 1
+    if not counts:
+        refuse("no index counts")
+    if position >= len(tokens):
+        refuse("no trace mode line")
+    mode = tokens[position]
+    if mode not in KNOWN_MODES or len(mode) > MODE_LENGTH:
+        refuse(f"trace mode '{mode}'")
+    rest = tokens[position + 1:]
+    if not rest or len(rest) % 3 or not all(re.fullmatch(r"\d+", token) for token in rest):
+        refuse("no geometry rows, or rows that are not 'indices stride bytes'")
+    geometries = [tuple(int(token) for token in rest[start:start + 3]) for start in range(0, len(rest), 3)]
+    for indices, stride, size in geometries:
+        if stride not in FILTER_STRIDES or not 0 < indices < 1 << 32 or not 0 < size < 1 << 32 or size % stride:
+            refuse(f"geometry '{indices} {stride} {size}' (the plugin draws strides {FILTER_STRIDES} and whole vertices)")
+    return counts, mode, geometries
+
+
+def merge_draw_filters(texts, names=None):
     """The draw filter of the avatars together: every triangle count, the trace mode, every geometry (`count stride bytes`).
 
-    The plugin keeps 64 numbers and 256 geometries: more than that is refused here (it would read a number as the trace mode and draw no VToon)."""
-    counts, geometries, mode = set(), set(), ""
-    for text in texts:
-        for line in text.splitlines():
-            token = line.strip()
-            if re.fullmatch(r"\d+", token):
-                counts.add(int(token))
-            elif re.fullmatch(r"\d+\s+\d+\s+\d+", token):
-                geometries.add(token)
-            elif token and not mode:
-                mode = token
-    if not mode:
-        raise RuntimeRefused("runtime_invalid", reason="no draw filter has a trace mode line (vtoon-forward)")
+    Each filter is judged alone first (`parse_draw_filter`: a filter the plugin would refuse disables the VToon of every avatar). The plugin
+    keeps 64 numbers and 256 geometries: more than that is refused here (it would read a number as the trace mode and draw no VToon)."""
+    counts, geometries, modes = set(), set(), set()
+    for index, text in enumerate(texts):
+        part_counts, mode, part_geometries = parse_draw_filter(text, names[index] if names else f"draw filter {index + 1}")
+        counts.update(part_counts)
+        modes.add(mode)
+        geometries.update(f"{indices} {stride} {size}" for indices, stride, size in part_geometries)
+    if len(modes) > 1:
+        raise RuntimeRefused("runtime_invalid", reason=f"the draw filters have different trace modes ({', '.join(sorted(modes))})")
+    if not modes:
+        raise RuntimeRefused("runtime_invalid", reason="no draw filter")
     if len(counts) > MAX_COUNTS:
         raise RuntimeRefused("runtime_invalid", reason=f"the draw filters together have {len(counts)} distinct index counts (the plugin takes {MAX_COUNTS})")
     if len(geometries) > MAX_GEOMETRIES:
         raise RuntimeRefused("runtime_invalid", reason=f"the draw filters together have {len(geometries)} geometries (the plugin takes {MAX_GEOMETRIES})")
-    lines = [str(count) for count in sorted(counts)] + [mode] + sorted(geometries)
+    lines = [str(count) for count in sorted(counts)] + [modes.pop()] + sorted(geometries)
     return "\n".join(lines) + "\n"
 
 
 KINDS = ("Chain", "Blink", "Mouth", "Constraint")
 COUNT_KEYS = {"Chain": "chain_count", "Blink": "blink_count", "Mouth": "mouth_count", "Constraint": "constraint_count"}
+OTHER = "Other"  # sections the builder does not make (the user's own): kept as they are
+
+
+def key_value(text, key):
+    """The value of `key = value` in `text` (the plugin ignores spaces before the key and around the value), or None."""
+    found = re.search(rf"(?m)^[ \t]*{key}[ \t]*=[ \t]*(.*?)[ \t]*$", text)
+    return found.group(1) if found else None
+
+
+def split_names(value):
+    return [name.strip() for name in (value or "").split(",") if name.strip()]
 
 
 def split_physbones(text):
-    """(header, [General] section, {kind: [sections]}) of a GTAVPhysBones.ini."""
+    """(header, [General] section, {kind: [sections]}) of a GTAVPhysBones.ini; the sections of no kind are under `OTHER`."""
     parts = re.split(r"(?m)^(?=\[)", text.replace("\r\n", "\n"))
-    body, general = {kind: [] for kind in KINDS}, None
+    body, general = {kind: [] for kind in (*KINDS, OTHER)}, None
     for part in parts[1:]:
-        name = re.match(r"\[([^\]]+)\]", part).group(1)
+        name = re.match(r"\[([^\]]+)\]", part).group(1).strip()
         if name == "General":
             general = general or part
             continue
         kind = re.sub(r"_\d+$", "", name)
-        if kind in body:
-            body[kind].append(part.rstrip("\n") + "\n")
+        body[kind if kind in KINDS else OTHER].append(part.rstrip("\n") + "\n")
     return parts[0], general, body
 
 
@@ -222,50 +344,56 @@ def join_physbones(header, general, models, body):
     if general is None:
         raise RuntimeRefused("runtime_invalid", reason="no [General] section in any GTAVPhysBones.ini")
     general = general.rstrip("\n") + "\n"
-    general = re.sub(r"(?m)^target_ped_model[ \t]*=.*$", "target_ped_model = " + ",".join(models), general)
+    listed = "target_ped_model = " + ",".join(models)
+    if re.search(r"(?m)^[ \t]*target_ped_model[ \t]*=", general):
+        general = re.sub(r"(?m)^[ \t]*target_ped_model[ \t]*=.*$", lambda _found: listed, general)
+    else:
+        general += listed + "\n"
     for kind, key in COUNT_KEYS.items():
-        if re.search(rf"(?m)^{key}[ \t]*=", general):
-            general = re.sub(rf"(?m)^{key}[ \t]*=.*$", f"{key} = {len(body[kind])}", general)
+        if re.search(rf"(?m)^[ \t]*{key}[ \t]*=", general):
+            general = re.sub(rf"(?m)^[ \t]*{key}[ \t]*=.*$", lambda _found, key=key, kind=kind: f"{key} = {len(body[kind])}", general)
         else:
             general = general.rstrip("\n") + f"\n{key} = {len(body[kind])}\n"
     out = header.rstrip("\n") + "\n\n" + general.rstrip("\n") + "\n\n"
     for kind in KINDS:
         for index, part in enumerate(body[kind]):
             out += re.sub(r"^\[[^\]]+\]", f"[{kind}_{index}]", part).rstrip("\n") + "\n\n"
+    for part in body.get(OTHER, []):
+        out += part.rstrip("\n") + "\n\n"
     return out
 
 
 def merge_physbones(texts, installed=None):
     """The chains, blinks, mouths and constraints of every avatar in one file, renumbered; `target_ped_model` lists the peds.
 
-    The options of the [General] section the user may have tuned (collisions, velocity, debug...) come from the file that is installed;
-    only the list of peds and the counts follow the new content."""
+    The options of the [General] section the user may have tuned (collisions, velocity, debug...) and the sections of their own come from
+    the file that is installed; only the list of peds and the counts follow the new content."""
     models, general, header = [], None, ""
-    body = {kind: [] for kind in KINDS}
+    body = {kind: [] for kind in (*KINDS, OTHER)}
     for text in texts:
         part_header, part_general, part_body = split_physbones(text)
         header = header or part_header
         if part_general is not None:
             general = general or part_general
-            found = re.search(r"(?m)^target_ped_model[ \t]*=[ \t]*(\S+)", part_general)
-            if found:
-                models.extend(name for name in found.group(1).split(",") if name and name not in models)
+            models.extend(name for name in split_names(key_value(part_general, "target_ped_model")) if name not in models)
         for kind in KINDS:
             body[kind].extend(part_body[kind])
     if installed:
-        _installed_header, installed_general, _installed_body = split_physbones(installed)
+        installed_header, installed_general, installed_body = split_physbones(installed)
         general = installed_general or general
+        header = header or installed_header
+        body[OTHER] = installed_body[OTHER]
     return join_physbones(header, general, models, body)
 
 
 def strip_physbones(text, peds):
-    """The same file without the sections of `peds` (the avatars that were restored)."""
+    """The same file without the sections of `peds` (the avatars that were restored); the text itself when none of them is in it."""
     header, general, body = split_physbones(text)
-    kept = {kind: [part for part in parts if section_model(part) not in peds] for kind, parts in body.items()}
-    models = []
-    found = re.search(r"(?m)^target_ped_model[ \t]*=[ \t]*(\S+)", general or "")
-    if found:
-        models = [name for name in found.group(1).split(",") if name and name not in peds]
+    listed = split_names(key_value(general or "", "target_ped_model"))
+    if not any(ped in listed for ped in peds) and not any(section_model(part) in peds for kind in KINDS for part in body[kind]):
+        return text
+    kept = {kind: [part for part in parts if kind == OTHER or section_model(part) not in peds] for kind, parts in body.items()}
+    models = [name for name in split_names(key_value(general or "", "target_ped_model")) if name not in peds]
     return join_physbones(header, general, models, kept)
 
 
@@ -285,7 +413,11 @@ def merge_view(texts):
 
 
 def strip_view(text, peds):
-    kept = [part for ped, part in split_view(text) if ped not in peds]
+    """The same file without the sections of `peds`; the text itself when none of them is there; None when nothing remains."""
+    sections = split_view(text)
+    if not any(ped in peds for ped, _part in sections):
+        return text
+    kept = [part for ped, part in sections if ped not in peds]
     return "\n".join(kept) if kept else None
 
 
@@ -323,34 +455,68 @@ def merge_ini_defaults(existing, defaults):
 
 # ---- validation ------------------------------------------------------------------------------------------------------------------------------
 
-def read_package_texts(entries):
-    """(draw filters, chains, views) of the packages of `entries`, as text."""
-    filters, chains, views = [], [], []
+def read_package_texts(entries, filters=True):
+    """(draw filters, chains, views) of the packages of `entries`, as text (the filters only when `filters`)."""
+    drawing, chains, views = [], [], []
     for _ped, folder in entries:
         package = Path(folder) / "5_rpf_package"
-        filters.append((package / "VToonTrace.txt").read_text("utf-8-sig"))
+        if filters:
+            drawing.append((package / "VToonTrace.txt").read_text("utf-8-sig"))
         if (package / "GTAVPhysBones.ini").is_file():
             chains.append((package / "GTAVPhysBones.ini").read_text("utf-8-sig"))
         if (package / "GTAVView.ini").is_file():
             views.append((package / "GTAVView.ini").read_text("utf-8-sig"))
-    return filters, chains, views
+    return drawing, chains, views
 
 
-def validate(root, entries, ids_of=entry_char_ids, dropping=()):
+def validate(root, entries, ids_of=None, dropping=(), known_ids=None, filters=True):
     """Refuses, before anything is written, what the run-time data cannot represent. `entries` is [(ped, folder)] of EVERY avatar that is
-    installed (or will be) and must have a usable package; raises RuntimeRefused with the reason."""
+    installed (or will be) and must have a usable package; raises RuntimeRefused with the reason.
+
+    `filters` is False before the conversion of a build: the draw filter is made by the conversion, so it cannot be judged yet."""
     if not 1 <= len(entries) <= MAX_AVATARS:
         raise RuntimeRefused("runtime_invalid", reason=f"{len(entries)} avatars (the data files hold 1 to {MAX_AVATARS})")
-    ids = ids_of(entries)
-    check_covered(root, [ped for ped, _folder in entries], ids, dropping)
-    filters, chains, _views = read_package_texts(entries)
-    merge_draw_filters(filters)
+    ids = (ids_of or entry_char_ids)(entries)  # looked up when called: a test can stand in for it
+    check_covered(root, [ped for ped, _folder in entries], ids, dropping, known_ids)
+    drawing, chains, _views = read_package_texts(entries, filters)
+    if filters:
+        merge_draw_filters(drawing, [ped for ped, _folder in entries])
     if chains:
         merge_physbones(chains)
     return ids
 
 
+def check_plugins(plugin_dir):
+    """The compiled plugins that are about to be installed are the ones their manifest describes and read the data format this builder
+    writes (a plugin of an older format refuses the new data files and draws no VToon for anybody). Without a manifest nothing is checked."""
+    manifest_path = Path(plugin_dir) / PLUGIN_MANIFEST
+    if not manifest_path.is_file():
+        return
+    try:
+        manifest = json.loads(manifest_path.read_text("utf-8-sig"))
+        built_for = manifest["format"]
+        files = manifest["files"]
+    except (OSError, ValueError, KeyError, TypeError) as problem:
+        raise RuntimeRefused("runtime_plugin_invalid", name=PLUGIN_MANIFEST, reason=str(problem))
+    current = {"magic": PROFILE_MAGIC, "fields": PROFILE_FIELDS, "slots": PROFILE_SLOTS, "max_banks": MAX_AVATARS}
+    if built_for != current:
+        raise RuntimeRefused("runtime_plugin_invalid", name=PLUGIN_MANIFEST, reason=f"built for the data format {built_for}, this builder writes {current}")
+    for name in PLUGINS:
+        plugin = Path(plugin_dir) / name
+        if plugin.is_file() and digest(plugin) != (files.get(name) or {}).get("sha256"):
+            raise RuntimeRefused("runtime_plugin_invalid", name=name, reason=f"it is not the file {PLUGIN_MANIFEST} describes: run enhanced\\runtime\\update_plugins.bat")
+
+
 # ---- generation and publication ---------------------------------------------------------------------------------------------------------------
+
+BYTES_PER_AVATAR = 24 << 20  # the panel data of one avatar is about 21 MB (16 avatars: 336 MB)
+
+
+def estimate_data_bytes(count, root):
+    """About how large the data files of `count` avatars are: what is installed now, or the usual size of an avatar, whichever is more."""
+    installed = sum(path.stat().st_size for path in (Path(root) / name for name in [*DATA_FILES.values(), FUR_FILE[1]]) if path.is_file())
+    return max(installed, count * BYTES_PER_AVATAR) + (8 << 20)
+
 
 def generate_data(entries, scratch, python=None, run=subprocess.run):
     """Runs the profile generator over every avatar; returns {game file name: path of the new file in `scratch`}."""
@@ -384,76 +550,116 @@ def same_bytes(source, target):
     return target.is_file() and target.stat().st_size == source.stat().st_size and digest(target) == digest(source)
 
 
-def publish_all(pairs, replace=os.replace):
-    """Puts every `source` at its `target`, all or nothing; returns the names changed. `pairs` is in the order of the swaps.
+def beside(target, suffix):
+    return target.with_name(target.name + suffix)
 
-    Every new file is first copied beside its target (`.new`), then the swaps go one by one, the old file kept beside it (`.old`) until the end.
-    When one swap fails the ones already done are put back and the error is raised again."""
+
+def publish_all(pairs, replace=os.replace, removals=(), warn=None):
+    """Puts every `source` at its `target` and takes the `removals` away, all or nothing; returns the names changed.
+
+    Every new file is first copied beside its target (`.new`), then the swaps go one by one, the old file kept beside it (`.old`) until the end;
+    a removal is a swap to a `.old` too. When one step fails the ones already done are put back and the error is raised again; what could
+    not be put back is named in a RuntimeRefused (its `.old` is the way back by hand). A `.old` left by an earlier failure is never
+    overwritten: the run is refused until it is dealt with. `warn(name, error)` is told about a `.old` that could not be deleted at the end
+    (the files are installed: that is not a failure)."""
     todo = [(Path(source), Path(target)) for source, target in pairs if not same_bytes(source, target)]
+    removing = [Path(target) for target in removals if Path(target).is_file()]
+    leftovers = [beside(target, ".old") for target in [target for _source, target in todo] + removing if beside(target, ".old").exists()]
+    if leftovers:
+        raise RuntimeRefused("runtime_leftover", names=", ".join(str(path) for path in leftovers))
     staged, swapped, finished = [], [], False
+    unrecovered = []
     try:
         for source, target in todo:
-            new = target.with_name(target.name + ".new")
+            new = beside(target, ".new")
+            staged.append((target, new))  # listed before the copy: a copy that stops halfway is cleaned up as well
             shutil.copyfile(source, new)
-            staged.append((target, new))
         for target, new in staged:
             old = None
             if target.is_file():
-                old = target.with_name(target.name + ".old")
+                old = beside(target, ".old")
                 replace(target, old)
             try:
                 replace(new, target)
             except BaseException:
                 if old is not None:
-                    replace(old, target)
+                    try:
+                        replace(old, target)
+                    except OSError:
+                        unrecovered.append(target.name)
                 raise
-            swapped.append((target, old))
+            swapped.append((target, old, False))
+        for target in removing:
+            old = beside(target, ".old")
+            replace(target, old)
+            swapped.append((target, old, True))
         finished = True
-    except BaseException:
-        for target, old in reversed(swapped):
+    except BaseException as failure:
+        for target, old, removed in reversed(swapped):
             try:
                 if old is not None:
                     replace(old, target)
                 else:
                     target.unlink()
             except OSError:
-                pass  # the .old file stays beside the target: it is the way back by hand
+                unrecovered.append(target.name)  # the .old file stays beside the target: it is the way back by hand
+        if unrecovered and isinstance(failure, Exception):
+            raise RuntimeRefused("runtime_rollback_failed", reason=str(failure), files=", ".join(dict.fromkeys(unrecovered))) from failure
         raise
     finally:
         for _target, new in staged:
-            new.unlink(missing_ok=True)
+            try:
+                new.unlink(missing_ok=True)
+            except OSError:
+                pass
         if finished:
-            for _target, old in swapped:
+            for target, old, _removed in swapped:
                 if old is not None:
-                    old.unlink(missing_ok=True)
-    return [target.name for target, _old in swapped]
+                    try:
+                        old.unlink(missing_ok=True)
+                    except OSError as problem:
+                        if warn:
+                            warn(old.name, problem)
+    return [target.name + (" (removed)" if removed else "") for target, _old, removed in swapped]
 
 
-def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.replace, ids_of=entry_char_ids, dropping=(), progress=None):
+def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.replace, ids_of=None, dropping=(), progress=None,
+                 known_ids=None, scratch_parent=None):
     """Updates the run-time files of `root`; `entries` is [(ped name, avatar folder)] of every installed avatar.
 
-    Returns {"changed": [names], "missing_plugins": [names]}. Raises RuntimeRefused before generating anything when the data cannot
-    represent the avatars, and leaves the files as they were when the generation or a swap fails.
+    Returns {"changed": [names], "missing_plugins": [names], "warnings": [(name, error)]}. Raises RuntimeRefused before generating anything
+    when the data cannot represent the avatars, and leaves the files as they were when the generation or a swap fails.
 
-    `progress(fraction, step)` is told where the work is: "generate" (the data files are being built, the long part), "publish" (the swaps)."""
+    `progress(fraction, step)` is told where the work is: "generate" (the data files are being built, the long part), "publish" (the swaps).
+    `scratch_parent` is where the data files are produced (by default the game folder, beside the files they replace)."""
     step = progress or (lambda _fraction, _name: None)
     root = Path(root)
-    validate(root, entries, ids_of, dropping)
+    validate(root, entries, ids_of, dropping, known_ids)
+    check_plugins(plugin_dir)
     root.mkdir(parents=True, exist_ok=True)
+    warnings = []
     step(0.0, "generate")
-    with tempfile.TemporaryDirectory(dir=root, prefix=".runtime_") as scratch_name:
+    if scratch_parent is not None:
+        Path(scratch_parent).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch_parent or root, prefix=".runtime_") as scratch_name:
         scratch = Path(scratch_name)
         outputs = dict(generate(entries, scratch))
         step(0.8, "publish")
         filters, chains, views = read_package_texts(entries)
         installed_chains = root / "GTAVPhysBones.ini"
-        side = {"VToonTrace.txt": merge_draw_filters(filters)}
-        if chains:
-            side["GTAVPhysBones.ini"] = merge_physbones(
-                chains, installed_chains.read_text("utf-8-sig", errors="replace") if installed_chains.is_file() else None)
+        removals = []
+        side = {"VToonTrace.txt": merge_draw_filters(filters, [ped for ped, _folder in entries])}
+        installed_text = read_text_tolerant(installed_chains) if installed_chains.is_file() else None
+        if chains or (installed_text is not None and split_physbones(installed_text)[1] is not None):
+            # no chains left keeps the file with the options the user tuned and no chain (a stale chain would move the wrong ped)
+            side["GTAVPhysBones.ini"] = merge_physbones(chains, installed_text)
+        elif installed_text is not None:
+            removals.append(installed_chains)
         view = merge_view(views)
         if view is not None:
             side["GTAVView.ini"] = view
+        elif (root / "GTAVView.ini").is_file():
+            removals.append(root / "GTAVView.ini")  # the point of view of an avatar that left would stay for a ped that has none
         current = root / "VToonTrace.ini"
         before = current.read_bytes().decode("latin-1") if current.is_file() else None
         merged = merge_ini_defaults(before, DEFAULTS_INI.read_text("utf-8"))
@@ -466,6 +672,8 @@ def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.r
         order = [name for name in DATA_FILES.values() if name != "VToonTrace_profiles.bin"]
         order += [FUR_FILE[1], "VToonTrace_profiles.bin", *side]  # the file that describes the data goes after the data it describes
         pairs = [(outputs[name], root / name) for name in order if name in outputs]
+        if FUR_FILE[1] not in outputs:
+            removals.append(root / FUR_FILE[1])  # a stale file of an earlier build would not match the profile header
         missing_plugins = []
         for name in PLUGINS:
             source = Path(plugin_dir) / name
@@ -473,40 +681,39 @@ def sync_runtime(root, entries, plugin_dir, generate=generate_data, replace=os.r
                 pairs.append((source, root / name))  # the plugins go last
             elif not (root / name).is_file():
                 missing_plugins.append(name)
-        changed = publish_all(pairs, replace)
-    if FUR_FILE[1] not in outputs and (root / FUR_FILE[1]).is_file():
-        (root / FUR_FILE[1]).unlink()  # a stale file of an earlier build would not match the profile header
-        changed.append(FUR_FILE[1] + " (removed)")
-    return {"changed": changed, "missing_plugins": missing_plugins}
+        changed = publish_all(pairs, replace, removals, lambda name, problem: warnings.append((name, problem)))
+    return {"changed": changed, "missing_plugins": missing_plugins, "warnings": warnings}
 
 
 # ---- when an avatar is restored ---------------------------------------------------------------------------------------------------------------
 
-def strip_peds(root, peds):
-    """Takes the chains and the point of view of `peds` out of the installed files; returns the names changed."""
-    root, changed = Path(root), []
+def strip_peds(root, peds, replace=os.replace, warn=None):
+    """Takes the chains and the point of view of `peds` out of the installed files, together or not at all; returns the names changed."""
+    root = Path(root)
+    new_texts, removals = {}, []
     for name, strip in (("GTAVPhysBones.ini", strip_physbones), ("GTAVView.ini", strip_view)):
         path = root / name
         if not path.is_file():
             continue
-        text = path.read_text("utf-8-sig", errors="replace")
+        text = read_text_tolerant(path)
         new = strip(text, set(peds))
-        if new == text:
+        if new is not None and new in (text, text.replace("\r\n", "\n")):
             continue
         if new is None:
-            path.unlink()
+            removals.append(path)
         else:
-            path.write_text(new, encoding="utf-8", newline="\n")
-        changed.append(name)
-    return changed
+            new_texts[name] = new
+    if not new_texts and not removals:
+        return []
+    with tempfile.TemporaryDirectory(dir=root, prefix=".runtime_") as scratch_name:
+        pairs = []
+        for name, text in new_texts.items():
+            (Path(scratch_name) / name).write_bytes(text.encode("utf-8"))
+            pairs.append((Path(scratch_name) / name, root / name))
+        return [name.replace(" (removed)", "") for name in publish_all(pairs, replace, removals, warn)]
 
 
-def remove_runtime_data(root):
+def remove_runtime_data(root, replace=os.replace, warn=None):
     """No avatar of the builder is installed any more: the data files go (the user's ini and the plugins stay); returns the names removed."""
-    removed = []
-    for name in (*DATA_FILES.values(), FUR_FILE[1], *OWNED_DATA):
-        path = Path(root) / name
-        if path.is_file():
-            path.unlink()
-            removed.append(name)
-    return removed
+    targets = [Path(root) / name for name in (*DATA_FILES.values(), FUR_FILE[1], *OWNED_DATA)]
+    return [name.replace(" (removed)", "") for name in publish_all([], replace, targets, warn)]

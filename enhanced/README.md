@@ -19,11 +19,11 @@ O Enhanced está em desenvolvimento. Os testes usam o modo história com OpenRPF
 
 ### Instalação de teste
 
-1. Configure o projeto e indique o diretório do Enhanced. Feche o jogo e faça backup dos arquivos de mods existentes.
-2. Configure VRC2GTAV_ENHANCED_MODS_DIR para uma pasta vazia de teste. Compile o avaliador do Animator e execute o builder abaixo com a cena e o bake NDMF correspondentes.
-3. Confira o log, o YFT, o YDD e o atlas. Copie os RPFs gerados para a pasta mods do Enhanced mantendo os subdiretórios, inclusive os DLCs. Preserve os originais fora de mods.
-4. Para testar o shader, compile o ASI com o perfil do mesmo avatar e use o VToonTrace.txt do pacote gerado. O modo experimental vtoon-forward separa cabelo e outras transparências. Não reutilize um filtro de outra malha.
-5. Após o teste, feche o jogo, retire os arquivos temporários e restaure os backups. O gerenciador interativo e o runtime completo do Legacy continuam separados.
+1. Configure o projeto e indique o diretório do Enhanced. Feche o jogo (o builder se recusa a rodar com ele aberto).
+2. Compile o avaliador do Animator e execute o builder abaixo com a cena e o bake NDMF correspondentes. Ele instala sozinho os RPFs, os arquivos de dados do VToon, o filtro de desenho, as cadeias, o ponto de vista e os dois plugins (compilados e versionados em `enhanced\runtime`). Todo arquivo que ele substitui é salvo antes em `backups`.
+3. Para um teste isolado, aponte VRC2GTAV_ENHANCED_MODS_DIR para uma pasta chamada `mods` dentro de uma pasta de teste (os arquivos de execução vão para a pasta acima dela), ou para qualquer nome junto com VRC2GTAV_ENHANCED_RUNTIME_DIR. Sem isso, uma pasta de mods que não se chama `mods` é recusada.
+4. Confira o log, o YFT, o YDD e o atlas. O modo experimental vtoon-forward separa cabelo e outras transparências; o filtro de desenho é gerado pela conversão de cada avatar, não reutilize o de outra malha.
+5. Para voltar ao jogo original use `--restore-peds` ou `--restore-all` do builder (também refaz ou remove os arquivos de execução). O gerenciador interativo e o runtime completo do Legacy continuam separados.
 
 ## Build an avatar
 
@@ -49,10 +49,16 @@ After the archives are installed the builder also brings the run-time files to t
 yours are never changed) and the two plugins, copied from `enhanced\runtime` (the compiled plugins committed with this code) or from
 `VRC2GTAV_ENHANCED_ASI_DIR` when they differ. After changing the plugin sources, `vtoon\build_trace.bat` builds `VToonTrace.asi` and
 `asi\build_physbones.bat` builds `GTAVPhysBones.asi` into `staging\enhanced_vtoon`; `runtime\update_plugins.bat` copies them into
-`enhanced\runtime` to be committed. The data of all avatars lives in the
+`enhanced\runtime` and writes `plugins.json` there (their hashes and the data format they read; the builder refuses a plugin that does not
+match). Commit the plugin sources first: `update_plugins.bat` refuses a tree with uncommitted changes, so a plugin is never built from code
+that is not in a commit. The data of all avatars lives in the
 same files, so a build is refused, before anything is written, when it would leave out an avatar the installed data still speaks of: build the
-avatars together, in the same builder folder. The game must be closed. Every file the builder replaces is saved first (`backups/enhanced` for
-the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns it off) and a failure puts the old files back.
+avatars together, in the same builder folder. The game must be closed. The build runs in two parts: every avatar is converted first (that is
+what makes its draw filter), the data are checked against those definitive filters, and only then is anything written to the game folder. Every
+file the builder replaces is saved first (`backups/enhanced` for the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns
+it off). The run-time files are published all together or not at all: when a step fails the earlier ones are put back, and a file that could
+not be put back is named, with its previous copy beside it as `.old`. The archives are written before the run-time files and are not
+undone by a failure of the latter: the message then says so and the next build repeats the run-time update.
 
 `--no-deploy` stops before Gen9 conversion. `--no-repack` writes loose Gen9 files under
 `mods/loose` for inspection. Only packed deployments are tracked by `--restore-all`.

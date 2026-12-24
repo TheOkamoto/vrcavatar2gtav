@@ -17,12 +17,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
-def main(builder, *, destination=None) -> int:
-    """Run the builder CLI; `builder` is the universal_gtav_builder module that owns the build functions."""
+def main(builder, *, destination=None, preflight=None) -> int:
+    """Run the builder CLI; `builder` is the universal_gtav_builder module that owns the build functions.
+
+    `preflight(parsed_arguments, target_peds)`, with a `destination`, is called once the peds of the run are known and before the long build:
+    the destination can refuse (and say why) while nothing has been built or written. A refusal that is a SystemExit or one of the
+    deploy-protection errors ends the run with its message."""
     import deploy_safety_helper
 
     try:
-        return _run(builder, destination)
+        return _run(builder, destination, preflight)
     except (
         deploy_safety_helper.ProtagonistRevertError, deploy_safety_helper.BackupSpaceError, deploy_safety_helper.IncompleteStagingError,
     ) as refusal:
@@ -30,7 +34,7 @@ def main(builder, *, destination=None) -> int:
         return 1
 
 
-def _run(builder, destination=None) -> int:
+def _run(builder, destination=None, preflight=None) -> int:
     """Body of `main`."""
     build_and_deploy_npc_from_source = builder.build_and_deploy_npc_from_source
     run_in_blender_build = builder.run_in_blender_build
@@ -186,6 +190,11 @@ def _run(builder, destination=None) -> int:
 
     # A custom destination owns all writes to game files, including restoration.
     local_deploy = should_deploy and destination is None
+
+    def ask_destination_preflight(target_peds) -> None:
+        """What the destination can already tell about the peds of this run (a copy of the build only, no loose files)."""
+        if destination is not None and preflight is not None and should_repack:
+            preflight(parsed, [ped for ped in dict.fromkeys(target_peds) if ped])
     if local_deploy:
         # once, up front: nothing (registry, ini files, staging) is touched by a run whose deploy would be refused halfway
         import deploy_safety_helper
@@ -218,6 +227,14 @@ def _run(builder, destination=None) -> int:
         import vrc2gtav_paths as project_paths_cfg
 
         slots_path = project_paths_cfg.to_host_path(parsed.slots_json)
+        if destination is not None and preflight is not None and should_repack:
+            import npc_registry_helper
+
+            try:
+                slot_list, _slot_defaults = restore_vanilla_helper._load_slots_payload(slots_path if slots_path.is_file() else parsed.slots_json)
+            except (OSError, ValueError):
+                slot_list = []  # the slots that cannot be read are refused, with their own message, by the build that follows
+            ask_destination_preflight([npc_registry_helper.normalize_ped_model_name(str(item.get("target_ped") or "")) for item in slot_list])
         shared_defaults = {
             "source": parsed.source,
             "force_reextract": True if parsed.force_reextract else None,
@@ -281,6 +298,10 @@ def _run(builder, destination=None) -> int:
     if not ped_targets:
         raise ValueError("--target-ped must specify at least one target")
 
+    if destination is not None and preflight is not None:
+        import npc_registry_helper
+
+        ask_destination_preflight([npc_registry_helper.normalize_ped_model_name(ped) for ped in ped_targets])
     results = []
     if local_deploy:  # the peds of this run are known now: their archives enter the space check before anything is written
         import repack_and_deploy_everything as repack_guard_peds

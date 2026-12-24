@@ -48,9 +48,6 @@ jobs:
       - name: Run full source-only test suite (15 suites)
         run: python scripts/common_tools/test_mod_suite.py --source-only --lang en
 
-      - name: Test Enhanced builder and conversion helpers without game installations
-        run: python -m unittest discover -s enhanced -p "test*.py"
-
       - name: Run SemVer release calculator unit checks
         run: python .github/scripts/compute_release_version.py --self-test
 

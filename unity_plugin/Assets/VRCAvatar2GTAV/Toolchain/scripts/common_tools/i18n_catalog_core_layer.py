@@ -804,9 +804,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "インストール済みと異なるパッケージ: {peds}",
     },
     "enhanced.runtime_problem_unusable": {
-        "en": "no draw filter (no mesh the VToon accepts): {peds}",
-        "pt": "sem filtro de desenho (nenhuma malha que o VToon aceite): {peds}",
-        "ja": "描画フィルタなし（VToon が受け付けるメッシュがありません）: {peds}",
+        "en": "no draw filter (the conversion found no mesh the VToon accepts: see the [VToon] line of the log): {peds}",
+        "pt": "sem filtro de desenho (a conversão não achou malha que o VToon aceite: veja a linha [VToon] do log): {peds}",
+        "ja": "描画フィルタなし（変換で VToon が受け付けるメッシュが見つかりませんでした。ログの [VToon] 行を参照）: {peds}",
     },
     "enhanced.runtime_failed": {
         "en": "The archives are installed, but the run-time data in {path} could not be updated: {reason}. The VToon data, draw filter and chains there are the previous ones: fix the cause and build again.",
@@ -819,9 +819,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "ビルダーのアバターがインストールされていないため、実行時データを削除しました（{files}）",
     },
     "enhanced.runtime_stripped": {
-        "en": "Restored {peds}: their chains and point of view were taken out of the run-time files ({files}); the data files are left as they are (the other avatars have no package here to rebuild them)",
-        "pt": "Restaurado {peds}: as cadeias e o ponto de vista foram retirados dos arquivos de execução ({files}); os arquivos de dados ficam como estão (os outros avatares não têm pacote aqui para refazê-los)",
-        "ja": "{peds} を復元しました。チェーンと視点を実行時ファイル（{files}）から削除しました。データファイルはそのままです（他のアバターのパッケージがここにないため再作成できません）",
+        "en": "Restored {peds}: their chains and point of view were taken out of the run-time files ({files}); the data files are left as they are ({reason}).",
+        "pt": "Restaurado {peds}: as cadeias e o ponto de vista foram retirados dos arquivos de execução ({files}); os arquivos de dados ficam como estão ({reason}).",
+        "ja": "{peds} を復元しました。チェーンと視点を実行時ファイル（{files}）から削除しました。データファイルはそのままです（{reason}）。",
     },
     "enhanced.game_running": {
         "en": "GTA V Enhanced is running. Close it first: it locks the archives and the plugins this builder replaces. Nothing was changed.",
@@ -847,6 +847,61 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "en": "The search for {ped} in {path} failed: {error}. Nothing was changed.",
         "pt": "A busca de {ped} em {path} falhou: {error}. Nada foi alterado.",
         "ja": "{path} での {ped} の検索に失敗しました: {error}。何も変更されていません。",
+    },
+    "enhanced.runtime_leftover": {
+        "en": "A previous update left {names} beside the installed files: it is the way back of an update that could not be completed. Check it, put the right file back or delete it, and build again. Nothing was changed.",
+        "pt": "Uma atualização anterior deixou {names} ao lado dos arquivos instalados: é o caminho de volta de uma atualização que não terminou. Confira, devolva o arquivo certo ou apague, e construa de novo. Nada foi alterado.",
+        "ja": "前回の更新で {names} がインストール済みファイルの隣に残っています。完了しなかった更新の復元用です。内容を確認し、正しいファイルを戻すか削除してから、再度構築してください。何も変更されていません。",
+    },
+    "enhanced.runtime_rollback_failed": {
+        "en": "Updating the run-time files failed ({reason}) and these could not be put back: {files}. The previous version of each one is beside it with the extension .old: rename it back to restore it.",
+        "pt": "A atualização dos arquivos de execução falhou ({reason}) e estes não puderam ser devolvidos: {files}. A versão anterior de cada um está ao lado, com a extensão .old: renomeie-a de volta para restaurar.",
+        "ja": "実行時ファイルの更新に失敗し（{reason}）、次のファイルを元に戻せませんでした: {files}。それぞれの以前のバージョンは拡張子 .old で隣にあります。名前を戻して復元してください。",
+    },
+    "enhanced.runtime_cleanup_warning": {
+        "en": "Run-time files updated, but the previous copy {name} could not be deleted ({error}): delete it by hand before the next build.",
+        "pt": "Arquivos de execução atualizados, mas a cópia anterior {name} não pôde ser apagada ({error}): apague-a à mão antes do próximo build.",
+        "ja": "実行時ファイルを更新しましたが、以前のコピー {name} を削除できませんでした（{error}）。次の構築の前に手動で削除してください。",
+    },
+    "enhanced.runtime_plugin_invalid": {
+        "en": "The plugin {name} is not the one this builder expects: {reason}. Nothing was changed.",
+        "pt": "O plugin {name} não é o que este builder espera: {reason}. Nada foi alterado.",
+        "ja": "プラグイン {name} はこのビルダーが想定するものではありません: {reason}。何も変更されていません。",
+    },
+    "enhanced.runtime_changed": {
+        "en": "The package of {peds} changed while the build was running, so the data would not describe what was installed. Build again.",
+        "pt": "O pacote de {peds} mudou durante o build, então os dados não descreveriam o que foi instalado. Construa de novo.",
+        "ja": "ビルド中に {peds} のパッケージが変更されたため、データがインストールされた内容と一致しません。もう一度構築してください。",
+    },
+    "enhanced.registry_unreadable": {
+        "en": "The registry {path} of the avatars this builder installed cannot be read ({reason}). Fix or delete it (the installed avatars stay as they are) and build again, all the avatars together. Nothing was changed.",
+        "pt": "O registro {path} dos avatares que este builder instalou não pode ser lido ({reason}). Conserte ou apague (os avatares instalados continuam como estão) e construa de novo, todos os avatares juntos. Nada foi alterado.",
+        "ja": "このビルダーがインストールしたアバターの登録ファイル {path} を読み取れません（{reason}）。修正または削除してください（インストール済みのアバターはそのままです）。その後、全アバターをまとめて再構築してください。何も変更されていません。",
+    },
+    "enhanced.registry_forgotten": {
+        "en": "The registry lists {peds}, but {archive} is not in the mods folder any more: they are taken as not installed.",
+        "pt": "O registro lista {peds}, mas {archive} não está mais na pasta de mods: eles são tratados como não instalados.",
+        "ja": "登録には {peds} がありますが、mods フォルダに {archive} がないため、未インストールとして扱います。",
+    },
+    "enhanced.restore_skipped": {
+        "en": "{archive} is not installed: there is nothing to restore in it for {peds}.",
+        "pt": "{archive} não está instalado: não há o que restaurar nele para {peds}.",
+        "ja": "{archive} はインストールされていないため、{peds} について復元するものはありません。",
+    },
+    "enhanced.runtime_restore_failed": {
+        "en": "Restored {peds}, but the run-time files in {path} could not be updated: {reason}. Their chains and point of view may still be there: fix the cause and restore again.",
+        "pt": "Restaurado {peds}, mas os arquivos de execução em {path} não puderam ser atualizados: {reason}. As cadeias e o ponto de vista deles podem continuar lá: corrija a causa e restaure de novo.",
+        "ja": "{peds} を復元しましたが、{path} の実行時ファイルを更新できませんでした: {reason}。チェーンと視点が残っている可能性があります。原因を修正して再度復元してください。",
+    },
+    "enhanced.runtime_reason_unregistered": {
+        "en": "no registry of installed avatars: the data files may belong to avatars this builder did not install",
+        "pt": "não há registro de avatares instalados: os arquivos de dados podem ser de avatares que este builder não instalou",
+        "ja": "インストール済みアバターの登録がないため、データファイルはこのビルダーが入れていないアバターのものかもしれません",
+    },
+    "enhanced.runtime_reason_unmanaged": {
+        "en": "the installed data also names avatars this builder did not install ({names})",
+        "pt": "os dados instalados também citam avatares que este builder não instalou ({names})",
+        "ja": "インストール済みのデータには、このビルダーが入れていないアバター（{names}）も含まれています",
     },
     "builder.verbosity_notice": {
         "en": "Detailed output is on. Use --quiet to hide the details.",
