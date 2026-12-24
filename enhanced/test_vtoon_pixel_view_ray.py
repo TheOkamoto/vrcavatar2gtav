@@ -27,12 +27,29 @@ class PixelViewRayTest(unittest.TestCase):
     def test_overlay_builds_the_ray_from_the_pixel_and_the_projection(self):
         shader = read_source("vtoon_deferred.hlsl")
         for needle in ("asfloat(projectionBits)", "(pos.xy - 0.5 * g9Misc[15].xy) * (2.0 / (g9Misc[15].y * cameraProjection))",
-                       "camBack = -pixelRay;", "camRight = normalize(cross(pixelRay, float3(0.0, 0.0, 1.0)))"):
+                       "camBack = -chosenRay;", "camRight = normalize(cross(chosenRay, float3(0.0, 0.0, 1.0)))"):
             self.assertIn(needle, shader)
-        self.assertLess(shader.index("camBack = -pixelRay;"), shader.index("float3 view = normalize(camBack);"))  # view and up follow the ray
+        self.assertLess(shader.index("camBack = -chosenRay;"), shader.index("float3 view = normalize(camBack);"))  # view and up follow the ray
         draw = read_source("vtoon_deferred_draw.hpp")
         self.assertIn("cameraProjection.load", draw)
         self.assertIn("std::memcpy(&lighting.allowUntagged, &projection", draw)
+
+    def test_native_ray_variant_keeps_the_registers_of_the_native_pixel_shader(self):
+        # the two native sun lighting shaders take TEXCOORD0 and TEXCOORD1 as float4 on registers 1 and 2 and light with TEXCOORD1.xyz / w: a
+        # pixel shader that declares anything else there is refused at pipeline creation ("mismatched hardware registers")
+        shader = read_source("vtoon_deferred.hlsl")
+        self.assertIn("float4 MainDeferredOverlay(float4 pos : SV_Position, float4 screenIn : TEXCOORD0, float4 rayIn : TEXCOORD1) : SV_Target0", shader)
+        self.assertIn("const float3 nativeRay = rayIn.xyz / rayIn.w;", shader)
+        self.assertIn("if (haveRay) rayDifferenceDegrees", shader)  # the native ray is compared with the rebuilt one (overlay_probe 14)
+        script = read_source("build_trace.bat")
+        self.assertIn("-D VTOON_NATIVE_RAY=1 -E MainDeferredOverlay", script)
+        self.assertIn("-Vn g_deferredOverlayRay", script)
+        pipelines = read_source("vtoon_overlay_pipelines.hpp")
+        self.assertIn("p.pixelKey == 0x827A3A77CD287E5Bull || p.pixelKey == 0xDEDC7E2F4BF9F163ull", pipelines)
+        # a refused variant falls back to the rebuilt ray, and the alternative pair (inputs not known) never takes the native one
+        self.assertIn("the native ray variant was refused", pipelines)
+        self.assertNotIn("0xEF350B078FF9A934ull);\n        copy.PS = useDefCbProbe", pipelines)
+        self.assertIn("defRay=%u", read_source("vtoon_asi.cpp"))
 
     def test_translucent_pass_uses_its_world_position_ray(self):
         shader = read_source("vtoon_material.hlsl")

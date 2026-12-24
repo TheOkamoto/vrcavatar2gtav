@@ -46,6 +46,7 @@ inline void KeepPedShaders(const Graphics& desc, UINT64 vertexKey, UINT64 pixelK
     KeepNativeShader(desc.PS, pixelKey);
     KeepNativeShader(desc.VS, vertexKey);
 }
+inline std::atomic<UINT> deferredRayPipelines{};  // overlay pipelines that run with the game's own camera-to-pixel ray
 inline std::atomic<UINT> defMissCount{};
 inline std::atomic<UINT> defSkipTableCount{};
 inline std::atomic<UINT> defSkipMaskCount{};
@@ -149,9 +150,13 @@ inline void BuildDeferredPreview(Device* device, Pipeline& p, const Graphics& de
         Graphics copy = desc;
         copy.CachedPSO = {};
         copy.pRootSignature = entry.extended.Get();
+        // the two pipelines whose native inputs are known take the game's own ray; the others (and a refused pipeline) keep the rebuilt one
+        const bool nativeRayOk = !useDefCbProbe &&
+                                 (p.pixelKey == 0x827A3A77CD287E5Bull || p.pixelKey == 0xDEDC7E2F4BF9F163ull);
         copy.PS = useDefCbProbe
             ? D3D12_SHADER_BYTECODE{g_deferredOverlayProbe, sizeof(g_deferredOverlayProbe)}
-            : D3D12_SHADER_BYTECODE{g_deferredOverlay, sizeof(g_deferredOverlay)};
+            : (nativeRayOk ? D3D12_SHADER_BYTECODE{g_deferredOverlayRay, sizeof(g_deferredOverlayRay)}
+                           : D3D12_SHADER_BYTECODE{g_deferredOverlay, sizeof(g_deferredOverlay)});
         copy.RasterizerState = {};
         copy.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
         copy.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -168,6 +173,11 @@ inline void BuildDeferredPreview(Device* device, Pipeline& p, const Graphics& de
         rt0.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN |
                                     D3D12_COLOR_WRITE_ENABLE_BLUE;
         entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
+        entry.nativeRay = SUCCEEDED(entry.status) && nativeRayOk;
+        if (FAILED(entry.status) && nativeRayOk) {
+            copy.PS = {g_deferredOverlay, sizeof(g_deferredOverlay)};  // the native ray variant was refused: the rebuilt ray still works
+            entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
+        }
         if (FAILED(entry.status) && useDefCbProbe) {
             entry.extended.Reset();
             entry.probe = false;
@@ -180,6 +190,7 @@ inline void BuildDeferredPreview(Device* device, Pipeline& p, const Graphics& de
         }
         if (SUCCEEDED(entry.status)) {
             vtoon_gen9::g_transfer.deferredPipelines.fetch_add(1, std::memory_order_relaxed);
+            if (entry.nativeRay) deferredRayPipelines.fetch_add(1, std::memory_order_relaxed);
         }
     }
     entry.source.store(state, std::memory_order_release);

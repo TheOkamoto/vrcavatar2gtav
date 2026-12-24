@@ -57,6 +57,7 @@ dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 %VTOON_XFER
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 -D VTOON_USE_TBN=1 %VTOON_XFER_DEFS% -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward_tbn.inc -Vn g_forwardTbn || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred.inc -Vn g_deferredOverlay || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D DEF_CB_PROBE=1 -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred_probe.inc -Vn g_deferredOverlayProbe || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_NATIVE_RAY=1 -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred_ray.inc -Vn g_deferredOverlayRay || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask.inc -Vn g_maskOnly || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn.inc -Vn g_maskOnlyTbn || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -D VTOON_TEST_BUMPINESS=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn_test.inc -Vn g_maskTbnTest || goto failed

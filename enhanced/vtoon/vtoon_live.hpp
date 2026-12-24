@@ -20,6 +20,7 @@
 #include "vtoon_cb_probe_alpha.inc"
 #include "vtoon_deferred.inc"
 #include "vtoon_deferred_probe.inc"
+#include "vtoon_deferred_ray.inc"
 #include "vtoon_mask.inc"
 #include "vtoon_mask_tbn.inc"
 #include "vtoon_gen9.hpp"
@@ -210,6 +211,7 @@ struct DeferredPreview {
     ComPtr<State> keepSource, replacement;
     UINT64 vertexKey{}, pixelKey{};
     bool probe{}; // built with the constant probe's extra root parameter
+    bool nativeRay{}; // the overlay variant that takes the game's own camera-to-pixel ray (TEXCOORD1)
     HRESULT status{E_PENDING};
 };
 inline DeferredPreview deferredPreviews[16]{};

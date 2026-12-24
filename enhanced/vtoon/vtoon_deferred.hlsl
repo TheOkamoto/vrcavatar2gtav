@@ -75,7 +75,15 @@ bool MaskSameChar(int2 at, uint maskWidth, uint tag, uint bank) {
 #define VTOON_CSM_SAME(at, width, tag, bank) MaskSameChar(at, width, tag, bank)
 #include "vtoon_csm_gen9.hlsli"
 
+#ifdef VTOON_NATIVE_RAY
+// The variant for the two native sun lighting shaders whose inputs are known (827A3A77CD287E5B by day, DEDC7E2F4BF9F163 by night): both
+// receive TEXCOORD0 and TEXCOORD1 as float4 on registers 1 and 2 and light with TEXCOORD1.xyz / w (normalised, inverted), the camera-to-pixel
+// ray of the game's own frame, exactly what the Legacy reads (vtoon_overlay_hlsl.hpp: rayDir). Declaring both float4 keeps the registers
+// where the native vertex shader writes them (a pixel shader with other registers is refused at pipeline creation).
+float4 MainDeferredOverlay(float4 pos : SV_Position, float4 screenIn : TEXCOORD0, float4 rayIn : TEXCOORD1) : SV_Target0 {
+#else
 float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
+#endif
     const uint maskW = maskDims & 0xFFFFu;
     const uint maskH = (maskDims >> 16) & 0xFFFFu;
     if (maskW == 0u || maskH == 0u) discard;
@@ -161,14 +169,33 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     // The view ray of THIS pixel, like the Legacy (vtoon_overlay_hlsl.hpp: rayDir from the pixel, camRight = cross(rayDir, Z)). One axis for the
     // whole screen put the angle between the normal and the view off by the angle of the pixel from the axis (3 to 7 degrees at the eyes at 70 cm),
     // which the narrow MatCap highlight of the face turned into 3 to 4 times too much light on the outer ends of the lashes.
+    // Two sources: the ray the game's own lighting shader gets (the variant above), or the one rebuilt from SV_Position and the projection
+    // of the rendered camera (the pipelines whose native inputs are not known yet; it assumes a centred full viewport and no camera roll).
     const float cameraProjection = asfloat(projectionBits);
+    float3 chosenRay = -normalize(camBack);
+    bool haveRay = false;
     if (cameraProjection > 0.0 && g9Misc[15].y > 0.0) {
         const float3 axisForward = -normalize(camBack);
         const float3 axisUp = cross(camRight, axisForward);
         const float2 rayOffset = (pos.xy - 0.5 * g9Misc[15].xy) * (2.0 / (g9Misc[15].y * cameraProjection));
-        const float3 pixelRay = normalize(axisForward + camRight * rayOffset.x - axisUp * rayOffset.y);
-        camBack = -pixelRay;
-        if (abs(pixelRay.z) < 0.999) camRight = normalize(cross(pixelRay, float3(0.0, 0.0, 1.0)));
+        chosenRay = normalize(axisForward + camRight * rayOffset.x - axisUp * rayOffset.y);
+        haveRay = true;
+    }
+    float rayDifferenceDegrees = 0.0;
+#ifdef VTOON_NATIVE_RAY
+    {
+        const float3 nativeRay = rayIn.xyz / rayIn.w;
+        if (isfinite(rayIn.w) && abs(rayIn.w) > 1e-6 && all(isfinite(nativeRay)) && dot(nativeRay, nativeRay) > 1e-8) {
+            const float3 nativeUnit = normalize(nativeRay);
+            if (haveRay) rayDifferenceDegrees = degrees(acos(saturate(dot(chosenRay, nativeUnit))));
+            chosenRay = nativeUnit;
+            haveRay = true;
+        }
+    }
+#endif
+    if (haveRay) {
+        camBack = -chosenRay;
+        if (abs(chosenRay.z) < 0.999) camRight = normalize(cross(chosenRay, float3(0.0, 0.0, 1.0)));
     }
     float3 n = float3(f16tof32(m1.z & 0xFFFFu), f16tof32(m1.z >> 16), f16tof32(m1.w & 0xFFFFu));
     float nLenSq = dot(n, n);
@@ -375,6 +402,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     else if (overlayProbe == 3u) shaded = shadow.rgb * shadow.rgb;       // the shadow panel
     else if (overlayProbe == 4u) shaded = feature.rgb * feature.rgb;     // the feature panel
     else if (overlayProbe == 11u) shaded = float3(((slotIdx >> 0u) & 1u) ? 1.0 : 0.03, ((slotIdx >> 1u) & 1u) ? 1.0 : 0.03, ((slotIdx >> 2u) & 1u) ? 1.0 : 0.03);  // bits 0..2 of the material slot
+    else if (overlayProbe == 14u) shaded = (rayDifferenceDegrees * 0.2).xxx;  // native ray against the rebuilt one: 1.0 = 5 degrees apart (native variant only)
     else if (overlayProbe == 13u) shaded = (acos(saturate(dot(n, view))) / 0.7853982).xxx;  // the angle of the normal from the view ray of the pixel
     else if (overlayProbe == 12u) shaded = (((slotIdx >> 3u) & 1u) ? 1.0 : 0.03).xxx;  // bit 3 of the material slot
     if (!all(isfinite(shaded))) {
