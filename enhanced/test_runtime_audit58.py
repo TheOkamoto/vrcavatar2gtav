@@ -176,10 +176,12 @@ class SurvivorsTest(RecoveryFixture):
         data = bytearray(profile_bytes((10, 17), fields=sync.PROFILE_FIELDS - 1, own_layout=True))
         path = self.root / "older.bin"
         path.write_bytes(bytes(data))
-        self.assertEqual(sync.own_format_ids(path), {10, 17})  # consistent with its own header: an older layout
-        data[4:8] = (1).to_bytes(4, "little")
-        path.write_bytes(bytes(data))
-        self.assertIsNone(sync.own_format_ids(path))  # the size is no longer what the header says
+        self.assertIsNone(sync.own_format_ids(path))  # a layout nobody here knows the history of is not read, whatever its header adds up to
+        with patch.object(sync, "HISTORICAL_LAYOUTS", ((sync.PROFILE_FIELDS - 1, sync.PROFILE_SLOTS),)):
+            self.assertEqual(sync.own_format_ids(path), {10, 17})  # consistent with its own header: an older layout of ours
+            data[4:8] = (1).to_bytes(4, "little")
+            path.write_bytes(bytes(data))
+            self.assertIsNone(sync.own_format_ids(path))  # the size is no longer what the header says
 
     def test_operation_starts_with_nothing_told_about_forgotten_avatars(self):
         replacement._told_forgotten.add("player_zero")

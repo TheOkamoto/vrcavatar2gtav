@@ -15,6 +15,7 @@ Two rules keep a game folder usable:
    must go away (the fur data of an avatar that left) goes through the same transaction.
 """
 import configparser
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 from pathlib import Path
 
@@ -306,6 +308,10 @@ def read_profile_ids(path):
     return read_profile_header(path)[0]
 
 
+HISTORICAL_LAYOUTS = ()  # (fields, slots) of the layouts an earlier builder of ours wrote and this one can still read the banks of: none was released yet
+                          # (add the pair here when PROFILE_FIELDS or PROFILE_SLOTS change, so the data of the builder before are still recognised)
+
+
 def own_format_ids(path):
     """The ids of a profile file of ANOTHER layout (an older or newer builder wrote it) when the file is consistent with its own header:
     the magic, a banks number, the id table and a size that is exactly what that header describes (its own number of fields and slots).
@@ -321,7 +327,7 @@ def own_format_ids(path):
             return None
         if not 0 < fields <= 4096 or not 0 < slots <= 4096 or size != 4 * (PROFILE_HEADER_WORDS + ((banks + 3) & ~3) + banks * (12 + fields * slots * 4)):
             return None
-        if fields != PROFILE_FIELDS and slots != PROFILE_SLOTS:  # a layout of ours changes the fields or the slots, not both: that is a header that does not hold together
+        if (fields, slots) not in HISTORICAL_LAYOUTS:  # the size formula alone proves nothing: other headers can add up to the size of a file with more banks
             return None
         ids = struct.unpack_from(f"<{banks}I", head, 4 * PROFILE_HEADER_WORDS)
     except (OSError, struct.error):
@@ -347,8 +353,11 @@ def installed_runtime(root):
         unreadable = "VToonTrace_profiles.bin is missing but the data files it describes are there: nothing says whose they are"
     physbones = root / "GTAVPhysBones.ini"
     if physbones.is_file():
-        for found in re.finditer(r"(?m)^[ \t]*(?:target_ped_model|model)[ \t]*=[ \t]*(.+?)[ \t]*$", read_text_tolerant(physbones)):
-            models.update(name.strip() for name in found.group(1).split(",") if name.strip() and name.strip().lower() != "all")
+        _header, general, body = split_physbones(read_text_tolerant(physbones))  # as the plugin reads it: the last `model` of each section
+        named = split_names(key_value(general or "", "target_ped_model"))
+        for section in (part for parts in body.values() for part in parts):
+            named += split_names(section_model(section) or "")
+        models.update(name for name in named if name.lower() != "all")
     view = root / "GTAVView.ini"
     if view.is_file():
         models.update(name.strip() for name in re.findall(r"(?m)^[ \t]*\[([^\]\n]*)\]", read_text_tolerant(view)) if name.strip())
@@ -466,8 +475,8 @@ OTHER = "Other"  # sections the builder does not make (the user's own): kept as 
 
 def key_value(text, key):
     """The value of `key = value` in `text` (the plugin ignores spaces before the key and around the value), or None."""
-    found = re.search(rf"(?m)^[ \t]*{key}[ \t]*=[ \t]*(.*?)[ \t]*$", text)
-    return found.group(1) if found else None
+    found = re.findall(rf"(?m)^[ \t]*{key}[ \t]*=[ \t]*(.*?)[ \t]*$", text)  # the plugin reads the keys in order: the last one wins
+    return found[-1] if found else None
 
 
 def split_names(value):
@@ -530,7 +539,7 @@ def join_physbones(header, general, models, body):
     return out
 
 
-def merge_physbones(texts, installed=None):
+def merge_physbones(texts, installed=None, staying=()):
     """The chains, blinks, mouths and constraints of every avatar in one file, renumbered; `target_ped_model` lists the peds.
 
     The options of the [General] section the user may have tuned (collisions, velocity, debug...) and the sections of their own come from
@@ -550,8 +559,9 @@ def merge_physbones(texts, installed=None):
         general = installed_general or general
         header = header or installed_header
         body[OTHER] = installed_body[OTHER]
+        keep = {*models, *staying}  # `staying`: the avatars that are installed, even when their new package has no chains
         for kind in KINDS:  # a chain, blink... of the user's own (`[Chain_custom]`) for an avatar that stays is theirs: the plugin reads it as any other
-            body[kind].extend(part for part in installed_body[kind] if not re.fullmatch(rf"{kind}_\d+", section_name(part)) and section_model(part) in models)
+            body[kind].extend(part for part in installed_body[kind] if not re.fullmatch(rf"{kind}_\d+", section_name(part)) and section_model(part) in keep)
     return join_physbones(header, general, models, body)
 
 
@@ -657,12 +667,13 @@ def validate(root, entries, ids_of=None, dropping=(), known_ids=None, filters=Tr
 def check_plugins(plugin_dir, require_manifest=False):
     """The compiled plugins that are about to be installed are the ones their manifest describes and read the data format this builder
     writes (a plugin of an older format refuses the new data files and draws no VToon for anybody). Both must be there when there is a
-    manifest. A folder without one is not checked, unless `require_manifest` (the folder the builder is distributed with has one)."""
+    manifest. A folder without one is not checked, unless `require_manifest` (the folder the builder is distributed with has one). Returns the SHA-256
+    the manifest approves for each plugin ({} when there is no manifest): the caller keeps them, the manifest is not read again later."""
     manifest_path = Path(plugin_dir) / PLUGIN_MANIFEST
     if not manifest_path.is_file():
         if require_manifest:
             raise RuntimeRefused("runtime_plugin_invalid", name=PLUGIN_MANIFEST, reason=f"it is not in {plugin_dir}: the plugins of the builder cannot be checked")
-        return
+        return {}
     try:
         manifest = json.loads(manifest_path.read_text("utf-8-sig"))
         built_for, files = manifest["format"], manifest["files"]
@@ -680,15 +691,7 @@ def check_plugins(plugin_dir, require_manifest=False):
         entry = files.get(name)
         if digest(plugin) != (entry.get("sha256") if isinstance(entry, dict) else None):
             raise RuntimeRefused("runtime_plugin_invalid", name=name, reason=f"it is not the file {PLUGIN_MANIFEST} describes: run enhanced\\runtime\\update_plugins.bat")
-
-
-def plugin_hashes(plugin_dir):
-    """{plugin name: SHA-256} the manifest of `plugin_dir` approves ({} when there is none: `check_plugins` has judged that already)."""
-    try:
-        files = json.loads((Path(plugin_dir) / PLUGIN_MANIFEST).read_text("utf-8-sig"))["files"]
-        return {name: files[name]["sha256"] for name in PLUGINS if isinstance(files.get(name), dict) and "sha256" in files[name]}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
+    return {name: files[name]["sha256"] for name in PLUGINS}
 
 
 def managed_names():
@@ -709,43 +712,91 @@ def check_no_leftovers(root):
         raise RuntimeRefused("runtime_leftover", names=", ".join(str(path) for path in leftovers))
 
 
-def write_journal(path, phase, files):
-    """The journal of an update, on the disk before the first file is touched: {"phase": "swapping" | "done", "files": [{path, existed, removal}]}."""
+JOURNAL_VERSION = 1
+JOURNAL_RETRIES, JOURNAL_RETRY_SECONDS = 20, 0.5  # an antivirus that holds the journal for a moment is waited for, as the swaps of the files are
+
+
+def write_journal(path, phase, files, replace=os.replace):
+    """The journal of an update, on the disk before the first file is touched: {"version", "phase": "staging" | "swapping" | "done", "files": [{name,
+    existed, removal, size, sha256}]} where `name` is a file of the run-time folder (the journal lives in it), `size` and `sha256` those of the new file
+    (None for a removal). Written beside the journal and put in place like the swaps are, waiting out a lock of a moment."""
     temporary = Path(path).with_name(Path(path).name + ".new")
     with temporary.open("w", encoding="utf8") as stream:
-        json.dump({"phase": phase, "files": files}, stream)
+        json.dump({"version": JOURNAL_VERSION, "phase": phase, "files": files}, stream)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    for attempt in range(JOURNAL_RETRIES):
+        try:
+            replace(temporary, path)
+            return
+        except PermissionError:
+            if attempt == JOURNAL_RETRIES - 1:
+                raise
+            time.sleep(JOURNAL_RETRY_SECONDS)
+
+
+def read_journal(path):
+    """The journal judged whole before anything is done with it: (phase, [item]) or RuntimeRefused. Names must be files of the run-time folder the
+    builder manages (a journal that names anything else, a path, a duplicate or a value of another type was not written by it)."""
+    path = Path(path)
+    try:
+        journal = json.loads(path.read_text("utf-8-sig"))
+        if not isinstance(journal, dict) or journal.get("version") != JOURNAL_VERSION or journal.get("phase") not in ("staging", "swapping", "done"):
+            raise ValueError("not a journal of this builder")
+        allowed, names, items = set(managed_names()), set(), []
+        for item in journal["files"]:
+            name = item["name"]
+            if not isinstance(name, str) or name not in allowed or name in names:
+                raise ValueError(f"{name!r} is not a file of the run-time folder, or is listed twice")
+            if not isinstance(item["existed"], bool) or not isinstance(item["removal"], bool):
+                raise ValueError(f"{name}: existed and removal must be true or false")
+            if item["size"] is not None and not isinstance(item["size"], int) or item["sha256"] is not None and not isinstance(item["sha256"], str):
+                raise ValueError(f"{name}: size or sha256 of another type")
+            names.add(name)
+            items.append(item)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
+        raise RuntimeRefused("runtime_invalid", reason=f"{path} cannot be used ({problem}): delete it, and put the .old files back by hand if there are any")
+    return journal["phase"], items
+
+
+def is_the_new_file(target, item):
+    """The file at `target` is the one the update was putting there (same size and SHA-256 as the new file the journal describes)."""
+    try:
+        return item["size"] is not None and Path(target).stat().st_size == item["size"] and digest(target) == item["sha256"]
+    except OSError:
+        return False
 
 
 def recover_publication(root, replace=os.replace):
     """Finishes or undoes an update of the run-time files that did not end (the process died, or a rollback could not be completed), from the
-    journal it left: while it was swapping, every file goes back to what it was (the `.old` back, a file the update created gone); once all
-    the new files were in place, the `.old` files are what is left to delete. Returns (state, names): ("finished" | "undone", files) or ("", [])."""
+    journal it left. Judged whole first. While it was staging or swapping, every file goes back to what it was: the `.old` back over the new file,
+    a file the update created removed (only when it still is the file the update made). A file that is neither what it was nor what the update made
+    (somebody put it there meanwhile) is never touched: it is named. Once all the new files were in place, the `.old` files are what is left to delete.
+    Returns (state, names): ("finished" | "undone", files) or ("", [])."""
     root = Path(root)
     path = root / JOURNAL_NAME
+    with contextlib.suppress(OSError):
+        beside(path, ".new").unlink(missing_ok=True)  # the page a journal was written on when the process died: the builder's own name, nobody else's
     if not path.is_file():
         return "", []
-    try:
-        journal = json.loads(path.read_text("utf-8-sig"))
-        phase, items = journal["phase"], [(Path(item["path"]), bool(item["existed"])) for item in journal["files"]]
-        if phase not in ("swapping", "done"):
-            raise ValueError(f"phase {phase!r}")
-    except (OSError, ValueError, KeyError, TypeError) as problem:
-        raise RuntimeRefused("runtime_invalid", reason=f"{path} cannot be read ({problem}): delete it, and put the .old files back by hand if there are any")
+    phase, items = read_journal(path)
     unrecovered, names = {}, []
-    for target, existed in items:
+    for item in items:
+        target = root / item["name"]
         old, new = beside(target, ".old"), beside(target, ".new")
         try:
             new.unlink(missing_ok=True)
             if phase == "done":
                 old.unlink(missing_ok=True)
-            elif existed and old.exists():
-                replace(old, target)
-            elif not existed and target.is_file():
+            elif old.exists():
+                if item["removal"] and not target.exists() or not item["removal"] and (not target.exists() or is_the_new_file(target, item)):
+                    replace(old, target)
+                else:
+                    unrecovered[target] = old  # the way back is there, but what is in its place is not ours to overwrite
+                    continue
+            elif not item["existed"] and target.is_file() and is_the_new_file(target, item):
                 target.unlink()
-            names.append(target.name)
+            names.append(item["name"])
         except OSError:
             unrecovered[target] = old if old.exists() else None
     if unrecovered:
@@ -754,15 +805,34 @@ def recover_publication(root, replace=os.replace):
     return ("finished" if phase == "done" else "undone"), names
 
 
+def remove_owned_folder(folder):
+    """A folder with the builder's mark, content first and the mark last: a folder that could not be removed whole (a file in use) keeps its mark
+    and the next operation tries again. Returns whether it is gone."""
+    folder = Path(folder)
+    for child in folder.iterdir():
+        if child.name == OWNER_MARK:
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                child.unlink()
+    if any(child.name != OWNER_MARK for child in folder.iterdir()):
+        return False
+    with contextlib.suppress(OSError):
+        (folder / OWNER_MARK).unlink()
+    with contextlib.suppress(OSError):
+        folder.rmdir()
+    return not folder.exists()
+
+
 def clear_scratch(root):
-    """What an update killed halfway left in the folder of the run-time files: its scratch folders (they carry the builder's mark) and the
-    half-copied `.new` files beside the files the builder manages."""
+    """What an update killed halfway left in the folder of the run-time files: its scratch folders, which carry the builder's mark. (The half-copied
+    `.new` files are not removed here: only the journal of the update that made them says they are ours; `publish_all` refuses one that is not.)"""
     root = Path(root)
     for folder in root.glob(".runtime_*"):
         if folder.is_dir() and (folder / OWNER_MARK).is_file():
-            shutil.rmtree(folder, ignore_errors=True)
-    for name in managed_names():
-        beside(root / name, ".new").unlink(missing_ok=True)
+            remove_owned_folder(folder)
 
 
 # ---- generation and publication ---------------------------------------------------------------------------------------------------------------
@@ -826,43 +896,53 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None)
     Every new file is first copied beside its target (`.new`), then the swaps go one by one, the old file kept beside it (`.old`) until the end;
     a removal is a swap to a `.old` too. When one step fails the ones already done are put back and the error is raised again; what could
     not be put back is named in a RuntimeRefused (its `.old` is the way back by hand; a new file that stays is to be deleted). A `.old` left
-    by an earlier failure is never overwritten: the run is refused until it is dealt with. A `.old` that could not be deleted at the end
-    (the files are installed: not a failure) is renamed `.vrc2gtav-stale` when it can, and `warn(name, error)` hears of it when it cannot.
+    by an earlier failure is never overwritten: the run is refused until it is dealt with, and so is a `.new` nobody's journal claims. A `.old` that
+    could not be deleted at the end (the files are installed: not a failure) is renamed `.vrc2gtav-stale` when it can, and `warn(name, error)` hears of it
+    when it cannot.
 
-    With a `journal` path the update is written down before the first file is touched, and again when all of them are in place: a process
-    that dies in between leaves what `recover_publication` needs to finish it or undo it (a rollback that could not be completed as well)."""
+    With a `journal` path (a file of the folder the targets are in) the update is written down before the first copy, when the swaps begin and when
+    all the new files are in place: a process that dies in between leaves what `recover_publication` needs to undo it or finish it. If the last note
+    cannot be written the update is undone and fails: it is never reported as done with a journal that would undo it later."""
     if journal is not None and Path(journal).is_file():
         recover_publication(Path(journal).parent, replace)  # an earlier update that did not end is dealt with first
     todo = [(Path(source), Path(target)) for source, target in pairs if not same_bytes(source, target)]
     removing = [Path(target) for target in removals if Path(target).is_file()]
     touched = [target for _source, target in todo] + removing
-    listed = [{"path": str(target), "existed": target.is_file(), "removal": target in removing} for target in touched]
     for target in touched:
         try:
             beside(target, STALE_SUFFIX).unlink(missing_ok=True)  # the leftover of a cleanup that could not finish earlier (our own name for it)
         except OSError:
             pass
-    leftovers = [beside(target, ".old") for target in touched if beside(target, ".old").exists()]
+    leftovers = [beside(target, suffix) for target in touched for suffix in (".old", ".new") if beside(target, suffix).exists()]
     if leftovers:
         raise RuntimeRefused("runtime_leftover", names=", ".join(str(path) for path in leftovers))
+    listed = []
+    if journal is not None:
+        for source, target in todo:
+            listed.append({"name": target.name, "existed": target.is_file(), "removal": False, "size": source.stat().st_size, "sha256": digest(source)})
+        for target in removing:
+            listed.append({"name": target.name, "existed": True, "removal": True, "size": None, "sha256": None})
+        if any(target.parent != Path(journal).parent for target in touched):
+            raise ValueError("the journal lives in the folder of the files it describes")
     staged, swapped, finished = [], [], False
     unrecovered = {}
     try:
+        if journal is not None and listed:
+            write_journal(journal, "staging", listed, replace)  # before the first copy: the `.new` files are the journal's to account for
         for source, target in todo:
             new = beside(target, ".new")
             staged.append((target, new))  # listed before the copy: a copy that stops halfway is cleaned up as well
             shutil.copyfile(source, new)
         if journal is not None and listed:
-            write_journal(journal, "swapping", listed)
+            write_journal(journal, "swapping", listed, replace)
         for target, new in staged:
-            old = None
-            if target.is_file():
-                old = beside(target, ".old")
-                replace(target, old)
+            old = beside(target, ".old") if target.is_file() else None
             try:
+                if old is not None:
+                    replace(target, old)
                 replace(new, target)
             except BaseException:
-                if old is not None:
+                if old is not None and old.exists() and not target.exists():
                     try:
                         replace(old, target)
                     except OSError:
@@ -873,6 +953,8 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None)
             old = beside(target, ".old")
             replace(target, old)
             swapped.append((target, old, True))
+        if journal is not None and listed:
+            write_journal(journal, "done", listed, replace)  # every new file is in place: what is left is deleting the .old files, which a restart can do
         finished = True
     except BaseException as failure:
         for target, old, removed in reversed(swapped):
@@ -896,14 +978,7 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None)
                 pass
         if finished:
             kept = False
-            if journal is not None and listed:
-                try:
-                    write_journal(journal, "done", listed)  # every new file is in place: what is left is deleting the .old files, which a restart can do
-                except OSError as problem:
-                    kept = True  # the journal says "swapping" still: the .old files stay, or a restart would undo a complete update with no way back
-                    if warn:
-                        warn(Path(journal).name, problem)
-            for target, old, _removed in ([] if kept else swapped):
+            for target, old, _removed in swapped:
                 if old is None:
                     continue
                 try:
@@ -916,7 +991,10 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None)
                         if warn:
                             warn(old.name, problem)
             if journal is not None and not kept:
-                Path(journal).unlink(missing_ok=True)
+                try:
+                    Path(journal).unlink(missing_ok=True)
+                except OSError:
+                    pass  # the journal says "done": the next operation finds nothing to delete and removes it
     return [target.name + (" (removed)" if removed else "") for target, _old, removed in swapped]
 
 
@@ -1021,7 +1099,7 @@ def prepare(root, entries, plugin_dir, generate=generate_data, ids_of=None, drop
     default the game folder; the builder uses its work folder, so the game's disk only has to hold the finished files)."""
     root = Path(root)
     ids = validate(root, entries, ids_of, dropping, known_ids)
-    check_plugins(plugin_dir, require_manifest)
+    approved = check_plugins(plugin_dir, require_manifest)  # {name: SHA-256}: kept from here to the copy, the manifest is not read a second time
     check_no_leftovers(root)
     (progress or (lambda _fraction, _name: None))(0.0, "generate")
     if scratch_parent is not None:
@@ -1039,7 +1117,7 @@ def prepare(root, entries, plugin_dir, generate=generate_data, ids_of=None, drop
         installed_text, installed_encoding = read_text_encoding(installed_chains) if installed_chains.is_file() else (None, "utf-8")
         if chains or (installed_text is not None and split_physbones(installed_text)[1] is not None):
             # no chains left keeps the file with the options the user tuned and no chain (a stale chain would move the wrong ped)
-            side["GTAVPhysBones.ini"] = merge_physbones(chains, installed_text)
+            side["GTAVPhysBones.ini"] = merge_physbones(chains, installed_text, {ped for ped, _folder in entries})
             encodings["GTAVPhysBones.ini"] = installed_encoding
         elif installed_text is not None:
             removals.append(installed_chains)
@@ -1063,7 +1141,6 @@ def prepare(root, entries, plugin_dir, generate=generate_data, ids_of=None, drop
         if FUR_FILE[1] not in outputs:
             removals.append(root / FUR_FILE[1])  # a stale file of an earlier build would not match the profile header
         missing_plugins = []
-        approved = plugin_hashes(plugin_dir)  # {name: SHA-256} of the manifest ({} when the folder has none)
         for name in PLUGINS:
             source = Path(plugin_dir) / name
             if source.is_file():

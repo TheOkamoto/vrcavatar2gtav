@@ -62,7 +62,9 @@ class NoRecursionTest(unittest.TestCase):
 
 
 class RunnerTest(unittest.TestCase):
-    def test_protection_the_tests_notice_is_told_from_one_they_do_not(self):
+    """The check on a project of its own: a thing, a test that covers one of its protections, one it forgot, and a neutral control."""
+
+    def fake_project(self, test_text=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         fake = Path(folder.name)
@@ -70,35 +72,68 @@ class RunnerTest(unittest.TestCase):
         (fake / "enhanced" / "__init__.py").write_text("")
         (fake / "enhanced" / "thing.py").write_text("def covered():\n    return 1\n\n\ndef forgotten():\n    return 3\n", encoding="utf8")
         (fake / "enhanced" / "test_thing.py").write_text(
-            "import unittest\nfrom enhanced import thing  # about replace_avatar\n\n\nclass ThingTest(unittest.TestCase):\n"
-            "    def test_covered(self):\n        self.assertEqual(thing.covered(), 1)\n", encoding="utf8")
-        cases = [
-            mutation_cases.Case("covered", "coberto", "enhanced/thing.py", "return 1", "return 2", True),
-            mutation_cases.Case("forgotten", "esquecido", "enhanced/thing.py", "return 3", "return 4", True),
-            mutation_cases.Case("moved", "movido", "enhanced/thing.py", "return 99", "return 98", True),
-        ]
-        with patch.object(mutation_check, "ROOT", fake), patch.object(mutation_check, "CASES", cases), patch.object(mutation_check, "DIRECTORIES", ("enhanced",)), \
-                contextlib.redirect_stdout(StringIO()):
-            fine, summary, wrong = mutation_check.check("full", "en", workers=2)
+            test_text or "import unittest\nfrom enhanced import thing  # about replace_avatar\n\n\nclass ThingTest(unittest.TestCase):\n"
+                         "    def test_covered(self):\n        self.assertEqual(thing.covered(), 1)\n", encoding="utf8")
+        return fake
+
+    def run_check(self, fake, cases, control=None, workers=2):
+        control = control or mutation_cases.Case("control", "controle", "enhanced/thing.py", "def covered():", "def covered( ):", False)
+        with patch.object(mutation_check, "ROOT", fake), patch.object(mutation_check, "CASES", cases), patch.object(mutation_check, "CONTROL", control), \
+                patch.object(mutation_check, "DIRECTORIES", ("enhanced",)), contextlib.redirect_stdout(StringIO()):
+            return mutation_check.check("full", "en", workers=workers)
+
+    def test_protection_the_tests_notice_is_told_from_one_they_do_not(self):
+        cases = [mutation_cases.Case("covered", "coberto", "enhanced/thing.py", "return 1", "return 2", True),
+                 mutation_cases.Case("forgotten", "esquecido", "enhanced/thing.py", "return 3", "return 4", True),
+                 mutation_cases.Case("moved", "movido", "enhanced/thing.py", "return 99", "return 98", True)]
+        fine, summary, wrong = self.run_check(self.fake_project(), cases)
         self.assertFalse(fine)
         self.assertEqual(sorted(wrong), ["[PROBLEM] forgotten", "[SCRIPT] moved"])
-        self.assertIn("1 protections covered, 1 without a test, 1 cases", summary)
-        self.assertEqual((fake / "enhanced" / "thing.py").read_text("utf-8").count("return 1"), 1)  # the code of the checkout is the one it was
+        self.assertIn("2 protections covered, 1 without a test, 1 cases", summary)  # the covered one and the neutral control
+        self.assertEqual(summary.count("0 runs"), 1)
+
+    def test_neutral_change_that_test_notices_means_the_tests_read_the_text(self):
+        reading = ("import unittest\nfrom pathlib import Path\n# about replace_avatar\n\n\nclass ThingTest(unittest.TestCase):\n    def test_text(self):\n"
+                   "        self.assertIn('def covered():', (Path(__file__).parent / 'thing.py').read_text())\n")
+        cases = [mutation_cases.Case("covered", "coberto", "enhanced/thing.py", "return 1", "return 2", True)]
+        fine, summary, wrong = self.run_check(self.fake_project(reading), cases)
+        self.assertFalse(fine)
+        self.assertEqual(sorted(wrong), ["[PROBLEM] control", "[PROBLEM] covered"])  # the test reads text: it noticed the neutral change and missed the real one
+
+    def test_mutation_that_makes_the_code_not_import_is_the_run_failing_not_protection_noticing_item(self):
+        cases = [mutation_cases.Case("broken", "quebrado", "enhanced/thing.py", "return 1", "return (", True)]
+        fine, summary, wrong = self.run_check(self.fake_project(), cases)
+        self.assertFalse(fine)
+        self.assertIn("[INFRA] broken", wrong)
+
+    def test_worker_that_dies_does_not_make_the_check_look_finished(self):
+        cases = [mutation_cases.Case("covered", "coberto", "enhanced/thing.py", "return 1", "return 2", True)]
+        with patch.object(mutation_check, "judge", side_effect=OSError("disk full")):
+            fine, summary, wrong = self.run_check(self.fake_project(), cases, workers=1)
+        self.assertFalse(fine)
+        self.assertEqual(sum(line.startswith("[INFRA]") for line in wrong), 2)  # the case and the control: both failed by themselves
+
+    def test_no_case_to_run_is_failure_and_not_green(self):
+        fine, summary, wrong = self.run_check(self.fake_project(), [])
+        self.assertFalse(fine)
+        self.assertEqual(wrong, ["no cases"])
 
     def test_the_tests_that_do_not_pass_before_the_mutations_stop_the_check(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        fake = Path(folder.name)
-        (fake / "enhanced").mkdir()
-        (fake / "enhanced" / "__init__.py").write_text("")
-        (fake / "enhanced" / "test_thing.py").write_text(
-            "import unittest\n# replace_avatar\n\n\nclass ThingTest(unittest.TestCase):\n    def test_broken(self):\n        self.fail('already broken')\n", encoding="utf8")
-        cases = [mutation_cases.Case("covered", "coberto", "enhanced/test_thing.py", "unittest", "unittester", True)]
-        with patch.object(mutation_check, "ROOT", fake), patch.object(mutation_check, "CASES", cases), patch.object(mutation_check, "DIRECTORIES", ("enhanced",)), \
-                contextlib.redirect_stdout(StringIO()):
-            fine, summary, wrong = mutation_check.check("full", "en", workers=1)
+        fake = self.fake_project("import unittest\n# replace_avatar\n\n\nclass ThingTest(unittest.TestCase):\n    def test_broken(self):\n        self.fail('already broken')\n")
+        cases = [mutation_cases.Case("covered", "coberto", "enhanced/thing.py", "return 1", "return 2", True)]
+        fine, summary, wrong = self.run_check(fake, cases, workers=1)
         self.assertFalse(fine)
         self.assertIn("do not pass before", summary)
+
+    def test_the_first_test_that_noticed_is_told(self):
+        printed = StringIO()
+        cases = [mutation_cases.Case("covered", "coberto", "enhanced/thing.py", "return 1", "return 2", True)]
+        fake = self.fake_project()
+        control = mutation_cases.Case("control", "controle", "enhanced/thing.py", "def covered():", "def covered( ):", False)
+        with patch.object(mutation_check, "ROOT", fake), patch.object(mutation_check, "CASES", cases), patch.object(mutation_check, "CONTROL", control), \
+                patch.object(mutation_check, "DIRECTORIES", ("enhanced",)), contextlib.redirect_stdout(printed):
+            mutation_check.check("full", "en", workers=1)
+        self.assertIn("covered  -> test_covered", printed.getvalue())
 
 
 if __name__ == "__main__":

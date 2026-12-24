@@ -194,12 +194,33 @@ def update(source, folder, repo=REPO):
             raise SystemExit(f"{name} changed while it was being copied: build it again")
         copies[name] = data
         files[name] = {"sha256": record["sha256"], "size": len(data)}
-    for name, data in copies.items():  # all of them are good: written aside and swapped in together
-        (Path(folder) / (name + ".new")).write_bytes(data)
-    for name in copies:
-        os.replace(Path(folder) / (name + ".new"), Path(folder) / name)
     manifest = {"format": data_format(), "files": files, "sources": trees}
-    (Path(folder) / runtime_sync.PLUGIN_MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf8", newline="\n")
+    contents = {**copies, runtime_sync.PLUGIN_MANIFEST: (json.dumps(manifest, indent=2) + "\n").encode("utf8")}
+    folder = Path(folder)
+    leftovers = [folder / (name + suffix) for name in contents for suffix in (".new", ".old") if (folder / (name + suffix)).exists()]
+    if leftovers:
+        raise SystemExit("an earlier update left " + ", ".join(path.name for path in leftovers) + f" in {folder}: look at them and delete them first")
+    for name, data in contents.items():  # all of them are good: written aside, then swapped in with a way back, the manifest last
+        (folder / (name + ".new")).write_bytes(data)
+    done = []
+    try:
+        for name in contents:
+            target = folder / name
+            if target.exists():
+                os.replace(target, folder / (name + ".old"))
+            os.replace(folder / (name + ".new"), target)
+            done.append(name)
+    except BaseException:
+        for name in contents:  # what was swapped goes back (the plugins and the manifest are one set: a mixed folder is refused by the builder)
+            target, old = folder / name, folder / (name + ".old")
+            if old.exists():
+                os.replace(old, target)
+            elif name in done:
+                target.unlink(missing_ok=True)
+            (folder / (name + ".new")).unlink(missing_ok=True)
+        raise
+    for name in contents:
+        (folder / (name + ".old")).unlink(missing_ok=True)
     return manifest
 
 
@@ -242,6 +263,8 @@ def main(argv):
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--id", default=None, help="the id of this build, the same for `begin` and `stamp` (the build scripts make one)")
     options = parser.parse_args(argv)
+    if options.command in ("begin", "stamp") and not options.id:
+        parser.error(f"`{options.command}` needs --id (the build scripts give begin and stamp the same one)")
     default_to = Path(__file__).with_name("runtime")
     default_from = REPO.parent / "staging" / "enhanced_vtoon"
     if options.command == "begin":

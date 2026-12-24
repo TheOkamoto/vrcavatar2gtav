@@ -398,7 +398,7 @@ class SyncTest(unittest.TestCase):
         order = []
 
         def recording(source, target):
-            if Path(target).suffix not in (".old", ".new"):
+            if Path(target).suffix not in (".old", ".new") and not Path(target).name.startswith(".vrc2gtav_publication"):
                 order.append(Path(target).name)
             os.replace(source, target)
 

@@ -134,15 +134,26 @@ class SuiteLayerTest(unittest.TestCase):
 
 class WindowsTest(unittest.TestCase):
     def test_the_window_of_the_tests_speaks_portuguese_and_moves_its_bar_as_each_test_finishes(self):
+        class Fine(unittest.TestCase):
+            def test_first_thing(self):
+                self.assertTrue(True)
+
+            def test_second_thing(self):
+                self.assertTrue(True)
+
+            def test_third_thing(self):
+                self.assertTrue(True)
+
         recorder, printed = Recorder(), StringIO()
-        with patch.object(run_tests, "terminal_progress", recorder), contextlib.redirect_stdout(printed):
-            code = run_tests.main(["enhanced.test_mutation_cases.CasesMatchTheCodeTest"])
+        with patch.object(run_tests, "terminal_progress", recorder), patch.object(run_tests, "load", lambda modules: unittest.defaultTestLoader.loadTestsFromTestCase(Fine)), \
+                contextlib.redirect_stdout(printed):
+            code = run_tests.main(["x"])
         text = printed.getvalue()
         self.assertEqual(code, 0)
-        self.assertEqual(len(recorder.fed), 3 + 1)  # the three tests of that class, then the end
+        self.assertEqual(len(recorder.fed), 3 + 1)  # the three tests, then the end
         self.assertEqual(recorder.fed[-1], "[PROGRESS pct=100.0]")
         self.assertEqual(sorted(float(re.search(r"=([\d.]+)", line).group(1)) for line in recorder.fed[:-1]), [33.3, 66.7, 99.5])
-        self.assertRegex(text, r"\[  1/3\] OK +CasesMatchTheCodeTest › every case breaks the code in exactly one place")
+        self.assertRegex(text, r"\[  1/3\] OK +Fine › first thing")
         self.assertIn("RESULTADO: 3 testes", text)
         self.assertIn("TUDO CERTO.", text)
         self.assertNotIn("ResourceWarning", text)

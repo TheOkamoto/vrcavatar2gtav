@@ -4,6 +4,8 @@ set "src=%~dp0"
 for %%I in ("%src%..\..\..\staging\enhanced_vtoon") do set "out=%%~fI"
 if not exist "%out%\" mkdir "%out%"
 pushd "%out%" || exit /b 1
+rem The builds of the plugins write into this one folder: one at a time (a second one would write over the files of the first).
+mkdir "%out%\.build.lock" 2>nul || goto busy
 rem The state the plugin is built from (sources, what is not committed in them, the VTOON_* variables) is read now, and stamped when it is done.
 set "build_id=%RANDOM%%RANDOM%%RANDOM%"
 python -X utf8 "%src%..\plugin_manifest.py" begin VToonTrace.asi --id %build_id% || goto failed
@@ -93,8 +95,14 @@ if defined VTOON_NATIVE_DUMP (
   vtoon_ped_diff_test.exe || goto failed
 )
 python -X utf8 "%src%..\plugin_manifest.py" stamp VToonTrace.asi --id %build_id% || goto failed
+rmdir "%out%\.build.lock" 2>nul
 popd
 exit /b 0
 :failed
+rmdir "%out%\.build.lock" 2>nul
+popd
+exit /b 1
+:busy
+echo Another build of the plugins is running in %out%. If none is, delete the folder %out%\.build.lock and run this again.
 popd
 exit /b 1

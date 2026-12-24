@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts" / "common_tools"))
-from mutation_cases import CASES  # noqa: E402
+from mutation_cases import CASES, CONTROL  # noqa: E402
 
 try:
     import terminal_progress  # the apt-style bar of the project's tools (not there in a checkout without them: no bar)
@@ -32,19 +33,25 @@ except ImportError:
 TOOLCHAIN = "unity_plugin/Assets/VRCAvatar2GTAV/Toolchain"
 DIRECTORIES = ("enhanced", "scripts", "_deploy_tools", TOOLCHAIN + "/_deploy_tools", TOOLCHAIN + "/scripts/common_tools")  # what the tests read, the mirrors included
 MENTIONS = ("replace_avatar", "runtime_sync", "clean_runtime", "plugin_manifest")  # the code the cases change: only the tests that talk about it can notice
-SKIPPED_TESTS = ("test_mutation_cases",)  # it reads the text of the cases from the mutated copy: it would "notice" every mutation by itself
+SKIPPED_TESTS = ("test_mutation_cases", "test_progress_bars")  # they test this tooling: the first reads the text of the cases from the mutated copy, it would "notice" every mutation by itself
 TEXT = {
-    "en": {"ok": "[OK]       ", "problem": "[PROBLEM]  ", "script": "[SCRIPT]   ", "problem_why": "NO test noticed it", "script_why": "the text of the case is not in the code",
-           "result": "RESULT: {ok} protections covered, {problem} without a test, {script} cases that no longer match the code ({seconds} s)",
+    "en": {"ok": "[OK]       ", "problem": "[PROBLEM]  ", "script": "[SCRIPT]   ", "infra": "[INFRA]    ", "problem_why": "NO test noticed it",
+           "script_why": "the text of the case is not in the code", "infra_why": "the run did not end as it should", "control_why": "the neutral control was noticed: the tests compare the text of the code, not what it does",
+           "result": "RESULT: {ok} protections covered, {problem} without a test, {script} cases that no longer match the code, {infra} runs that failed by themselves ({seconds} s)",
            "head": "Each item breaks ONE protection of the code in a copy of the repository and runs the tests that talk about it.\n"
-                   " A test that complains is GOOD: it means the tests protect that part. [PROBLEM] = nobody noticed (a test is missing); [SCRIPT] = the case must be rewritten."},
-    "pt": {"ok": "[OK]       ", "problem": "[PROBLEMA] ", "script": "[ROTEIRO]  ", "problem_why": "NENHUM teste percebeu", "script_why": "o texto do caso não está no código",
-           "result": "RESULTADO: {ok} proteções cobertas, {problem} sem teste, {script} casos que não batem mais com o código ({seconds} s)",
+                   " A test that complains is GOOD: it means the tests protect that part. [PROBLEM] = nobody noticed (a test is missing); [SCRIPT] = the case must be rewritten;\n"
+                   " [INFRA] = the run itself failed (import error, timeout, a crash). The last item is a neutral change (a space): it must NOT be noticed."},
+    "pt": {"ok": "[OK]       ", "problem": "[PROBLEMA] ", "script": "[ROTEIRO]  ", "infra": "[INFRA]    ", "problem_why": "NENHUM teste percebeu",
+           "script_why": "o texto do caso não está no código", "infra_why": "a execução não terminou como devia",
+           "control_why": "o controle neutro foi percebido: os testes comparam o texto do código, não o que ele faz",
+           "result": "RESULTADO: {ok} proteções cobertas, {problem} sem teste, {script} casos que não batem mais com o código, {infra} execuções que falharam sozinhas ({seconds} s)",
            "head": "Cada item estraga UMA proteção do código numa cópia do repositório e roda os testes que falam dela.\n"
-                   " Se um teste reclamar, isso é BOM: quer dizer que os testes protegem aquela parte. [PROBLEMA] = nenhum teste percebeu (falta teste); [ROTEIRO] = o caso precisa ser reescrito."},
+                   " Se um teste reclamar, isso é BOM: quer dizer que os testes protegem aquela parte. [PROBLEMA] = nenhum teste percebeu (falta teste); [ROTEIRO] = o caso precisa ser reescrito;\n"
+                   " [INFRA] = a própria execução falhou (erro de importação, tempo esgotado, queda). O último item é uma mudança neutra (um espaço): ELE NÃO PODE ser percebido."},
 }
 lock = threading.Lock()
 BAR_LABEL = {"en": "Mutations", "pt": "Mutações"}
+FIRST_FAILURE = re.compile(r"(?m)^(?:FAIL|ERROR): (\S+) \((.+)\)$")
 
 
 def report(percent):
@@ -80,29 +87,52 @@ def run_tests(copy, modules, timeout=600):
                           env=environment, timeout=timeout)
 
 
+def classify(run):
+    """What a run of the tests says about a mutation: ("quiet", "") nobody noticed; ("noticed", the first test that failed); ("infra", why) the run itself failed
+    (the mutated code does not even import, the tests crashed or did not start): that is not a protection doing its job."""
+    if run.returncode == 0:
+        return "quiet", ""
+    found = FIRST_FAILURE.search(run.stderr)
+    if found is None or "_FailedTest" in found.group(2):
+        last = [line for line in run.stderr.splitlines() if line.strip()][-1:] or ["no output"]
+        return "infra", last[0][:120]
+    return "noticed", found.group(1)
+
+
+def judge(case, control, copy, modules, words):
+    """(result, detail) of one case in the copy: "ok" | "problem" | "script" | "infra"."""
+    path = copy / case.path
+    original = path.read_text(encoding="utf8")
+    if original.count(case.old) != 1:
+        return "script", words["script_why"]
+    path.write_text(original.replace(case.old, case.new), encoding="utf8", newline="\n")
+    try:
+        run = run_tests(copy, modules)
+    except subprocess.TimeoutExpired:
+        return "infra", "timeout"
+    finally:
+        path.write_text(original, encoding="utf8", newline="\n")
+    kind, detail = classify(run)
+    if kind == "infra":
+        return "infra", f"{words['infra_why']}: {detail}"
+    if control:  # a change that does nothing: if a test notices it, the tests are reading the text of the code
+        return ("problem", words["control_why"]) if kind == "noticed" else ("ok", "control")
+    return ("ok", detail) if kind == "noticed" else ("problem", words["problem_why"])
+
+
 def worker(copy, jobs, modules, outcomes, total, words, log):
     while True:
         try:
-            case = jobs.get_nowait()
+            case, control = jobs.get_nowait()
         except queue.Empty:
             return
-        path = copy / case.path
-        original = path.read_text(encoding="utf8")
         name = case.portuguese if words is TEXT["pt"] else case.english
-        if original.count(case.old) != 1:
-            result, detail = "script", words["script_why"]
-        else:
-            path.write_text(original.replace(case.old, case.new), encoding="utf8", newline="\n")
-            try:
-                run = run_tests(copy, modules)
-            except subprocess.TimeoutExpired:
-                result, detail = "ok", "(the tests hung: counted as noticed)"
-            else:
-                result, detail = ("problem", words["problem_why"]) if run.returncode == 0 else ("ok", "")
-            finally:
-                path.write_text(original, encoding="utf8", newline="\n")
+        try:
+            result, detail = judge(case, control, copy, modules, words)
+        except Exception as problem:  # a worker that dies must not make the check look finished
+            result, detail = "infra", f"{words['infra_why']}: {type(problem).__name__}: {problem}"
         outcomes.append((result, name))
-        line = f" [{len(outcomes):2d}/{total}] {words[result]}{name}" + (f"  -> {detail}" if detail and result != "ok" else "")
+        line = f" [{len(outcomes):2d}/{total}] {words[result]}{name}" + (f"  -> {detail}" if detail else "")
         with lock:
             print(line, flush=True)
             report(15 + 85 * len(outcomes) / total)
@@ -112,33 +142,39 @@ def worker(copy, jobs, modules, outcomes, total, words, log):
 
 
 def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline=True):
-    """Returns (fine, summary line, the lines of what is wrong). `fine` is False when a protection is not noticed or a case no longer matches."""
+    """Returns (fine, summary line, the lines of what is wrong). `fine` is False when a protection is not noticed, a case no longer matches the code, a run
+    failed by itself, the neutral control was noticed or the check did not judge every case it was asked to."""
     words = TEXT.get(lang, TEXT["en"])
     if os.environ.get("VRC2GTAV_MUTATIONS_RUNNING"):  # a test of a worker started it again: every level would start a dozen more
         return False, "the mutation check is already running: a test must not start it again", ["nested run refused"]
     cases = [case for index, case in enumerate(CASES) if (not only or index in only) and (mode == "full" or case.critical or only)]
+    if not cases:
+        return False, "no case to run (the numbers given are not cases)", ["no cases"]
     modules = related_modules()
+    if not modules:
+        return False, "no test module talks about the code the cases change", ["no tests"]
     started = time.time()
-    workers = max(1, min(workers or max(2, (os.cpu_count() or 4) - 2), 12, len(cases)))
+    workers = max(1, min(workers or max(2, (os.cpu_count() or 4) - 2), 12, len(cases) + 1))
     base = Path(tempfile.mkdtemp(prefix="vrc2gtav_mutations_"))
     log = open(log_path, "a", encoding="utf8") if log_path else None
+    jobs, outcomes = queue.Queue(), []
     try:
         print(" " + words["head"], flush=True)
-        print(f" {len(cases)} / {len(modules)} / {workers}\n", flush=True)
+        print(f" {len(cases) + 1} / {len(modules)} / {workers}\n", flush=True)
         copies = []
         for index in range(workers):
             copies.append(make_copy(base, index))
             report(10 * (index + 1) / workers)
-        if baseline:
-            first = run_tests(copies[0], modules)  # the tests must pass before anything is broken (the suite has just run them: it skips this)
+        if baseline:  # the tests must pass in the copy before anything is broken: a copy that lacks what a test reads would "notice" every mutation
+            first = run_tests(copies[0], modules)
             if first.returncode != 0:
                 last = [line for line in first.stderr.splitlines() if line.strip()][-1:] or ["?"]
                 return False, f"the tests do not pass before the mutations: {last[0]}", [f"baseline: {last[0]}"]
         report(15)
-        jobs, outcomes = queue.Queue(), []
         for case in cases:
-            jobs.put(case)
-        threads = [threading.Thread(target=worker, args=(copy, jobs, modules, outcomes, len(cases), words, log)) for copy in copies]
+            jobs.put((case, False))
+        jobs.put((CONTROL, True))
+        threads = [threading.Thread(target=worker, args=(copy, jobs, modules, outcomes, len(cases) + 1, words, log)) for copy in copies]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -147,9 +183,11 @@ def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline
         shutil.rmtree(base, ignore_errors=True)
         if log:
             log.close()
-    count = {kind: sum(1 for result, _name in outcomes if result == kind) for kind in ("ok", "problem", "script")}
+    count = {kind: sum(1 for result, _name in outcomes if result == kind) for kind in ("ok", "problem", "script", "infra")}
     summary = words["result"].format(seconds=f"{time.time() - started:.0f}", **count)
     wrong = [f"{words[result].strip()} {name}" for result, name in outcomes if result != "ok"]
+    if len(outcomes) != len(cases) + 1:  # a worker died with its case: the check did not judge everything it was asked to
+        wrong.append(f"{words['infra'].strip()} {len(cases) + 1 - len(outcomes)}")
     return not wrong, summary, wrong
 
 

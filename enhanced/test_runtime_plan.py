@@ -320,12 +320,14 @@ class SafetyChecksTest(PlanFixture):
         order = []
         with patch.object(replacement, "check_game_closed", lambda: order.append("game")), \
                 patch.object(replacement, "check_runtime_root", lambda: order.append("root")), \
+                patch.object(replacement, "clear_temporaries", lambda: order.append("clear")), patch.object(replacement, "recover_runtime", lambda: order.append("recover")), \
                 patch.object(replacement, "check_registered_archives", lambda groups, peds: order.append("archives")), \
                 patch.object(replacement, "precheck_runtime", lambda *args, **kwargs: order.append("data")), \
                 patch.object(replacement, "find_dlc_overrides", lambda peds: order.append("dlc") or {}), \
                 patch.object(replacement, "check_room_for_batch", lambda *args: order.append("room")):
             replacement.early_preflight(None, ["player_zero"])
-            self.assertEqual(order, ["game", "root", "archives", "data", "dlc", "room"])
+            # the game, the folder, then (alone on the mods folder) what a killed operation left is dealt with, and only then what reads the installed data
+            self.assertEqual([step for step in order if step != "root"], ["game", "clear", "recover", "archives", "data", "dlc", "room"])
             order.clear()
             replacement.early_preflight(None, [])
             self.assertEqual(order, [])  # no peds, nothing to check

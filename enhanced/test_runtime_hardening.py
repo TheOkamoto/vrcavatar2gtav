@@ -353,6 +353,10 @@ class FormatTest(unittest.TestCase):
 
     def test_file_of_older_format_still_names_its_banks_and_is_not_foreign(self):
         (self.root / "VToonTrace_profiles.bin").write_bytes(profile_bytes((1, 2), fields=sync.PROFILE_FIELDS - 1, own_layout=True))  # an older builder's layout
+        with patch.object(sync, "HISTORICAL_LAYOUTS", ((sync.PROFILE_FIELDS - 1, sync.PROFILE_SLOTS),)):  # one this builder knows the history of
+            self.check_older_format()
+
+    def check_older_format(self):
         found = sync.installed_runtime(self.root)
         self.assertEqual(found["ids"], {1, 2})
         self.assertTrue(found["format"])

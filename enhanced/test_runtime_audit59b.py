@@ -257,10 +257,11 @@ class LockTest(PlanFixture):
         """Codex 59 (mutation survivor): a restore that does not take it runs beside a build."""
         taken = []
         real = replacement.take_lock
-        with patch.object(replacement, "take_lock", lambda wait=0: taken.append(wait) or real(wait)), \
+        with patch.object(replacement, "take_lock", lambda wait=0, path=None: taken.append((wait, path)) or real(wait, path)), \
                 patch.object(replacement, "restore_peds", lambda *args: 0):
             replacement.restore(True, "", False)
-        self.assertEqual(taken, [0])
+        self.assertEqual(taken[0], (0, None))  # the lock of the mods folder, and then the one of the run-time folder
+        self.assertEqual(taken[1][1], replacement.runtime_root() / replacement.RUNTIME_LOCK_NAME)
         self.lock_is_free()
 
     def test_dry_restore_does_not(self):
@@ -287,19 +288,43 @@ class TemporaryOwnershipTest(PlanFixture):
         self.assertFalse(dead.exists())
         self.assertTrue((users / "notes.txt").is_file())
 
-    def test_the_scratch_of_killed_update_and_its_half_copies_are_removed_with_the_lock_held(self):
+    def test_the_scratch_of_killed_update_is_removed_with_the_lock_held_and_half_copy_nobody_claims_is_never_touched(self):
         scratch = self.game / ".runtime_dead"
         scratch.mkdir()
+        (scratch / "left.bin").write_bytes(b"x")
         (scratch / sync.OWNER_MARK).write_text("1")
-        half = self.game / "VToonTrace_panels.bin.new"
-        half.write_bytes(b"half")
+        stranger = self.game / "VToonTrace_panels.bin.new"  # no journal says it is the builder's: it is not touched
+        stranger.write_bytes(b"somebody else's")
+        users = self.game / ".runtime_of_the_user"  # the same prefix, no mark: not the builder's either
+        users.mkdir()
+        (users / "notes.txt").write_text("mine")
         mine = self.game / "VToonTrace_panels.bin"
         mine.write_bytes(b"installed")
         with replacement.operation():
             pass
         self.assertFalse(scratch.exists())
-        self.assertFalse(half.exists())
+        self.assertEqual((users / "notes.txt").read_text(), "mine")
+        self.assertEqual(stranger.read_bytes(), b"somebody else's")
         self.assertEqual(mine.read_bytes(), b"installed")
+
+    def test_folder_whose_content_cannot_all_stay_removed_keeps_its_mark_for_the_next_operation(self):
+        """Opus 60 (8): the mark used to go first, and a folder that stayed was nobody's for ever."""
+        scratch = self.game / ".runtime_dead"
+        scratch.mkdir()
+        (scratch / "big.bin").write_bytes(b"x")
+        (scratch / sync.OWNER_MARK).write_text("1")
+        real = Path.unlink
+
+        def stubborn(path, missing_ok=False):
+            if path.name == "big.bin":
+                raise PermissionError("in use")
+            return real(path, missing_ok=missing_ok)
+
+        with patch.object(Path, "unlink", stubborn):
+            self.assertFalse(sync.remove_owned_folder(scratch))
+        self.assertTrue((scratch / sync.OWNER_MARK).is_file())
+        self.assertTrue(sync.remove_owned_folder(scratch))
+        self.assertFalse(scratch.exists())
 
 
 class SpaceTest(PlanFixture):
@@ -402,20 +427,26 @@ class ChecksumTest(unittest.TestCase):
 
 
 class OwnFormatTest(unittest.TestCase):
-    def test_header_that_changes_the_fields_and_the_slots_at_once_is_not_layout_of_ours(self):
-        """Codex 59 (15)."""
+    def test_only_the_layouts_this_builder_knows_the_history_of_are_read(self):
+        """Codex 59 (15) and 60 (8): a header whose fields, slots and banks add up to the size of the file is not a proof of anything: six banks were read as one."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         path = Path(folder.name) / "VToonTrace_profiles.bin"
-        for fields, slots, expected in ((sync.PROFILE_FIELDS + 3, sync.PROFILE_SLOTS, {5}), (sync.PROFILE_FIELDS, sync.PROFILE_SLOTS + 2, {5}), (sync.PROFILE_FIELDS + 3, sync.PROFILE_SLOTS + 2, None)):
-            with self.subTest(fields=fields, slots=slots):
-                words = [sync.PROFILE_MAGIC, 1, fields, slots] + [0] * (sync.PROFILE_HEADER_WORDS - 4)
-                size = 4 * (sync.PROFILE_HEADER_WORDS + 4 + 12 + fields * slots * 4)
-                data = bytearray(size)
-                struct.pack_into(f"<{len(words)}I", data, 0, *words)
-                struct.pack_into("<I", data, 4 * sync.PROFILE_HEADER_WORDS, 5)
-                path.write_bytes(bytes(data))
-                self.assertEqual(sync.own_format_ids(path), expected)
+
+        def write(banks_declared, fields, slots, banks_real):
+            words = [sync.PROFILE_MAGIC, banks_declared, fields, slots] + [0] * (sync.PROFILE_HEADER_WORDS - 4)
+            size = 4 * (sync.PROFILE_HEADER_WORDS + ((banks_real + 3) & ~3) + banks_real * (12 + fields * slots * 4))
+            data = bytearray(size)
+            struct.pack_into(f"<{len(words)}I", data, 0, *words)
+            for index in range(banks_real):
+                struct.pack_into("<I", data, 4 * sync.PROFILE_HEADER_WORDS + 4 * index, 10 + index)
+            path.write_bytes(bytes(data))
+
+        write(1, sync.PROFILE_FIELDS + 3, sync.PROFILE_SLOTS, 1)
+        self.assertIsNone(sync.own_format_ids(path))  # consistent with itself, and nobody knows it
+        with patch.object(sync, "HISTORICAL_LAYOUTS", ((sync.PROFILE_FIELDS + 3, sync.PROFILE_SLOTS),)):
+            self.assertEqual(sync.own_format_ids(path), {10})
+        self.assertEqual(sync.HISTORICAL_LAYOUTS, ())  # none was released: this builder reads the banks of no other layout than its own
 
 
 class PhysbonesOwnSectionsTest(unittest.TestCase):
