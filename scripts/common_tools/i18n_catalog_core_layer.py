@@ -849,9 +849,9 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "{path} での {ped} の検索に失敗しました: {error}。何も変更されていません。",
     },
     "enhanced.runtime_leftover": {
-        "en": "A previous update left {names} beside the installed files: it is the way back of an update that could not be completed. Check it, put the right file back or delete it, and build again. Nothing was changed.",
-        "pt": "Uma atualização anterior deixou {names} ao lado dos arquivos instalados: é o caminho de volta de uma atualização que não terminou. Confira, devolva o arquivo certo ou apague, e construa de novo. Nada foi alterado.",
-        "ja": "前回の更新で {names} がインストール済みファイルの隣に残っています。完了しなかった更新の復元用です。内容を確認し、正しいファイルを戻すか削除してから、再度構築してください。何も変更されていません。",
+        "en": "A previous update left {names} beside the installed files. A .old file is the previous copy of an update that could not be completed: put the right file back (rename it over the installed one) or delete it. A .new file is a copy that was never finished: delete it. Then build again. Nothing was changed.",
+        "pt": "Uma atualização anterior deixou {names} ao lado dos arquivos instalados. Um arquivo .old é a cópia anterior de uma atualização que não terminou: devolva o arquivo certo (renomeie-o sobre o instalado) ou apague. Um arquivo .new é uma cópia que nunca foi concluída: apague. Depois construa de novo. Nada foi alterado.",
+        "ja": "前回の更新で {names} がインストール済みファイルの隣に残っています。.old は完了しなかった更新の以前のコピーです。正しいファイルを戻す（名前を変更して上書き）か削除してください。.new は完成しなかったコピーです。削除してください。その後、再度構築してください。何も変更されていません。",
     },
     "enhanced.runtime_rollback_failed": {
         "en": "Updating the run-time files failed ({reason}) and these could not be put right: {files}. The next operation of this builder finishes undoing it by itself: run it again.",
@@ -979,6 +979,11 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "以前の操作が途中で止めた実行時ファイルの更新を完了しました: {files}。",
     },
 
+    "enhanced.runtime_recovered_lost": {
+        "en": "An update of the run-time files that an earlier operation left half done was undone, but these files were missing and nothing beside them could put them back: {files}. The next build makes them again.",
+        "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi desfeita, mas estes arquivos não existiam mais e nada ao lado deles podia devolvê-los: {files}. O próximo build os faz de novo.",
+        "ja": "以前の操作が途中で止めた実行時ファイルの更新を取り消しましたが、次のファイルは存在せず、元に戻せるものもありませんでした: {files}。次の構築で作り直されます。",
+    },
     "enhanced.runtime_recovered_undone": {
         "en": "An update of the run-time files that an earlier operation left half done was undone, the files are as they were before it: {files}.",
         "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi desfeita, os arquivos voltaram ao que eram antes dela: {files}.",

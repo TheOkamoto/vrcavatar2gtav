@@ -327,7 +327,7 @@ class SafetyChecksTest(PlanFixture):
                 patch.object(replacement, "check_room_for_batch", lambda *args: order.append("room")):
             replacement.early_preflight(None, ["player_zero"])
             # the game, the folder, then (alone on the mods folder) what a killed operation left is dealt with, and only then what reads the installed data
-            self.assertEqual([step for step in order if step != "root"], ["game", "clear", "recover", "archives", "data", "dlc", "room"])
+            self.assertEqual([step for step in order if step != "root"], ["game", "game", "clear", "recover", "archives", "data", "dlc", "room"])  # the game is looked at again once the lock is held
             order.clear()
             replacement.early_preflight(None, [])
             self.assertEqual(order, [])  # no peds, nothing to check

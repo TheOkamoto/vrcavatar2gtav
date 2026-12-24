@@ -663,18 +663,24 @@ def recover_runtime():
 
 def settle_registry():
     """An avatar whose installation began and whose archive was never put in place (the process died before the first swap) and that never held a bank
-    was never installed: it is not in the registry. One whose archive is there stays, marked `installing`, until it is built again or restored. A
-    restore that swapped the archive and died before saying so is finished here (`restored`)."""
+    was never installed: it is not in the registry. One whose archive is there, or that held a bank (its id in the registry or its bank in the data),
+    stays, marked `installing`, until it is built again or restored. A restore that swapped the archive and died before saying so is finished here
+    (`restored`)."""
     entries = registry_entries()
     away = restored(entries)
+    try:
+        banks = set(runtime_sync.installed_runtime(runtime_root())["ids"])
+    except (OSError, ValueError, KeyError, runtime_sync.RuntimeRefused):
+        banks = None  # the data cannot be read: nobody is forgotten on a guess
     never, finished = [], []
     for ped, entry in entries.items():
         if not entry["installing"]:
             continue
         if ped in away:  # the restore swapped its archive and died before the note that says so: it is restored
             finished.append(ped)
-        elif kind_of(ped) and not (MODS / kind_of(ped)[0]).is_file():
-            (finished if entry["runtime_id"] or entry["earlier_ids"] else never).append(ped)  # one that held a bank is not forgotten: the data still have it
+        elif kind_of(ped) and not (MODS / kind_of(ped)[0]).is_file() and banks is not None \
+                and not entry["runtime_id"] and not entry["earlier_ids"] and entry["char_id"] not in banks:
+            never.append(ped)  # never held a bank (not in the registry, not in the data): there is nothing of it anywhere
     if never:
         remember(never, remove=True)
     if finished:
@@ -1351,6 +1357,7 @@ def early_preflight(options, peds):
         check_game_closed()
         check_runtime_root()
         with locked(LOCK_WAIT_SECONDS):  # what a killed operation left is dealt with BEFORE the checks that read the installed data: they would refuse the very state it left
+            check_game_closed()  # the wait for the lock may have been long: the game may have been opened meanwhile
             clear_temporaries()
             recover_runtime()
         groups = group_peds(peds)
@@ -1444,10 +1451,13 @@ def same_identity(current, recorded):
 
 
 def renew_pack_marks(pack, identity):
-    """The pending avatars that were restored with this DLC pack are restored with the file it is now (`identity`, or `old|new` while it is swapped)."""
+    """The pending avatars that were restored with this DLC pack are restored with the file it is now (`identity`, or `old|new` while it is swapped).
+    Only those that count as restored right now (`restored`): a pack somebody put back by hand, or one this operation could not swap, never becomes
+    the mark of an avatar again just because the mark is renewed."""
     entries, changed = registry_entries(), False
-    for entry in entries.values():
-        if entry["leaving"] and pack in entry["restored_packs"]:
+    eligible = restored(entries)
+    for ped, entry in entries.items():
+        if ped in eligible and pack in entry["restored_packs"]:
             entry["restored_packs"][pack], changed = identity, True
     if changed:
         write_entries(entries)
@@ -1576,7 +1586,8 @@ def restore_peds(all_peds, names, dry):
                 with contextlib.suppress(OSError):
                     put_back(snapshot, left)
             raise
-    remember([ped for ped in {*leaves, *pending} if ped in entries], leaving=True, installing=False)  # restored; the bank may still be in the data until the sync says it is not
+    remember([ped for ped in leaves if ped in entries], leaving=True, installing=False)  # restored; the bank may still be in the data until the sync says it is not
+    remember([ped for ped in pending if ped in entries], installing=False)  # the ones restored before keep the mark they have: only the unfinished note goes
     code = runtime_after_restore(sorted(set(leaves) | pending), say)
     if code == 0:
         say(100.0, message("done"))  # only now: the run-time files are the last thing a restore does

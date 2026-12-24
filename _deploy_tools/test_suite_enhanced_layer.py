@@ -177,7 +177,7 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
     completed = subprocess.CompletedProcess([], code, stdout="\n".join(output), stderr="")
     lines = [line.strip() for line in output if line.strip()]
     summary = next((line for line in reversed(lines) if line.startswith(("RESULT", "RESULTADO", "the tests do not pass"))), "")
-    wrong = [re.sub(r"^\[ *\d+/\d+\] ", "", line) for line in lines if re.search(r"\[(PROBLEM|PROBLEMA|SCRIPT|ROTEIRO|INFRA)\]", line)]
+    wrong = [re.sub(r"^\[ *\d+/\d+\] ", "", line) for line in lines if re.match(r"\[ *\d+/\d+\] \[(PROBLEM|PROBLEMA|SCRIPT|ROTEIRO|INFRA)\]", line)]
     if not summary:
         return False, "the mutation check did not finish: " + (completed.stderr.strip().splitlines() or [f"exit code {completed.returncode}"])[-1], wrong
     return completed.returncode == 0, summary, wrong

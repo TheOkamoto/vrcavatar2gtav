@@ -35,6 +35,7 @@ class RestoreWorld(RecoveryFixture):
         enter(patch.object(replacement, "build_rpf7_open_streaming", write_fake_archive))
         enter(patch.object(replacement, "check_room_for_batch", lambda *args, **kwargs: None))
         enter(patch.object(replacement.shutil, "copytree", lambda *args, **kwargs: None))
+        enter(patch.object(replacement, "find_dlc_overrides", lambda peds: {}))  # never the real RAGE on the files of a test: `in_the_pack` says what the search finds
         if self.fake_sync:
             enter(patch.object(replacement, "runtime_after_restore", lambda removed, report=None: 0))
         enter(contextlib.redirect_stdout(self.output))
@@ -214,7 +215,7 @@ class SettleKeepsWhatHeldABankTest(RestoreWorld):
         replacement.settle_registry()
         entry = replacement.registry_entries().get("ig_denise")
         self.assertIsNotNone(entry)
-        self.assertFalse(entry["installing"])
+        self.assertTrue(entry["installing"])  # Opus 62 (10): unfinished it was, unfinished it stays: the next build or restore says what to do
 
 
 class OrphanNewFileTest(InstallFixture):
@@ -365,9 +366,8 @@ class JournalAndRecoveryTest(unittest.TestCase):
         self.assertEqual(sync.recover_publication(self.game), ("undone", []))  # it is what it was: nothing was put back
         (self.game / name).unlink()
         sync.write_journal(self.game / sync.JOURNAL_NAME, "swapping", [{"name": name, "existed": True, "removal": False, "size": 3, "sha256": "0" * 64}])
-        with self.assertRaises(sync.RuntimeRefused) as caught:
-            sync.recover_publication(self.game)
-        self.assertEqual(caught.exception.key, "runtime_rollback_failed")
+        self.assertEqual(sync.recover_publication(self.game), ("lost", [name]))  # Opus 62 (5): told, and the journal is closed (the next build makes the file again)
+        self.assertFalse((self.game / sync.JOURNAL_NAME).exists())
 
     def test_way_back_that_file_in_its_place_blocks_says_what_to_do_not_to_repeat_the_run(self):
         """Opus 61 (9): "run it again" for a state that would be the same refusal for ever."""

@@ -52,7 +52,7 @@ TEXT = {
 lock = threading.Lock()
 BAR_LABEL = {"en": "Mutations", "pt": "Mutações"}
 FIRST_FAILURE = re.compile(r"(?m)^(?:FAIL|ERROR): (\S+) \((.+)\)$")
-ENVIRONMENT_ERRORS = re.compile(r"Errno 28|No space left|MemoryError|TimeoutError|Too many open files|Errno 24|Errno 13|WinError 5\b|WinError 32\b")  # the machine, not the code
+ENVIRONMENT_ERRORS = re.compile(r"Errno 28|No space left|MemoryError|Too many open files|Errno 24")  # the room and the memory of the machine, not the code (a file held by another process may be the very protection under test)
 NEUTRAL_TAIL = "\n# neutral control: a comment at the end of the file changes nothing\n"
 
 
@@ -178,7 +178,10 @@ def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline
             copies.append(make_copy(base, index))
             report(10 * (index + 1) / workers)
         if baseline:  # the tests must pass in the copy before anything is broken: a copy that lacks what a test reads would "notice" every mutation
-            first = run_tests(copies[0], modules)
+            try:
+                first = run_tests(copies[0], modules)
+            except subprocess.TimeoutExpired:
+                return False, "the tests did not end before the mutations began (timeout)", ["baseline: timeout"]
             if first.returncode != 0:
                 last = [line for line in first.stderr.splitlines() if line.strip()][-1:] or ["?"]
                 return False, f"the tests do not pass before the mutations: {last[0]}", [f"baseline: {last[0]}"]

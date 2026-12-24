@@ -73,7 +73,16 @@ def run_and_die(dest, kill_at, scenario):
         real(source, target, *args, **keywords)
         step("after " + Path(target).name)
 
+    from enhanced import runtime_sync as sync
+    real_unlink = Path.unlink
+
+    def unlink(path, missing_ok=False):
+        if path.name.endswith(".old") or path.name == sync.JOURNAL_NAME:  # the cleaning at the end of an update: death between two of them is the interesting one
+            step("before unlink " + path.name)
+        return real_unlink(path, missing_ok=missing_ok)
+
     os.replace = replace
+    Path.unlink = unlink
     operate(world, scenario)
     Path(dest, "count.txt").write_text(str(steps[0]), "utf-8")
     os._exit(0)
@@ -106,17 +115,22 @@ def repeat(dest, scenario):
     os._exit(0)
 
 
-def child(*arguments, timeout=240):
+def child(*arguments, temporary=None, timeout=240):
+    """A process of the test. Its temporary folders (the world it builds, the world it leaves when it dies) are made inside `temporary`: the test removes them all."""
+    environment = dict(os.environ, PYTHONUTF8="1", VRC2GTAV_MUTATIONS="off")
+    if temporary is not None:
+        environment.update(TEMP=str(temporary), TMP=str(temporary), TMPDIR=str(temporary))
     return subprocess.run([sys.executable, "-X", "utf8", "-m", "enhanced.test_runtime_death", *map(str, arguments)], cwd=PROJECT, capture_output=True,
-                          text=True, errors="replace", timeout=timeout, env=dict(os.environ, PYTHONUTF8="1", VRC2GTAV_MUTATIONS="off"))
+                          text=True, errors="replace", timeout=timeout, env=environment)
 
 
 class RealDeathTest(unittest.TestCase):
     def every_point(self, scenario):
         with tempfile.TemporaryDirectory() as folder:
-            counted = Path(folder, "count")
+            counted, scratch = Path(folder, "count"), Path(folder, "tmp")
             counted.mkdir()
-            ended = child("die", counted, 10 ** 9, scenario)
+            scratch.mkdir()
+            ended = child("die", counted, 10 ** 9, scenario, temporary=scratch)
             self.assertEqual(ended.returncode, 0, ended.stderr[-1500:])
             points = int(Path(counted, "count.txt").read_text("utf-8"))
             self.assertGreaterEqual(points, 8)  # a restore with a pack, an archive, the data and the registry swaps more than that
@@ -124,11 +138,11 @@ class RealDeathTest(unittest.TestCase):
             def one(point):
                 dest = Path(folder, f"point_{point}")
                 dest.mkdir()
-                died = child("die", dest, point, scenario)
+                died = child("die", dest, point, scenario, temporary=scratch)
                 if died.returncode != 3:
                     return point, "?", f"the child did not die where it was told to ({died.returncode}): {died.stderr[-600:]}"
                 where = Path(dest, "where.txt").read_text("utf-8")
-                again = child("again", dest, scenario)
+                again = child("again", dest, scenario, temporary=scratch)
                 if again.returncode != 0 or not again.stdout.strip():
                     return point, where, f"the second process failed ({again.returncode}): {again.stderr[-800:]}"
                 return point, where, json.loads(again.stdout.strip().splitlines()[-1])

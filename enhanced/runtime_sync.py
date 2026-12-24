@@ -753,6 +753,8 @@ def read_journal(path):
                 raise ValueError(f"{name}: existed and removal must be true or false")
             if item["size"] is not None and not isinstance(item["size"], int) or item["sha256"] is not None and not isinstance(item["sha256"], str):
                 raise ValueError(f"{name}: size or sha256 of another type")
+            if item.get("old_size") is not None and not isinstance(item["old_size"], int) or item.get("old_sha256") is not None and not isinstance(item["old_sha256"], str):
+                raise ValueError(f"{name}: old_size or old_sha256 of another type")
             names.add(name)
             items.append(item)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
@@ -768,13 +770,33 @@ def is_the_new_file(target, item):
         return False
 
 
+def is_the_old_file(target, item):
+    """The file at `target` is the one the update replaced (the size and SHA-256 the journal took before the first copy; a journal without them proves nothing)."""
+    try:
+        return item.get("old_sha256") is not None and Path(target).is_file() and Path(target).stat().st_size == item.get("old_size") and digest(target) == item["old_sha256"]
+    except OSError:
+        return False
+
+
+def rolled_back_in_part(root, items):
+    """An update that said "done" and whose way back was begun: a file that is again the old one, or a file the update created that is gone. A file that
+    is neither (the user edited a `.ini` meanwhile) says nothing: it never reopens an update that was finished."""
+    for item in items:
+        target = Path(root) / item["name"]
+        if item["existed"] and is_the_old_file(target, item) or not item["existed"] and not item["removal"] and not target.exists():
+            return True
+    return False
+
+
 def recover_publication(root, replace=os.replace):
     """Finishes or undoes an update of the run-time files that did not end (the process died, or a rollback could not be completed), from the
-    journal it left. Judged whole first. While it was staging or swapping, every file goes back to what it was: the `.old` back over the new file,
-    a file the update created removed (only when it still is the file the update made). A file that is neither what it was nor what the update made
-    (somebody put it there meanwhile) is never touched: a way back that it blocks is named (`runtime_recovery_blocked`); a file the update created
-    and that is another file now stays where it is. Once all the new files were in place, the `.old` files are what is left to delete.
-    Returns (state, names): ("finished" | "undone", files) or ("", [])."""
+    journal it left. Judged whole first, and nothing is touched until every file has been judged. While it was staging or swapping, every file
+    goes back to what it was: the `.old` back over the new file, a file the update created removed (only when it still is the file the update
+    made). A file that is neither what it was nor what the update made (somebody put it there meanwhile) is never touched: a way back that it blocks
+    is named (`runtime_recovery_blocked`) before anything is changed; a file the update created and that is another file now stays where it is; a
+    file that was there and is gone with no way back beside it is told (state "lost": the next build makes it again). Once all the new files were
+    in place (and none of them is back to the old one), the `.old` files are what is left to delete.
+    Returns (state, names): ("finished" | "undone" | "lost", files) or ("", [])."""
     root = Path(root)
     path = root / JOURNAL_NAME
     with contextlib.suppress(OSError):
@@ -782,38 +804,49 @@ def recover_publication(root, replace=os.replace):
     if not path.is_file():
         return "", []
     phase, items = read_journal(path)
-    if phase == "done" and not all((not (root / item["name"]).exists()) if item["removal"] else is_the_new_file(root / item["name"], item) for item in items):
-        phase = "swapping"  # it said "done" and a file is not the new one: the rollback of that update was interrupted, and the rest of it is made now
-    unrecovered, blocked, names = {}, {}, []
+    if phase == "done" and rolled_back_in_part(root, items):
+        phase = "swapping"  # the way back of that update was begun and interrupted: the rest of it is made now
+    plan, blocked, lost = [], {}, []
     for item in items:
         target = root / item["name"]
-        old, new = beside(target, ".old"), beside(target, ".new")
+        old = beside(target, ".old")
+        if phase == "done":
+            plan.append(("finish", item["name"], target, old))
+        elif old.exists():
+            if is_the_old_file(target, item):  # copied back by hand instead of renamed: it is what it was
+                plan.append(("drop", item["name"], target, old))
+            elif not target.exists() or not item["removal"] and is_the_new_file(target, item):
+                plan.append(("restore", item["name"], target, old))
+            else:
+                blocked[target] = old  # the way back is there, but what is in its place is not ours to overwrite
+        elif not item["existed"] and target.is_file() and is_the_new_file(target, item):
+            plan.append(("remove", item["name"], target, old))
+        elif item["existed"] and not target.exists():
+            lost.append(item["name"])  # it was there, it is not, and nothing beside it is the way back: the data files are made again by the next build
+    if blocked:
+        raise RuntimeRefused("runtime_recovery_blocked", files=", ".join(f"{target.name} (the previous copy is {old.name})" for target, old in blocked.items()))
+    unrecovered, names = {}, []
+    for item in items:
+        new = beside(root / item["name"], ".new")
         try:
             new.unlink(missing_ok=True)
-            if phase == "done":
+        except OSError:
+            unrecovered[new] = None  # a half-copied file that cannot be removed now: named as the file to delete
+    for action, name, target, old in plan:
+        try:
+            if action == "restore":
+                replace(old, target)
+            elif action in ("finish", "drop"):
                 old.unlink(missing_ok=True)
-            elif old.exists():
-                if item["removal"] and not target.exists() or not item["removal"] and (not target.exists() or is_the_new_file(target, item)):
-                    replace(old, target)
-                    names.append(item["name"])
-                else:
-                    blocked[target] = old  # the way back is there, but what is in its place is not ours to overwrite
-            elif not item["existed"] and target.is_file() and is_the_new_file(target, item):
+            else:
                 target.unlink()
-                names.append(item["name"])
-            elif phase != "done" and item["existed"] and not target.exists():
-                unrecovered[target] = None  # it existed and it is not there, and there is no way back beside it
-            elif phase == "done":
-                names.append(item["name"])
-            # else: the update had not got to this file (it is what it was) or the file is not the one the update made: nothing to put back, nothing told
+            names.append(name)
         except OSError:
             unrecovered[target] = old if old.exists() else None
     if unrecovered:
         raise RuntimeRefused("runtime_rollback_failed", reason=f"{path.name}: the recovery of an earlier update could not be completed", files=describe_unrecovered(unrecovered.items()))
-    if blocked:
-        raise RuntimeRefused("runtime_recovery_blocked", files=", ".join(f"{target.name} (the previous copy is {old.name})" for target, old in blocked.items()))
     path.unlink(missing_ok=True)
-    return ("finished" if phase == "done" else "undone"), names
+    return ("finished" if phase == "done" else "lost" if lost else "undone"), (lost if lost and phase != "done" else names)
 
 
 def remove_owned_folder(folder):
@@ -895,8 +928,15 @@ def beside(target, suffix):
     return target.with_name(target.name + suffix)
 
 
+def old_description(target):
+    """What the file is before the update (the journal tells the old file from the new one, and from a file somebody edited, by these)."""
+    target = Path(target)
+    return {"old_size": target.stat().st_size, "old_sha256": digest(target)} if target.is_file() else {"old_size": None, "old_sha256": None}
+
+
 def describe_unrecovered(entries):
-    """'name (previous copy beside it as name.old)' or 'name (new file: delete it)' for each file a rollback could not put right."""
+    """'name (previous copy beside it as name.old)' or 'name (a new file: delete it)' for each file a rollback could not put right (a copy that is
+    not finished, `name.new`, is named itself)."""
     pieces = []
     for target, old in dict(entries).items():
         pieces.append(f"{target.name} (previous copy beside it as {old.name}: rename it back)" if old is not None else f"{target.name} (a new file: delete it)")
@@ -932,9 +972,10 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None)
     listed = []
     if journal is not None:
         for source, target in todo:
-            listed.append({"name": target.name, "existed": target.is_file(), "removal": False, "size": source.stat().st_size, "sha256": digest(source)})
+            listed.append({"name": target.name, "existed": target.is_file(), "removal": False, "size": source.stat().st_size, "sha256": digest(source),
+                           **old_description(target)})
         for target in removing:
-            listed.append({"name": target.name, "existed": True, "removal": True, "size": None, "sha256": None})
+            listed.append({"name": target.name, "existed": True, "removal": True, "size": None, "sha256": None, **old_description(target)})
         if any(target.parent != Path(journal).parent for target in touched):
             raise ValueError("the journal lives in the folder of the files it describes")
     staged, swapped, finished, noted_done = [], [], False, False

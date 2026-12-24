@@ -79,7 +79,9 @@ folders that share a run-time folder do not overlap either): a restore or a clea
 ready waits up to an hour (it says so every minute). The lock needs a folder that takes file locks: not a network drive or a synced folder. The game
 and the folder are checked before anything is recovered. What a killed operation left
 (its packing folders in `mods`, scratch folders, its work folder) is removed by the next one, only what carries the builder's mark; the half-copied
-`.new` files of an update are removed by the recovery of its journal (one that no journal claims is refused before anything is installed, never deleted). The builds of the plugins run one at a time (`staging\enhanced_vtoon\.build.lock`). What is not detected: a source file of a plugin edited and put
+`.new` files of an update are removed by the recovery of its journal (one that no journal claims is refused before anything is installed, never deleted). The journal
+also holds the size and SHA-256 of the files before the update: a journal that said `done` is only reopened when a file is the old one again (the user editing a `.ini` does
+not), the files are all judged before one is touched, a copy of the old file put back by hand is recognised, and a file that is gone with no way back beside it is told, not refused for ever. The builds of the plugins run one at a time (`staging\enhanced_vtoon\.build.lock`). What is not detected: a source file of a plugin edited and put
 back while it compiles, a package changed by hand while its avatar is being converted, and a partial backup set a killed process leaves (its manifest
 lists only what it copied).
 
