@@ -20,7 +20,9 @@ inline void SampleLens() {
     std::memcpy(&nearClip, &nearBits, 4);
     const bool sane = std::isfinite(fov) && std::isfinite(nearClip) && fov > 1.f && fov < 170.f && nearClip > 0.001f && nearClip < 10.f;
     outlineLens.store(sane ? 0.5f / (std::tan(fov * 0.5f * 0.01745329f) * nearClip) : 0.f, std::memory_order_relaxed);
-    cameraProjection.store(sane ? 1.f / std::tan(fov * 0.5f * 0.01745329f) : 0.f, std::memory_order_relaxed);
+    // the projection needs the fov only: an invalid near clip must not send the overlay back to one camera axis for the screen
+    const bool fovSane = std::isfinite(fov) && fov > 1.f && fov < 170.f;
+    cameraProjection.store(fovSane ? 1.f / std::tan(fov * 0.5f * 0.01745329f) : 0.f, std::memory_order_relaxed);
 }
 // GET_FINAL_RENDERED_CAM_COORD and GET_WATER_HEIGHT at the camera: how deep under the surface the frame is drawn.
 inline void SampleWater() {

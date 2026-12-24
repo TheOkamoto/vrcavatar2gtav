@@ -548,7 +548,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     const uint alphaProbe = (layer >> 24) & 15u;
     if (alphaProbe == 1u) result.albedo = float4(max(base * base, 0.0), saturate(alpha));  // unlit albedo, the computed alpha
     else if (alphaProbe == 2u) result.albedo = float4(max(lit, 0.0), 1.0);                 // the lit colour, alpha forced to 1
-    else if (alphaProbe == 3u) result.albedo = float4(opacity, opacity, opacity, 1.0);      // the raw atlas alpha as grey
+    else if (alphaProbe == 3u) result.albedo = float4(texel.a, texel.a, texel.a, 1.0);      // the raw atlas alpha as grey (before alpha_boost)
     else if (alphaProbe == 4u) result.albedo = float4(max(lit, 0.0), saturate(opacity));    // the raw alpha, no opacity compensation
 #else
 #ifdef VTOON_PARITY

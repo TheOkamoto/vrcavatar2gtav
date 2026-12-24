@@ -183,11 +183,11 @@ DWORD WINAPI HotReloadLoop(void* argument) {
             PublishOpacity(fresh);
             FILE* out = _wfsopen(paths->log.c_str(), L"a", _SH_DENYNO);
             if (out) {
-                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) flat_light=%.2f rain_wetness=%.2f fur=%u restart-only: hair_zwrite=%d deferred_pass=%u\n",
+                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) flat_light=%.2f rain_wetness=%.2f fur=%u alpha_probe=%u overlay_probe=%u restart-only: hair_zwrite=%d deferred_pass=%u\n",
                              count, readable ? "reloaded" : "INI unreadable, kept the current values", fresh.boost, fresh.unityHair,
                              fresh.bumpMode, fresh.deferredGain, int(fresh.outline), fresh.outlinePx, fresh.outlineDepth,
                              int(fresh.outlineDistance), fresh.outlineScale, fresh.flatLight, fresh.rainWetness, fresh.furMode,
-                             fresh.writeHair, fresh.deferredPass);
+                             fresh.alphaProbe, fresh.overlayProbe, fresh.writeHair, fresh.deferredPass);
                 std::fclose(out);
             }
             ++count;
@@ -275,6 +275,9 @@ DWORD WINAPI RunBody(void* module) {
                      startup.boost,startup.unityHair,startup.writeHair,startup.bumpMode,
                      int(deferredEnabled),startup.deferredPass,startup.deferredGain,int(startup.outline),startup.outlinePx,startup.outlineDepth,
                      int(startup.outlineDistance),startup.outlineScale);
+        // a probe left on in the ini changes what is drawn: say so at start
+        if (startup.alphaProbe || startup.overlayProbe)
+            std::fprintf(log,"WARNING: alpha_probe=%u overlay_probe=%u are ON, the shading is not the normal one\n",startup.alphaProbe,startup.overlayProbe);
     }
     HMODULE shv{};
     for (int tries = 0; tries < 600 && !(shv = GetModuleHandleW(L"ScriptHookV.dll")); ++tries) Sleep(100);

@@ -323,7 +323,8 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         shadow = lerp(shadow, float4(1.0, 1.0, 1.0, 1.0), outlineCover);
     }
 
-    float csmShadow = SoftVToonCsm(px, int2(maskW, int(g9Misc[15].y)), frameTag, charBank);
+    // the height is the mask's own, not the screen's: the mask is allocated for 4K and a tap past its last row is a read outside the buffer
+    float csmShadow = SoftVToonCsm(px, int2(maskW, maskH), frameTag, charBank);
     // The Gen9 cascades resolve the sun shadow sharper than the Legacy's, so the nose and the bangs print a soft grey patch around the mouth
     // at noon that the Legacy does not show (luminance of the patch against the cheek above it: 0.92 here, 0.955 in the Legacy, 0.98
     // without the sun shadow). A wider blur does not change it (the shadow is larger than the disk). Half of the sun shadow on the face
@@ -374,7 +375,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     else if (overlayProbe == 3u) shaded = shadow.rgb * shadow.rgb;       // the shadow panel
     else if (overlayProbe == 4u) shaded = feature.rgb * feature.rgb;     // the feature panel
     else if (overlayProbe == 11u) shaded = float3(((slotIdx >> 0u) & 1u) ? 1.0 : 0.03, ((slotIdx >> 1u) & 1u) ? 1.0 : 0.03, ((slotIdx >> 2u) & 1u) ? 1.0 : 0.03);  // bits 0..2 of the material slot
-    else if (overlayProbe == 13u) shaded = (acos(saturate(dot(n, view))) / 0.7853982).xxx;  // the angle of the normal from the camera axis
+    else if (overlayProbe == 13u) shaded = (acos(saturate(dot(n, view))) / 0.7853982).xxx;  // the angle of the normal from the view ray of the pixel
     else if (overlayProbe == 12u) shaded = (((slotIdx >> 3u) & 1u) ? 1.0 : 0.03).xxx;  // bit 3 of the material slot
     if (!all(isfinite(shaded))) {
 #ifdef DEF_CB_PROBE

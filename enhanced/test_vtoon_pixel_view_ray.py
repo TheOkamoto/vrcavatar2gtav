@@ -39,6 +39,21 @@ class PixelViewRayTest(unittest.TestCase):
         self.assertIn("camBack = -rayDirN;", shader)
         self.assertIn("camRight = normalize(cross(rayDirN, float3(0.0, 0.0, 1.0)))", shader)
 
+    def test_audit_41_hardening(self):
+        # the CSM taps stay inside the rows of the mask (the mask is allocated for 4K, the screen height can be larger)
+        deferred = read_source("vtoon_deferred.hlsl")
+        self.assertIn("SoftVToonCsm(px, int2(maskW, maskH), frameTag, charBank)", deferred)
+        self.assertNotIn("int2(maskW, int(g9Misc[15].y))", deferred)
+        # an invalid near clip must not switch the per-pixel ray off: the projection needs the fov only
+        scene = read_source("vtoon_scene.hpp")
+        self.assertIn("const bool fovSane", scene)
+        self.assertIn("cameraProjection.store(fovSane", scene)
+        # the raw alpha probe reads the atlas, not the boosted opacity; the probes are named in the logs
+        self.assertIn("float4(texel.a, texel.a, texel.a, 1.0)", read_source("vtoon_material.hlsl"))
+        asi = read_source("vtoon_asi.cpp")
+        self.assertIn("alpha_probe=%u overlay_probe=%u restart-only", asi)
+        self.assertIn("WARNING: alpha_probe=%u overlay_probe=%u are ON", asi)
+
     def test_ray_geometry_matches_the_reference_points(self):
         projection = 1.0 / math.tan(math.radians(28.0) * 0.5)  # a 28 degree vertical fov, like the 70 cm close-up
         centre = pixel_ray(960, 540, 1920, 1080, projection)
