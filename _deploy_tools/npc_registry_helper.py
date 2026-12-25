@@ -137,7 +137,9 @@ def build_safe_rage_cmd(*rage_args: str, gtav_root: Optional[Path] = None, stagi
         global_flags = ["--keys", str(keys_dir)]
     else:
         resolved_gtav = gtav_root or project_paths.get_gtav_root_dir()
-        if (resolved_gtav / "GTA5.exe").is_file():
+        if (resolved_gtav / "GTA5_Enhanced.exe").is_file():
+            global_flags = ["--exe", str(resolved_gtav / "GTA5_Enhanced.exe")]
+        elif (resolved_gtav / "GTA5.exe").is_file():
             global_flags = ["--exe", str(resolved_gtav)]
     if rage_executable.startswith("wsl "):
         wsl_binary = rage_executable[4:].strip()

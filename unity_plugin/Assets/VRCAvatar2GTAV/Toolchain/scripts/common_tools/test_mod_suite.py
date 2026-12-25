@@ -59,6 +59,9 @@ try:
     from test_suite_restore_multislot_layer import (
         test_restore_and_multislot_regressions,
     )
+    from test_suite_enhanced_layer import (
+        test_enhanced_unit_tests,
+    )
 except ImportError:
     from common_tools import vrc2gtav_i18n as i18n
     from common_tools import vrc2gtav_paths as project_paths
@@ -90,6 +93,9 @@ except ImportError:
     )
     from common_tools.test_suite_restore_multislot_layer import (
         test_restore_and_multislot_regressions,
+    )
+    from common_tools.test_suite_enhanced_layer import (
+        test_enhanced_unit_tests,
     )
 
 
@@ -1816,6 +1822,7 @@ def run_source_only_validation_suite() -> bool:
         (i18n.translate("tests.suite_npc"), test_universal_npc_pipeline),
         ("Restore-Vanilla & Multi-Slot Suite", test_restore_and_multislot_regressions),
         ("Booth Cross-Avatar & CFG Header Suite", test_cross_avatar_and_cfg_naming_regressions),
+        ("Enhanced Edition Unit Tests", test_enhanced_unit_tests),
         (i18n.translate("tests.suite_i18n"), test_i18n_catalog_integrity),
         (i18n.translate("tests.suite_quality"), test_code_quality_and_mirror_sync),
     ]
@@ -1848,6 +1855,7 @@ def run_full_validation_suite() -> bool:
         (i18n.translate("tests.suite_npc"), test_universal_npc_pipeline),
         ("Restore-Vanilla & Multi-Slot Suite", test_restore_and_multislot_regressions),
         ("Booth Cross-Avatar & CFG Header Suite", test_cross_avatar_and_cfg_naming_regressions),
+        ("Enhanced Edition Unit Tests", test_enhanced_unit_tests),
         (i18n.translate("tests.suite_models"), test_compiled_drawables_and_textures),
         (i18n.translate("tests.suite_rpf"), test_deployed_rpf_encryption_headers),
         (i18n.translate("tests.suite_i18n"), test_i18n_catalog_integrity),

@@ -10,6 +10,7 @@ into GTA V RAGE ped builds (Michael, Franklin, and Trevor).
 from __future__ import annotations
 
 import math
+import os
 import re
 import struct
 from pathlib import Path
@@ -1724,6 +1725,32 @@ def _pack_mesh_atlas_uvs_fast(
             uv_coord.y = local_v * scl_v + off_v
 
 
+def _whole_hair_strands(mesh_data: Any, selected: set[int], hair_slots: set[int]) -> set[int]:
+    """Keep each connected hair sheet in one lighting pass on Gen9."""
+    if not selected or not hair_slots:
+        return selected
+    result = selected.copy()
+    pending = []
+    by_edge = {}
+    for polygon in mesh_data.polygons:
+        slot = polygon.material_index
+        if slot not in hair_slots:
+            continue
+        if polygon.index in selected:
+            pending.append(polygon.index)
+        for edge in polygon.edge_keys:
+            by_edge.setdefault((slot, edge), []).append(polygon.index)
+    # Never bridge a vertex-only contact or an adjacent material.
+    while pending:
+        polygon = mesh_data.polygons[pending.pop()]
+        for edge in polygon.edge_keys:
+            for neighbor in by_edge.pop((polygon.material_index, edge), ()):
+                if neighbor not in result:
+                    result.add(neighbor)
+                    pending.append(neighbor)
+    return result
+
+
 def resolve_translucent_polygons_by_atlas_alpha(
     mesh_obj: Any,
     atlas_image: Any,
@@ -1731,6 +1758,7 @@ def resolve_translucent_polygons_by_atlas_alpha(
     alpha_threshold: float = 0.98,
     slot_thresholds: Optional[Dict[int, float]] = None,
     alpha_grid: Any = None,
+    hair_slots: Optional[set[int]] = None,
 ) -> set[int]:
     """Polygons in `target_slot_indices` whose baked atlas UVs touch alpha below their slot's threshold."""
     mesh_data = getattr(mesh_obj, "data", None)
@@ -1776,6 +1804,8 @@ def resolve_translucent_polygons_by_atlas_alpha(
         translucent_indices |= blender_alpha_seam_layer.grow_translucent_fringe(
             mesh_obj, poly_min_alphas, translucent_indices, fringe_candidates
         )
+    if hair_slots and os.environ.get("VRC2GTAV_BUILD_GEN9"):
+        return _whole_hair_strands(mesh_data, translucent_indices, hair_slots & slot_set)
     return translucent_indices
 
 
@@ -1838,6 +1868,7 @@ def apply_atlas_uv_and_alpha_routing(
                 joined_mesh_obj,
                 atlas_img,
                 sorted(transparent_orig_slots),
+                hair_slots=hair_slots,
                 slot_thresholds=alpha_thresholds,
                 alpha_grid=cached_alpha_grid,
             )
@@ -1858,6 +1889,7 @@ def apply_atlas_uv_and_alpha_routing(
                 joined_mesh_obj,
                 atlas_img,
                 sorted(transparent_orig_slots),
+                hair_slots=hair_slots,
                 slot_thresholds=alpha_thresholds,
                 alpha_grid=cached_alpha_grid,
             )

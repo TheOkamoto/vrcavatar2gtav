@@ -17,12 +17,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
-def main(builder) -> int:
-    """Run the builder CLI; `builder` is the universal_gtav_builder module that owns the build functions."""
+def main(builder, *, destination=None, preflight=None) -> int:
+    """Run the builder CLI; `builder` is the universal_gtav_builder module that owns the build functions.
+
+    `preflight(parsed_arguments, target_peds)`, with a `destination`, is called once the peds of the run are known and before the long build:
+    the destination can refuse (and say why) while nothing has been built or written. A refusal that is a SystemExit or one of the
+    deploy-protection errors ends the run with its message."""
     import deploy_safety_helper
 
     try:
-        return _run(builder)
+        return _run(builder, destination, preflight)
     except (
         deploy_safety_helper.ProtagonistRevertError, deploy_safety_helper.BackupSpaceError, deploy_safety_helper.IncompleteStagingError,
     ) as refusal:
@@ -30,7 +34,7 @@ def main(builder) -> int:
         return 1
 
 
-def _run(builder) -> int:
+def _run(builder, destination=None, preflight=None) -> int:
     """Body of `main`."""
     build_and_deploy_npc_from_source = builder.build_and_deploy_npc_from_source
     run_in_blender_build = builder.run_in_blender_build
@@ -184,7 +188,14 @@ def _run(builder) -> int:
     should_deploy = not parsed.no_deploy and not parsed.atlas_only
     should_repack = should_deploy and (not parsed.no_repack)
 
-    if should_deploy:
+    # A custom destination owns all writes to game files, including restoration.
+    local_deploy = should_deploy and destination is None
+
+    def ask_destination_preflight(target_peds) -> None:
+        """What the destination can already tell about the peds of this run (a copy of the build only, no loose files)."""
+        if destination is not None and preflight is not None and should_repack:
+            preflight(parsed, [ped for ped in dict.fromkeys(target_peds) if ped])
+    if local_deploy:
         # once, up front: nothing (registry, ini files, staging) is touched by a run whose deploy would be refused halfway
         import deploy_safety_helper
         import repack_and_deploy_everything as repack_guard
@@ -197,6 +208,8 @@ def _run(builder) -> int:
             return 1
 
     if parsed.restore_all or parsed.restore_peds:
+        if destination is not None:
+            return destination(parsed, [])
         import restore_vanilla_helper
 
         restore_targets = [
@@ -214,6 +227,14 @@ def _run(builder) -> int:
         import vrc2gtav_paths as project_paths_cfg
 
         slots_path = project_paths_cfg.to_host_path(parsed.slots_json)
+        if destination is not None and preflight is not None and should_repack:
+            import npc_registry_helper
+
+            try:
+                slot_list, _slot_defaults = restore_vanilla_helper._load_slots_payload(slots_path if slots_path.is_file() else parsed.slots_json)
+            except (OSError, ValueError):
+                slot_list = []  # the slots that cannot be read are refused, with their own message, by the build that follows
+            ask_destination_preflight([npc_registry_helper.normalize_ped_model_name(str(item.get("target_ped") or "")) for item in slot_list])
         shared_defaults = {
             "source": parsed.source,
             "force_reextract": True if parsed.force_reextract else None,
@@ -239,14 +260,17 @@ def _run(builder) -> int:
             "texture_overrides": resolved_tex_overrides or None,
             "animator_options": resolved_animator_options,
         }
-        restore_vanilla_helper.run_multi_slot_builds(
+        results = restore_vanilla_helper.run_multi_slot_builds(
             slots_path if slots_path.is_file() else parsed.slots_json,
             shared_defaults=shared_defaults,
             atlas_only=parsed.atlas_only,
-            deploy=should_deploy,
-            repack_and_deploy=should_repack,
+            deploy=local_deploy,
+            repack_and_deploy=local_deploy and should_repack,
+            reserve_deploy_progress=destination is not None and should_deploy,
             secondary_atlas_size=resolved_secondary_atlas_size,
         )
+        if destination is not None and should_deploy:
+            return destination(parsed, results)
         return 0
 
     resolved_source = str(parsed.source or "").strip()
@@ -274,7 +298,12 @@ def _run(builder) -> int:
     if not ped_targets:
         raise ValueError("--target-ped must specify at least one target")
 
-    if should_deploy:  # the peds of this run are known now: their archives enter the space check before anything is written
+    if destination is not None and preflight is not None:
+        import npc_registry_helper
+
+        ask_destination_preflight([npc_registry_helper.normalize_ped_model_name(ped) for ped in ped_targets])
+    results = []
+    if local_deploy:  # the peds of this run are known now: their archives enter the space check before anything is written
         import repack_and_deploy_everything as repack_guard_peds
 
         try:
@@ -285,13 +314,13 @@ def _run(builder) -> int:
 
     built_peds: List[str] = []
     ped_total = max(1, len(ped_targets))
-    cli_build_share = 0.82 if should_repack else 0.98
+    cli_build_share = 0.82 if should_repack or (destination is not None and should_deploy) else 0.98
     for idx_ped, ped_slot in enumerate(ped_targets):
         result = build_and_deploy_npc_from_source(
             source_spec=resolved_source,
             target_ped=ped_slot,
             avatar_name=parsed.avatar_name,
-            deploy=should_deploy,
+            deploy=local_deploy,
             repack_archives=False,
             force_reextract=(parsed.force_reextract if idx_ped == 0 else False),
             skip_atlas=bool(parsed.skip_atlas),
@@ -323,7 +352,9 @@ def _run(builder) -> int:
             build_share=cli_build_share,
         )
         built_peds.append(str(result["ped_name"]))
-        if parsed.target_character and not parsed.atlas_only:
+        if destination is not None:
+            results.append(result)
+        elif parsed.target_character and not parsed.atlas_only:
             import shutil as shutil_mod
             import error_handler_helper as err_helper_mod
             import vrc2gtav_paths as project_paths_cfg
@@ -358,6 +389,8 @@ def _run(builder) -> int:
             ped_name=str(result["ped_name"]),
         )
 
+    if destination is not None and should_deploy:
+        return destination(parsed, results)
     if should_repack and built_peds:
         import restore_vanilla_helper
 

@@ -453,6 +453,18 @@ def parse_unity_material_file(
                 return str(resolved)
         return None
 
+    def _tex_scale_prop(prop_key: str) -> Optional[Tuple[float, float]]:
+        block_match = re.search(
+            rf"-\s*{re.escape(prop_key)}:\s*\n\s*m_Texture:[^\n]*\n\s*m_Scale:\s*\{{x:\s*([-0-9.eE+]+),\s*y:\s*([-0-9.eE+]+)\}}",
+            mat_text,
+        )
+        if block_match:
+            try:
+                return (float(block_match.group(1)), float(block_match.group(2)))
+            except ValueError:
+                pass
+        return None
+
     def _color_prop(prop_key: str, default_rgba: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
         color_match = re.search(
             rf"-\s*{re.escape(prop_key)}:\s*\{{r:\s*([^,]+),\s*g:\s*([^,]+),\s*b:\s*([^,]+),\s*a:\s*([^}}]+)\}}",
@@ -489,6 +501,7 @@ def parse_unity_material_file(
         or (_tex_prop("_Main2ndTex") if main2nd_flag >= 0.5 else None)
     )
     bump_tex = _tex_prop("_BumpMap") or parent_info.get("bump_tex")
+    bump_scale_uv = _tex_scale_prop("_BumpMap") or tuple(parent_info.get("bump_tiling") or (1.0, 1.0))
     smoothness_tex = _tex_prop("_SmoothnessTex") or parent_info.get("smoothness_tex")
     spec_gloss_tex = _tex_prop("_SpecGlossMap") or parent_info.get("spec_gloss_tex")
     metallic_gloss_tex = _tex_prop("_MetallicGlossMap") or parent_info.get("metallic_gloss_tex")
@@ -606,6 +619,7 @@ def parse_unity_material_file(
         "hsvg_rgba": list(hsvg_rgba),
         "use_main2nd": main2nd_flag,
         "bump_scale": bump_scale,
+        "bump_tiling": [float(bump_scale_uv[0]), float(bump_scale_uv[1])],
         "cutoff": cutoff_val,
         "cull_mode": cull_mode,
         "transparent_mode": transparent_mode,
@@ -1066,6 +1080,7 @@ def build_universal_avatar_atlas(
                     "color_rgba": mat_info["color_rgba"],
                     "bump_tex": mat_info.get("bump_tex"),
                     "bump_scale": mat_info.get("bump_scale", 0.5),
+                    "bump_tiling": mat_info.get("bump_tiling", [1.0, 1.0]),
                     "smoothness_tex": mat_info.get("smoothness_tex"),
                     "spec_gloss_tex": mat_info.get("spec_gloss_tex"),
                     "metallic_gloss_tex": mat_info.get("metallic_gloss_tex"),
@@ -1234,7 +1249,16 @@ def build_universal_avatar_atlas(
 
         normal_tile = None
         bump_tex = entry_data.get("bump_tex")
-        if bump_tex and Path(bump_tex).is_file() and effective_alpha_mode != "transparent":
+        bump_tiling = entry_data.get("bump_tiling") or (1.0, 1.0)
+        max_bump_tile = max(abs(float(bump_tiling[0])), abs(float(bump_tiling[1])))
+        # High-frequency micro-detail normal maps (e.g. skin pores tiled 100x100 in Unity)
+        # cannot be baked at 1x1 into an atlas cell without enlarging micro-grain into deep wrinkles.
+        if (
+            bump_tex
+            and Path(bump_tex).is_file()
+            and effective_alpha_mode != "transparent"
+            and max_bump_tile < 8.0
+        ):
             with Image.open(bump_tex) as raw_bump_img:
                 bump_img = raw_bump_img.convert("RGBA").resize((cell_width, cell_height), Image.Resampling.LANCZOS)
             bump_arr = numpy_lib.array(bump_img, dtype=numpy_lib.float32)

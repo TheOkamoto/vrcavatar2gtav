@@ -683,6 +683,343 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "Blender 4.0.2 に Sollumz アドオンが見つかりません。ダウンロードしてインストールしますか？",
         "pt": "O add-on Sollumz não foi encontrado no Blender 4.0.2. Baixar e instalar o Sollumz agora?",
     },
+    "enhanced.read": {
+        "en": "Reading Enhanced",
+        "pt": "Lendo arquivos do Enhanced",
+        "ja": "Enhanced のファイルを読み込み中",
+    },
+    "enhanced.list": {
+        "en": "Listing slots",
+        "pt": "Listando componentes",
+        "ja": "スロットを確認中",
+    },
+    "enhanced.convert": {
+        "en": "Converting to Gen9",
+        "pt": "Convertendo para Gen9",
+        "ja": "Gen9 に変換中",
+    },
+    "enhanced.replace": {
+        "en": "Replacing files",
+        "pt": "Substituindo arquivos",
+        "ja": "ファイルを置換中",
+    },
+    "enhanced.pack": {
+        "en": "Building archives",
+        "pt": "Empacotando arquivos",
+        "ja": "アーカイブを作成中",
+    },
+    "enhanced.count": {
+        "en": "{count} files to replace",
+        "pt": "{count} arquivos para substituir",
+        "ja": "置換対象は {count} ファイル",
+    },
+    "enhanced.replaced": {
+        "en": "{count} files replaced, {added} added",
+        "pt": "{count} arquivos substituídos, {added} adicionados",
+        "ja": "{count} ファイルを置換、{added} ファイルを追加",
+    },
+    "enhanced.write": {
+        "en": "{size} MB written to {path}",
+        "pt": "{size} MB gravados em {path}",
+        "ja": "{path} に {size} MB を書き込みました",
+    },
+    "enhanced.dlc": {
+        "en": "Clearing {count} DLC components",
+        "pt": "Limpando {count} componentes do DLC",
+        "ja": "DLC の {count} 個のパーツをクリア中",
+    },
+    "enhanced.done": {
+        "en": "Done",
+        "pt": "Concluído",
+        "ja": "完了",
+    },
+    "enhanced.runtime_sync": {
+        "en": "Updating the run-time files of {count} avatars in {path}",
+        "pt": "Atualizando os arquivos de execução de {count} avatares em {path}",
+        "ja": "{path} の実行時ファイル（アバター {count} 体）を更新中",
+    },
+    "enhanced.runtime_done": {
+        "en": "Run-time files updated: {files}",
+        "pt": "Arquivos de execução atualizados: {files}",
+        "ja": "実行時ファイルを更新しました: {files}",
+    },
+    "enhanced.runtime_nothing": {
+        "en": "Run-time files were already up to date",
+        "pt": "Os arquivos de execução já estavam atualizados",
+        "ja": "実行時ファイルはすでに最新でした",
+    },
+    "enhanced.preflight_check": {
+        "en": "Checking the game folder, the registry and the room for {count} avatars",
+        "pt": "Conferindo a pasta do jogo, o registro e o espaço para {count} avatares",
+        "ja": "ゲームフォルダ、登録情報、{count} 体分の空き容量を確認中",
+    },
+    "enhanced.preflight_dlc": {
+        "en": "Looking for the DLC packs that hold their own copy of these peds",
+        "pt": "Procurando os DLCs que têm cópia própria desses peds",
+        "ja": "これらのペドの独自コピーを持つ DLC パックを検索中",
+    },
+    "enhanced.runtime_step_generate": {
+        "en": "Building the VToon data files of {count} avatars",
+        "pt": "Montando os arquivos de dados do VToon de {count} avatares",
+        "ja": "{count} 体のアバターの VToon データファイルを作成中",
+    },
+    "enhanced.runtime_step_publish": {
+        "en": "Publishing the run-time files",
+        "pt": "Publicando os arquivos de execução",
+        "ja": "実行時ファイルを公開中",
+    },
+    "enhanced.runtime_plugin_missing": {
+        "en": "{name} not found in {path}: copy the compiled plugin to the game folder by hand ({builder} builds it)",
+        "pt": "{name} não encontrado em {path}: copie o plugin compilado para a pasta do jogo à mão ({builder} o compila)",
+        "ja": "{path} に {name} が見つかりません。コンパイル済みのプラグインを手動でゲームフォルダにコピーしてください（{builder} でビルドできます）",
+    },
+    "enhanced.runtime_direct": {
+        "en": "This command does not touch the run-time files (data, draw filter, chains, plugins): use enhanced\\builder.bat to build and install together.",
+        "pt": "Este comando não mexe nos arquivos de execução (dados, filtro de desenho, cadeias, plugins): use enhanced\\builder.bat para construir e instalar juntos.",
+        "ja": "このコマンドは実行時ファイル（データ、描画フィルタ、チェーン、プラグイン）を変更しません。構築とインストールをまとめて行うには enhanced\\builder.bat を使用してください。",
+    },
+    "enhanced.runtime_invalid": {
+        "en": "The run-time data cannot be built: {reason}. Nothing was changed.",
+        "pt": "Os dados de execução não podem ser montados: {reason}. Nada foi alterado.",
+        "ja": "実行時データを作成できません: {reason}。何も変更されていません。",
+    },
+    "enhanced.runtime_unknown_installed": {
+        "en": "The run-time data in {path} speaks of avatars this build would leave out ({names}): they would lose their VToon and chains. Build them in the same batch, in this builder folder. Nothing was changed.",
+        "pt": "Os dados de execução em {path} falam de avatares que este build deixaria de fora ({names}): eles perderiam o VToon e as cadeias. Construa todos no mesmo lote, nesta pasta do builder. Nada foi alterado.",
+        "ja": "{path} の実行時データには、このビルドで除外されてしまうアバター（{names}）が含まれています。VToon とチェーンが失われます。同じバッチで、このビルダーフォルダ内で一緒に構築してください。何も変更されていません。",
+    },
+    "enhanced.runtime_incomplete": {
+        "en": "The run-time data cannot describe every installed avatar: {problems}. Build these avatars again, in the same batch and in this builder folder ({path}), so each one has its current package. Nothing was changed.",
+        "pt": "Os dados de execução não conseguem descrever todos os avatares instalados: {problems}. Construa esses avatares de novo, no mesmo lote e nesta pasta do builder ({path}), para que cada um tenha o pacote atual. Nada foi alterado.",
+        "ja": "インストール済みのすべてのアバターを実行時データに含められません: {problems}。それぞれが現在のパッケージを持つよう、同じバッチで、このビルダーフォルダ（{path}）内で再構築してください。何も変更されていません。",
+    },
+    "enhanced.runtime_problem_missing": {
+        "en": "no package: {peds}",
+        "pt": "sem pacote: {peds}",
+        "ja": "パッケージなし: {peds}",
+    },
+    "enhanced.runtime_problem_changed": {
+        "en": "package different from the installed one: {peds}",
+        "pt": "pacote diferente do instalado: {peds}",
+        "ja": "インストール済みと異なるパッケージ: {peds}",
+    },
+    "enhanced.runtime_problem_unusable": {
+        "en": "no draw filter (the conversion found no mesh the VToon accepts: see the [VToon] line of the log): {peds}",
+        "pt": "sem filtro de desenho (a conversão não achou malha que o VToon aceite: veja a linha [VToon] do log): {peds}",
+        "ja": "描画フィルタなし（変換で VToon が受け付けるメッシュが見つかりませんでした。ログの [VToon] 行を参照）: {peds}",
+    },
+    "enhanced.runtime_failed": {
+        "en": "The archives are installed, but the run-time data in {path} could not be updated: {reason}. The VToon data, draw filter and chains there are the previous ones, and the registry still says what they hold: fix the cause and build again.",
+        "pt": "Os arquivos estão instalados, mas os dados de execução em {path} não puderam ser atualizados: {reason}. Os dados do VToon, o filtro de desenho e as cadeias de lá são os anteriores e o registro continua dizendo o que eles guardam: corrija a causa e construa de novo.",
+        "ja": "アーカイブはインストールされましたが、{path} の実行時データを更新できませんでした: {reason}。そこの VToon データ、描画フィルタ、チェーンは以前のままで、登録情報も以前の内容を指しています。原因を修正して再度構築してください。",
+    },
+    "enhanced.runtime_removed": {
+        "en": "No avatar of the builder is installed any more: run-time data removed ({files})",
+        "pt": "Nenhum avatar do builder está mais instalado: dados de execução removidos ({files})",
+        "ja": "ビルダーのアバターがインストールされていないため、実行時データを削除しました（{files}）",
+    },
+    "enhanced.runtime_stripped": {
+        "en": "Restored {peds}: their chains and point of view were taken out of the run-time files ({files}); the data files are left as they are ({reason}).",
+        "pt": "Restaurado {peds}: as cadeias e o ponto de vista foram retirados dos arquivos de execução ({files}); os arquivos de dados ficam como estão ({reason}).",
+        "ja": "{peds} を復元しました。チェーンと視点を実行時ファイル（{files}）から削除しました。データファイルはそのままです（{reason}）。",
+    },
+    "enhanced.game_running": {
+        "en": "GTA V Enhanced is running. Close it first: it locks the archives and the plugins this builder replaces. Nothing was changed.",
+        "pt": "O GTA V Enhanced está aberto. Feche-o primeiro: ele trava os arquivos e os plugins que este builder substitui. Nada foi alterado.",
+        "ja": "GTA V Enhanced が起動中です。先に終了してください。このビルダーが置き換えるアーカイブとプラグインがロックされます。何も変更されていません。",
+    },
+    "enhanced.runtime_root_ambiguous": {
+        "en": "The mods folder {mods} is not named 'mods', so the run-time files (plugins, data, chains) would go to {parent}, a folder it may share with other mods folders. Set VRC2GTAV_ENHANCED_RUNTIME_DIR to the folder that must receive them. Nothing was changed.",
+        "pt": "A pasta de mods {mods} não se chama 'mods', então os arquivos de execução (plugins, dados, cadeias) iriam para {parent}, uma pasta que ela pode dividir com outras pastas de mods. Defina VRC2GTAV_ENHANCED_RUNTIME_DIR com a pasta que deve recebê-los. Nada foi alterado.",
+        "ja": "mods フォルダ {mods} の名前が 'mods' ではないため、実行時ファイル（プラグイン、データ、チェーン）は他の mods フォルダと共有される可能性のある {parent} に置かれます。受け取るフォルダを VRC2GTAV_ENHANCED_RUNTIME_DIR に設定してください。何も変更されていません。",
+    },
+    "enhanced.installed_archive_missing": {
+        "en": "The installed {archive} is missing, but this builder's registry lists {peds} in it. Building {batch} alone would start from the original archive and send them back to the originals. Build them together or restore them first. Nothing was changed.",
+        "pt": "O {archive} instalado não existe, mas o registro deste builder lista {peds} nele. Construir só {batch} partiria do arquivo original e devolveria os outros aos originais. Construa todos juntos ou restaure-os antes. Nada foi alterado.",
+        "ja": "インストール済みの {archive} が見つかりませんが、このビルダーの登録には {peds} が含まれています。{batch} だけを構築すると元のアーカイブから始まり、他のアバターが元に戻ります。まとめて構築するか、先に復元してください。何も変更されていません。",
+    },
+    "enhanced.no_room": {
+        "en": "Not enough room for {what} on {path}: about {need} GB needed, {free} GB free. Nothing was changed.",
+        "pt": "Sem espaço para {what} em {path}: cerca de {need} GB necessários, {free} GB livres. Nada foi alterado.",
+        "ja": "{path} に {what} の空き容量が足りません。約 {need} GB 必要ですが、空きは {free} GB です。何も変更されていません。",
+    },
+    "enhanced.dlc_search_failed": {
+        "en": "The search for {ped} in {path} failed: {error}. Nothing was changed.",
+        "pt": "A busca de {ped} em {path} falhou: {error}. Nada foi alterado.",
+        "ja": "{path} での {ped} の検索に失敗しました: {error}。何も変更されていません。",
+    },
+    "enhanced.runtime_leftover": {
+        "en": "A previous update left {names} beside the installed files. A .old file is the previous copy of an update that could not be completed: put the right file back (rename it over the installed one) or delete it. A .new file is a copy that was never finished: delete it. Then build again. Nothing was changed.",
+        "pt": "Uma atualização anterior deixou {names} ao lado dos arquivos instalados. Um arquivo .old é a cópia anterior de uma atualização que não terminou: devolva o arquivo certo (renomeie-o sobre o instalado) ou apague. Um arquivo .new é uma cópia que nunca foi concluída: apague. Depois construa de novo. Nada foi alterado.",
+        "ja": "前回の更新で {names} がインストール済みファイルの隣に残っています。.old は完了しなかった更新の以前のコピーです。正しいファイルを戻す（名前を変更して上書き）か削除してください。.new は完成しなかったコピーです。削除してください。その後、再度構築してください。何も変更されていません。",
+    },
+    "enhanced.runtime_rollback_failed": {
+        "en": "Updating the run-time files failed ({reason}) and these could not be put right: {files}. The next operation of this builder finishes undoing it by itself: run it again.",
+        "pt": "A atualização dos arquivos de execução falhou ({reason}) e estes não puderam ser acertados: {files}. A próxima operação deste builder termina de desfazer sozinha; rode-a de novo.",
+        "ja": "実行時ファイルの更新に失敗し（{reason}）、次のファイルを元に戻せませんでした: {files}。このビルダーの次の操作が自動的に元に戻します。もう一度実行してください。",
+    },
+    "enhanced.runtime_recovery_blocked": {
+        "en": "An earlier update of the run-time files was left unfinished, and there is a file in place of one it has to put back that is not the one it made: {files}. Nothing was changed. Put the previous copy back by hand (rename it over the file) or delete the file, and run the builder again.",
+        "pt": "Uma atualização anterior dos arquivos de execução ficou inacabada, e há um arquivo no lugar de um que ela precisa devolver que não é o que ela fez: {files}. Nada foi alterado. Devolva a cópia anterior à mão (renomeie-a sobre o arquivo) ou apague o arquivo, e rode o builder de novo.",
+        "ja": "以前の実行時ファイル更新が未完了で、元に戻すべきファイルの場所に、その更新が作ったものではないファイルがあります: {files}。何も変更していません。以前のコピーを手動で戻す（ファイル名を変更して上書きする）か、そのファイルを削除してから、もう一度ビルダーを実行してください。",
+    },
+    "enhanced.runtime_cleanup_warning": {
+        "en": "Run-time files updated, but the previous copy {name} could not be deleted ({error}): delete it by hand before the next build.",
+        "pt": "Arquivos de execução atualizados, mas a cópia anterior {name} não pôde ser apagada ({error}): apague-a à mão antes do próximo build.",
+        "ja": "実行時ファイルを更新しましたが、以前のコピー {name} を削除できませんでした（{error}）。次の構築の前に手動で削除してください。",
+    },
+    "enhanced.runtime_plugin_invalid": {
+        "en": "The plugin {name} is not the one this builder expects: {reason}. Nothing was changed.",
+        "pt": "O plugin {name} não é o que este builder espera: {reason}. Nada foi alterado.",
+        "ja": "プラグイン {name} はこのビルダーが想定するものではありません: {reason}。何も変更されていません。",
+    },
+    "enhanced.runtime_changed": {
+        "en": "The package of {peds} changed while the build was running, so the data would not describe what was installed. Build again. Nothing was changed.",
+        "pt": "O pacote de {peds} mudou durante o build, então os dados não descreveriam o que foi instalado. Construa de novo. Nada foi alterado.",
+        "ja": "ビルド中に {peds} のパッケージが変更されたため、データがインストールされた内容と一致しません。もう一度構築してください。何も変更されていません。",
+    },
+    "enhanced.registry_unreadable": {
+        "en": "The registry {path} of the avatars this builder installed cannot be read ({reason}). Fix or delete it (the installed avatars stay as they are) and build again, all the avatars together. Nothing was changed.",
+        "pt": "O registro {path} dos avatares que este builder instalou não pode ser lido ({reason}). Conserte ou apague (os avatares instalados continuam como estão) e construa de novo, todos os avatares juntos. Nada foi alterado.",
+        "ja": "このビルダーがインストールしたアバターの登録ファイル {path} を読み取れません（{reason}）。修正または削除してください（インストール済みのアバターはそのままです）。その後、全アバターをまとめて再構築してください。何も変更されていません。",
+    },
+    "enhanced.registry_forgotten": {
+        "en": "The registry lists {peds}, but {archive} is not in the mods folder any more: they are taken as not installed.",
+        "pt": "O registro lista {peds}, mas {archive} não está mais na pasta de mods: eles são tratados como não instalados.",
+        "ja": "登録には {peds} がありますが、mods フォルダに {archive} がないため、未インストールとして扱います。",
+    },
+    "enhanced.restore_skipped": {
+        "en": "{archive} is not installed: there is nothing to restore in it for {peds}.",
+        "pt": "{archive} não está instalado: não há o que restaurar nele para {peds}.",
+        "ja": "{archive} はインストールされていないため、{peds} について復元するものはありません。",
+    },
+    "enhanced.runtime_restore_failed": {
+        "en": "Restored {peds}, but the run-time files in {path} could not be updated: {reason}. Their chains and point of view may still be there: fix the cause and restore again.",
+        "pt": "Restaurado {peds}, mas os arquivos de execução em {path} não puderam ser atualizados: {reason}. As cadeias e o ponto de vista deles podem continuar lá: corrija a causa e restaure de novo.",
+        "ja": "{peds} を復元しましたが、{path} の実行時ファイルを更新できませんでした: {reason}。チェーンと視点が残っている可能性があります。原因を修正して再度復元してください。",
+    },
+    "enhanced.runtime_reason_unregistered": {
+        "en": "no registry of installed avatars: the data files may belong to avatars this builder did not install (enhanced\\clean_runtime.bat lists them and removes them with --apply, after a backup)",
+        "pt": "não há registro de avatares instalados: os arquivos de dados podem ser de avatares que este builder não instalou (enhanced\\clean_runtime.bat os lista e remove com --apply, depois de um backup)",
+        "ja": "インストール済みアバターの登録がないため、データファイルはこのビルダーが入れていないアバターのものかもしれません（enhanced\\clean_runtime.bat で一覧表示でき、--apply でバックアップ後に削除できます）",
+    },
+    "enhanced.runtime_reason_unmanaged": {
+        "en": "the installed data also names avatars or banks this builder cannot tie to an installed avatar ({names}); enhanced\\clean_runtime.bat lists them and removes them with --apply, after a backup",
+        "pt": "os dados instalados também citam avatares ou bancos que este builder não consegue ligar a um avatar instalado ({names}); enhanced\\clean_runtime.bat os lista e remove com --apply, depois de um backup",
+        "ja": "インストール済みのデータには、このビルダーがインストール済みアバターと結び付けられないアバターまたはバンク（{names}）も含まれています。enhanced\\clean_runtime.bat で一覧表示でき、--apply でバックアップ後に削除できます",
+    },
+    "enhanced.restore_nothing_registered": {
+        "en": "No avatar installed by this builder is registered, so there is nothing to restore by name. If data files of avatars installed by hand are left in {path}, enhanced\\clean_runtime.bat lists them and --apply removes them (after a backup).",
+        "pt": "Nenhum avatar instalado por este builder está registrado, então não há o que restaurar pelo nome. Se sobraram arquivos de dados de avatares instalados à mão em {path}, enhanced\\clean_runtime.bat os lista e --apply os remove (depois de um backup).",
+        "ja": "このビルダーがインストールしたアバターは登録されていないため、名前で復元するものはありません。手動でインストールしたアバターのデータファイルが {path} に残っている場合は、enhanced\\clean_runtime.bat で一覧表示でき、--apply で（バックアップ後に）削除できます。",
+    },
+    "enhanced.restore_nothing_done": {
+        "en": "Nothing to restore: none of the requested avatars has its archive installed. Nothing was changed.",
+        "pt": "Nada a restaurar: nenhum dos avatares pedidos tem o arquivo instalado. Nada foi alterado.",
+        "ja": "復元するものはありません。指定されたアバターのアーカイブはインストールされていません。何も変更されていません。",
+    },
+    "enhanced.clean_listing": {
+        "en": "Run-time files of the builder in {path}: {files}. They hold the banks of the avatars with the ids {ids} and name {names}.",
+        "pt": "Arquivos de execução do builder em {path}: {files}. Eles guardam os bancos dos avatares com os ids {ids} e citam {names}.",
+        "ja": "{path} にあるビルダーの実行時ファイル: {files}。ID {ids} のアバターのバンクを保持し、{names} を参照しています。",
+    },
+    "enhanced.clean_nothing": {
+        "en": "No run-time data file of the builder in {path}: nothing to clean.",
+        "pt": "Não há arquivo de dados de execução do builder em {path}: nada a limpar.",
+        "ja": "{path} にビルダーの実行時データファイルはありません。クリーンアップするものはありません。",
+    },
+    "enhanced.clean_need_apply": {
+        "en": "Nothing was removed. Run it again with --apply to save these files in the backups folder and remove them (the plugins and VToonTrace.ini stay; the avatars' archives are not touched).",
+        "pt": "Nada foi removido. Rode de novo com --apply para guardar esses arquivos na pasta de backups e removê-los (os plugins e o VToonTrace.ini ficam; os arquivos dos avatares não são tocados).",
+        "ja": "何も削除していません。--apply を付けて再実行すると、これらのファイルをバックアップフォルダに保存してから削除します（プラグインと VToonTrace.ini は残り、アバターのアーカイブには触れません）。",
+    },
+    "enhanced.clean_done": {
+        "en": "Removed from {path}: {files}. They were saved first in {backups}. The next build makes the data of the avatars it builds and of the installed ones again; avatars installed by hand that are not in the batch stay without VToon until they are built.",
+        "pt": "Removidos de {path}: {files}. Foram guardados antes em {backups}. O próximo build refaz os dados dos avatares que ele constrói e dos instalados; avatares instalados à mão que não estejam no lote ficam sem VToon até serem construídos.",
+        "ja": "{path} から削除しました: {files}。事前に {backups} へ保存してあります。次回のビルドで、構築するアバターとインストール済みアバターのデータが再作成されます。手動でインストールされ、バッチに含まれないアバターは、構築されるまで VToon なしになります。",
+    },
+    "enhanced.operation_running": {
+        "en": "Another operation of this builder is running on {path} (process {pid}, since {since}). Wait for it to finish. Nothing was changed.",
+        "pt": "Outra operação deste builder está rodando em {path} (processo {pid}, desde {since}). Espere terminar. Nada foi alterado.",
+        "ja": "このビルダーの別の操作が {path} で実行中です（プロセス {pid}、開始 {since}）。終了を待ってください。何も変更されていません。",
+    },
+    "enhanced.runtime_problem_unfinished": {
+        "en": "an installation that did not finish (build it again, or restore it): {peds}",
+        "pt": "uma instalação que não terminou (construa de novo ou restaure): {peds}",
+        "ja": "完了していないインストール（もう一度構築するか、復元してください）: {peds}",
+    },
+
+    "enhanced.runtime_state_changed": {
+        "en": "{peds} was installed, restored or put back by hand while the build was running, so the data would not describe what is installed. Build again. Nothing was changed.",
+        "pt": "{peds} foi instalado, restaurado ou recolocado à mão enquanto o build rodava, então os dados não descreveriam o que está instalado. Construa de novo. Nada foi alterado.",
+        "ja": "ビルド中に {peds} が手動でインストール・復元・差し替えされたため、データがインストール内容と一致しません。もう一度構築してください。何も変更されていません。",
+    },
+
+    "enhanced.registry_pending_unverified": {
+        "en": "The registry marks {peds} as restored but does not say which archive the restore left (it was written by an earlier version): they are taken as installed. Run the restore again to be sure.",
+        "pt": "O registro marca {peds} como restaurado mas não diz qual arquivo o restore deixou (foi escrito por uma versão anterior): eles são tratados como instalados. Rode o restore de novo para ter certeza.",
+        "ja": "登録では {peds} は復元済みですが、復元後のアーカイブが記録されていません（以前のバージョンが書いたもの）: インストール済みとして扱います。確実にするには復元をもう一度実行してください。",
+    },
+
+    "enhanced.lock_unusable": {
+        "en": "The lock file {path} cannot be used ({reason}). The mods folder must accept writing and file locks (a network drive or a synced folder may not). Nothing was changed.",
+        "pt": "O arquivo de trava {path} não pode ser usado ({reason}). A pasta de mods precisa aceitar escrita e trava de arquivo (um disco de rede ou pasta sincronizada pode não aceitar). Nada foi alterado.",
+        "ja": "ロックファイル {path} を使えません（{reason}）。mods フォルダは書き込みとファイルロックを受け付ける必要があります（ネットワークドライブや同期フォルダでは使えないことがあります）。何も変更されていません。",
+    },
+
+    "enhanced.clean_changed": {
+        "en": "{files} changed after it was saved: it was not removed (it has no backup). Run this tool again. Nothing was removed.",
+        "pt": "{files} mudou depois de salvo: não foi removido (não tem backup). Rode esta ferramenta de novo. Nada foi removido.",
+        "ja": "{files} は保存後に変更されました。バックアップがないため削除しませんでした。このツールをもう一度実行してください。何も削除されていません。",
+    },
+
+    "enhanced.runtime_recovered_finished": {
+        "en": "An update of the run-time files that an earlier operation left half done was finished: {files}.",
+        "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi concluída: {files}.",
+        "ja": "以前の操作が途中で止めた実行時ファイルの更新を完了しました: {files}。",
+    },
+
+    "enhanced.runtime_recovered_lost": {
+        "en": "An update of the run-time files that an earlier operation left half done was undone, but these files were missing and nothing beside them could put them back: {files}. The next build makes the data files again; if it refuses because the profile file is missing while the other data files are there, `enhanced\\clean_runtime.bat --apply` removes them first. A lost .ini goes back to its defaults.",
+        "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi desfeita, mas estes arquivos não existiam mais e nada ao lado deles podia devolvê-los: {files}. O próximo build faz de novo os arquivos de dados; se ele recusar porque falta o arquivo de perfis e os outros dados estão lá, `enhanced\\clean_runtime.bat --apply` os remove antes. Um .ini perdido volta aos valores padrão.",
+        "ja": "以前の操作が途中で止めた実行時ファイルの更新を取り消しましたが、次のファイルは存在せず、元に戻せるものもありませんでした: {files}。次の構築でデータファイルが作り直されます。プロファイルファイルがなく他のデータファイルだけが残っているために拒否された場合は、先に `enhanced\\clean_runtime.bat --apply` で削除してください。失われた .ini は既定値に戻ります。",
+    },
+    "enhanced.runtime_recovered_undone": {
+        "en": "An update of the run-time files that an earlier operation left half done was undone, the files are as they were before it: {files}.",
+        "pt": "Uma atualização dos arquivos de execução que uma operação anterior deixou pela metade foi desfeita, os arquivos voltaram ao que eram antes dela: {files}.",
+        "ja": "以前の操作が途中で止めた実行時ファイルの更新を取り消し、元の状態に戻しました: {files}。",
+    },
+
+    "enhanced.operation_waiting": {
+        "en": "Another operation of this builder is running on {path} (process {pid}, since {since}): waiting for it to finish.",
+        "pt": "Outra operação deste builder está rodando em {path} (processo {pid}, desde {since}): esperando ela terminar.",
+        "ja": "このビルダーの別の操作が {path} で実行中です（プロセス {pid}、開始 {since}）。終了を待っています。",
+    },
+    "enhanced.runtime_bank_replaced": {
+        "en": "The installed data already hold a bank with the id {char_id} that no avatar of this builder owns: the avatar {ped} takes it over.",
+        "pt": "Os dados instalados já têm um banco com o id {char_id} que nenhum avatar deste builder possui: o avatar {ped} o assume.",
+        "ja": "インストール済みのデータには、このビルダーのどのアバターも所有していない ID {char_id} のバンクがすでにあります。アバター {ped} がそれを引き継ぎます。",
+    },
+    "enhanced.runtime_registry_failed": {
+        "en": "The run-time files were updated, but the registry could not be written ({reason}). Run the same command again: the registry explains both the old and the new id of each bank, so nothing is lost.",
+        "pt": "Os arquivos de execução foram atualizados, mas o registro não pôde ser gravado ({reason}). Rode o mesmo comando de novo: o registro explica o id antigo e o novo de cada banco, então nada se perde.",
+        "ja": "実行時ファイルは更新されましたが、登録情報を書き込めませんでした（{reason}）。同じコマンドをもう一度実行してください。登録情報は各バンクの古い ID と新しい ID の両方を説明できるため、何も失われません。",
+    },
+    "enhanced.clean_done_nobackup": {
+        "en": "Removed from {path}: {files}. No backup was made (--no-backup). The next build makes the data of the avatars it builds and of the installed ones again.",
+        "pt": "Removidos de {path}: {files}. Nenhum backup foi feito (--no-backup). O próximo build refaz os dados dos avatares que ele constrói e dos instalados.",
+        "ja": "{path} から削除しました: {files}。バックアップは作成されていません（--no-backup）。次回のビルドで、構築するアバターとインストール済みアバターのデータが再作成されます。",
+    },
+    "enhanced.clean_registry_failed": {
+        "en": "The files were removed from {path}, but the registry could not be updated ({reason}). Run this tool again to finish: it finds nothing to remove and fixes the registry.",
+        "pt": "Os arquivos foram removidos de {path}, mas o registro não pôde ser atualizado ({reason}). Rode esta ferramenta de novo para terminar: ela não acha nada para remover e acerta o registro.",
+        "ja": "{path} からファイルを削除しましたが、登録情報を更新できませんでした（{reason}）。このツールをもう一度実行してください。削除対象はなく、登録情報が修正されます。",
+    },
+    "builder.verbosity_notice": {
+        "en": "Detailed output is on. Use --quiet to hide the details.",
+        "ja": "詳細出力が有効です。詳細を隠すには --quiet を使用してください。",
+        "pt": "Saída detalhada ativada. Use --quiet para ocultar os detalhes.",
+    },
     "progress.bar_label": {
         "en": "Progress",
         "ja": "進行状況",

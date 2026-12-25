@@ -8,7 +8,7 @@ rem Quick interactive launcher for the VRChat Avatar to GTA V Manager.
 rem Detects VRC2GTAV_LANG or Windows UI locale (en / ja / pt).
 rem ======================================================================
 
-cd /d "%~dp0"
+if not "%VRC2GTAV_LAUNCH_ENHANCED%"=="1" cd /d "%~dp0"
 set "PYTHONIOENCODING=utf-8"
 set "PYTHONUTF8=1"
 
@@ -58,25 +58,34 @@ echo %BANNER_TEXT%
 echo ======================================================================
 echo.
 
+set "END_WAIT=pause"
+if "%VRC2GTAV_LAUNCH_ENHANCED%"=="1" set "END_WAIT=timeout /t 10 /nobreak"
 where python >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
     echo %ERR_NO_PY%
     echo %ERR_PY_HINT%
     echo.
-    pause
+    %END_WAIT%
     exit /b 1
 )
 
+if "%VRC2GTAV_LAUNCH_ENHANCED%"=="1" goto :enhanced_builder
 python run_mod_manager.py %*
+goto :result
+:enhanced_builder
+set "VRC2GTAV_LAUNCH_ENHANCED="
+python -B -u "%~dp0enhanced\builder.py" %*
+:result
 set "EXIT_CODE=%ERRORLEVEL%"
 if %EXIT_CODE% NEQ 0 (
     echo.
     echo %WARN_EXIT% %EXIT_CODE%.
     echo.
-    pause
+    %END_WAIT%
     exit /b %EXIT_CODE%
 )
 
 echo.
 echo %DONE_TEXT%
-pause
+%END_WAIT%
+exit /b %EXIT_CODE%
