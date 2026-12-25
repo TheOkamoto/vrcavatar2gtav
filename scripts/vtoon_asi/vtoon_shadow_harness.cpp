@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "vtoon_shaders_hlsl.hpp"
+#include "vtoon_local_receive_hlsl.hpp"
 
 using namespace gtav_vtoon;
 
@@ -62,8 +63,59 @@ static ID3DBlob* Compile(const std::string& src, const char* entry, const char* 
     return code;
 }
 
-int main(int argc, char** argv) {
-    if (argc < 3) { std::fprintf(stderr, "usage: shadow_harness cases.txt out.txt\n"); return 1; }
+// `--compile`: the shader variants GTAVVToon.asi compiles when the game loads (CompileAllVToonShaders), same sources, entries, profiles and
+// macros. A failure there keeps the whole VToon off in the game, so it has to show up in the suite.
+static bool CheckVariant(const char* label, const std::string& source, const char* entry, const char* profile, const D3D_SHADER_MACRO* macros) {
+    ID3DBlob *code = nullptr, *errors = nullptr;
+    const HRESULT compileResult = D3DCompile(source.c_str(), source.size(), "vtoon_hlsl", macros, nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+    const bool good = SUCCEEDED(compileResult) && code != nullptr;
+    if (!good && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+    std::printf("%s %s %s %s\n", good ? "ok  " : "FAIL", label, entry, profile);
+    SafeRelease(code);
+    SafeRelease(errors);
+    return good;
+}
+
+static int CompileGameVariants() {
+    const std::string overlay = std::string(kVToonCoreEvalHlsl) + "\n" + kVToonDeferredOverlayHlsl;
+    const std::string forward = std::string(kVToonCoreEvalHlsl) + "\n" + kVToonForwardAlphaHlsl;
+    const std::string receive = overlay + "\n" + kVToonLocalReceiveHlsl;
+    const D3D_SHADER_MACRO msaa[] = {{"VTOON_MSAA", "1"}, {nullptr, nullptr}};
+    const D3D_SHADER_MACRO transferSingle[] = {{"VTOON_LIGHT_TRANSFER", "1"}, {nullptr, nullptr}};
+    const D3D_SHADER_MACRO transferMsaa[] = {{"VTOON_LIGHT_TRANSFER", "1"}, {"VTOON_MSAA", "1"}, {"VTOON_LIT_MSAA", "1"}, {nullptr, nullptr}};
+    const D3D_SHADER_MACRO transferResolved[] = {{"VTOON_LIGHT_TRANSFER", "1"}, {"VTOON_MSAA", "1"}, {nullptr, nullptr}};
+    const D3D_SHADER_MACRO coverage[] = {{"VTOON_A2C_MASK", "1"}, {nullptr, nullptr}};
+    const D3D_SHADER_MACRO standard[] = {{"VTOON_PED_STD", "1"}, {nullptr, nullptr}};
+    int variants = 0, failures = 0;
+    auto run = [&](const char* label, const std::string& source, const char* entry, const char* profile, const D3D_SHADER_MACRO* macros) {
+        ++variants;
+        if (!CheckVariant(label, source, entry, profile, macros)) ++failures;
+    };
+    run("gbuffer", kVToonPedGBufferHlsl, "MainPedGBuffer", "ps_4_0", nullptr);
+    run("gbuffer-standard", kVToonPedGBufferHlsl, "MainPedGBuffer", "ps_4_0", standard);
+    run("gbuffer-coverage", kVToonPedGBufferHlsl, "MainPedGBuffer", "ps_5_0", coverage);
+    run("overlay", overlay, "MainDeferredOverlay", "ps_4_0", nullptr);
+    run("overlay-msaa", overlay, "MainDeferredOverlay", "ps_5_0", msaa);
+    run("forward", forward, "MainForwardAlpha", "ps_4_0", nullptr);
+    run("receive-local", receive, "MainLocalReceive", "ps_4_0", nullptr);
+    run("receive-local-msaa", receive, "MainLocalReceive", "ps_5_0", msaa);
+    run("receive-ambient", receive, "MainAmbientSsao", "ps_4_0", nullptr);
+    run("receive-ambient-msaa", receive, "MainAmbientSsao", "ps_5_0", msaa);
+    run("transfer-single", forward, "MainForwardAlpha", "ps_5_0", transferSingle);
+    run("transfer-msaa", forward, "MainForwardAlpha", "ps_5_0", transferMsaa);
+    run("transfer-resolved", forward, "MainForwardAlpha", "ps_5_0", transferResolved);
+    std::printf("variants=%d failures=%d\n", variants, failures);
+    return failures == 0 ? 0 : 1;
+}
+
+static bool IsFlag(const wchar_t* argument, const char* flag) {
+    const std::wstring wide(flag, flag + std::strlen(flag));  // the flag is plain ASCII
+    return wide == argument;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc >= 2 && IsFlag(argv[1], "--compile")) return CompileGameVariants();
+    if (argc < 3) { std::fprintf(stderr, "usage: vtoon_shadow_harness cases.txt out.txt | --compile\n"); return 1; }
     const std::string source = std::string(kVToonCoreEvalHlsl) + "\n" + kWrapper;
     ID3DBlob* vsBlob = Compile(source, "VsMain", "vs_4_0");
     ID3DBlob* psBlob = Compile(source, "PsMain", "ps_4_0");

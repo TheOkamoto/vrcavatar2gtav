@@ -1430,8 +1430,9 @@ def main() -> None:
             sys.exit(0)
         import deploy_safety_helper
 
-        # a command-line run that falls into the menu hands over a clean memory; with no run before the menu, `--no-backup` was given for the menu
-        deploy_safety_helper.end_operation(keep_no_backup=not (parsed_arguments.avatar_zip or parsed_arguments.unity_project))
+        # a command-line run that falls into the menu hands over a clean memory. Nothing was installed before the menu on this path
+        # (`--avatar-zip` / `--unity-project` only build), so a `--no-backup` was given for what the menu deploys next
+        deploy_safety_helper.end_operation(keep_no_backup=True)
         run_interactive_menu()
         sys.exit(0)
 

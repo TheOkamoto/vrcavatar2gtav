@@ -266,19 +266,21 @@ BUILDERS_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
     },
     "deploy.no_space_without_backup": {
         "en": (
-            "The deploy was stopped before changing anything: there is not enough free space for the repacked archives and the temporary copies "
-            "(about {need} GB needed, {free} GB free on {path}). --no-backup already leaves the backup copies out of the sum. Free some space "
-            "on that disk, or point `staging` in vrc2gtav.cfg to a disk with more room, and run it again."
+            "The deploy was stopped before changing anything: there is not enough free space on {path} for the repacked archives and the temporary "
+            "copies (about {need} GiB needed, {free} GiB free). --no-backup already leaves the backup copies out of the sum. Free some space on "
+            "that disk. If it is the disk of the staging folder, MOVE the whole staging folder to a disk with more room and point `staging` under "
+            "[directories] in vrc2gtav.cfg to it. Then run it again."
         ),
         "ja": (
-            "何も変更する前にデプロイを停止しました。再パックしたアーカイブと一時コピーに必要な空き容量が足りません"
-            "（{path} に約 {need} GB 必要、空き {free} GB）。--no-backup ではバックアップのコピー分はすでに除外されています。"
-            "そのディスクの空きを増やすか、vrc2gtav.cfg の `staging` を空きの多いディスクに向けて、もう一度実行してください。"
+            "何も変更する前にデプロイを停止しました。{path} に、再パックしたアーカイブと一時コピーに必要な空き容量がありません"
+            "（約 {need} GiB 必要、空き {free} GiB）。--no-backup ではバックアップのコピー分はすでに除外されています。そのディスクの空きを増やしてください。"
+            "staging フォルダのディスクなら、staging フォルダ全体を空きの多いディスクへ移動し、vrc2gtav.cfg の [directories] の `staging` をそこに向けて、もう一度実行してください。"
         ),
         "pt": (
-            "O deploy foi interrompido antes de mudar qualquer coisa: não há espaço livre para os arquivos reempacotados e as cópias temporárias "
-            "(precisa de cerca de {need} GB, há {free} GB livres em {path}). O --no-backup já tira as cópias de backup da conta. Libere espaço "
-            "nesse disco, ou aponte `staging` no vrc2gtav.cfg para um disco com mais espaço, e rode de novo."
+            "O deploy foi interrompido antes de mudar qualquer coisa: não há espaço livre em {path} para os arquivos reempacotados e as cópias "
+            "temporárias (precisa de cerca de {need} GiB, há {free} GiB livres). O --no-backup já tira as cópias de backup da conta. Libere espaço "
+            "nesse disco. Se for o disco da pasta de staging, MOVA a pasta de staging inteira para um disco com mais espaço e aponte `staging` em "
+            "[directories] do vrc2gtav.cfg para ela. Depois rode de novo."
         ),
     },
     "deploy.cli_no_backup": {

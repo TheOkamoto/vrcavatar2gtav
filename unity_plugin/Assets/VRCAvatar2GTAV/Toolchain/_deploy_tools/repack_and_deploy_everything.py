@@ -596,8 +596,12 @@ def preflight_deploy(requested_peds: Optional[Sequence[str]] = None, forced_peds
     preflight_protagonist_guard()
     if not project_paths.has_project_config_file():
         return
-    if not deploy_safety_helper.space_already_checked():
+    # without a backup the worst case (every registered ped) is not a need of this run: only the peds it names count, and with none named
+    # the checks that know the peds (here with them, then `backup_destinations_before_build`) make the sum
+    if not deploy_safety_helper.space_already_checked() and (deploy_safety_helper.backup_enabled() or _normalized_peds(requested_peds)):
         candidates = deploy_candidate_archives(requested_peds, forced_peds)
+        if not deploy_safety_helper.backup_enabled():
+            candidates = _requested_destinations(requested_peds, forced_peds) or candidates
         deploy_safety_helper.assert_backup_space(
             list(candidates),
             project_paths.get_backups_dir(),
@@ -633,6 +637,22 @@ def _backup_archives(targets: Sequence[Path]) -> None:
         )
 
 
+def _requested_destinations(requested_peds: Optional[Sequence[str]], forced_peds: Optional[Sequence[str]] = None) -> Dict[Path, Optional[Path]]:
+    """Every archive the requested peds overwrite, each with the file the repack leaves in staging (an unknown ped is the build's to report)."""
+    if not project_paths.has_project_config_file():
+        return {}
+    registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
+    targets: Dict[Path, Optional[Path]] = {}
+    forced = set(_normalized_peds(forced_peds))
+    for ped_name in _normalized_peds(requested_peds):
+        try:
+            location = npc_registry_helper.resolve_ped_location(ped_name, registered.get(ped_name), ped_name in forced)
+            targets.update(_ped_destinations(ped_name, location))
+        except (KeyError, OSError, ValueError, RuntimeError):
+            continue
+    return targets
+
+
 def backup_requested_destinations(requested_peds: Sequence[str], forced_peds: Optional[Sequence[str]] = None) -> None:
     """Back up, once and in this process, every archive the requested peds will overwrite (before any slot starts).
 
@@ -640,16 +660,7 @@ def backup_requested_destinations(requested_peds: Sequence[str], forced_peds: Op
     so one build never makes the same backup several times nor spends the retention on look-alike sets."""
     if not project_paths.has_project_config_file() or not deploy_safety_helper.backup_enabled():
         return
-    registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
-    targets: List[Path] = []
-    forced = set(_normalized_peds(forced_peds))
-    for ped_name in _normalized_peds(requested_peds):
-        try:
-            location = npc_registry_helper.resolve_ped_location(ped_name, registered.get(ped_name), ped_name in forced)
-            targets.extend(_ped_destinations(ped_name, location))
-        except (KeyError, OSError, ValueError, RuntimeError):
-            continue  # an unknown ped is reported by the build itself, as before
-    _backup_archives(targets)
+    _backup_archives(list(_requested_destinations(requested_peds, forced_peds)))
 
 
 def backup_destinations_before_build(ped_name: str, location: Dict[str, Any]) -> None:

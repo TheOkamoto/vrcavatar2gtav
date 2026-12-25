@@ -1289,6 +1289,19 @@ def check_backup_retention_and_env(tmp_root: Path) -> bool:
         os.utime(set_dir / "manifest.json", (stamp, stamp))
         return set_dir
 
+    def make_set_in(root: Path, name: str, files: Dict[str, bytes], hours_old: int) -> Path:
+        set_dir = root / name
+        set_dir.mkdir(parents=True)
+        (set_dir / deploy_safety_helper.SET_MARKER_NAME).write_text(deploy_safety_helper.SET_MARKER_TEXT, encoding="utf-8")
+        for file_key, payload in files.items():
+            (set_dir / file_key).parent.mkdir(parents=True, exist_ok=True)
+            (set_dir / file_key).write_bytes(payload)
+        manifest = {"created": "2026-01-01 00:00:00", "files": {key: {"size": len(payload), "sha256": "00"} for key, payload in files.items()}}
+        (set_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        stamp = time.time() - hours_old * 3600
+        os.utime(set_dir / "manifest.json", (stamp, stamp))
+        return set_dir
+
     first_set = make_set("deploy_20260101_000000", {"mods/x64v.rpf": b"ORIGINAL"}, 50)
     second_set = make_set("deploy_20260102_000000", {"mods/x64v.rpf": b"B", "mods/small.rpf": b"s"}, 40)
     third_set = make_set("deploy_20260103_000000", {"mods/x64v.rpf": b"C"}, 30)
@@ -1300,7 +1313,13 @@ def check_backup_retention_and_env(tmp_root: Path) -> bool:
     manifest_path.write_text(json.dumps(document), encoding="utf-8")
     old_stamp = time.time() - 40 * 3600
     os.utime(manifest_path, (old_stamp, old_stamp))
-    half_copy = second_set / "mods" / "half.rpf"  # a copy the manifest never listed, from a run that died
+    half_copy = second_set / "mods" / ".half.rpf.tmp.99"  # the temporary name of our copier, never listed: from a run that died
+    user_note = second_set / "LEIA-ME.txt"  # a file of the user and a whole copy nobody listed: neither is ours to delete
+    user_note.write_text("mine", encoding="utf-8")
+    whole_copy = second_set / "mods" / "whole.rpf"
+    whole_copy.write_bytes(b"whole")
+    os.utime(user_note, (1, 1))
+    os.utime(whole_copy, (1, 1))
     half_copy.write_bytes(b"half")
     os.utime(half_copy, (1, 1))  # a copy carries the old time of its original
     fresh_copy = fourth_set / "mods" / "copying.rpf"  # unlisted and newer than an hour: a run may still be copying it
@@ -1340,7 +1359,7 @@ def check_backup_retention_and_env(tmp_root: Path) -> bool:
         and (first_set / "mods" / "x64v.rpf").read_bytes() == b"ORIGINAL"  # the user's first copy of the x64v stays
         and not (second_set / "mods" / "x64v.rpf").exists() and (second_set / "mods" / "small.rpf").read_bytes() == b"s"  # the 2 GB copy goes, the small file stays
         and sorted(second_manifest["files"]) == ["mods/small.rpf"] and second_manifest["created"] == "2026-01-01 00:00:00"
-        and not half_copy.exists() and fresh_copy.exists()
+        and not half_copy.exists() and fresh_copy.exists() and user_note.exists() and whole_copy.exists()
         and (fourth_set / "mods" / "x64v.rpf").exists() and (current_set / "mods" / "x64v.rpf").exists()
     )
     # --no-backup: the room for the repacks and the temporary copy is still checked; end_operation hands the variable back
@@ -1377,7 +1396,7 @@ def check_backup_retention_and_env(tmp_root: Path) -> bool:
     manager_text = (Path(__file__).resolve().parent / "run_mod_manager.py").read_text(encoding="utf-8")
     passed = per_file and space_results == [False, True] and held_while_running and given_back and kept_when_user_set
     passed &= "deploy_safety_helper.disable_backup()" in manager_text and 'os.environ["VRC2GTAV_NO_BACKUP"]' not in manager_text
-    passed &= "end_operation(keep_no_backup=not (parsed_arguments.avatar_zip or parsed_arguments.unity_project))" in manager_text
+    passed &= "deploy_safety_helper.end_operation(keep_no_backup=True)" in manager_text
     # `--no-backup` given for the menu itself (no run before it) stays; the flag taken twice still gives back the ORIGINAL value
     os.environ.pop(deploy_safety_helper.NO_BACKUP_ENV, None)
     deploy_safety_helper.disable_backup()
@@ -1445,6 +1464,54 @@ def check_backup_retention_and_env(tmp_root: Path) -> bool:
         deploy_safety_helper.shutil.disk_usage = real_usage
         os.environ.pop(deploy_safety_helper.NO_BACKUP_ENV, None)
     passed &= "vrc2gtav.cfg" in refusal_text and "rode com --no-backup" not in refusal_text and "run with --no-backup" not in refusal_text
+    # a manifest that cannot be read for a moment never drops what this run listed, and the original survives a later clean-up
+    race_root = tmp_root / "retention_per_file" / "race"
+    first_file, second_file = game_dir / "x64e.rpf", game_dir / "x64v.rpf"
+    first_file.write_bytes(b"ORIG_E")
+    second_file.write_bytes(b"ORIG_V")
+    deploy_safety_helper.reset_session_for_tests()
+    deploy_safety_helper.backup_before_install(first_file, race_root, game_dir, plain_copier)
+    real_read, reads = deploy_safety_helper._read_manifest, [0]
+
+    def read_once_unreadable(set_dir: Path):
+        reads[0] += 1
+        return None if reads[0] == 1 else real_read(set_dir)
+
+    deploy_safety_helper._read_manifest = read_once_unreadable
+    try:
+        deploy_safety_helper.backup_before_install(second_file, race_root, game_dir, plain_copier)
+    finally:
+        deploy_safety_helper._read_manifest = real_read
+    only_set = deploy_safety_helper._list_backup_sets(race_root)[0]
+    passed &= sorted(real_read(only_set) or {}) == ["x64e.rpf", "x64v.rpf"]
+    # the set another run removed is claimed again (with its marker), the clean-up never takes the set of this run
+    shutil.rmtree(only_set)
+    third_file = game_dir / "x64g.rpf"
+    third_file.write_bytes(b"ORIG_G")
+    deploy_safety_helper.backup_before_install(third_file, race_root, game_dir, plain_copier)
+    passed &= len(deploy_safety_helper._list_backup_sets(race_root)) == 1
+    deploy_safety_helper.reset_session_for_tests()
+    # the first copy is also the set CREATED first (by name), even when another set's manifest is older than the first one's
+    order_root = tmp_root / "retention_per_file" / "order"
+    original_set = make_set_in(order_root, "deploy_20260101_000000", {"mods/x64v.rpf": b"ORIGINAL", "mods/x64e.rpf": b"E"}, 5)  # last written most recently
+    make_set_in(order_root, "deploy_20260102_000000", {"mods/x64v.rpf": b"MOD1"}, 50)
+    for later_number, later_age in ((3, 40), (4, 30), (5, 20)):
+        make_set_in(order_root, f"deploy_2026010{later_number}_000000", {"mods/x64v.rpf": b"MOD%d" % later_number}, later_age)
+    newest_set = make_set_in(order_root, "deploy_20260106_000000", {"mods/x64v.rpf": b"MOD6"}, 10)
+    os.environ[deploy_safety_helper.BACKUP_KEEP_ENV] = "3"
+    try:
+        deploy_safety_helper._prune_old_sets(order_root, newest_set)
+    finally:
+        os.environ.pop(deploy_safety_helper.BACKUP_KEEP_ENV, None)
+    passed &= (original_set / "mods" / "x64v.rpf").read_bytes() == b"ORIGINAL"
+    # edge values of the number of copies kept, and the exact text of the build's space logic without a backup
+    os.environ[deploy_safety_helper.BACKUP_KEEP_ENV] = "0"
+    keep_zero_is_one = deploy_safety_helper._backup_keep_count() == 1
+    os.environ[deploy_safety_helper.BACKUP_KEEP_ENV] = "abc"
+    keep_bad_is_default = deploy_safety_helper._backup_keep_count() == 3
+    os.environ.pop(deploy_safety_helper.BACKUP_KEEP_ENV, None)
+    passed &= keep_zero_is_one and keep_bad_is_default
+    passed &= "_requested_destinations(requested_peds, forced_peds) or candidates" in repack_text and "or _normalized_peds(requested_peds)" in repack_text
     return print_status_result(i18n.translate("tests.deploy_backup_per_file_and_env"), passed)
 
 

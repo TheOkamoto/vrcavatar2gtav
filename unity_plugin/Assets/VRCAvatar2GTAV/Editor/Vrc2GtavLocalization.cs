@@ -322,9 +322,9 @@ namespace Vrc2Gtav.Editor
             },
             ["opt.no_backup.tip"] = new[]
             {
-                "Skips the copy of the game archives (x64v.rpf, x64e.rpf, DLC) into backups/ before the deploy overwrites them. Saves several GB and time, but the previous files cannot be restored.",
-                "Não copia os arquivos do jogo (x64v.rpf, x64e.rpf, DLC) para backups/ antes de o deploy sobrescrevê-los. Poupa vários GB e tempo, mas os arquivos anteriores não poderão ser restaurados.",
-                "デプロイが上書きする前に、ゲームのアーカイブ (x64v.rpf、x64e.rpf、DLC) を backups/ にコピーしません。容量と時間は節約できますが、元のファイルは復元できません。"
+                "Skips the copy of the game archives (x64v.rpf, x64e.rpf, DLC) into backups/ before the deploy overwrites them. Saves several GB and time, but the previous files cannot be restored. The room for the repacks and the temporary copies is still checked.",
+                "Não copia os arquivos do jogo (x64v.rpf, x64e.rpf, DLC) para backups/ antes de o deploy sobrescrevê-los. Poupa vários GB e tempo, mas os arquivos anteriores não poderão ser restaurados. O espaço para os reempacotamentos e as cópias temporárias continua sendo checado.",
+                "デプロイが上書きする前に、ゲームのアーカイブ (x64v.rpf、x64e.rpf、DLC) を backups/ にコピーしません。容量と時間は節約できますが、元のファイルは復元できません。再パックと一時コピーに必要な空き容量の確認は引き続き行われます。"
             },
             ["opt.build_jobs"] = new[]
             {

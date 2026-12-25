@@ -53,6 +53,7 @@ _session_dir: Optional[Path] = None
 _session_backed_up: set = set()
 _session_installed: set = set()
 _operation_pinned = False
+_session_entries: Dict[str, Dict[str, Dict[str, object]]] = {}  # set folder -> what THIS run already listed in it
 _no_backup_before: Optional[str] = None  # what VRC2GTAV_NO_BACKUP held before `disable_backup` set it (None = it was not set)
 _no_backup_set_here = False
 SET_MARKER_NAME = ".vrc2gtav_backup_set"
@@ -313,7 +314,8 @@ def _prune_old_sets(backups_root: Path, current_set: Path) -> None:
     stale: Dict[str, List[str]] = {}  # set name -> the file keys whose copy goes
     for file_key, set_dirs in holders.items():
         stays = set_dirs[:keep_count]
-        stays.append(set_dirs[-1])  # the first copy ever made of this file
+        stays.append(set_dirs[-1])  # the first copy ever made of this file (by the time the manifest was last written)
+        stays.append(min(set_dirs, key=lambda item: item.name[:len("deploy_00000000_000000")]))  # and by the name, which is the moment the set was created
         for set_dir in set_dirs:
             if set_dir not in stays and set_dir.name != current_name:
                 stale.setdefault(set_dir.name, []).append(file_key)
@@ -344,7 +346,8 @@ def _prune_one_set(set_dir: Path, files_map: Dict[str, Dict[str, object]], remov
     # a set written in the last hour, or a copy written in the last hour, may belong to a run that is still copying: left alone
     if not _is_recent(set_dir / MANIFEST_NAME):
         for orphan in [item for item in set_dir.rglob("*") if item.is_file() and item.name not in own_names]:
-            if orphan.relative_to(set_dir).as_posix() not in files_map and not _is_recent(orphan):
+            # only the temporary names of our own copier are garbage for sure: a whole copy or a file of the user stays
+            if COPY_TEMP_PATTERN.match(orphan.name) and orphan.relative_to(set_dir).as_posix() not in files_map and not _is_recent(orphan):
                 try:
                     orphan.unlink()
                 except OSError:
@@ -448,7 +451,8 @@ def assert_backup_space(
         need_by_disk[disk_key] = need_by_disk.get(disk_key, 0) + amount
         sample_by_disk.setdefault(disk_key, Path(path))
 
-    _add(Path(backups_root), sum(sizes[item] for item in pending_backup))
+    if pending_backup:
+        _add(Path(backups_root), sum(sizes[item] for item in pending_backup))
     def _staging_need(archive: Path) -> int:
         previous = (staging_outputs or {}).get(archive)
         return max(0, sizes[archive] - (previous.stat().st_size if previous is not None and Path(previous).is_file() else 0))
@@ -533,7 +537,7 @@ def backup_before_install(
                 path=backups_root,
             )
         )
-    if _session_dir is None:
+    if _session_dir is None or not (_session_dir / SET_MARKER_NAME).is_file():  # a set another run removed is claimed again
         _session_dir = _claim_new_set(backups_root)
     backup_file = _session_dir / rel_key
     backup_file.parent.mkdir(parents=True, exist_ok=True)
@@ -541,8 +545,9 @@ def backup_before_install(
     copier(game_file, backup_file, project_i18n.translate("deploy.backup_label", name=game_file.name))
     if backup_file.stat().st_size != file_stat.st_size:
         raise RuntimeError(project_i18n.translate("deploy.backup_size_mismatch", name=game_file.name, path=backup_file))
-    manifest_files = _read_manifest(_session_dir) or {}
-    manifest_files[rel_key] = {
+    known_entries = _session_entries.setdefault(str(_session_dir), {})
+    manifest_files = {**known_entries, **(_read_manifest(_session_dir) or {})}  # a manifest that cannot be read now never drops what this run listed
+    manifest_files[rel_key] = known_entries[rel_key] = {
         "size": file_stat.st_size,
         "mtime_ns": file_stat.st_mtime_ns,
         "sha256": _file_sha256(backup_file),
@@ -607,3 +612,4 @@ def reset_session_for_tests() -> None:
     _session_dir = None
     _session_backed_up.clear()
     _session_installed.clear()
+    _session_entries.clear()

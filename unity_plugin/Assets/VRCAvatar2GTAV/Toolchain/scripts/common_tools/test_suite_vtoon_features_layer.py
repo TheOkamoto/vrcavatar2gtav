@@ -391,6 +391,8 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _gem_checks(print_status_result)
     suite_passed &= _shadow_model_checks(print_status_result)
     suite_passed &= _warp_shadow_checks(print_status_result)
+    suite_passed &= _hlsl_literal_size_checks(print_status_result)
+    suite_passed &= _packaged_asi_checks(print_status_result)
     suite_passed &= _micro_normal_checks(print_status_result)
     return suite_passed
 
@@ -802,7 +804,7 @@ def _shadow_model_checks(print_status_result) -> bool:
     passed &= block.count("saturate(ComputeTooningRaw(") == 4 and "* aoAfter.r);" in block and "0.85" not in block and "borderFactor" not in block
     passed &= "saturate(matSlot.rimShadeParams.w) * (1.0 - step2)" in block and "saturate(matSlot.shadow3rdColor.w) * (1.0 - step3)" in block
     passed &= _text_before(block, "min(shadowedAlbedo, tintedAlbedo)", "saturate(borderStep * matSlot.shadowBorderColor.rgb)")
-    passed &= "lerp(1.0, step1, shadowMaskWeight)" in block and "shadowMaskWeight" not in block.split("float shadowMaskWeight")[1].split("lerp(1.0, step1")[0].split("\n", 1)[1]
+    passed &= "lerp(1.0, step1, shadowMaskWeight)" in block and "shadowMaskWeight" not in block.partition("float shadowMaskWeight")[2].partition("lerp(1.0, step1")[0].partition("\n")[2]
     # numbers: a border below blur/2 no longer opens a ramp on the wrong side (6 installed slots lit the middle of the surface)
     passed &= _lil_step(0.0, 0.1, 0.5) == 0.0 and abs(_lil_step(0.5, 0.5, 0.2) - 0.5) < 1e-9
     passed &= abs(_lil_step(0.3, 0.5, 0.1, 0.3) - 0.375) < 1e-9
@@ -944,23 +946,26 @@ def _warp_case(generator):
 
 
 def _warp_shadow_checks(print_status_result) -> bool:
-    """Draws the REAL shadow shader on a software (WARP) device for seeded random materials and compares it with the lilToon-order
-    reference. Windows with Visual Studio only; elsewhere (Linux, CI, no MSVC) it reports that it was skipped and passes."""
+    """The REAL shader code, built the way the game builds it. Compiles every shader variant GTAVVToon.asi compiles at load (a failure there
+    keeps the whole VToon off in the game), then draws the shadow block on a software (WARP) device for seeded random materials and compares
+    it with the lilToon-order reference. Windows with Visual Studio only; elsewhere (Linux, CI, no MSVC) it reports that it was skipped."""
     import random
     import subprocess
 
-    label = "VToon shader on WARP: the shadow block draws what lilToon's order says (seeded random materials, 402 cases)"
+    label = "VToon shaders: the 13 variants of the game compile, and the shadow block draws what lilToon's order says (WARP, seeded random materials)"
     vcvars = _find_vcvars() if os.name == "nt" else ""
     if not vcvars:
         return print_status_result(label, True, "skipped: needs Windows with Visual Studio (vcvars64.bat)")
     asi_dir = Path(__file__).resolve().parent.parent / "vtoon_asi"
     harness = asi_dir / "vtoon_shadow_harness.cpp"
     with tempfile.TemporaryDirectory() as work_dir:
-        build_bat = Path(work_dir, "build.bat")
-        build_bat.write_text(
-            "@echo off\r\ncall \"%s\" >nul\r\ncd /d \"%s\"\r\ncl /nologo /EHsc /std:c++17 /utf-8 /I\"%s\" \"%s\" /Fe:harness.exe /Fo:harness.obj "
-            "/link d3d11.lib d3dcompiler.lib dxgi.lib\r\nexit /b %%errorlevel%%\r\n" % (vcvars, work_dir, asi_dir, harness), encoding="ascii")
-        build = subprocess.run(["cmd.exe", "/c", str(build_bat)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        # one command line instead of a .bat: a folder with accents or Japanese in its name works too
+        command = ('cmd.exe /c ""%s" >nul && cd /d "%s" && cl /nologo /EHsc /std:c++17 /utf-8 /I"%s" "%s" /Fe:harness.exe /Fo:harness.obj '
+                   '/link d3d11.lib d3dcompiler.lib dxgi.lib"' % (vcvars, work_dir, asi_dir, harness))
+        try:
+            build = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        except (subprocess.TimeoutExpired, OSError) as error:
+            return print_status_result(label, False, f"the harness did not build in time or could not start: {error}")
         harness_exe = Path(work_dir, "harness.exe")
         if build.returncode != 0 or not harness_exe.is_file():
             return print_status_result(label, False, "harness did not build: " + (build.stdout + build.stderr)[-400:])
@@ -969,8 +974,14 @@ def _warp_shadow_checks(print_status_result) -> bool:
         cases.append(_warp_case(random.Random(7)))
         cases_path, out_path = Path(work_dir, "cases.txt"), Path(work_dir, "out.txt")
         cases_path.write_text("\n".join(" ".join(repr(float(value)) for value in case[0]) for case in cases) + "\n", encoding="ascii")
-        run = subprocess.run([str(harness_exe), str(cases_path), str(out_path)], capture_output=True, text=True, timeout=600)
+        try:
+            compile_run = subprocess.run([str(harness_exe), "--compile"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+            run = subprocess.run([str(harness_exe), str(cases_path), str(out_path)], capture_output=True, text=True, timeout=600)
+        except (subprocess.TimeoutExpired, OSError) as error:
+            return print_status_result(label, False, f"the harness did not finish: {error}")
         lines = out_path.read_text(encoding="ascii").splitlines() if out_path.is_file() else []
+    if compile_run.returncode != 0 or "variants=13 failures=0" not in compile_run.stdout:
+        return print_status_result(label, False, "a shader variant of the game does not compile: " + compile_run.stdout[-500:])
     if run.returncode != 0 or len(lines) != len(cases):
         return print_status_result(label, False, f"harness failed (code {run.returncode}): {(run.stdout + run.stderr)[-300:]}")
     worst, checked = 0.0, 0
@@ -982,7 +993,50 @@ def _warp_shadow_checks(print_status_result) -> bool:
                 continue
             checked += 1
             worst = max(worst, abs(shaded_and_lit[channel] / lit - expected[channel]))
-    return print_status_result(label, checked > 1000 and worst < 2e-4, f"channels={checked} worst_error={worst:.2e}")
+    return print_status_result(label, checked > 1000 and worst < 2e-4, f"variants=13 cases={len(cases)} channels={checked} worst_error={worst:.2e}")
+
+
+def _hlsl_literal_size_checks(print_status_result) -> bool:
+    """MSVC refuses a single string literal of more than 16380 bytes (C2026). Each `R"HLSL(...)HLSL"` piece of the shader sources stays under 16300,
+    so the build breaks here, with a clear message, before the next line pushes it over: then split the piece in two."""
+    import re
+
+    asi_dir = Path(__file__).resolve().parent.parent / "vtoon_asi"
+    largest, largest_file = 0, ""
+    for source in sorted(asi_dir.glob("*hlsl.hpp")):
+        text = source.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        for piece in re.findall(r'R"HLSL\((.*?)\)HLSL"', text, re.S):
+            if len(piece.encode("utf-8")) > largest:
+                largest, largest_file = len(piece.encode("utf-8")), source.name
+    return print_status_result("VToon HLSL: every string-literal piece stays under the MSVC limit (16380 bytes) with a margin", 0 < largest <= 16300, f"largest={largest} bytes in {largest_file}")
+
+
+def _packaged_asi_checks(print_status_result) -> bool:
+    """The GTAVVToon.asi that ships in the package was built from the shader text of this checkout: every `R"HLSL(...)HLSL"` piece of the sources is
+    inside the binary (the compiler embeds them as they are) and so is the ini key the shader reads. A shader change without a rebuilt ASI fails here;
+    the deploy copies the packaged ASI over the installed one, so an old binary would undo the change in the game."""
+    import re
+
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    asi_dir = repo_root / "scripts" / "vtoon_asi"
+    binaries = [repo_root / "player_zero" / "5_rpf_package" / "GTAVVToon.asi",
+                repo_root / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Toolchain" / "player_zero" / "5_rpf_package" / "GTAVVToon.asi"]
+    if not asi_dir.is_dir() or not binaries[0].is_file():
+        return print_status_result("The packaged GTAVVToon.asi matches the shader source", True, "skipped: not a full checkout")
+    missing = []
+    for binary in binaries:
+        if not binary.is_file():
+            continue  # the Unity copy is mirrored only where the plugin folder exists
+        payload = binary.read_bytes()
+        for source in sorted(asi_dir.glob("*hlsl.hpp")):
+            text = source.read_bytes().decode("utf-8").replace("\r\n", "\n")
+            for piece in re.findall(r'R"HLSL\((.*?)\)HLSL"', text, re.S):
+                if piece.encode("utf-8") not in payload:
+                    missing.append(f"{binary.parent.parent.parent.name}:{source.name}")
+        if b"shadow_2nd_alpha" not in payload:
+            missing.append(f"{binary.parent.parent.parent.name}:shadow_2nd_alpha")
+    identical = len({binary.read_bytes() for binary in binaries if binary.is_file()}) == 1  # the package and the Unity copy are the same file
+    return print_status_result("The packaged GTAVVToon.asi matches the shader source (every HLSL piece and the profile key are inside; both copies equal)", not missing and identical, f"missing={sorted(set(missing))[:6]}")
 
 
 def _micro_normal_checks(print_status_result) -> bool:
@@ -1007,6 +1061,9 @@ def _micro_normal_checks(print_status_result) -> bool:
     passed &= tiling_of("m_Name: Plain\n") == (1.0, 1.0)  # no normal map: the default, 1x1
     builder_text = (Path(__file__).resolve().parent / "universal_atlas_builder.py").read_text(encoding="utf-8")
     passed &= "max_bump_tile = max(abs(float(bump_tiling[0])), abs(float(bump_tiling[1])))" in builder_text and "and max_bump_tile < 8.0" in builder_text
+    passed &= '"bump_tiling": mat_info.get("bump_tiling", [1.0, 1.0]),' in builder_text  # the value reaches the cell that decides
+    passed &= 'bump_scale_uv = _tex_scale_prop("_BumpMap") or tuple(parent_info.get("bump_tiling") or (1.0, 1.0))' in builder_text  # a child keeps its parent's tiling
+    passed &= 'entry_data.get("bump_tiling")' in builder_text
     return print_status_result("Atlas: a normal map tiled 8x or more is not baked at 1x (the tiling is read in plain, signed, scientific and CRLF forms)", passed)
 
 
