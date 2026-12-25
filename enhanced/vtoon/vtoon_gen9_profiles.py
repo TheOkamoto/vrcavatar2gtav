@@ -113,6 +113,44 @@ def resolve_char_section(ini, ped_name):
     return found
 
 
+# The Legacy writes only the LUT panels an avatar needs (vtoon_feature_mask_lut.attach_feature_mask_half): the LUT alone when it has no feature
+# masks and no glitter mask (a Mafuyu), two panels with masks, three with glitter. This bank always has three; a mask panel the avatar does not have reads as
+# the neutral value of every channel (the Legacy's NEUTRAL_BYTES), a glitter panel it does not have as white.
+NEUTRAL_MASK_PIXEL = (255, 0, 255, 255)
+WHITE_PIXEL = (255, 255, 255, 255)
+
+
+def check_lut_panels(lut):
+    if lut.width not in (lut.height, 2 * lut.height, 3 * lut.height):
+        raise ValueError(f"expected one, two or three VToon LUT panels, got {lut.size}")
+
+
+def full_lut_bank(lut):
+    """[LUT | feature mask | glitter mask] as one image three panels wide; the panels the file lacks are filled as the Legacy reads them."""
+    check_lut_panels(lut)
+    panel = lut.height
+    if lut.width == 3 * panel:
+        return lut
+    bank = Image.new("RGBA", (3 * panel, panel), WHITE_PIXEL)
+    bank.paste(lut, (0, 0))
+    if lut.width == panel:
+        bank.paste(Image.new("RGBA", (panel, panel), NEUTRAL_MASK_PIXEL), (panel, 0))
+    return bank
+
+
+def full_matcap_bank(matcap):
+    """[matcap | MatCap 2nd grid] as one image twice as wide as tall. The Legacy returns the matcap alone when no slot uses a MatCap 2nd or a main MatCap
+    texture (vtoon_matcap2nd.attach_matcap2nd_grid); the grid it would have written is black, and no slot points at a tile of it (-1)."""
+    panel = matcap.height
+    if matcap.width == 2 * panel:
+        return matcap
+    if matcap.width != panel:
+        raise ValueError(f"expected one or two VToon matcap panels, got {matcap.size}")
+    bank = Image.new("RGBA", (2 * panel, panel), (0, 0, 0, 255))
+    bank.paste(matcap, (0, 0))
+    return bank
+
+
 def generate(ped, ped_name="player_zero"):
     manifest = json.loads((ped / "3_textures_gtav/atlas_manifest.json").read_text(encoding="utf-8-sig"))
     package = profile_folder(ped)
@@ -123,8 +161,7 @@ def generate(ped, ped_name="player_zero"):
     profiles = package / "vtoon_profiles"
     lut = Image.open(profiles / f"vtoon_lut_{ped_name}.png").convert("RGBA")
     shadow = shadow_image(profiles, ped_name)
-    if lut.width not in (2 * lut.height, 3 * lut.height):
-        raise ValueError(f"expected two or three VToon LUT panels, got {lut.size}")
+    check_lut_panels(lut)
     lines = [f"// Generated from {ped_name} (ID {char_id}) Unity export.",
              f"static const uint vtoonCharacterId = {char_id}u;",
              "static const float4 lighting0 = " + vector(ini["Global"], "daylight_scale min_world_lum max_world_lum sun_soft_cap") + ";",
@@ -302,8 +339,7 @@ def _emit_char_block(ped, ped_name):
     char_section, char_id = resolve_char_section(ini, ped_name)
     profiles = package / "vtoon_profiles"
     lut = Image.open(profiles / f"vtoon_lut_{ped_name}.png").convert("RGBA")
-    if lut.width not in (2 * lut.height, 3 * lut.height):
-        raise ValueError(f"expected two or three VToon LUT panels, got {lut.size}")
+    check_lut_panels(lut)
     bump_val = float(manifest.get("shader_bumpiness", 0.0) or 0.0)
     normal_path = resolve_normal_path(ped, manifest)
     has_real_normal = is_non_flat_normal(normal_path) if (normal_path and bump_val > 0.01) else False
@@ -345,10 +381,10 @@ def _append_panel_bank(out_stream, package_dir, resolved_ped):
             continue
         with Image.open(panels / f"vtoon_{kind}_{resolved_ped}.png") as img:
             rgba = img.convert("RGBA")
-            if kind == "lut" and rgba.size == (1024, 512):
-                padded = Image.new("RGBA", size, (255, 255, 255, 255))
-                padded.paste(rgba, (0, 0))
-                rgba = padded
+            if kind == "lut":
+                rgba = full_lut_bank(rgba)
+            elif kind == "matcap":
+                rgba = full_matcap_bank(rgba)
             if rgba.size != size:
                 raise ValueError(f"{kind}: expected {size}, got {img.size}")
             out_stream.write(rgba.tobytes())

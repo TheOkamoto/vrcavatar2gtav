@@ -15,6 +15,7 @@ import unittest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vtoon"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "common_tools"))
 import vtoon_gen9_profiles as profiles  # noqa: E402
 
 
@@ -49,6 +50,87 @@ class MissingShadowTest(unittest.TestCase):
             self.assertEqual(data[lut_bytes:lut_bytes + 4], bytes([255, 255, 255, 255]))
             self.assertEqual(data[lut_bytes + shadow_bytes - 4:lut_bytes + shadow_bytes], bytes([255, 255, 255, 255]))
 
+
+
+class LutPanelsTest(unittest.TestCase):
+    """The Legacy writes the LUT alone for an avatar with no feature masks (the Mafuyu of ig_davenorton, whose slot was refused with "expected two or three panels")."""
+
+    def test_lut_alone_gets_the_neutral_mask_and_white_glitter_panel(self):
+        bank = profiles.full_lut_bank(Image.new("RGBA", (512, 512), (9, 8, 7, 255)))
+        self.assertEqual(bank.size, (1536, 512))
+        self.assertEqual(bank.getpixel((10, 10)), (9, 8, 7, 255))
+        self.assertEqual(bank.getpixel((512 + 10, 10)), (255, 0, 255, 255))
+        self.assertEqual(bank.getpixel((1024 + 10, 10)), (255, 255, 255, 255))
+
+    def test_neutral_mask_is_the_value_the_legacy_writes_for_missing_masks(self):
+        import vtoon_feature_mask_lut as legacy_mask  # scripts/common_tools: shared code, the value is read from there so the two cannot drift
+        neutral = tuple(legacy_mask.NEUTRAL_BYTES[channel] for channel in legacy_mask.MASK_CHANNELS)
+        self.assertEqual(profiles.NEUTRAL_MASK_PIXEL, neutral)
+
+    def test_two_panels_keep_their_mask_and_get_white_third(self):
+        two = Image.new("RGBA", (1024, 512), (1, 2, 3, 255))
+        two.paste(Image.new("RGBA", (512, 512), (50, 60, 70, 255)), (512, 0))
+        bank = profiles.full_lut_bank(two)
+        self.assertEqual(bank.getpixel((600, 100)), (50, 60, 70, 255))
+        self.assertEqual(bank.getpixel((1100, 100)), (255, 255, 255, 255))
+
+    def test_three_panels_are_returned_as_they_are(self):
+        three = Image.new("RGBA", (1536, 512), (4, 5, 6, 255))
+        self.assertIs(profiles.full_lut_bank(three), three)
+
+    def test_width_off_the_panel_grid_is_refused(self):
+        for width in (700, 1536 + 512):
+            with self.assertRaises(ValueError):
+                profiles.full_lut_bank(Image.new("RGBA", (width, 512)))
+
+    def test_panel_bank_takes_the_lut_alone(self):
+        import io
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder)
+            panels = package / "vtoon_profiles"
+            panels.mkdir()
+            Image.new("RGBA", (512, 512), (1, 2, 3, 255)).save(panels / "vtoon_lut_ig_nobody.png")
+            Image.new("RGBA", (1024, 512), (4, 5, 6, 255)).save(panels / "vtoon_matcap_ig_nobody.png")
+            stream = io.BytesIO()
+            profiles._append_panel_bank(stream, package, "ig_nobody")
+            data = stream.getvalue()
+            self.assertEqual(len(data), 1536 * 512 * 4 + 2048 * 2048 * 4 + 1024 * 512 * 4)
+            mask_start = (512 * 4)  # first pixel of the second panel, row 0
+            self.assertEqual(data[mask_start:mask_start + 4], bytes([255, 0, 255, 255]))
+
+
+class MatcapPanelsTest(unittest.TestCase):
+    """The same avatar has no MatCap 2nd either: the Legacy writes the matcap alone (512 x 512) and the bank always carries the grid half."""
+
+    def test_matcap_alone_gets_black_grid_half(self):
+        bank = profiles.full_matcap_bank(Image.new("RGBA", (512, 512), (7, 8, 9, 255)))
+        self.assertEqual(bank.size, (1024, 512))
+        self.assertEqual(bank.getpixel((20, 20)), (7, 8, 9, 255))
+        self.assertEqual(bank.getpixel((512 + 20, 20)), (0, 0, 0, 255))
+
+    def test_matcap_with_grid_is_returned_whole(self):
+        both = Image.new("RGBA", (1024, 512), (4, 5, 6, 255))
+        self.assertIs(profiles.full_matcap_bank(both), both)
+
+    def test_matcap_width_off_the_panel_grid_is_refused(self):
+        with self.assertRaises(ValueError):
+            profiles.full_matcap_bank(Image.new("RGBA", (700, 512)))
+
+    def test_panel_bank_takes_lut_and_matcap_alone(self):
+        import io
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder)
+            panels = package / "vtoon_profiles"
+            panels.mkdir()
+            Image.new("RGBA", (512, 512), (1, 2, 3, 255)).save(panels / "vtoon_lut_ig_nobody.png")
+            Image.new("RGBA", (512, 512), (4, 5, 6, 255)).save(panels / "vtoon_matcap_ig_nobody.png")
+            stream = io.BytesIO()
+            profiles._append_panel_bank(stream, package, "ig_nobody")
+            data = stream.getvalue()
+            self.assertEqual(len(data), 1536 * 512 * 4 + 2048 * 2048 * 4 + 1024 * 512 * 4)
+            matcap_start = 1536 * 512 * 4 + 2048 * 2048 * 4
+            self.assertEqual(data[matcap_start:matcap_start + 4], bytes([4, 5, 6, 255]))
+            self.assertEqual(data[matcap_start + 512 * 4:matcap_start + 512 * 4 + 4], bytes([0, 0, 0, 255]))
 
 
 class CharSectionTest(unittest.TestCase):
