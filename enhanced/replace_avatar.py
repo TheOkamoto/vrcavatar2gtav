@@ -263,8 +263,9 @@ def backups_dir():
 
 
 def runtime_backups_dir():
-    """The run-time files have a backup root of their own: the retention of the helper keeps a whole set alive for as long as it holds the
-    newest copy of ANY file, so a small file that rarely changes would keep the sets with the multi-GB archives alive."""
+    """The run-time files have a backup root of their own, apart from the archives: the retention of the helper is per file (the newest
+    copies and the user's first one stay), so the root is for order and for the clean-up: the small files are found, counted and put back
+    on their own, and never share a set (or a manifest) with the multi-GB archives."""
     return backups_base() / (EDITION_BACKUPS + "_runtime")
 
 
@@ -283,7 +284,7 @@ def replace_with_retry(temporary, target):
 @contextlib.contextmanager
 def own_backup_set():
     """The helper keeps ONE backup set per process, whatever the root. The run-time files have a root of their own (their retention must
-    not keep the sets of the archives alive), so while they are saved the helper starts from no set, and gets its set back afterwards."""
+    not share a set with the archives), so while they are saved the helper starts from no set, and gets its set back afterwards."""
     saved = deploy_safety_helper._session_dir
     deploy_safety_helper._session_dir = None
     try:

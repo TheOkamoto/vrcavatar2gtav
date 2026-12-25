@@ -514,6 +514,10 @@ class BackupRootsTest(PlanFixture):
                 replacement.protect_batch([archive], [runtime])
         # the retention of the archives is the number asked for plus the user's first copy (and the unchanged runtime file adds none)
         self.assertEqual(len(list(replacement.backups_dir().glob("deploy_*"))), 3)
+        archives_root = replacement.backups_dir()
+        self.assertEqual(sorted(item.stat().st_size for item in archives_root.rglob("x64e.rpf")), [1001, 1005, 1006])  # the two newest and the first
+        self.assertEqual(list(archives_root.rglob("VToonTrace.txt")), [])  # the small file is not saved among the archives
+        self.assertEqual(len(list(replacement.runtime_backups_dir().rglob("VToonTrace.txt"))), 1)  # saved once: it never changed
 
 
 class DlcSearchTest(PlanFixture):

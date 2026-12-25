@@ -866,4 +866,20 @@ CASES = [
         '    except OSError:\n        raise  # a file that cannot be read now',
         False,
     ),
+    Case(
+        'a backup that fails halfway lets the retention prune an older set',
+        'um backup que falha no meio deixa a poda apagar um conjunto antigo',
+        'enhanced/replace_avatar.py',
+        '    os.environ[keep_name] = str(1 << 30)  # the helper prunes after every file: the retention waits until everything is saved\n',
+        '',
+        False,
+    ),
+    Case(
+        'the run-time files are saved in the same root as the archives',
+        'os arquivos de execução são guardados na mesma raiz dos arquivos de mods',
+        'enhanced/replace_avatar.py',
+        '    return backups_base() / (EDITION_BACKUPS + "_runtime")',
+        '    return backups_base() / EDITION_BACKUPS',
+        False,
+    ),
 ]

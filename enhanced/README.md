@@ -60,8 +60,8 @@ same files, so a build is refused, before anything is written, when it would lea
 avatars together, in the same builder folder. The game must be closed. The build runs in two parts: every avatar is converted first (that is
 what makes its draw filter); then the run-time data files and the DLC packs are made in the work folder and everything is checked (the data
 against those definitive filters, the plugins, the leftovers of an earlier update, what the generator made); only then are the backups
-saved (`backups/enhanced` for the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns it off) and the archives written,
-so a refused build leaves nothing behind. The run-time files are published all together or not at all: when a step fails the earlier ones
+saved (`backups/enhanced` for the archives, `backups/enhanced_runtime` for these files; `--no-backup` turns it off; of each file the 3 newest copies and the very first one stay, `VRC2GTAV_BACKUP_KEEP` changes the 3) and the archives written,
+so a refused build leaves nothing behind. Never copy a plugin by hand without the data files next to it: the plugin and `VToonTrace_profiles.bin` are made together (a plugin newer than the data draws every avatar without its 2nd shadow and the plugin log says `profiles: the 2nd shadow strength is 0 in every slot ...`); run the builder again instead. The run-time files are published all together or not at all: when a step fails the earlier ones
 are put back, and a file that could not be put back is named. The update writes a journal (`.vrc2gtav_publication.json`, beside the files)
 before the first copy, when the swaps begin and when every new file is in place (it names only files of the folder the builder manages, with the
 size and SHA-256 of the new ones: a file somebody put there meanwhile is never removed or overwritten, it is named). A process that dies in the

@@ -364,12 +364,14 @@ class BackupSetTest(PlanFixture):
             real(source, target, label)
 
         with patch.dict(os.environ, {"VRC2GTAV_BACKUP_KEEP": "2"}), contextlib.redirect_stdout(self.output):
-            for text in (b"version one", b"the second version"):
+            # three sets are kept (the two newest and the user's first copy): the fourth is the one that would push the second out, and
+            # it is the one whose second file fails
+            for text in (b"version one", b"the second version", b"the third version"):
                 first.write_bytes(text)
                 replacement.save_backups([first])
                 replacement.deploy_safety_helper.reset_session_for_tests()
             before = self.sets()
-            self.assertEqual(len(before), 2)
+            self.assertEqual(len(before), 3)
             first.write_bytes(b"and yet another version")
             with patch.object(replacement, "copy_with_progress", copy), self.assertRaises(OSError):
                 replacement.save_backups([first, second])
