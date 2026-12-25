@@ -67,7 +67,7 @@ Translúcido      MainForwardAlpha (+ transferência de luz        MainMaterial 
 | Lente da câmera, flag de interior | ScriptHookV (só a lente); interior do stencil e de `globalScalars2.z` | script do ScriptHookV (`vtoon_scene.hpp`); interior do flag do script e do stencil | ver a seção 1 |
 | Umidade (chuva, água) | `gDynamicBakesAndWetness.z` (`more_stuff`, `b5`), `pedPadBefore[0]` (`b13`) | `b7[3].z` e `b9[0]` do desenho do ped, achados comparando dois despejos de cbuffer | mesmo significado, outros registradores |
 | Luzes locais no passe translúcido | um laço sobre a lista de luzes do forward | nenhuma | em aberto |
-| Sombra do sol no passe translúcido | mapa de sombra em cascata amostrado no passe | constante 1 | em aberto |
+| Sombra do sol no passe translúcido | mapa de sombra em cascata amostrado no passe | o `SampleForwardCsmShadow` do Legacy sobre as cascatas do próprio jogo (`vtoon_sunshadow_gen9.hlsli`: quatro cascatas em `t14`, oito amostras, viés pela inclinação), **ligada por padrão** como no Legacy; a chave `translucent_sun_shadow = 0` do ini volta a iluminar o passe com o sol | feito |
 
 Regras práticas:
 - **O núcleo de sombreamento é compartilhado**: uma mudança dentro de `EvaluateLilToonSurface` (ou de qualquer `*_hlsl.hpp` que ele inclui) chega aos dois jogos; uma mudança no overlay, no G-buffer, na máscara, na emissão ou no contorno é de um jogo só.

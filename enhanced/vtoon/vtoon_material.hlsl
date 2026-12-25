@@ -27,6 +27,9 @@ Texture2D<float4> diffuseAtlas : register(t0, space1);
 cbuffer Gen9DrawMatrices : register(b2, space0) { float4 g9DrawMtx[16]; };
 cbuffer Gen9PedConstants : register(b7, space0) { float4 g9PedConst[16]; };
 cbuffer Gen9PedWater     : register(b9, space0) { float4 g9PedWater[18]; };
+#ifdef VTOON_FORWARD
+#include "vtoon_sunshadow_gen9.hlsli"
+#endif
 #endif
 cbuffer Gen9MiscGlobals : register(b5, space0) {
     float4 g9Misc[25];
@@ -496,8 +499,16 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
 #else
     float natAo = 1.0;
 #endif
+#ifdef VTOON_FORWARD
+    // the sun shadow the game's own translucent shader computes (cascades in t14): a see-through garment in shade is no longer sunlit
+    // the function takes derivatives: every pixel runs it, the ini key (bit 1 of unityHair) and the world position only choose its result
+    const float sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz);
+    const float sunShadowFwd = (hasWorldPos && (unityHair & 2u) != 0u) ? sunShadowRaw : 1.0;  // translucent_sun_shadow (ini, default 1)
+#else
+    const float sunShadowFwd = 1.0;
+#endif
     float3 lit = EvaluateLilToonSurface(base*base,n,view,key,sunRgb,ambRgb,
-        1.0,natAo,charLight0.x,charLight0.y,charLight0.z,charLight0.w,charLight1.x,charLight1.y,
+        sunShadowFwd,natAo,charLight0.x,charLight0.y,charLight0.z,charLight0.w,charLight1.x,charLight1.y,
         mask,shadow,m,diffuseAtlas,atlasSampler,3.0,camRight,up,0.0,uv,deriv);
 #ifdef VTOON_FORWARD
     // camera under the water: the lit colour fades with the depth (half value bits in bits 8..22 of layer), the emission below does not
@@ -550,6 +561,10 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     else if (alphaProbe == 2u) result.albedo = float4(max(lit, 0.0), 1.0);                 // the lit colour, alpha forced to 1
     else if (alphaProbe == 3u) result.albedo = float4(texel.a, texel.a, texel.a, 1.0);      // the raw atlas alpha as grey (before alpha_boost)
     else if (alphaProbe == 4u) result.albedo = float4(max(lit, 0.0), saturate(opacity));    // the raw alpha, no opacity compensation
+    else if (alphaProbe == 5u) {  // the sun shadow of the cascades as grey (1 = sun); red where it is not a number, blue where it is exactly 0
+        result.albedo = !isfinite(sunShadowFwd) ? float4(1.0, 0.0, 0.0, 1.0)
+                      : (sunShadowFwd == 0.0 ? float4(0.0, 0.0, 1.0, 1.0) : float4(sunShadowFwd, sunShadowFwd, sunShadowFwd, 1.0));
+    }
 #else
 #ifdef VTOON_PARITY
     // MainPedGBuffer suppresses the second native specular lobe. The shared

@@ -279,6 +279,7 @@ int main() {
         const Opacity flatOff = load("[Global]\r\nflat_light = 0\r\n");
         const Opacity flatHalf = load("[Global]\r\nflat_light = 0.5\r\n");
         const Opacity flatHigh = load("[Global]\r\nflat_light = 7\r\n");
+        const Opacity shadowOff = load("[Global]\r\ntranslucent_sun_shadow = 0\r\n");
         const std::string longRemark(400, 'x');  // far past the 255 characters the value buffers hold
         const Opacity commented = load(("[Global]\r\noutline_scale = 0.5 ; " + longRemark + "\r\n").c_str());
         const Opacity switchedOff = load(("[Global]\r\nrain_wetness = 0 ; " + longRemark + "\r\n").c_str());
@@ -291,6 +292,7 @@ int main() {
         if (commented.outlineScale != 0.5f) return 71;
         if (fresh.rainWetness != 1.f || soaked.rainWetness != 1.5f || dry.rainWetness != 0.f) return 72;
         if (fresh.flatLight != 1.f || bare.flatLight != 1.f || flatOff.flatLight != 0.f || flatHalf.flatLight != 0.5f || flatHigh.flatLight != 1.f) return 75;
+        if (!fresh.translucentSunShadow || !bare.translucentSunShadow || shadowOff.translucentSunShadow) return 99;  // on like the Legacy, off when the ini says 0
         // an ini without the keys means the configuration the parity was tuned with (the overlay sun at 1.00, the light taken from the
         // opaque neighbour), and the struct defaults say the same
         {

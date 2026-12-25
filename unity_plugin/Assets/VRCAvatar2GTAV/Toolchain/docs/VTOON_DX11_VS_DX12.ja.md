@@ -65,7 +65,7 @@ G バッファ(ペド)  MainPedGBuffer がペドのシェーダーを置き換�
 | カメラレンズ、屋内フラグ | ScriptHookV（レンズだけ）。屋内はステンシルと `globalScalars2.z` | ScriptHookV スクリプト（`vtoon_scene.hpp`）。屋内はスクリプトのフラグとステンシル | 1 章を参照 |
 | 濡れ（雨、水） | `gDynamicBakesAndWetness.z`（`more_stuff`、`b5`）、`pedPadBefore[0]`（`b13`） | ペド描画の `b7[3].z` と `b9[0]`。二つの定数バッファのダンプを比べて発見 | 意味は同じでレジスターが違う |
 | 半透明パスのローカルライト | フォワードライトリストのループ | なし | 未対応 |
-| 半透明パスの太陽の影 | パス内でカスケードシャドウマップをサンプル | 定数 1 | 未対応 |
+| 半透明パスの太陽の影 | パス内でカスケードシャドウマップをサンプル | Legacy の `SampleForwardCsmShadow` をゲーム自身のカスケード上で実行（`vtoon_sunshadow_gen9.hlsli`: `t14` の4カスケード、8サンプル、傾斜に応じたバイアス）。Legacy と同じく**既定はオン**。ini の `translucent_sun_shadow = 0` で以前のように太陽光で照らす | 対応済み |
 
 経験則：
 - **シェーディングのコアは共有**です。`EvaluateLilToonSurface`（とそれが include する `*_hlsl.hpp`）の変更は両方のゲームに届き、オーバーレイ・G バッファ・マスク・エミッション・アウトラインの変更はゲームごとです。

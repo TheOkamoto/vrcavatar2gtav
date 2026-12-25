@@ -18,7 +18,7 @@ struct NativeShader {
     UINT64 key{};
     unsigned char bytes[1u << 21]{}; // the game's ped pixel shaders are far bigger than its sun lighting ones
 };
-inline NativeShader nativeShaders[10]{};
+inline NativeShader nativeShaders[24]{};  // the opaque and the translucent ped shaders and the three sun lighting ones, each once
 inline std::atomic<UINT> nativeCount{};
 inline bool dumpNative{};
 inline std::mutex nativeMutex;
@@ -41,7 +41,11 @@ inline void KeepPedShaders(const Graphics& desc, UINT64 vertexKey, UINT64 pixelK
                      (vertexKey == 0x22EA234663622D43ull && pixelKey == 0xD0BD1ED22D8C0CACull) ||
                      (vertexKey == 0x99DE5F26AEA95A46ull && pixelKey == 0x095424E1903F4712ull) ||
                      // the ped vertex shader with a fourth pixel shader that Classify rejects (found in the logs of every run, same mesh)
-                     (vertexKey == 0x65358D10FECB8982ull && pixelKey == 0x630C747CFAEFD6C8ull);
+                     (vertexKey == 0x65358D10FECB8982ull && pixelKey == 0x630C747CFAEFD6C8ull) ||
+                     // the three translucent pairs PassFor() takes as Gen9Pass::Alpha: how the game lights a see-through ped (sun shadow, local lights)
+                     (vertexKey == 0x9B0AF7FD89BA62D7ull && pixelKey == 0x56445B75354D20ECull) ||
+                     (vertexKey == 0x8A5A3862D272986Aull && pixelKey == 0x322AC1288BDB5DF8ull) ||
+                     (vertexKey == 0x033E35DFFC7BC78Dull && pixelKey == 0x808E8A2D050CFF87ull);
     if (!ped) return;
     KeepNativeShader(desc.PS, pixelKey);
     KeepNativeShader(desc.VS, vertexKey);

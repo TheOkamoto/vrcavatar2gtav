@@ -55,7 +55,7 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
     }
     const auto cfg = CurrentOpacity(); // a checked copy: the reload thread may reuse the slot
     lighting.alphaBoost = cfg.boost;
-    lighting.unityHair = (cfg.unityHair ? 1u : 0u) | (UINT(std::round(cfg.flatLight * 255.f)) << 8) |  // bit 0 hair alpha, bits 8..15 flat_light
+    lighting.unityHair = (cfg.unityHair ? 1u : 0u) | (cfg.translucentSunShadow ? 2u : 0u) | (UINT(std::round(cfg.flatLight * 255.f)) << 8) |  // bit 0 hair alpha, bit 1 translucent sun shadow, bits 8..15 flat_light
                          ((cfg.overlayProbe & 31u) << 24);  // bits 24..28: the overlay probe (overlay_probe in the ini)
     {
         const float emissionSeconds = EmissionSeconds();

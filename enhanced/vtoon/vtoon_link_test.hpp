@@ -53,17 +53,24 @@ inline float HalfToFloat(UINT half) {
 }
 
 inline bool CheckNormalMaps(ID3D12Device* device) {
-    // the game's root signature has three descriptor tables; the shaders read the atlas and the game cbuffers: misc and lighting
-    // globals (b5, b6) and, for the wetness of the mask pass, the matrices (b2), ped constants (b7) and water (b9). One table
-    // holds b2..b9 like a ped draw does, the last one a spare cbuffer.
-    D3D12_DESCRIPTOR_RANGE ranges[3]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 8, 2, 0, 0};
-    ranges[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 10, 0, 0};
+    // the game's root signature has exactly three descriptor tables (Extend refuses any other shape); the shaders read the atlas and the
+    // game cbuffers: misc and lighting globals (b5, b6) and, for the wetness of the mask pass, the matrices (b2), ped constants (b7) and
+    // water (b9). Table 0 holds the textures: the atlas and the four sun-shadow cascades (t14); table 1 the cbuffers: b2..b9 like a ped
+    // draw does, a spare one and the sun shadow constants (b16); table 2 the comparison sampler of the cascades (s10, space 1), which
+    // the translucent shader reads the way the game's own does.
+    D3D12_DESCRIPTOR_RANGE textures[2]{}, buffers[3]{}, samplers[1]{};
+    textures[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1, 0};
+    textures[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 14, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+    buffers[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 8, 2, 0, 0};
+    buffers[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 10, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+    buffers[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 16, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+    samplers[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 10, 1, 0};
     D3D12_ROOT_PARAMETER params[3]{};
+    const D3D12_DESCRIPTOR_RANGE* tables[3]{textures, buffers, samplers};
+    const UINT counts[3]{2, 3, 1};
     for (UINT idx = 0; idx < 3; ++idx) {
         params[idx].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[idx].DescriptorTable = {1, &ranges[idx]};
+        params[idx].DescriptorTable = {counts[idx], tables[idx]};
     }
     D3D12_ROOT_SIGNATURE_DESC rootDesc{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> blob, error;

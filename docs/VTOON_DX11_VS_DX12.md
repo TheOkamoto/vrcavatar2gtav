@@ -66,7 +66,7 @@ Translucent      MainForwardAlpha (+ optional light transfer)    MainMaterial wi
 | Camera lens, interior flag | ScriptHookV (lens only); interior from the stencil and `globalScalars2.z` | ScriptHookV script (`vtoon_scene.hpp`); interior from the script flag and the stencil | see section 1 |
 | Wetness (rain, water) | `gDynamicBakesAndWetness.z` (`more_stuff`, `b5`), `pedPadBefore[0]` (`b13`) | `b7[3].z` and `b9[0]` of the ped draw, found by diffing two constant-buffer dumps | same meaning, other registers |
 | Local lights on the translucent pass | a loop over the forward light list | none | open |
-| Sun shadow on the translucent pass | cascaded shadow map sampled in the pass | constant 1 | open |
+| Sun shadow on the translucent pass | cascaded shadow map sampled in the pass | the Legacy's `SampleForwardCsmShadow` on the game's own cascades (`vtoon_sunshadow_gen9.hlsli`: four cascades in `t14`, eight taps, slope-scaled bias), **on by default** like the Legacy; the ini key `translucent_sun_shadow = 0` lights the pass with the sun again | done |
 
 Rules of thumb:
 - **The shading core is shared**, so a change inside `EvaluateLilToonSurface` (or any `*_hlsl.hpp` it includes) reaches both games; a change in the overlay, the G-buffer, the mask, the emission or the outline is per game.
