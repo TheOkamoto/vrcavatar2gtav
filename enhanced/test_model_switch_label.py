@@ -49,6 +49,7 @@ class LabelTest(unittest.TestCase):
         self.assertIn('"modelo %d/%d %s%s foto %d/%d %s"', text)  # squeeze() turns the double spaces of the label into one
         for protagonist in ('return " (Michael)";', 'return " (Franklin)";', 'return " (Trevor)";'):
             self.assertIn(protagonist, text)
+        self.assertIn('!_stricmp(name, "player_zero")', text)  # the model names are case-insensitive, so is the character note
         self.assertIn('shot.face ? "rosto" : "corpo"', text)
 
     def test_label_stays_in_static_storage_and_goes_away_after_the_photos(self):
@@ -65,8 +66,10 @@ class LabelTest(unittest.TestCase):
 
 class ShippedIniTest(unittest.TestCase):
     def test_default_models_are_the_six_avatars_with_the_mafuyu_as_dave(self):
-        models = re.search(r"(?m)^models=([^;\r\n]*)", SWITCH_INI).group(1).replace(" ", "").split(",")
+        line = re.search(r"(?m)^models=(.*)$", SWITCH_INI).group(1).strip()
+        models = line.replace(" ", "").split(",")
         self.assertEqual(models, ["player_zero", "player_one", "player_two", "ig_denise", "ig_amandatownley", "ig_davenorton"])
+        self.assertNotIn(";", line)  # ReadValue refuses a value whose RAW length (comment included) reaches 255 characters: no comment on this line
 
 
 if __name__ == "__main__":

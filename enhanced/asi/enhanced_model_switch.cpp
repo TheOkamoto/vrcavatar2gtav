@@ -185,9 +185,10 @@ void DrawLabel() {
 
 // The three protagonists say who they are next to the model name.
 const char* CharacterOf(const char* name) {
-    if (!strcmp(name, "player_zero")) return " (Michael)";
-    if (!strcmp(name, "player_one")) return " (Franklin)";
-    if (!strcmp(name, "player_two")) return " (Trevor)";
+    // the model names are case-insensitive (JoaatLower), so is this
+    if (!_stricmp(name, "player_zero")) return " (Michael)";
+    if (!_stricmp(name, "player_one")) return " (Franklin)";
+    if (!_stricmp(name, "player_two")) return " (Trevor)";
     return "";
 }
 

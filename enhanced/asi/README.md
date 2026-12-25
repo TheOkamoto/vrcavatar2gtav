@@ -56,4 +56,4 @@ hides the radar and HUD every frame and keeps the ped still and invincible durin
 
 Test run with photos: `tools\handoff\enhanced\testar_asi.bat <name>` (outside the repo, in the work folder) deploys the ASI and ini, launches
 the game once, saves one photo per shot to `videos\<name>_fotos` and removes the ini afterwards so normal play is untouched.
-Known limits: scripted story phone calls still appear; there is no model-name text inside the game.
+Known limits: scripted story phone calls still appear. Every frame of a shot carries a label at the top left (`modelo 3/6  player_two (Trevor)  foto 2/4  rosto`, a little below the overlay of the capture tools) so a photo or a video frame says which model and which scene it shows.

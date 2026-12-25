@@ -882,4 +882,12 @@ CASES = [
         '    return backups_base() / EDITION_BACKUPS',
         False,
     ),
+    Case(
+        'the test ASI counts as plugin source',
+        'o ASI de teste conta como fonte dos plugins',
+        'enhanced/plugin_manifest.py',
+        '    if name in TEST_TOOLS:\n        return False\n',
+        '    if False:\n        return False\n',
+        False,
+    ),
 ]

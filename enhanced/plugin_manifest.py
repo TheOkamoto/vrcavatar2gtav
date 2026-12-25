@@ -46,6 +46,9 @@ BUILD_VARIABLES = ("VTOON_PACKAGE", "VTOON_PED_NAME", "VTOON_EXTRA_PED", "VTOON_
 # what of the source folders enters a plugin: the code, the scripts that compile it and the generators whose output is compiled in
 COMPILED_SUFFIXES = (".cpp", ".hpp", ".h", ".hlsl", ".hlsli", ".bat")
 COMPILED_NAMES = ("vtoon_gen9_profiles.py", "neutral_package.py")
+# the folders above also hold the test tools: the ASI that switches the model and takes the photos, its build script and its watcher. No plugin is
+# made of them, so changing one of them leaves the plugins up to date (before, it forced two rebuilds of 6 MB of binaries for nothing)
+TEST_TOOLS = ("enhanced_model_switch.cpp", "build_model_switch.bat", "watch_enhanced.bat")
 STAMP_FIELDS = ("name", "sha256", "size", "format", "trees", "dirty", "environment")
 
 
@@ -246,6 +249,8 @@ def update_locked(source, folder, repo=REPO):
 
 def enters_plugin(path):
     name = path.rsplit("/", 1)[-1]
+    if name in TEST_TOOLS:
+        return False
     return name in COMPILED_NAMES or (name.endswith(COMPILED_SUFFIXES) and "_test." not in name and "_test_" not in name)
 
 
