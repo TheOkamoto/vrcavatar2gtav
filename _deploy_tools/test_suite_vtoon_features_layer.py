@@ -835,6 +835,17 @@ def _shadow_model_checks(print_status_result) -> bool:
         dark = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.5, 0.4, 0.45, 1.0), "_Shadow2ndColor": (0.3, 0.2, 0.25, 1.0)}, "floats": {}}, slot_kind)
         passed &= all(second <= first + 1e-9 for first, second in zip(light["shadow_color"], light["shadow_2nd_color"]))
         passed &= dark["shadow_2nd_color"] == tuple(pow(channel, 2.2) for channel in (0.3, 0.2, 0.25))  # a dark 1st shadow keeps the author's 2nd untouched
+        # a light 1st with a 2nd that is already darker than the replacement: the author's 2nd (the Unity colour) is kept, not darkened again
+        dark_second = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.95, 0.95, 1.0), "_Shadow2ndColor": (0.3, 0.2, 0.25, 1.0)}, "floats": {}}, slot_kind)
+        passed &= dark_second["shadow_2nd_color"] == tuple(pow(channel, 2.2) for channel in (0.3, 0.2, 0.25))
+        # the 3rd shadow follows the replaced 1st: never lighter than it in any channel; one that is not lighter is left alone; none (alpha 0) stays none
+        third_light = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.93, 0.94, 1.0), "_Shadow3rdColor": (0.95, 0.92, 0.94, 1.0)}, "floats": {}}, slot_kind)
+        third_dark = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.93, 0.94, 1.0), "_Shadow3rdColor": (0.3, 0.2, 0.25, 0.6)}, "floats": {}}, slot_kind)
+        third_none = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.93, 0.94, 1.0)}, "floats": {}}, slot_kind)
+        passed &= all(third <= first + 1e-9 for first, third in zip(third_light["shadow_color"], third_light["shadow_3rd_color"][:3]))
+        passed &= third_light["shadow_3rd_color"][3] == 1.0 and third_dark["shadow_3rd_color"][3] == 0.6
+        passed &= all(abs(third - pow(channel, 2.2)) < 1e-9 for third, channel in zip(third_dark["shadow_3rd_color"][:3], (0.3, 0.2, 0.25)))
+        passed &= third_none["shadow_3rd_color"] == (0.0, 0.0, 0.0, 0.0)
     # the default border colour is lilToon's (1, 0.1, 0): it tints by lightening, so it keeps almost nothing in green and blue
     border = plain_slot["shadow_border_color"]
     passed &= border[0] == 1.0 and border[1] < 0.01 and border[2] == 0.0 and "mat.shadowBorderColor[1] = 0.0063f;" in config

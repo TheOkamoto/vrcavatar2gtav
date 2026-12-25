@@ -383,6 +383,7 @@ def build_vtoon_slot_from_mat(
     use_shadow = floats.get("_UseShadow", 1.0) >= 0.5
     raw_shadow_col = _color_lin("_ShadowColor", (0.92, 0.80, 0.83)) if use_shadow else (1.0, 1.0, 1.0)
     raw_shadow2_col = _color_lin("_Shadow2ndColor", (0.85, 0.76, 0.84)) if use_shadow else (1.0, 1.0, 1.0)
+    author_first_col = raw_shadow_col  # the author's 1st shadow colour, before the skin calibration below may replace it
     # lilToon `_Shadow2ndColor.a` is the strength of the 2nd shadow (alpha 0 switches it off); a material without the property
     # uses the shader default, alpha 1
     shadow2_alpha = float((colors.get("_Shadow2ndColor") or (1.0, 1.0, 1.0, 1.0))[3]) if use_shadow else 1.0
@@ -417,11 +418,13 @@ def build_vtoon_slot_from_mat(
         # default above only covers a missing value
         if min(raw_shadow_col) > 0.78:
             skin_shadow_col = (0.84, 0.68, 0.69)
-            # the 2nd shadow keeps the author's 2nd / 1st relation: left untouched it would end up LIGHTER than the replaced 1st
-            raw_shadow2_col = tuple(
-                calibrated * min(1.0, second / max(first, 1e-4))
-                for calibrated, first, second in zip(skin_shadow_col, raw_shadow_col, raw_shadow2_col)
-            )
+            # the 2nd shadow keeps the author's 2nd / 1st relation: left untouched it would end up LIGHTER than the replaced 1st; a 2nd
+            # that is not lighter than it in any channel is already what the author made (the Unity colour) and stays as it is
+            if any(second > calibrated for calibrated, second in zip(skin_shadow_col, raw_shadow2_col)):
+                raw_shadow2_col = tuple(
+                    calibrated * min(1.0, second / max(first, 1e-4))
+                    for calibrated, first, second in zip(skin_shadow_col, raw_shadow_col, raw_shadow2_col)
+                )
             raw_shadow_col = skin_shadow_col
         light_min = max(floats.get("_LightMinLimit", 0.08), 0.20)
         light_max = min(floats.get("_LightMaxLimit", 1.0), 0.78)
@@ -522,6 +525,13 @@ def build_vtoon_slot_from_mat(
         **vtoon_matcap2nd.matcap2nd_fields_from_mat(parsed_mat),
         **vtoon_glitter.glitter_fields_from_mat(parsed_mat),
     }
+    third_col = slot_dict["shadow_3rd_color"]
+    if raw_shadow_col != author_first_col and any(third > calibrated for calibrated, third in zip(raw_shadow_col, third_col)):
+        # a replaced 1st shadow: a 3rd that would end up lighter than it keeps its relation to it, as the 2nd does; one that is not stays the Unity colour
+        slot_dict["shadow_3rd_color"] = tuple(
+            calibrated * min(1.0, third / max(first, 1e-4))
+            for calibrated, first, third in zip(raw_shadow_col, author_first_col, third_col)
+        ) + (third_col[3],)
     if override_params:
         slot_dict.update(override_params)
     return slot_dict

@@ -590,15 +590,24 @@ def deploy_candidate_archives(
     return candidates
 
 
-def preflight_deploy(requested_peds: Optional[Sequence[str]] = None, forced_peds: Optional[Sequence[str]] = None) -> None:
-    """Everything a deploy can refuse, checked once and up front: the protagonist guard and the worst-case backup space."""
+def preflight_deploy(
+    requested_peds: Optional[Sequence[str]] = None,
+    forced_peds: Optional[Sequence[str]] = None,
+    defer_space_without_backup: bool = False,
+) -> None:
+    """Everything a deploy can refuse, checked once and up front: the protagonist guard and the worst-case backup space.
+
+    `defer_space_without_backup` is for a caller that knows no ped yet but names them to the very next check (the command-line build):
+    without a backup it leaves the room to that check. Any other call that names no ped is a full deploy, which repacks every
+    archive, so the room for all of them is checked whether or not a backup is made."""
     deploy_safety_helper.start_independent_operation()
     preflight_protagonist_guard()
     if not project_paths.has_project_config_file():
         return
-    # without a backup the worst case (every registered ped) is not a need of this run: only the peds it names count, and with none named
-    # the checks that know the peds (here with them, then `backup_destinations_before_build`) make the sum
-    if not deploy_safety_helper.space_already_checked() and (deploy_safety_helper.backup_enabled() or _normalized_peds(requested_peds)):
+    # without a backup the worst case (every registered ped) is not a need of a run that names its peds: only those count
+    if not deploy_safety_helper.space_already_checked() and (
+        deploy_safety_helper.backup_enabled() or _normalized_peds(requested_peds) or not defer_space_without_backup
+    ):
         candidates = deploy_candidate_archives(requested_peds, forced_peds)
         if not deploy_safety_helper.backup_enabled():
             candidates = _requested_destinations(requested_peds, forced_peds) or candidates

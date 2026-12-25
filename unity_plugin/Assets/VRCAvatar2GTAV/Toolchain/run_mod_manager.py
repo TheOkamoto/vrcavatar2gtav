@@ -1243,8 +1243,15 @@ def main() -> None:
         import repack_and_deploy_everything as repack_guard
 
         deploy_safety_helper.begin_operation()  # one command-line run = one operation
+        builds_one_ped = bool(  # `--npc` with a source builds that one ped, which names it to its own check; every other run here is a full deploy
+            parsed_arguments.npc
+            and (parsed_arguments.unity_scene or parsed_arguments.avatar_zip or parsed_arguments.unity_project)
+            and parsed_arguments.character is None
+            and not parsed_arguments.deploy_only
+            and not parsed_arguments.all_npcs
+        )
         try:
-            repack_guard.preflight_deploy()
+            repack_guard.preflight_deploy(defer_space_without_backup=builds_one_ped)
         except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
             print(guard_error, flush=True)
             sys.exit(1)

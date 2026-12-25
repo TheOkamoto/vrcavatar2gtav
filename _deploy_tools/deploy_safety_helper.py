@@ -220,11 +220,15 @@ def _write_manifest(set_dir: Path, files_map: Dict[str, Dict[str, object]], keep
         except (OSError, ValueError):
             pass
     payload = {"created": created_stamp, "files": files_map}
-    temp_path = Path(set_dir) / (MANIFEST_NAME + ".tmp")
-    temp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    if old_times is not None:
-        os.utime(temp_path, ns=old_times)  # the replace carries the time along: the set is never seen as new, not even for a moment
-    os.replace(temp_path, manifest_path)
+    temp_path = Path(set_dir) / f".{MANIFEST_NAME}.tmp.{os.getpid()}"  # one name per process, and the shape of a copy's temporary: the clean-up sweeps a leftover
+    try:
+        temp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        if old_times is not None:
+            os.utime(temp_path, ns=old_times)  # the replace carries the time along: the set is never seen as new, not even for a moment
+        os.replace(temp_path, manifest_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def _relative_key(game_file: Path, gtav_root: Path) -> str:
@@ -292,6 +296,15 @@ def _drop_dead_first_copy(set_dir: Path) -> None:
     shutil.rmtree(set_dir, ignore_errors=True)
 
 
+def _creation_order(set_dir: Path) -> tuple:
+    """Order a set was created in, from its name alone: the stamp, then the number `_claim_new_set` adds when two runs begin in the
+    same second (the one with no number came first)."""
+    stamp_length = len("deploy_00000000_000000")
+    set_name = Path(set_dir).name
+    extra_part = set_name[stamp_length + 1:]
+    return set_name[:stamp_length], int(extra_part) if extra_part.isdigit() else 0
+
+
 def _prune_old_sets(backups_root: Path, current_set: Path) -> None:
     """Per-file retention: of each archive the newest `VRC2GTAV_BACKUP_KEEP` copies stay, and so does its first copy (the user's own
     mod from before the tool touched it). Every other copy is deleted by itself, so an archive that never changes (copied once,
@@ -315,7 +328,7 @@ def _prune_old_sets(backups_root: Path, current_set: Path) -> None:
     for file_key, set_dirs in holders.items():
         stays = set_dirs[:keep_count]
         stays.append(set_dirs[-1])  # the first copy ever made of this file (by the time the manifest was last written)
-        stays.append(min(set_dirs, key=lambda item: item.name[:len("deploy_00000000_000000")]))  # and by the name, which is the moment the set was created
+        stays.append(min(set_dirs, key=_creation_order))  # and by the name, which is the moment the set was created
         for set_dir in set_dirs:
             if set_dir not in stays and set_dir.name != current_name:
                 stale.setdefault(set_dir.name, []).append(file_key)
@@ -539,6 +552,7 @@ def backup_before_install(
         )
     if _session_dir is None or not (_session_dir / SET_MARKER_NAME).is_file():  # a set another run removed is claimed again
         _session_dir = _claim_new_set(backups_root)
+        _session_entries.pop(str(_session_dir), None)  # a set that comes back under the name of the removed one (same second) holds none of what that one listed
     backup_file = _session_dir / rel_key
     backup_file.parent.mkdir(parents=True, exist_ok=True)
     print(project_i18n.translate("deploy.backup_start", name=rel_key, path=backup_file), flush=True)

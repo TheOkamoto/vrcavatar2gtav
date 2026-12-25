@@ -245,7 +245,7 @@ def check_deploy_protagonist_guard(tmp_root: Path) -> bool:
         and "preflight_protagonist_guard()" in (tools_dir / "restore_vanilla_helper.py").read_text(encoding="utf-8")
         and Path(npc_registry_helper.__file__).read_text(encoding="utf-8").count("sync_nested_players_archive(") >= 3  # def + props + no-props
         and "sync_nested_players_archive(" in (tools_dir / "restore_vanilla_helper.py").read_text(encoding="utf-8")
-        and _appears_before(tools_dir / "universal_gtav_cli.py", "preflight_deploy()", "if parsed.restore_all")  # once, up front
+        and _appears_before(tools_dir / "universal_gtav_cli.py", "preflight_deploy(defer_space_without_backup=True)", "if parsed.restore_all")  # once, up front
         and _appears_before(tools_dir / "restore_vanilla_helper.py", "repack_guard.preflight_deploy(requested)", "restored_plan: List[tuple] = []")
         and _appears_before(tools_dir / "setup_first_run.py", "start_independent_operation()", "assert_protagonists_safe(")  # the menu's option 6
         and _appears_before(tools_dir / "run_mod_manager.py", "deploy_safety_helper.end_operation(keep_no_backup=", "        run_interactive_menu()")
@@ -517,7 +517,7 @@ def check_batch_backup_and_space_scope(tmp_root: Path) -> bool:
         (npc_registry_helper, "load_npc_registry", lambda *_args, **_kwargs: {"npcs": {}}),
         (npc_registry_helper, "discover_npc_location", lambda *_args, **_kwargs: location),
         (npc_registry_helper, "get_npc_staging_paths", lambda ped_name, *_args, **_kwargs: {"outer_game_rpf": destination_of[ped_name], "outer_rpf_name": destination_of[ped_name].name}),
-        (deploy_safety_helper, "assert_backup_space", lambda *_args, **_kwargs: space_checks.append(1)),
+        (deploy_safety_helper, "assert_backup_space", lambda *args, **_kwargs: space_checks.append(sorted(Path(item).name for item in args[0]))),
     ])
     os.environ.pop(deploy_safety_helper.SPACE_CHECKED_ENV, None)
     try:
@@ -544,6 +544,26 @@ def check_batch_backup_and_space_scope(tmp_root: Path) -> bool:
         deploy_safety_helper.begin_operation()
         repack_helper.preflight_deploy(["ig_a"])  # one ped: no batch, its own build re-checks later, so nothing is marked
         single_marks_nothing = not deploy_safety_helper.space_already_checked()
+
+        # --no-backup: a full deploy (no ped named: deploy only, the menu, all NPCs) repacks every archive, so the room for all of them is still
+        # checked; only the command line, which names its peds to the very next check, defers; a run that names its peds checks just those
+        deploy_safety_helper.end_operation()
+        deploy_safety_helper.begin_operation()
+        deploy_safety_helper.disable_backup()
+        space_checks.clear()
+        repack_helper.preflight_deploy()
+        full_deploy_checked = space_checks == [["x64v.rpf"]]
+        space_checks.clear()
+        repack_helper.preflight_deploy(defer_space_without_backup=True)
+        deferred_without_peds = not space_checks
+        repack_helper.preflight_deploy(["ig_a"])
+        named_peds_only = space_checks == [["x64e.rpf"]]
+        deploy_safety_helper.end_operation()
+        deploy_safety_helper.begin_operation()  # with a backup the room is always checked, deferred or not
+        space_checks.clear()
+        repack_helper.preflight_deploy(defer_space_without_backup=True)
+        backup_run_checked = space_checks == [["x64v.rpf"]]
+        scope_without_backup_holds = full_deploy_checked and deferred_without_peds and named_peds_only and backup_run_checked
     finally:
         deploy_safety_helper.end_operation()
         os.environ.pop(deploy_safety_helper.SPACE_CHECKED_ENV, None)
@@ -559,7 +579,7 @@ def check_batch_backup_and_space_scope(tmp_root: Path) -> bool:
     return print_status_result(
         i18n.translate("tests.deploy_batch_backup_scope"),
         parent_backed_up_both and slot_env_inherited and slot_adds_nothing and single_rechecks_after_extraction
-        and single_marks_nothing and under_shared_lock,
+        and single_marks_nothing and under_shared_lock and scope_without_backup_holds,
     )
 
 
@@ -1448,6 +1468,7 @@ def check_backup_retention_and_env(tmp_root: Path) -> bool:
     finally:
         deploy_safety_helper.os.utime = real_utime
     passed &= (first_set / "manifest.json").read_text(encoding="utf-8") == old_manifest_text and (first_set / "manifest.json").stat().st_mtime_ns == old_manifest_time
+    passed &= not any(first_set.glob("*manifest.json.tmp*"))  # the failed write left no temporary behind
     # the build's own space check stays on with --no-backup, and the refusal then does not tell the user to use --no-backup
     repack_text = (Path(__file__).resolve().parent / "repack_and_deploy_everything.py").read_text(encoding="utf-8")
     build_check = repack_text[repack_text.index("def backup_destinations_before_build"):repack_text.index("def install_archive_to_game")]
@@ -1488,8 +1509,20 @@ def check_backup_retention_and_env(tmp_root: Path) -> bool:
     shutil.rmtree(only_set)
     third_file = game_dir / "x64g.rpf"
     third_file.write_bytes(b"ORIG_G")
-    deploy_safety_helper.backup_before_install(third_file, race_root, game_dir, plain_copier)
+    real_claim = deploy_safety_helper._claim_new_set
+
+    def claim_same_name(_root: Path) -> Path:  # the removed set comes back within the same second, under the same name
+        only_set.mkdir()
+        (only_set / deploy_safety_helper.SET_MARKER_NAME).write_text(deploy_safety_helper.SET_MARKER_TEXT, encoding="utf-8")
+        return only_set
+
+    deploy_safety_helper._claim_new_set = claim_same_name
+    try:
+        deploy_safety_helper.backup_before_install(third_file, race_root, game_dir, plain_copier)
+    finally:
+        deploy_safety_helper._claim_new_set = real_claim
     passed &= len(deploy_safety_helper._list_backup_sets(race_root)) == 1
+    passed &= sorted(real_read(only_set) or {}) == ["x64g.rpf"]  # it lists what it holds, not what the removed set held
     deploy_safety_helper.reset_session_for_tests()
     # the first copy is also the set CREATED first (by name), even when another set's manifest is older than the first one's
     order_root = tmp_root / "retention_per_file" / "order"
@@ -1504,14 +1537,26 @@ def check_backup_retention_and_env(tmp_root: Path) -> bool:
     finally:
         os.environ.pop(deploy_safety_helper.BACKUP_KEEP_ENV, None)
     passed &= (original_set / "mods" / "x64v.rpf").read_bytes() == b"ORIGINAL"
-    # edge values of the number of copies kept, and the exact text of the build's space logic without a backup
+    # sets made in the same second: the first copy is the set with no number, then 2, then 3 (not whichever the list shows first)
+    tie_root = tmp_root / "retention_per_file" / "tie"
+    first_made = make_set_in(tie_root, "deploy_20260101_000000", {"mods/x64v.rpf": b"FIRST"}, 50)
+    make_set_in(tie_root, "deploy_20260101_000000_2", {"mods/x64v.rpf": b"SECOND"}, 40)
+    make_set_in(tie_root, "deploy_20260101_000000_3", {"mods/x64v.rpf": b"THIRD"}, 60)
+    make_set_in(tie_root, "deploy_20260105_000000", {"mods/x64v.rpf": b"MOD5"}, 20)
+    tie_newest = make_set_in(tie_root, "deploy_20260106_000000", {"mods/x64v.rpf": b"MOD6"}, 10)
+    os.environ[deploy_safety_helper.BACKUP_KEEP_ENV] = "2"
+    try:
+        deploy_safety_helper._prune_old_sets(tie_root, tie_newest)
+    finally:
+        os.environ.pop(deploy_safety_helper.BACKUP_KEEP_ENV, None)
+    passed &= (first_made / "mods" / "x64v.rpf").is_file() and (first_made / "mods" / "x64v.rpf").read_bytes() == b"FIRST"
+    # edge values of the number of copies kept
     os.environ[deploy_safety_helper.BACKUP_KEEP_ENV] = "0"
     keep_zero_is_one = deploy_safety_helper._backup_keep_count() == 1
     os.environ[deploy_safety_helper.BACKUP_KEEP_ENV] = "abc"
     keep_bad_is_default = deploy_safety_helper._backup_keep_count() == 3
     os.environ.pop(deploy_safety_helper.BACKUP_KEEP_ENV, None)
     passed &= keep_zero_is_one and keep_bad_is_default
-    passed &= "_requested_destinations(requested_peds, forced_peds) or candidates" in repack_text and "or _normalized_peds(requested_peds)" in repack_text
     return print_status_result(i18n.translate("tests.deploy_backup_per_file_and_env"), passed)
 
 
