@@ -46,6 +46,14 @@ enum class Native : uint64_t {
     LoadingScreen     = 0x10D0A8F259E93EC9ull,  // IS_LOADING_SCREEN_ACTIVE
     SwitchInProgress  = 0xD9D2CFFF49FAB35Full,  // IS_PLAYER_SWITCH_IN_PROGRESS
     EntityExists      = 0x7239B21A38F536BAull,  // DOES_ENTITY_EXIST
+    // The label of the photo being taken: the same seven calls, with the same hashes, as the Legacy autotest (u2r_animator_autotest.hpp).
+    SetTextFont       = 0x66E0276CC5F6B9DAull,
+    SetTextScale      = 0x07C837F9A01C34C9ull,
+    SetTextColour     = 0xBE6B23FFA53FB442ull,
+    SetTextOutline    = 0x2513DFB0FB8400FEull,
+    BeginTextDisplay  = 0x25FBB336DF1804CBull,  // BEGIN_TEXT_COMMAND_DISPLAY_TEXT
+    AddTextPlayerName = 0x6C188BE134E074AAull,  // ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME: puts the string itself in the text
+    EndTextDisplay    = 0xCD015E5BB0D96A57ull,  // END_TEXT_COMMAND_DISPLAY_TEXT
 };
 
 struct ShvApi {
@@ -157,6 +165,40 @@ uint64_t* Call(Native id, Args... args) {
     return shv.nativeCall();
 }
 
+// The photo being taken, top left, so a screenshot or a video frame says which model and which scene it shows (the Legacy autotest does the same).
+// The text lives in static storage: the native keeps the pointer until the frame is drawn. It sits below the top-left block of the screen, where
+// the overlay of the capture tools prints its numbers and the game shows its subtitle and help boxes (a label there is printed over them).
+char shotLabel[128] = {};
+char modelName[48] = {};
+int modelIndex = 0, modelCount = 0;
+
+void DrawLabel() {
+    if (!shotLabel[0]) return;
+    Call(Native::SetTextFont, 0);
+    Call(Native::SetTextScale, 0.0f, 0.45f);
+    Call(Native::SetTextColour, 255, 235, 90, 255);
+    Call(Native::SetTextOutline);
+    Call(Native::BeginTextDisplay, "STRING");
+    Call(Native::AddTextPlayerName, shotLabel);
+    Call(Native::EndTextDisplay, 0.012f, 0.19f, 0);
+}
+
+// The three protagonists say who they are next to the model name.
+const char* CharacterOf(const char* name) {
+    if (!strcmp(name, "player_zero")) return " (Michael)";
+    if (!strcmp(name, "player_one")) return " (Franklin)";
+    if (!strcmp(name, "player_two")) return " (Trevor)";
+    return "";
+}
+
+void SetModelForLabel(int index, int count, const wchar_t* name) {
+    modelIndex = index;
+    modelCount = count;
+    size_t length = 0;
+    for (; name[length] && length + 1 < sizeof(modelName); ++length) modelName[length] = name[length] < 128 ? static_cast<char>(name[length]) : '_';
+    modelName[length] = 0;
+}
+
 // Test sessions run with the police off from start to finish: the airport is restricted and a wanted level breaks the scenes.
 void PoliceOff() {
     auto who = Call(Native::PlayerId);
@@ -173,6 +215,7 @@ void Wait(DWORD ms) {
     const ULONGLONG until = GetTickCount64() + ms;
     do {
         PoliceOff();
+        DrawLabel();
         shv.scriptWait(0);
     } while (GetTickCount64() < until);
 }
@@ -240,6 +283,8 @@ void RunShots() {
     const uint32_t player = who ? static_cast<uint32_t>(*who) : 0;
     Call(Native::SetMaxWanted, 0);  // no police in the test scenes
     const bool keepInvincible = GetPrivateProfileIntW(L"switch", L"invincible", 1, iniPath) != 0;
+    int total = 0;
+    for (Shot probe; total < 16 && ReadShot(total + 1, probe);) ++total;
     for (int index = 1; index <= 16; ++index) {
         if (!ReadShot(index, shot)) {
             if (index == 1) Log("No usable [shot1] place in the ini: stopping");
@@ -253,6 +298,8 @@ void RunShots() {
         ped = result ? static_cast<uint32_t>(*result) : 0;
         if (!ped) { Log("Shot %d skipped: no ped", index); continue; }
         Log("Shot %d: place %.2f %.2f %.2f heading %.0f frame=%s", index, shot.x, shot.y, shot.z, shot.heading, shot.face ? "face" : "body");
+        snprintf(shotLabel, sizeof(shotLabel), "modelo %d/%d  %s%s  foto %d/%d  %s", modelIndex, modelCount, modelName, CharacterOf(modelName), index, total,
+                 shot.face ? "rosto" : "corpo");
         const bool samePlace = StandsAt(ped, shot);
         if (!samePlace) Call(Native::FreezePosition, ped, false);  // a ped frozen by the previous shot would hang in the air at the new place
         Call(Native::SetClockTime, hour, 0, 0);
@@ -308,6 +355,7 @@ void RunShots() {
         }
         ++shots;
     }
+    shotLabel[0] = 0;  // the label belongs to the photos
     Call(Native::RenderScriptCams, false, false, 0, true, false);
     if (cam) Call(Native::DestroyCam, cam, false);
     Call(Native::DisplayRadar, true);
@@ -413,6 +461,7 @@ void SwitchOnce() {
         const uint32_t hash = ModelHash(names[index]);
         if (!hash) { Log("Model %d/%d %ls skipped: unreadable name", index + 1, count, names[index]); continue; }
         Log("Model %d/%d: %ls hash=0x%08X", index + 1, count, names[index], hash);
+        SetModelForLabel(index + 1, count, names[index]);
         if (SwitchTo(hash, player)) { RunShots(); ++done; }
     }
     if (done) Log("Success: %d of %d model(s) done", done, count);
