@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -54,6 +55,19 @@ enum class Native : uint64_t {
     BeginTextDisplay  = 0x25FBB336DF1804CBull,  // BEGIN_TEXT_COMMAND_DISPLAY_TEXT
     AddTextPlayerName = 0x6C188BE134E074AAull,  // ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME: puts the string itself in the text
     EndTextDisplay    = 0xCD015E5BB0D96A57ull,  // END_TEXT_COMMAND_DISPLAY_TEXT
+    // Running shots, the same four natives with the same hashes as the Legacy autotest (u2r_animator_autotest.hpp: `move = run`, `follow = 1`).
+    GoStraightToCoord = 0xD76B57B44F1E6F8Bull,  // TASK_GO_STRAIGHT_TO_COORD
+    ClearPedTasks     = 0xE1EF3C1216AFF2CDull,  // CLEAR_PED_TASKS
+    AttachCamToEntity = 0xFEDB7D269E8C60E3ull,
+    PointCamAtEntity  = 0x5640BFF86B16E8DCull,
+    // Martin Madrazo's men hunt the player in Los Santos in this save and walk into the frames (the Legacy test save is another one, it has no
+    // such natives). DELETE_PED has the hash of the Legacy autotest (u2r_autotest_actors.hpp); the other three are the documented ones, checked by the log.
+    DeletePed         = 0x9614299DCB53E54Bull,
+    SetAsMissionEntity = 0xAD738C3085FE7E11ull,  // SET_ENTITY_AS_MISSION_ENTITY
+    RelationshipBetweenPeds = 0xEBA5AD3A0EAF7121ull,  // GET_RELATIONSHIP_BETWEEN_PEDS
+    EntityModel       = 0x9F47B058362C84B5ull,  // GET_ENTITY_MODEL
+    VehiclePedIsIn    = 0x9A9112A0FE9A4713ull,  // GET_VEHICLE_PED_IS_IN: with the second argument true, the last vehicle even when the ped got out of it
+    DeleteVehicle     = 0xEA386986E786A54Full,
 };
 
 struct ShvApi {
@@ -63,6 +77,7 @@ struct ShvApi {
     void (*nativeInit)(uint64_t);
     void (*nativePush64)(uint64_t);
     uint64_t* (*nativeCall)();
+    int (*worldGetAllPeds)(int*, int);  // the handles of the peds of the world; optional (the test still runs without it)
 
     bool Bind() {
         HMODULE dll = GetModuleHandleW(L"ScriptHookV.dll");
@@ -78,6 +93,7 @@ struct ShvApi {
         bind(nativeInit, "?nativeInit@@YAX_K@Z", "nativeInit");
         bind(nativePush64, "?nativePush64@@YAX_K@Z", "nativePush64");
         bind(nativeCall, "?nativeCall@@YAPEA_KXZ", "nativeCall");
+        bind(worldGetAllPeds, "?worldGetAllPeds@@YAHPEAHH@Z", "worldGetAllPeds");
         return scriptRegister && scriptWait && nativeInit && nativePush64 && nativeCall;
     }
 };
@@ -157,6 +173,7 @@ inline uint64_t Slot(bool value) { return value ? 1 : 0; }
 inline uint64_t Slot(int value) { return static_cast<uint64_t>(static_cast<int64_t>(value)); }
 inline uint64_t Slot(uint32_t value) { return value; }
 inline uint64_t Slot(const char* value) { return reinterpret_cast<uint64_t>(value); }
+inline uint64_t Slot(int* value) { return reinterpret_cast<uint64_t>(value); }  // DELETE_PED takes the address of the handle
 
 template<class... Args>
 uint64_t* Call(Native id, Args... args) {
@@ -201,7 +218,48 @@ void SetModelForLabel(int index, int count, const wchar_t* name) {
 }
 
 // Test sessions run with the police off from start to finish: the airport is restricted and a wanted level breaks the scenes.
+// The enemies of the player (Martin Madrazo's men hunt Michael and Trevor in this save: the red dots of the map) walk into the frames and into the run.
+// Every half second the peds of the world are listed and the ones that dislike or hate the player are deleted, wherever they are; the other peds stay.
+void ClearHunters() {
+    static ULONGLONG next = 0, report = 0;
+    static int removed = 0;
+    if (!shv.worldGetAllPeds || GetTickCount64() < next) return;
+    next = GetTickCount64() + 500;
+    auto me = Call(Native::PlayerPedId);
+    const int player = me ? static_cast<int>(*me) : 0;
+    int peds[256];
+    const int count = (std::min)(shv.worldGetAllPeds(peds, 256), 256);  // parentheses: windows.h defines a min macro
+    int hostile = 0;
+    auto mine = Call(Native::VehiclePedIsIn, player, false);
+    const int playerVehicle = mine ? static_cast<int>(*mine) : 0;  // never the car the player sits in
+    for (int index = 0; index < count; ++index) {
+        int handle = peds[index];
+        if (!handle || handle == player) continue;
+        auto relation = Call(Native::RelationshipBetweenPeds, handle, player);
+        const int feeling = relation ? static_cast<int>(*relation) : 255;  // 0 companion, 1 respect, 2 like, 3 neutral, 4 dislike, 5 hate
+        if (feeling != 4 && feeling != 5) continue;
+        ++hostile;
+        auto model = Call(Native::EntityModel, handle);
+        const uint32_t modelHash = model ? static_cast<uint32_t>(*model) : 0;
+        // Their car goes too (the one they sit in or the one they got out of), else it stays on the road with its doors open.
+        auto theirs = Call(Native::VehiclePedIsIn, handle, true);
+        int vehicle = theirs ? static_cast<int>(*theirs) : 0;
+        const bool car = vehicle && vehicle != playerVehicle;
+        if (car) {
+            Call(Native::SetAsMissionEntity, vehicle, true, true);
+            Call(Native::DeleteVehicle, &vehicle);
+        }
+        Call(Native::SetAsMissionEntity, handle, true, true);  // a ped of a story script is deleted only by whoever owns it
+        Call(Native::DeletePed, &handle);
+        if (removed++ < 16) Log("Hostile ped removed: model 0x%08X, feeling toward the player %d%s", modelHash, feeling, car ? ", its vehicle too" : "");
+    }
+    if (GetTickCount64() >= report) {
+        report = GetTickCount64() + 5000;
+        Log("Peds of the world %d, hostile %d, removed so far %d", count, hostile, removed);
+    }
+}
 void PoliceOff() {
+    ClearHunters();
     auto who = Call(Native::PlayerId);
     const uint32_t player = who ? static_cast<uint32_t>(*who) : 0;
     Call(Native::SetMaxWanted, 0);
@@ -244,6 +302,10 @@ struct Shot {
     float x, y, z, heading;
     bool face;
     bool distant;  // frame=far: a telephoto view from 100 m (`far` is a macro of windows.h)
+    int gait;      // move = walk (1), run (2), sprint (3): the ped is not frozen and goes straight ahead, as in the Legacy autotest
+    bool follow;   // follow = 1: the camera is attached to the ped and goes with it
+    float azimuth; // where the camera stands around the ped, degrees, relative to the ped (0 in front, 90 at its right, 180 behind)
+    int holdMs;    // wait_ms: how long this shot stays (the [scene] hold_ms when 0)
 };
 
 bool ReadShot(int index, Shot& shot) {
@@ -255,6 +317,12 @@ bool ReadShot(int index, Shot& shot) {
     GetPrivateProfileStringW(section, L"frame", L"body", frame, 16, iniPath);
     shot.face = wcsncmp(frame, L"face", 4) == 0;
     shot.distant = wcsncmp(frame, L"far", 3) == 0;
+    wchar_t move[16];
+    GetPrivateProfileStringW(section, L"move", L"", move, 16, iniPath);
+    shot.gait = !_wcsnicmp(move, L"walk", 4) ? 1 : !_wcsnicmp(move, L"run", 3) ? 2 : !_wcsnicmp(move, L"sprint", 6) ? 3 : 0;
+    shot.follow = GetPrivateProfileIntW(section, L"follow", 0, iniPath) != 0;
+    shot.azimuth = static_cast<float>(GetPrivateProfileIntW(section, L"azimuth", 0, iniPath));
+    shot.holdMs = GetPrivateProfileIntW(section, L"wait_ms", 0, iniPath);
     return true;
 }
 
@@ -302,9 +370,11 @@ void RunShots() {
         if (!ped) { Log("Shot %d skipped: no ped", index); continue; }
         Log("Shot %d: place %.2f %.2f %.2f heading %.0f frame=%s", index, shot.x, shot.y, shot.z, shot.heading, shot.distant ? "far" : shot.face ? "face" : "body");
         snprintf(shotLabel, sizeof(shotLabel), "modelo %d/%d  %s%s  foto %d/%d  %s", modelIndex, modelCount, modelName, CharacterOf(modelName), index, total,
-                 shot.distant ? "longe" : shot.face ? "rosto" : "corpo");
+                 shot.distant ? "longe" : shot.gait ? (shot.gait == 1 ? "andando" : "correndo") : shot.face ? "rosto" : "corpo");
         const bool samePlace = StandsAt(ped, shot);
-        if (!samePlace) Call(Native::FreezePosition, ped, false);  // a ped frozen by the previous shot would hang in the air at the new place
+        // A ped frozen by the previous shot would hang in the air at a new place, and a ped that has to run must not be frozen at all: it would only
+        // play the run animation in place, like on a treadmill.
+        if (!samePlace || shot.gait) Call(Native::FreezePosition, ped, false);
         Call(Native::SetClockTime, hour, 0, 0);
         if (!samePlace)
             Call(Native::SetEntityCoords, ped, shot.x, shot.y, shot.z, false, false, false, true);  // the game adds the ped's standing height itself: the ini z is the ground
@@ -335,7 +405,7 @@ void RunShots() {
             rootZ = at[2];
             Log("Shot %d: ped settled at %.2f %.2f %.2f%s", index, rootX, rootY, rootZ, samePlace ? " (already there)" : "");
         }
-        Call(Native::FreezePosition, ped, true);
+        if (!shot.gait) Call(Native::FreezePosition, ped, true);  // a running ped is not held in place
         const float radians = shot.heading * 0.0174533f;
         const float dist = shot.distant ? 100.0f : shot.face ? 0.95f : 2.4f, fov = shot.distant ? 6.0f : shot.face ? 35.0f : 40.0f;
         // The ini place is the standing height of the ped root; the head sits about 0.7 above it.
@@ -344,18 +414,38 @@ void RunShots() {
         auto made = Call(Native::CreateCamParams, "DEFAULT_SCRIPTED_CAMERA", rootX - std::sin(radians) * dist,
                          rootY + std::cos(radians) * dist, aimZ + (shot.face ? 0.0f : 0.15f), 0.0f, 0.0f, 0.0f, fov, true, 2);
         cam = made ? static_cast<int>(*made) : 0;
-        Call(Native::PointCamAtCoord, cam, rootX, rootY, aimZ);
+        if (shot.follow) {  // as the Legacy autotest: attached to the ped at an angle around it, pointing at it
+            const float around = shot.azimuth * 0.0174533f;
+            Call(Native::AttachCamToEntity, cam, ped, std::sin(around) * dist, std::cos(around) * dist, 0.19f + (aimZ - rootZ), true);
+            Call(Native::PointCamAtEntity, cam, ped, 0.0f, 0.0f, 0.05f + (aimZ - rootZ), true);
+        } else {
+            Call(Native::PointCamAtCoord, cam, rootX, rootY, aimZ);
+        }
         Call(Native::SetCamActive, cam, true);
         Call(Native::RenderScriptCams, true, false, 0, true, false);
+        if (shot.gait) {  // 150 m straight ahead of the heading of the shot, at the game's own gait value (walk 1, run 2, sprint 3)
+            Call(Native::ClearPedTasks, ped);
+            const float headingRadians = shot.heading * 0.0174533f;
+            Call(Native::GoStraightToCoord, ped, rootX - std::sin(headingRadians) * 150.0f, rootY + std::cos(headingRadians) * 150.0f, rootZ,
+                 static_cast<float>(shot.gait), -1, shot.heading, 0.5f);
+        }
         // Keep the HUD hidden every frame for the whole hold (the radar comes back if hidden only once).
-        const ULONGLONG until = GetTickCount64() + hold;
+        const ULONGLONG until = GetTickCount64() + (shot.holdMs > 0 ? static_cast<ULONGLONG>(shot.holdMs) : static_cast<ULONGLONG>(hold));
+        ULONGLONG nextPosition = 0;
         while (GetTickCount64() < until) {
+            if (shot.gait && GetTickCount64() >= nextPosition) {  // where the ped is, once a second: it has to leave the starting place
+                nextPosition = GetTickCount64() + 1000;
+                float now[3];
+                if (PedPosition(ped, now))
+                    Log("Shot %d: run %.1f m from the start (%.2f %.2f)", index, std::hypot(now[0] - rootX, now[1] - rootY), now[0], now[1]);
+            }
             Call(Native::DisplayRadar, false);
             Call(Native::DisplayHud, false);
             static const int hidden[] = {1, 3, 6, 7, 8, 9, 13};
             for (int id : hidden) Call(Native::HideHudComponent, id);
             Wait(0);
         }
+        if (shot.gait) Call(Native::ClearPedTasks, ped);
         ++shots;
     }
     shotLabel[0] = 0;  // the label belongs to the photos
