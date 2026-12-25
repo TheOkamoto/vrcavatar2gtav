@@ -320,6 +320,8 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
 #endif
     float4 deriv = float4(ddx(uv), ddy(uv));
 #ifdef VTOON_FORWARD
+    // the screen derivatives of the world position, taken here, before any discard: the sun shadow turns them into its slope bias
+    const float3 dWorldDx = ddx(worldPos.xyz), dWorldDy = ddy(worldPos.xyz);
     float3 camToFrag = worldPos.xyz - g9Misc[3].xyz;
     float viewDist = length(camToFrag);
     float3 rayDirN = camToFrag / max(viewDist, 1e-4);
@@ -500,10 +502,15 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     float natAo = 1.0;
 #endif
 #ifdef VTOON_FORWARD
-    // the sun shadow the game's own translucent shader computes (cascades in t14): a see-through garment in shade is no longer sunlit
-    // the function takes derivatives: every pixel runs it, the ini key (bit 1 of unityHair) and the world position only choose its result
-    const float sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz);
-    const float sunShadowFwd = (hasWorldPos && (unityHair & 2u) != 0u) ? sunShadowRaw : 1.0;  // translucent_sun_shadow (ini, default 1)
+    // the sun shadow the game's own translucent shader computes (cascades in t14): a see-through garment in shade is no longer sunlit.
+    // The ini key (bit 1 of unityHair) and the world position are uniform per draw: with the key off nothing of it runs. Indoors the Legacy
+    // uses the exterior weight itself instead of the map (extWeight <= 0.05), and so does this: `direct` is that weight here.
+    float sunShadowRaw = 1.0;
+    float sunShadowFwd = 1.0;
+    if (hasWorldPos && (unityHair & 2u) != 0u) {
+        sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz, dWorldDx, dWorldDy);
+        sunShadowFwd = (direct > 0.05) ? saturate(sunShadowRaw) : direct;
+    }
 #else
     const float sunShadowFwd = 1.0;
 #endif
@@ -562,7 +569,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     else if (alphaProbe == 3u) result.albedo = float4(texel.a, texel.a, texel.a, 1.0);      // the raw atlas alpha as grey (before alpha_boost)
     else if (alphaProbe == 4u) result.albedo = float4(max(lit, 0.0), saturate(opacity));    // the raw alpha, no opacity compensation
     else if (alphaProbe == 5u) {  // the sun shadow of the cascades as grey (1 = sun); red where it is not a number, blue where it is exactly 0
-        result.albedo = !isfinite(sunShadowFwd) ? float4(1.0, 0.0, 0.0, 1.0)
+        result.albedo = !isfinite(sunShadowRaw) ? float4(1.0, 0.0, 0.0, 1.0)
                       : (sunShadowFwd == 0.0 ? float4(0.0, 0.0, 1.0, 1.0) : float4(sunShadowFwd, sunShadowFwd, sunShadowFwd, 1.0));
     }
 #else

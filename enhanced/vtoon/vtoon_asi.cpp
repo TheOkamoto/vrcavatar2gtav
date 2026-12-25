@@ -183,9 +183,9 @@ DWORD WINAPI HotReloadLoop(void* argument) {
             PublishOpacity(fresh);
             FILE* out = _wfsopen(paths->log.c_str(), L"a", _SH_DENYNO);
             if (out) {
-                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) flat_light=%.2f rain_wetness=%.2f fur=%u alpha_probe=%u overlay_probe=%u restart-only: hair_zwrite=%d deferred_pass=%u\n",
+                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d translucent_sun_shadow=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) flat_light=%.2f rain_wetness=%.2f fur=%u alpha_probe=%u overlay_probe=%u restart-only: hair_zwrite=%d deferred_pass=%u\n",
                              count, readable ? "reloaded" : "INI unreadable, kept the current values", fresh.boost, fresh.unityHair,
-                             fresh.bumpMode, fresh.deferredGain, int(fresh.outline), fresh.outlinePx, fresh.outlineDepth,
+                             int(fresh.translucentSunShadow), fresh.bumpMode, fresh.deferredGain, int(fresh.outline), fresh.outlinePx, fresh.outlineDepth,
                              int(fresh.outlineDistance), fresh.outlineScale, fresh.flatLight, fresh.rainWetness, fresh.furMode,
                              fresh.alphaProbe, fresh.overlayProbe, fresh.writeHair, fresh.deferredPass);
                 std::fclose(out);
@@ -271,8 +271,8 @@ DWORD WINAPI RunBody(void* module) {
         PublishOpacity(startup);
         dumpNative = startup.dumpNative;
         deferredEnabled = !cbProbeEnabled && !vtoon_gen9::g_defProbeEnabled && startup.deferredOverlay;
-        std::fprintf(log,"alpha_boost=%.4f hair_unity_alpha=%d hair_zwrite=%d bump_mode=%u deferred_overlay=%d deferred_pass=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f)\n",
-                     startup.boost,startup.unityHair,startup.writeHair,startup.bumpMode,
+        std::fprintf(log,"alpha_boost=%.4f hair_unity_alpha=%d translucent_sun_shadow=%d hair_zwrite=%d bump_mode=%u deferred_overlay=%d deferred_pass=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f)\n",
+                     startup.boost,startup.unityHair,int(startup.translucentSunShadow),startup.writeHair,startup.bumpMode,
                      int(deferredEnabled),startup.deferredPass,startup.deferredGain,int(startup.outline),startup.outlinePx,startup.outlineDepth,
                      int(startup.outlineDistance),startup.outlineScale);
         // a probe left on in the ini changes what is drawn: say so at start
@@ -461,7 +461,7 @@ DWORD WINAPI RunBody(void* module) {
                 swprintf_s(name, L"vtoon_native_%016llX.dxil", nativeShaders[i].key);
                 FILE* dump{};
                 if (_wfopen_s(&dump, (folder + name).c_str(), L"wb") == 0 && dump) {
-                    fwrite(nativeShaders[i].bytes, 1, bytes, dump);
+                    fwrite(nativeShaders[i].bytes.get(), 1, bytes, dump);
                     fclose(dump);
                     std::fprintf(log, "native shader saved %016llX bytes=%u\n", nativeShaders[i].key, bytes);
                 }

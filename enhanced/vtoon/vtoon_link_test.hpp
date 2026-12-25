@@ -133,20 +133,42 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     std::memset(cpu, 0, size_t(panelBytes));
     panels->Unmap(0, nullptr);
 
-    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 10,
+    // Heap of views: slots 0 and 1 are table 0 (the atlas and the cascades of t14), slots 2..11 the ten cbuffers of table 1. The sampler of
+    // table 2 lives in a heap of its own: a sampler table cannot point into a CBV/SRV/UAV heap.
+    constexpr UINT kViewSlots = 12u, kCbufferFirstSlot = 2u;
+    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViewSlots,
                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    ComPtr<ID3D12DescriptorHeap> views;
+    D3D12_DESCRIPTOR_HEAP_DESC samplerHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    ComPtr<ID3D12DescriptorHeap> views, samplerHeap;
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12Fence> fence;
     if (FAILED(device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&views))) ||
+        FAILED(device->CreateDescriptorHeap(&samplerHeapDesc, IID_PPV_ARGS(&samplerHeap))) ||
         FAILED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue))) ||
         FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
         FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
         FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return false;
     device->CreateShaderResourceView(atlas.Get(), nullptr, views->GetCPUDescriptorHandleForHeapStart());
+    const UINT viewStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    {   // t14, the cascades: a typed null view (no pixel of these tests reads it)
+        D3D12_SHADER_RESOURCE_VIEW_DESC cascades{};
+        cascades.Format = DXGI_FORMAT_R32_FLOAT;
+        cascades.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        cascades.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        cascades.Texture2D.MipLevels = 1;
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr += SIZE_T(viewStep);
+        device->CreateShaderResourceView(nullptr, &cascades, handle);
+        D3D12_SAMPLER_DESC comparison{};  // s10: the comparison sampler of the cascades
+        comparison.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        comparison.AddressU = comparison.AddressV = comparison.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        comparison.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        comparison.MaxLOD = D3D12_FLOAT32_MAX;
+        device->CreateSampler(&comparison, samplerHeap->GetCPUDescriptorHandleForHeapStart());
+    }
     // the mask shader reads the game's matrices, ped constants and water (b2, b7, b9): a zeroed buffer means a dry ped
     auto gameConstants = Buffer(device, 256u, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!gameConstants) return false;
@@ -157,7 +179,7 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
         gameConstants->Unmap(0, nullptr);
     }
     const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    for (UINT slot = 1; slot < 10; ++slot) {
+    for (UINT slot = kCbufferFirstSlot; slot < kViewSlots; ++slot) {
         D3D12_CONSTANT_BUFFER_VIEW_DESC view{gameConstants->GetGPUVirtualAddress(), 256u};
         D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
         handle.ptr += SIZE_T(slot) * step;
@@ -188,15 +210,14 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     scene[13] = 3u;
     scene[14] = 4u | (4u << 16);
 
-    ID3D12DescriptorHeap* heaps[]{views.Get()};
-    list->SetDescriptorHeaps(1, heaps);
+    ID3D12DescriptorHeap* heaps[]{views.Get(), samplerHeap.Get()};
+    list->SetDescriptorHeaps(2, heaps);
     list->SetGraphicsRootSignature(root.Get());
     list->SetGraphicsRootDescriptorTable(0, views->GetGPUDescriptorHandleForHeapStart());
     D3D12_GPU_DESCRIPTOR_HANDLE cbvTables = views->GetGPUDescriptorHandleForHeapStart();
-    cbvTables.ptr += UINT64(step);
+    cbvTables.ptr += UINT64(step) * kCbufferFirstSlot;
     list->SetGraphicsRootDescriptorTable(1, cbvTables);
-    cbvTables.ptr += UINT64(step) * 8u;
-    list->SetGraphicsRootDescriptorTable(2, cbvTables);
+    list->SetGraphicsRootDescriptorTable(2, samplerHeap->GetGPUDescriptorHandleForHeapStart());
     list->SetGraphicsRootShaderResourceView(3, panels->GetGPUVirtualAddress());
     list->SetGraphicsRoot32BitConstants(4, 16, scene, 0);
     list->SetGraphicsRootShaderResourceView(5, vtoon_gen9::bumpMaps.mainNormal->GetGPUVirtualAddress());

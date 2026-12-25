@@ -13,23 +13,25 @@ inline bool IsDeferredLightingMatch(const Pipeline& p) {
     return isDayA || isNightC || isAltB;
 }
 // Diagnostic (dump_native = 1): copy the game's sun lighting shaders so the worker can save them.
+constexpr UINT kNativeShaderMaxBytes = 1u << 21;  // the game's ped pixel shaders are far bigger than its sun lighting ones
 struct NativeShader {
     std::atomic<UINT> size{};
     UINT64 key{};
-    unsigned char bytes[1u << 21]{}; // the game's ped pixel shaders are far bigger than its sun lighting ones
+    std::unique_ptr<unsigned char[]> bytes;  // allocated only for a shader that is kept: with dump_native = 0 the plugin holds none of it
 };
 inline NativeShader nativeShaders[24]{};  // the opaque and the translucent ped shaders and the three sun lighting ones, each once
 inline std::atomic<UINT> nativeCount{};
 inline bool dumpNative{};
 inline std::mutex nativeMutex;
 inline void KeepNativeShader(D3D12_SHADER_BYTECODE code, UINT64 key) {
-    if (!dumpNative || !code.pShaderBytecode || code.BytecodeLength > sizeof(nativeShaders[0].bytes)) return;
+    if (!dumpNative || !code.pShaderBytecode || code.BytecodeLength > kNativeShaderMaxBytes) return;
     std::lock_guard<std::mutex> lock(nativeMutex);  // the pipelines are created on several threads: one producer at a time
     for (UINT i = 0; i < _countof(nativeShaders) && i < nativeCount.load(std::memory_order_relaxed); ++i)
         if (nativeShaders[i].key == key) return; // the game creates the same pipeline many times
     const UINT slot = nativeCount.fetch_add(1u);
     if (slot >= _countof(nativeShaders)) return;
-    std::memcpy(nativeShaders[slot].bytes, code.pShaderBytecode, code.BytecodeLength);
+    nativeShaders[slot].bytes.reset(new unsigned char[code.BytecodeLength]);
+    std::memcpy(nativeShaders[slot].bytes.get(), code.pShaderBytecode, code.BytecodeLength);
     nativeShaders[slot].key = key;
     nativeShaders[slot].size.store(UINT(code.BytecodeLength), std::memory_order_release);
 }

@@ -5,11 +5,16 @@ import re
 import unittest
 
 VTOON = Path(__file__).resolve().parent / "vtoon"
+LEGACY_SHADERS = Path(__file__).resolve().parent.parent / "scripts" / "vtoon_asi" / "vtoon_shaders_hlsl.hpp"
 INI_TEMPLATE = Path(__file__).resolve().parent / "asi" / "VToonTrace.ini"
 
 
+def squeeze_text(text):
+    return re.sub(r"\s+", " ", text)
+
+
 def squeeze(name):
-    return re.sub(r"\s+", " ", (VTOON / name).read_text(encoding="utf-8"))
+    return squeeze_text((VTOON / name).read_text(encoding="utf-8"))
 
 
 class FormulaTest(unittest.TestCase):
@@ -28,22 +33,54 @@ class FormulaTest(unittest.TestCase):
                          "chosenCoord.y * 0.25", "tapStep.x * 1.5", "* 15.0 - 6.3", "pcfSum * 0.125", "g9DrawMtx[15].xyz", "g9DrawMtx[14].xyz"):
             self.assertIn(fragment, text)
 
+    def test_the_depth_of_the_range_fade_has_the_sign_of_the_legacy_and_of_the_game(self):
+        # the game's shader (DXIL of the three translucent pixel shaders) and the Legacy take camera minus pixel: dot(cb2[15] - pos, cb2[14])
+        legacy = squeeze_text(LEGACY_SHADERS.read_text(encoding="utf-8"))
+        self.assertIn("float camDepth = dot(-posRelCam, viewInverseMtx[2].xyz);", legacy)
+        self.assertIn("const float camDepth = dot(-fromCamera, g9DrawMtx[14].xyz);", squeeze("vtoon_sunshadow_gen9.hlsli"))
+
     def test_eight_taps_and_bias_that_follows_the_slope(self):
         text = squeeze("vtoon_sunshadow_gen9.hlsli")
         self.assertEqual(text.count("SampleCmpLevelZero("), 8)
-        for fragment in ("ddx(chosenCoord.x)", "ddy(chosenCoord.z)", "slopeTerm = slopeBiasVal * (dZdU + dZdV)",
-                         "cmpDepth = chosenCoord.z - biasVal - slopeTerm", "rawShadow = pcfVal * pcfVal"):
+        for fragment in ("slopeTerm = slopeBiasVal * (dZdU + dZdV)", "cmpDepth = chosenCoord.z - biasVal - slopeTerm", "rawShadow = pcfVal * pcfVal"):
             self.assertIn(fragment, text)
+
+    def test_the_function_has_no_screen_derivatives_of_its_own(self):
+        # the slope comes from the derivatives of the world position that the caller takes before any discard (an affine projection: exact inside a cascade)
+        text = squeeze("vtoon_sunshadow_gen9.hlsli")
+        self.assertNotIn("ddx(", text.replace("ddx/ddy", ""))
+        self.assertNotIn("ddy(", text.replace("ddx/ddy", ""))
+        self.assertIn("float VToonSunShadowTranslucent(float3 worldPos, float3 dWorldDx, float3 dWorldDy)", text)
+        self.assertIn("dWorldDx.x * g9Shadow[0].xyz + dWorldDx.y * g9Shadow[1].xyz + dWorldDx.z * g9Shadow[2].xyz", text)
+        self.assertIn("dLightDx * chosenScale", text)
+
+    def test_frame_without_constants_leaves_early_and_the_result_is_not_saturated(self):
+        text = squeeze("vtoon_sunshadow_gen9.hlsli")
+        self.assertLess(text.index("if (!haveConstants) return 1.0;"), text.index("const float3 fromCamera"))
+        self.assertIn("return shadowed - heightFade * shadowed;", text)  # the caller saturates: a probe can still see a NaN
+
+    def test_three_cascades_copy_the_third_into_the_fourth_slot_like_the_game(self):
+        # DXIL of the game's shader: fptosi(cb16[3].w) == 3 copies the coordinates of cascade 2 into slot 3 and the index stays 3
+        text = squeeze("vtoon_sunshadow_gen9.hlsli")
+        self.assertIn("if (int(g9Shadow[3].w) == 3) { casc3 = casc2; scale3 = g9Shadow[10].xyz; }", text)
+        self.assertIn("int cascIdx = 3;", text)
 
 
 class WiringTest(unittest.TestCase):
     def test_the_translucent_shader_reads_the_shadow_behind_bit_one_of_unity_hair(self):
         material = squeeze("vtoon_material.hlsl")
         self.assertIn('#include "vtoon_sunshadow_gen9.hlsli"', material)
-        self.assertIn("const float sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz);", material)  # every pixel: it takes derivatives
-        self.assertIn("(hasWorldPos && (unityHair & 2u) != 0u) ? sunShadowRaw : 1.0", material)
+        self.assertIn("if (hasWorldPos && (unityHair & 2u) != 0u) {", material)  # uniform per draw: with the key off nothing runs
+        self.assertIn("sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz, dWorldDx, dWorldDy);", material)
+        self.assertIn("sunShadowFwd = (direct > 0.05) ? saturate(sunShadowRaw) : direct;", material)  # indoors the exterior weight, as the Legacy
+        self.assertIn("!isfinite(sunShadowRaw)", material)  # the probe looks at the value before saturate
         self.assertIn("sunShadowFwd,natAo", material.replace(", ", ","))
         self.assertIn("alphaProbe == 5u", material)
+
+    def test_world_derivatives_are_taken_before_the_first_discard(self):
+        material = (VTOON / "vtoon_material.hlsl").read_text(encoding="utf-8")
+        self.assertIn("const float3 dWorldDx = ddx(worldPos.xyz), dWorldDy = ddy(worldPos.xyz);", material)
+        self.assertLess(material.index("const float3 dWorldDx"), material.index("discard;"))
 
     def test_both_draw_paths_pack_the_switch(self):
         for name in ("vtoon_live.hpp", "vtoon_deferred_draw.hpp"):

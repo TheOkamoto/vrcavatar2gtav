@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
+#include <memory>
 #include <wrl/client.h>
 #include <d3d12.h>
 #include <d3dcompiler.h>
