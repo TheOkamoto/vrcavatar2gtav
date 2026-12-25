@@ -29,7 +29,8 @@ FIELDS = dict(
     rimColor="rim_color rim_border",
     matcapColor="matcap_color",
     rimShadeColor="rim_shade_color",
-    rimShadeParams="rim_shade_border rim_shade_blur rim_shade_fresnel",
+    # the 4th value is lilToon _Shadow2ndColor.a (0 = no 2nd shadow): the shared core reads it from rimShadeParams.w since the Legacy v2.7.7
+    rimShadeParams="rim_shade_border rim_shade_blur rim_shade_fresnel shadow_2nd_alpha",
     backlightColor="backlight_color",
     backlightParams="backlight_border backlight_blur backlight_directivity backlight_view_strength",
     backlightExtra="backlight_main_strength backlight_receive_shadow matcap_main_strength",
@@ -51,9 +52,12 @@ FIELDS = dict(
 )
 
 
-# Older exports lack some keys: a missing key reads as "feature off" instead of a KeyError.
+# Older exports lack some keys: a missing key reads as "feature off" instead of a KeyError. The exception is shadow_2nd_alpha: a
+# package built before the Legacy v2.7.7 has no such key and keeps its 2nd shadow at full strength (1), as the Legacy does; 0 would
+# switch the 2nd shadow off and show a dark band where the avatar has one.
 INI_DEFAULTS = {"matcap_tile": "-1", "outline_color": "0, 0, 0", "outline_width": "0",
-                "gem_env_contrast": "0", "gem_particle_loop": "0", "gem_chromatic": "0", "gem_particle_strength": "0"}
+                "gem_env_contrast": "0", "gem_particle_loop": "0", "gem_chromatic": "0", "gem_particle_strength": "0",
+                "shadow_2nd_alpha": "1"}
 
 
 def vector_values(section, fields):
