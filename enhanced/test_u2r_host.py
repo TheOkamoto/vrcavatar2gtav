@@ -26,9 +26,16 @@ class HostWiringTest(unittest.TestCase):
         self.assertIn('#include "../../scripts/vtoon_asi/u2r/u2r_animator_runtime.hpp"', HOST)
         self.assertIn("runtime.Tick(g_natives, seconds);", HOST)
         self.assertIn("runtime.Initialize(g_self);", HOST)
-        for export in ("?scriptRegister@@YAXPEAUHINSTANCE__@@P6AXXZ@Z", "?scriptWait@@YAXK@Z"):
+        for export in ("?scriptRegisterAdditionalThread@@YAXPEAUHINSTANCE__@@P6AXXZ@Z", "?scriptWait@@YAXK@Z"):
             self.assertIn(export, HOST)
-        self.assertIn("registerScript(self, ScriptMain);", HOST)
+        self.assertIn("additional(self, ScriptMain);", HOST)
+
+    def test_host_never_takes_the_place_of_the_scene_script(self):
+        # the plugin's scene script (camera, water, hour) holds the one scriptRegister of the module: the host is an additional thread and has no
+        # fallback to scriptRegister, which would replace the scene script
+        self.assertNotIn("registerScript(self, ScriptMain)", HOST)
+        self.assertIn("// no fallback to scriptRegister", HOST)
+        self.assertIn("vtoon_gen9::frame.load()", HOST)  # the host says in its log whether the scene script is alive
 
     def test_host_logs_to_its_own_file_and_only_on_change(self):
         self.assertIn("if (summary != lastSummary)", HOST)
@@ -42,8 +49,8 @@ class HostWiringTest(unittest.TestCase):
         self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_host", 0,', PLUGIN)
         self.assertRegex(INI, r"(?m)^u2r_host = 0\s*$")
 
-    def test_host_registers_after_scripthookv_is_there_and_before_the_scene_callback(self):
-        self.assertLess(PLUGIN.index("vtoon_u2r_host::Register(shv, self"), PLUGIN.index("vtoon_gen9::Subscribe(shv,self)"))
+    def test_host_registers_after_scripthookv_is_there_and_after_the_scene_script(self):
+        self.assertLess(PLUGIN.index("vtoon_gen9::Subscribe(shv,self)"), PLUGIN.index("vtoon_u2r_host::Register(shv, self"))
         self.assertLess(PLUGIN.index('GetModuleHandleW(L"ScriptHookV.dll")'), PLUGIN.index("vtoon_u2r_host::Register(shv, self"))
 
     def test_the_plugin_links_the_audio_library_the_runtime_pulls_in(self):

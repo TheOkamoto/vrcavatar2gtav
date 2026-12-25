@@ -21,6 +21,7 @@ using ScriptRegisterFn = void (*)(HMODULE, void (*)());
 using ScriptWaitFn = void (*)(DWORD);
 
 inline HMODULE g_self{};
+inline const char* g_registeredWith = "";
 inline ScriptWaitFn g_wait{};
 inline std::wstring g_logPath;
 inline gtav_vtoon::VToonNativeInvoker g_natives;
@@ -62,8 +63,9 @@ inline std::string DescribeShapes(const gtav_vtoon::U2RShapeValues& values) {
 inline void ScriptMain() {
     auto& runtime = gtav_vtoon::VToonAnimatorRuntime::Instance();
     runtime.Initialize(g_self);
-    Log("u2r host: animator runtime started, profiles scanned");
-    ULONGLONG last = GetTickCount64(), lastLog = 0;
+    Log("u2r host: animator runtime started (registered with %s), profiles scanned", g_registeredWith);
+    ULONGLONG last = GetTickCount64(), lastLog = 0, startedAt = last;
+    bool sceneChecked = false;
     std::string lastSummary, lastShapes;
     for (;;) {
         const ULONGLONG now = GetTickCount64();
@@ -71,6 +73,11 @@ inline void ScriptMain() {
         last = now;
         if (seconds > 0.25f) seconds = 1.0f / 60.0f;
         runtime.Tick(g_natives, seconds);
+        if (!sceneChecked && now - startedAt >= 15000) {  // the plugin's own script (camera, water, hour) must still be running next to this one
+            sceneChecked = true;
+            Log("u2r host: the scene script of the plugin %s (frame=%llu)", vtoon_gen9::frame.load() ? "is alive" : "has NOT written anything",
+                static_cast<unsigned long long>(vtoon_gen9::frame.load()));
+        }
         if (now - lastLog >= 1000) {  // at most once a second, and only when it changed
             lastLog = now;
             const std::string summary = runtime.DescribeStateSummary();
@@ -87,16 +94,18 @@ inline void ScriptMain() {
     }
 }
 
-// Called from the plugin's thread once ScriptHookV is loaded. False when the script API is not there.
+// Called from the plugin's thread once ScriptHookV is loaded and AFTER vtoon_gen9::Subscribe: the plugin's own script (the scene) took the module's one
+// scriptRegister, so this one is an additional thread of the same module. False when the script API is not there.
 inline bool Register(HMODULE shv, HMODULE self, const std::wstring& logPath) {
     if (!shv) return false;
-    auto registerScript = reinterpret_cast<ScriptRegisterFn>(GetProcAddress(shv, "?scriptRegister@@YAXPEAUHINSTANCE__@@P6AXXZ@Z"));
+    auto additional = reinterpret_cast<ScriptRegisterFn>(GetProcAddress(shv, "?scriptRegisterAdditionalThread@@YAXPEAUHINSTANCE__@@P6AXXZ@Z"));
+    if (!additional) additional = reinterpret_cast<ScriptRegisterFn>(GetProcAddress(shv, "scriptRegisterAdditionalThread"));
     g_wait = reinterpret_cast<ScriptWaitFn>(GetProcAddress(shv, "?scriptWait@@YAXK@Z"));
-    if (!registerScript || !g_wait || !g_natives.Bind(shv)) return false;
+    if (!additional || !g_wait || !g_natives.Bind(shv)) return false;  // no fallback to scriptRegister: it would take the scene script's place
     g_self = self;
     g_logPath = logPath;
-    Sleep(1000);  // let ScriptHookV finish its own start-up before registering, as the test ASI does
-    registerScript(self, ScriptMain);
+    g_registeredWith = "scriptRegisterAdditionalThread";
+    additional(self, ScriptMain);
     return true;
 }
 
