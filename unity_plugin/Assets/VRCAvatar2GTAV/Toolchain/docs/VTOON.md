@@ -6,6 +6,8 @@
 
 Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_GUIDE.md)
 
+> **After updating to v2.7.7, rebuild your avatars from Unity.** The shadow model now follows lilToon's own order and the profile of every material gains `shadow_2nd_alpha` (the strength of its 2nd shadow). An avatar built before keeps working (a profile without the key counts as 1.0 and the game log says `GTAVVToon.ini: N slots have no shadow_2nd_alpha`), but a material whose 2nd shadow is switched off in Unity shows a dark band until the avatar is rebuilt.
+
 ---
 
 ## 1. How it works

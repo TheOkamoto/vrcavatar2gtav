@@ -6,6 +6,8 @@
 
 [README](../README.ja.md) に戻る · [デプロイ & 技術ガイド](DEPLOYMENT_GUIDE.ja.md)
 
+> **v2.7.7 に更新したら、Unity からアバターを再ビルドしてください。** 影のモデルが lilToon 本来の順序になり、各マテリアルのプロファイルに `shadow_2nd_alpha`（2nd シャドウの強さ）が加わりました。以前にビルドしたアバターもそのまま動きます（キーが無いプロファイルは 1.0 として扱われ、ゲームのログに `GTAVVToon.ini: N slots have no shadow_2nd_alpha` と出ます）が、Unity で 2nd シャドウをオフにしているマテリアルは、再ビルドするまで暗い帯が出ます。
+
 ---
 
 ## 1. 仕組み

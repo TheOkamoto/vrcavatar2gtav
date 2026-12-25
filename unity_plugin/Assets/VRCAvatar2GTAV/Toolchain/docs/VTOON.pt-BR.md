@@ -6,6 +6,8 @@
 
 Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEPLOYMENT_GUIDE.pt-BR.md)
 
+> **Depois de atualizar para a v2.7.7, reconstrua os avatares pelo Unity.** O modelo de sombra agora segue a ordem do próprio lilToon e o perfil de cada material ganhou `shadow_2nd_alpha` (a força da 2ª sombra). Um avatar construído antes continua funcionando (perfil sem a chave vale 1.0 e o log do jogo avisa `GTAVVToon.ini: N slots have no shadow_2nd_alpha`), mas um material cuja 2ª sombra está desligada no Unity mostra uma faixa escura até o avatar ser reconstruído.
+
 ---
 
 ## 1. Como funciona
