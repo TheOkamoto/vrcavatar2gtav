@@ -72,8 +72,10 @@ class WiringTest(unittest.TestCase):
         self.assertIn('#include "vtoon_sunshadow_gen9.hlsli"', material)
         self.assertIn("if (hasWorldPos && (unityHair & 2u) != 0u) {", material)  # uniform per draw: with the key off nothing runs
         self.assertIn("sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz, dWorldDx, dWorldDy);", material)
-        self.assertIn("sunShadowFwd = (direct > 0.05) ? saturate(sunShadowRaw) : direct;", material)  # indoors the exterior weight, as the Legacy
-        self.assertIn("!isfinite(sunShadowRaw)", material)  # the probe looks at the value before saturate
+        self.assertIn("if (!hasRealG9Light || direct > 0.05) {", material)  # indoors the exterior weight as the Legacy, never the map; no light constants: the map
+        self.assertIn("sunShadowFwd = saturate(sunShadowRaw);", material)
+        self.assertIn("sunShadowFwd = direct;", material)
+        self.assertIn("!isfinite(sunShadowRaw) || !all(isfinite(worldPos.xyz))", material)  # the probe looks at the value before saturate, and at the inputs
         self.assertIn("sunShadowFwd,natAo", material.replace(", ", ","))
         self.assertIn("alphaProbe == 5u", material)
 

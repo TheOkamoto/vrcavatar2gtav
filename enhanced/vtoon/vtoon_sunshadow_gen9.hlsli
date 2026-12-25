@@ -34,8 +34,8 @@ float VToonSunShadowTranslucent(float3 worldPos, float3 dWorldDx, float3 dWorldD
     const float3 casc2 = lightCoord * g9Shadow[10].xyz + g9Shadow[14].xyz;
     float3 casc3 = lightCoord * g9Shadow[11].xyz + g9Shadow[15].xyz;
     float3 scale3 = g9Shadow[11].xyz;
-    // three cascades: the game copies the third into the fourth slot and keeps the fourth as the index of everything beyond (its strip of
-    // the map is the one nothing was drawn into, so beyond the last cascade the sample is lit). The dump of the game's shader does the same.
+    // three cascades: the game copies the third into the fourth slot and keeps the fourth as the index of everything beyond; the dump of the
+    // game's shader does exactly this (what the fourth strip of the map holds then was not checked here: it is the game's own lookup).
     if (int(g9Shadow[3].w) == 3) { casc3 = casc2; scale3 = g9Shadow[10].xyz; }
     const float2 tapStep = g9Shadow[18].zw;
     const float boundHalf = (1.0 - tapStep.x * 1.5) * 0.5;

@@ -24,14 +24,16 @@ inline std::atomic<UINT> nativeCount{};
 inline bool dumpNative{};
 inline std::mutex nativeMutex;
 inline void KeepNativeShader(D3D12_SHADER_BYTECODE code, UINT64 key) {
-    if (!dumpNative || !code.pShaderBytecode || code.BytecodeLength > kNativeShaderMaxBytes) return;
+    if (!dumpNative || !code.pShaderBytecode || !code.BytecodeLength || code.BytecodeLength > kNativeShaderMaxBytes) return;
     std::lock_guard<std::mutex> lock(nativeMutex);  // the pipelines are created on several threads: one producer at a time
     for (UINT i = 0; i < _countof(nativeShaders) && i < nativeCount.load(std::memory_order_relaxed); ++i)
         if (nativeShaders[i].key == key) return; // the game creates the same pipeline many times
+    std::unique_ptr<unsigned char[]> copy(new (std::nothrow) unsigned char[code.BytecodeLength]);  // inside a hook of the game: no exception may leave
+    if (!copy) return;
     const UINT slot = nativeCount.fetch_add(1u);
     if (slot >= _countof(nativeShaders)) return;
-    nativeShaders[slot].bytes.reset(new unsigned char[code.BytecodeLength]);
-    std::memcpy(nativeShaders[slot].bytes.get(), code.pShaderBytecode, code.BytecodeLength);
+    std::memcpy(copy.get(), code.pShaderBytecode, code.BytecodeLength);
+    nativeShaders[slot].bytes = std::move(copy);
     nativeShaders[slot].key = key;
     nativeShaders[slot].size.store(UINT(code.BytecodeLength), std::memory_order_release);
 }

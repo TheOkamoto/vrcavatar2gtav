@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <wrl/client.h>
 #include <d3d12.h>
 #include <d3dcompiler.h>

@@ -503,13 +503,19 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
 #endif
 #ifdef VTOON_FORWARD
     // the sun shadow the game's own translucent shader computes (cascades in t14): a see-through garment in shade is no longer sunlit.
-    // The ini key (bit 1 of unityHair) and the world position are uniform per draw: with the key off nothing of it runs. Indoors the Legacy
-    // uses the exterior weight itself instead of the map (extWeight <= 0.05), and so does this: `direct` is that weight here.
+    // The ini key (bit 1 of unityHair) is the one uniform per draw: with it off nothing of this runs. The function has no screen derivatives
+    // (they come in as arguments, taken above) and reads the map with an explicit level, so it may sit behind this per-pixel condition.
+    // Indoors the Legacy uses the exterior weight itself and never reads the map (extWeight <= 0.05): `direct` is that weight here. Without
+    // the game's own light constants (hasRealG9Light false) `direct` is only a guess from the clock, so the map decides.
     float sunShadowRaw = 1.0;
     float sunShadowFwd = 1.0;
     if (hasWorldPos && (unityHair & 2u) != 0u) {
-        sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz, dWorldDx, dWorldDy);
-        sunShadowFwd = (direct > 0.05) ? saturate(sunShadowRaw) : direct;
+        if (!hasRealG9Light || direct > 0.05) {
+            sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz, dWorldDx, dWorldDy);
+            sunShadowFwd = saturate(sunShadowRaw);
+        } else {
+            sunShadowFwd = direct;
+        }
     }
 #else
     const float sunShadowFwd = 1.0;
@@ -569,7 +575,8 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     else if (alphaProbe == 3u) result.albedo = float4(texel.a, texel.a, texel.a, 1.0);      // the raw atlas alpha as grey (before alpha_boost)
     else if (alphaProbe == 4u) result.albedo = float4(max(lit, 0.0), saturate(opacity));    // the raw alpha, no opacity compensation
     else if (alphaProbe == 5u) {  // the sun shadow of the cascades as grey (1 = sun); red where it is not a number, blue where it is exactly 0
-        result.albedo = !isfinite(sunShadowRaw) ? float4(1.0, 0.0, 0.0, 1.0)
+        // red where something that feeds the shadow is not a number: the result itself (saturate and the compare taps turn NaN into 0), or the inputs
+        result.albedo = (!isfinite(sunShadowRaw) || !all(isfinite(worldPos.xyz)) || !all(isfinite(dWorldDx)) || !all(isfinite(dWorldDy))) ? float4(1.0, 0.0, 0.0, 1.0)
                       : (sunShadowFwd == 0.0 ? float4(0.0, 0.0, 1.0, 1.0) : float4(sunShadowFwd, sunShadowFwd, sunShadowFwd, 1.0));
     }
 #else

@@ -152,7 +152,7 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
         FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
         FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return false;
     device->CreateShaderResourceView(atlas.Get(), nullptr, views->GetCPUDescriptorHandleForHeapStart());
-    const UINT viewStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     {   // t14, the cascades: a typed null view (no pixel of these tests reads it)
         D3D12_SHADER_RESOURCE_VIEW_DESC cascades{};
         cascades.Format = DXGI_FORMAT_R32_FLOAT;
@@ -160,7 +160,7 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
         cascades.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         cascades.Texture2D.MipLevels = 1;
         D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += SIZE_T(viewStep);
+        handle.ptr += SIZE_T(step);
         device->CreateShaderResourceView(nullptr, &cascades, handle);
         D3D12_SAMPLER_DESC comparison{};  // s10: the comparison sampler of the cascades
         comparison.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
@@ -178,7 +178,6 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
         std::memset(constants, 0, 256u);
         gameConstants->Unmap(0, nullptr);
     }
-    const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     for (UINT slot = kCbufferFirstSlot; slot < kViewSlots; ++slot) {
         D3D12_CONSTANT_BUFFER_VIEW_DESC view{gameConstants->GetGPUVirtualAddress(), 256u};
         D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
