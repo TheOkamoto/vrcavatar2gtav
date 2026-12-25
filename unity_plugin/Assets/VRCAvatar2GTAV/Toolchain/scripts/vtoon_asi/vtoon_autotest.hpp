@@ -73,6 +73,12 @@ public:
             natives.Call(kDisplayHud, false);
             natives.Call(kDisplayRadar, false);
             natives.Call(kHideHudComponent, kHelpTextComponent);
+            // the story scripts raise the wanted limit again and the airport spots are restricted areas: police would drive in and shoot
+            // (blood on the ground and on the avatars), so every frame keeps the limit at 0, the level at 0 and the police blind to the player
+            natives.Call(kSetMaxWanted, 0);
+            natives.Call(kSetWantedLevel, natives.CallInt(kPlayerId), 0, false);
+            natives.Call(kPoliceIgnore, natives.CallInt(kPlayerId), true);
+            BlockPhoneCalls(natives);
         }
         switch (testStage_) {
             case kStageWaitWorld: TickWaitWorld(natives, nowMs); break;
@@ -89,6 +95,18 @@ public:
     }
 
 private:
+    // A story call would talk over the shot and put the phone on the screen. The run closes the game unsaved.
+    void BlockPhoneCalls(VToonNativeInvoker& natives) {
+        if (!phoneBlocked_) {
+            phoneBlocked_ = true;
+            natives.Call(kTerminateScripts, "cellphone_controller");
+        }
+        if (natives.CallInt(kPhoneCallOngoing) == 0) return;
+        natives.Call(kStopConversation, false);
+        natives.Call(kDestroyPhone);
+    }
+
+    bool phoneBlocked_ = false;
     enum TestStage { kStageIdle, kStageWaitWorld, kStageSetup, kStageModel, kStagePose, kStageFrame, kStageSettle, kStageCapture, kStageFinish, kStageDone };
 
     struct ShotSpec {
@@ -135,6 +153,11 @@ private:
     static constexpr uint64_t kCollisionAtCoord = 0x07503F7948F491A7ull;
     static constexpr uint64_t kSetWantedLevel = 0x39FF19C64EF7DA5Bull;
     static constexpr uint64_t kSetMaxWanted = 0xAA5F02DB48D704B9ull;
+    static constexpr uint64_t kPoliceIgnore = 0x32C62AA929C2DA6Aull;  // SET_POLICE_IGNORE_PLAYER, the same hash the animator autotest calls
+    static constexpr uint64_t kTerminateScripts = 0x9DC711BC69C548DFull;  // the three phone hashes are the animator autotest's
+    static constexpr uint64_t kStopConversation = 0xD79DEEFB53455EBAull;
+    static constexpr uint64_t kPhoneCallOngoing = 0x7497D2CE2C30D24Cull;
+    static constexpr uint64_t kDestroyPhone = 0x3BC861DF703E5097ull;
     static constexpr uint64_t kDisplayHud = 0xA6294919E56FF02Aull;
     static constexpr uint64_t kDisplayRadar = 0xA0EBB943C300E693ull;
     static constexpr uint64_t kHideHudComponent = 0x6806C51AD12B83B8ull;

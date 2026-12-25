@@ -383,7 +383,11 @@ def build_vtoon_slot_from_mat(
     use_shadow = floats.get("_UseShadow", 1.0) >= 0.5
     raw_shadow_col = _color_lin("_ShadowColor", (0.92, 0.80, 0.83)) if use_shadow else (1.0, 1.0, 1.0)
     raw_shadow2_col = _color_lin("_Shadow2ndColor", (0.85, 0.76, 0.84)) if use_shadow else (1.0, 1.0, 1.0)
-    raw_border_col = _color_lin("_ShadowBorderColor", (1.0, 0.65, 0.74))
+    # lilToon `_Shadow2ndColor.a` is the strength of the 2nd shadow (alpha 0 switches it off); a material without the property
+    # uses the shader default, alpha 1
+    shadow2_alpha = float((colors.get("_Shadow2ndColor") or (1.0, 1.0, 1.0, 1.0))[3]) if use_shadow else 1.0
+    # the lilToon default (1, 0.1, 0) in linear: the border colour now LIGHTENS the shadow towards the lit colour, per channel
+    raw_border_col = _color_lin("_ShadowBorderColor", (1.0, _srgb_to_linear_channel(0.1), 0.0))
     raw_rim_col = _color_lin("_RimColor", (0.72, 0.74, 0.82))
     rim_raw_alpha = (colors.get("_RimColor") or (1, 1, 1, 0.5))[3]
     raw_matcap_col = _color_lin("_MatCapColor", (1.0, 1.0, 1.0))
@@ -408,10 +412,17 @@ def build_vtoon_slot_from_mat(
         # Skin & face: keep explicit low _ShadowStrength (e.g. Mafuyu 0.103, Karin 0.35), cap upper blowout
         shadow_strength = min(0.85, max(0.0, shadow_strength)) if "_ShadowStrength" in floats else (0.50 if use_shadow else 0.0)
         shadow_blur = max(shadow_blur, 0.16)
-        # an explicit `_ShadowBorderRange: 0` turns the border colour off in lilToon (forcing 0.08 drew a pink band
-        # along the terminator, e.g. on the breasts under a camisole); the 0.08 default above only covers a missing value
+        # an explicit `_ShadowBorderRange: 0` keeps the border colour inside the blur of the 1st shadow only (lilToon `lns.w` equals
+        # `lns.x` then); forcing 0.08 drew a pink band along the terminator, e.g. on the breasts under a camisole, so the 0.08
+        # default above only covers a missing value
         if min(raw_shadow_col) > 0.78:
-            raw_shadow_col = (0.84, 0.68, 0.69)
+            skin_shadow_col = (0.84, 0.68, 0.69)
+            # the 2nd shadow keeps the author's 2nd / 1st relation: left untouched it would end up LIGHTER than the replaced 1st
+            raw_shadow2_col = tuple(
+                calibrated * min(1.0, second / max(first, 1e-4))
+                for calibrated, first, second in zip(skin_shadow_col, raw_shadow_col, raw_shadow2_col)
+            )
+            raw_shadow_col = skin_shadow_col
         light_min = max(floats.get("_LightMinLimit", 0.08), 0.20)
         light_max = min(floats.get("_LightMaxLimit", 1.0), 0.78)
         use_rim_default = 1.0 if (rim_enabled_mat and gloss_info["has_gloss"] and rim_raw_alpha >= 0.25) else (0.25 if slot_type == SLOT_SKIN else 0.0)
@@ -474,6 +485,7 @@ def build_vtoon_slot_from_mat(
         "shadow_color": raw_shadow_col,
         "shadow_border": shadow_border,
         "shadow_2nd_color": raw_shadow2_col,
+        "shadow_2nd_alpha": min(1.0, max(0.0, shadow2_alpha)),
         "shadow_blur": shadow_blur,
         "shadow_border_color": raw_border_col,
         "shadow_border_range": shadow_border_range,

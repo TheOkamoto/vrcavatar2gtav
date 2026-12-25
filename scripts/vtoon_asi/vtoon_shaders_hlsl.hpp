@@ -193,6 +193,7 @@ PedGbufOutput MainPedGBuffer(PedGbufInput inputData) {
 )HLSL";
 
 inline const char* kVToonCoreEvalHlsl =
+#include "vtoon_tooning_hlsl.hpp" // string piece: ComputeTooningRaw / ComputeTooningStep (lilTooningScale)
 #include "vtoon_rimshade_hlsl.hpp" // string piece: ApplyLilRimShade
 #include "vtoon_backlight_hlsl.hpp" // string piece: ApplyLilBacklight
 #include "vtoon_reflection_hlsl.hpp" // string piece: ApplyLilReflection
@@ -215,7 +216,7 @@ struct VToonMaterialData {
     float4 shadow3rdColor; // rgb = _Shadow3rdColor (linear), w = its alpha, 0 = no 3rd shadow
     float4 shadowExtra;    // x = _Shadow3rdBorder, y = _Shadow3rdBlur, z = _ShadowMainStrength, w = _ShadowPostAO
     float4 rimShadeColor;  // rgb = _RimShadeColor (linear), w = its alpha, 0 = no Rim Shade
-    float4 rimShadeParams; // x = _RimShadeBorder, y = _RimShadeBlur, z = _RimShadeFresnelPower
+    float4 rimShadeParams; // x = _RimShadeBorder, y = _RimShadeBlur, z = _RimShadeFresnelPower, w = _Shadow2ndColor alpha (1 = full)
     float4 backlightColor;  // rgb = _BacklightColor (linear HDR), w = its alpha, 0 = no Backlight
     float4 backlightParams; // x = _BacklightBorder, y = _BacklightBlur, z = _BacklightDirectivity, w = _BacklightViewStrength
     float4 backlightExtra;  // x = _BacklightMainStrength, y = _BacklightReceiveShadow
@@ -231,11 +232,6 @@ struct VToonMaterialData {
     float4 glitterParams2;   // x = _GlitterShadowMask, y = angle, z = light direction, w = random colour
     float4 glitterExtra;     // x = _GlitterSensitivity, y = _GlitterPostContrast, z = _GlitterMainStrength, w = _GlitterEnableLighting
 };
-
-float ComputeTooningStep(float lightVal, float borderVal, float blurVal) {
-    float halfBlur = max(blurVal * 0.5, 0.002);
-    return smoothstep(borderVal - halfBlur, borderVal + halfBlur, lightVal);
-}
 
 float3 EvaluateLilToonSurface(
     float3 albedoLinear,
@@ -299,31 +295,29 @@ float3 EvaluateLilToonSurface(
     float postAo = step(0.5, matSlot.shadowExtra.w);
     float3 aoBefore = lerp(shadowMapSample.rgb, float3(1.0, 1.0, 1.0), postAo);
     float3 aoAfter = lerp(float3(1.0, 1.0, 1.0), shadowMapSample.rgb, postAo);
-    float step1 = ComputeTooningStep(shadeInput * aoBefore.r, matSlot.shadowColor.w, matSlot.shadow2ndColor.w) * aoAfter.r;
-    float step2 = ComputeTooningStep(shadeInput * aoBefore.g, matSlot.tuningA.y, matSlot.tuningA.z) * aoAfter.g;
-    float step3 = ComputeTooningStep(shadeInput * aoBefore.b, matSlot.shadowExtra.x, matSlot.shadowExtra.y) * aoAfter.b;
-
-    // Subtle colored SSS terminator border right along the 1st cel transition (disabled when range == 0)
-    float borderFactor = 0.0;
-    if (matSlot.shadowBorderColor.w > 0.001) {
-        float borderSpan = max(matSlot.shadowBorderColor.w, 0.02);
-        borderFactor = saturate(1.0 - abs(shadeInput * aoBefore.r - matSlot.shadowColor.w) / borderSpan);
-    }
+    // lilToon (lil_common_frag.hlsl 1016-1026): the steps come out of the ramp unclamped, are multiplied by the AO mask when
+    // _ShadowPostAO is on, and only then clamped to 0..1
+    float step1 = saturate(ComputeTooningRaw(shadeInput * aoBefore.r, matSlot.shadowColor.w, matSlot.shadow2ndColor.w, 0.0) * aoAfter.r);
+    float step2 = saturate(ComputeTooningRaw(shadeInput * aoBefore.g, matSlot.tuningA.y, matSlot.tuningA.z, 0.0) * aoAfter.g);
+    float step3 = saturate(ComputeTooningRaw(shadeInput * aoBefore.b, matSlot.shadowExtra.x, matSlot.shadowExtra.y, 0.0) * aoAfter.b);
+    // lilToon `lns.w` (_ShadowBorderRange): the 1st step with its lower edge `range` further down. It drives the border
+    // colour below, which lilToon mixes TOWARDS the lit colour (a lighter, tinted edge), never darker than the shadow.
+    float borderStep = saturate(ComputeTooningRaw(shadeInput * aoBefore.r, matSlot.shadowColor.w, matSlot.shadow2ndColor.w,
+                                                  matSlot.shadowBorderColor.w) * aoAfter.r);
 
     // shadowMapSample.a = lilToon _ShadowStrengthMask (r) of the material under this pixel
     float shadowMaskWeight = saturate(matSlot.tuningA.x * lutMaskSample.g * shadowMapSample.a);
-    float3 colSh1 = tintedAlbedo * lerp(float3(1.0, 1.0, 1.0), matSlot.shadowColor.rgb, shadowMaskWeight);
-    colSh1 = lerp(colSh1, colSh1 * matSlot.shadowBorderColor.rgb, borderFactor * 0.65);
-    float3 colSh2 = tintedAlbedo * lerp(float3(1.0, 1.0, 1.0), matSlot.shadow2ndColor.rgb, shadowMaskWeight * 0.85);
-    // Match lilToon `indirectCol = min(indirectCol, directCol)` so deep shadow2 never lightens into cyan patches
-    colSh2 = min(colSh2, colSh1);
-
-    float3 shadowedAlbedo = lerp(colSh2, colSh1, step2);
-    // lilToon 3rd shadow (blend = _Shadow3rdColor.a) and _ShadowMainStrength (shadow colour times the main colour)
-    float3 colSh3 = min(tintedAlbedo * lerp(float3(1.0, 1.0, 1.0), matSlot.shadow3rdColor.rgb, shadowMaskWeight), colSh1);
-    shadowedAlbedo = lerp(shadowedAlbedo, colSh3, (1.0 - step3) * saturate(matSlot.shadow3rdColor.w));
-    shadowedAlbedo = lerp(shadowedAlbedo, shadowedAlbedo * tintedAlbedo, saturate(matSlot.shadowExtra.z) * shadowMaskWeight);
-    float3 baseCelAlbedo = lerp(shadowedAlbedo, tintedAlbedo, step1);
+    // lilToon indirect colour, in lilToon's own order (lil_common_frag.hlsl 1103-1133) and at full strength: the 1st shadow,
+    // the 2nd and 3rd blended in by their own alpha times (1 - their step), _ShadowMainStrength (shadow colour times the main
+    // colour), `min(indirect, direct)`, then the border colour. Only the final mix below takes the shadow strength.
+    float3 shadowedAlbedo = tintedAlbedo * matSlot.shadowColor.rgb;
+    shadowedAlbedo = lerp(shadowedAlbedo, tintedAlbedo * matSlot.shadow2ndColor.rgb, saturate(matSlot.rimShadeParams.w) * (1.0 - step2));
+    shadowedAlbedo = lerp(shadowedAlbedo, tintedAlbedo * matSlot.shadow3rdColor.rgb, saturate(matSlot.shadow3rdColor.w) * (1.0 - step3));
+    shadowedAlbedo = lerp(shadowedAlbedo, shadowedAlbedo * tintedAlbedo, saturate(matSlot.shadowExtra.z));
+    shadowedAlbedo = min(shadowedAlbedo, tintedAlbedo);
+    shadowedAlbedo = lerp(shadowedAlbedo, tintedAlbedo, saturate(borderStep * matSlot.shadowBorderColor.rgb));
+    // lilToon `lns.x = lerp(1.0, lns.x, shadowStrength)`; `step1` itself (lilToon `fd.shadowmix`) stays unscaled for rim, MatCap 2nd and glitter
+    float3 baseCelAlbedo = lerp(shadowedAlbedo, tintedAlbedo, lerp(1.0, step1, shadowMaskWeight));
 
     float3 outColor = baseCelAlbedo * lightColor;
     bool isSkinSlot = (matSlot.flagsMisc.x > 0.5 && matSlot.flagsMisc.x < 1.5);

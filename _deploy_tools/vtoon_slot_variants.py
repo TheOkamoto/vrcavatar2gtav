@@ -34,6 +34,9 @@ def _feature_toggle_state(slot_fields: Dict[str, Any], field_key: str, threshold
     return 1 if float(val or 0.0) >= threshold else 0
 
 
+# a 2nd shadow switched off (alpha 0, lilToon) shows nothing, so its colour, border and blur never tell two materials apart
+_SECOND_SHADOW_KEYS = frozenset({"shadow_2nd_color", "shadow_2nd_border", "shadow_2nd_blur"})
+
 _TOGGLE_MISMATCH_PENALTIES = (
     ("shadow_strength", 30.0, 0.01),
     ("glitter_color", 25.0, 0.5),
@@ -46,7 +49,10 @@ _TOGGLE_MISMATCH_PENALTIES = (
 def slot_settings_distance(slot_one: Dict[str, Any], slot_two: Dict[str, Any]) -> float:
     """Relative difference summed over the numeric slot fields (HDR colours count by ratio, not by raw size)."""
     total_dist = 0.0
+    second_off = all(float(slot.get("shadow_2nd_alpha", 1.0)) <= 0.001 for slot in (slot_one, slot_two))
     for field_key in set(slot_one) | set(slot_two):
+        if second_off and field_key in _SECOND_SHADOW_KEYS:
+            continue
         nums_one, nums_two = _flat_numbers(slot_one.get(field_key)), _flat_numbers(slot_two.get(field_key))
         if len(nums_one) != len(nums_two):
             total_dist += 1.0

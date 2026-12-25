@@ -37,8 +37,7 @@ float3 ApplyLilReflection(float3 litColor, float3 albedo, float3 worldNorm, floa
         float dotNH = saturate(dot(worldNorm, halfVec));
         float3 specTerm;
         if (reflToon.x > 0.5) {
-            float halfBlur = max(reflToon.z * 0.5, 0.002);
-            float toonVal = smoothstep(reflToon.y - halfBlur, reflToon.y + halfBlur, pow(dotNH, 1.0 / max(roughVal, 0.002)));
+            float toonVal = ComputeTooningStep(pow(dotNH, 1.0 / max(roughVal, 0.002)), reflToon.y, reflToon.z);
             specTerm = float3(toonVal, toonVal, toonVal);
         } else {
             float dotNV = saturate(dot(worldNorm, viewVec));
