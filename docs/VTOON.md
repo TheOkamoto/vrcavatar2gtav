@@ -6,6 +6,8 @@
 
 Back to the [README](../README.md) · [Deployment & Technical Guide](DEPLOYMENT_GUIDE.md)
 
+> **After updating to v2.7.7, rebuild your avatars from Unity.** The shadow model now follows lilToon's own order and the profile of every material gains `shadow_2nd_alpha` (the strength of its 2nd shadow). An avatar built before keeps working (a profile without the key counts as 1.0 and the game log says `GTAVVToon.ini: N slots have no shadow_2nd_alpha`), but a material whose 2nd shadow is switched off in Unity shows a dark band until the avatar is rebuilt.
+
 See also: [VToon on Legacy (DX11) and Enhanced (DX12)](VTOON_DX11_VS_DX12.md) — how the same shader is applied in each game.
 
 ---
@@ -26,7 +28,7 @@ See also: [VToon on Legacy (DX11) and Enhanced (DX12)](VTOON_DX11_VS_DX12.md) �
 | Animated Emission (blink, scroll / rotate; 1st and 2nd emission) | Left out of the atlas and drawn by the VToon pass from a strip of emission maps (up to 8 effects per character): `_EmissionBlink`, `_EmissionMap_ScrollRotate`, `_EmissionBlendMask` | `emis_png`, `emis_anim<n>` (`[Char_N]`), `vtoon_emission_anim.py` |
 | Main Color 2nd / 3rd | Baked into the atlas like lilToon: decals (clipped once, angle, Copy / Flip, first flipbook frame), MSDF, blend mask, Normal / Add / Screen / Multiply, alpha modes; UV0 layers only, the unlit share is baked as lit | `vtoon_main_layers.py` |
 | Alpha cutout / transparent | Cutout threshold, forward `ped_alpha` shader, hair depth writes like Unity, light taken over from the opaque neighbour, per-triangle split of garments with clear parts; a sheer veil (a see-through shirt, tights) stays opaque with what lies under it baked into its texels by its alpha (`blender_sheer_garment_layer.py`) | `cutoff`, `double_sided`, `[Global]` `hair_zwrite`, `hair_unity_alpha`, `alpha_light_transfer`, `alpha_boost` |
-| Shadow (1st / 2nd / 3rd) | Half-Lambert cel borders with blur, border colour and range | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
+| Shadow (1st / 2nd / 3rd) | Half-Lambert cel borders with blur, in lilToon's own order: the 2nd shadow blends in by its alpha (`shadow_2nd_alpha`), the border colour (`shadow_border_color`, `shadow_border_range`) lightens the shadow edge towards the lit colour, and the shadow strength only mixes the final colour | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
 | Shadow AO map / strength mask | `_ShadowBorderMask` (with AO shift) and `_ShadowStrengthMask` packed per character | `shadow_png` |
 | Sun shadow (receive) | GTA's cascaded sun shadow, softened over a small screen disk of the same character so it does not cut blocky patches on faces | `shadow_receive`, `[Global]` `shadow_scale` |
 | Lighting limits | `_LightMinLimit` / `_LightMaxLimit` | `light_min_limit`, `light_max_limit` |

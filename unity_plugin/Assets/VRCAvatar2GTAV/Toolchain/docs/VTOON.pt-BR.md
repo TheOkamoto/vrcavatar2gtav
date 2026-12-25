@@ -6,6 +6,7 @@
 
 Voltar ao [README](../README.pt-BR.md) · [Guia Técnico e de Implantação](DEPLOYMENT_GUIDE.pt-BR.md)
 
+> **Depois de atualizar para a v2.7.7, reconstrua os avatares pelo Unity.** O modelo de sombra agora segue a ordem do próprio lilToon e o perfil de cada material ganhou `shadow_2nd_alpha` (a força da 2ª sombra). Um avatar construído antes continua funcionando (perfil sem a chave vale 1.0 e o log do jogo avisa `GTAVVToon.ini: N slots have no shadow_2nd_alpha`), mas um material cuja 2ª sombra está desligada no Unity mostra uma faixa escura até o avatar ser reconstruído.
 
 Veja também: [VToon no Legacy (DX11) e no Enhanced (DX12)](VTOON_DX11_VS_DX12.pt-BR.md) — como o mesmo shader é aplicado em cada jogo.
 
@@ -27,7 +28,7 @@ Veja também: [VToon no Legacy (DX11) e no Enhanced (DX12)](VTOON_DX11_VS_DX12.p
 | Emission animada (piscar, rolar / girar; 1ª e 2ª emission) | Fica fora do atlas e é desenhada pelo passe do VToon a partir de uma tira de mapas de emission (até 8 efeitos por personagem): `_EmissionBlink`, `_EmissionMap_ScrollRotate`, `_EmissionBlendMask` | `emis_png`, `emis_anim<n>` (`[Char_N]`), `vtoon_emission_anim.py` |
 | Main Color 2nd / 3rd | Embutidas no atlas como no lilToon: decais (recortados uma vez, ângulo, Copy / Flip, primeiro quadro do flipbook), MSDF, máscara de mistura, Normal / Add / Screen / Multiply, modos de alfa; só camadas em UV0, a parte sem iluminação vai como iluminada | `vtoon_main_layers.py` |
 | Recorte de alfa / transparente | Limiar de recorte, shader forward `ped_alpha`, cabelo grava profundidade como no Unity, luz herdada da parte opaca vizinha, divisão por triângulo de roupas com partes vazadas; um véu translúcido (camisa transparente, meia-calça) fica opaco, com o que está embaixo assado nos texels conforme o alfa (`blender_sheer_garment_layer.py`) | `cutoff`, `double_sided`, `[Global]` `hair_zwrite`, `hair_unity_alpha`, `alpha_light_transfer`, `alpha_boost` |
-| Sombra (1ª / 2ª / 3ª) | Bordas cel Half-Lambert com desfoque, cor e alcance da borda | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
+| Sombra (1ª / 2ª / 3ª) | Bordas cel Half-Lambert com desfoque, na ordem do próprio lilToon: a 2ª sombra entra pelo seu alfa (`shadow_2nd_alpha`), a cor da borda (`shadow_border_color`, `shadow_border_range`) CLAREIA a beira da sombra em direção à cor iluminada, e a força da sombra só entra na mistura final | `shadow_color`, `shadow_border`, `shadow_blur`, `shadow_2nd_*`, `shadow_3rd_*`, `shadow_border_color`, `shadow_border_range`, `shadow_strength`, `shadow_main_strength`, `shadow_receive`, `shadow_post_ao` |
 | Mapa AO de sombra / máscara de força | `_ShadowBorderMask` (com AO shift) e `_ShadowStrengthMask` empacotados por personagem | `shadow_png` |
 | Sombra do sol (recebida) | Sombra em cascata do sol do GTA, suavizada num pequeno disco de tela do mesmo personagem para não cortar manchas quadradas no rosto | `shadow_receive`, `[Global]` `shadow_scale` |
 | Limites de iluminação | `_LightMinLimit` / `_LightMaxLimit` | `light_min_limit`, `light_max_limit` |

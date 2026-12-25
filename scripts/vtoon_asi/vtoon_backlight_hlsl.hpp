@@ -18,8 +18,7 @@ float3 ApplyLilBacklight(float3 litColor, float3 worldNorm, float3 viewVec, floa
     float backFactor = pow(saturate(-dot(worldNorm, lightDir) * 0.5 + 0.5), max(backParams.z, 0.01));
     float backLn = dot(normalize(-viewVec * backParams.w + lightDir + float3(0.0, 0.0, 1e-5)), worldNorm) * 0.5 + 0.5;
     backLn *= lerp(1.0, saturate(shadowAtten), step(0.5, backExtra.y));
-    float halfBlur = max(backParams.y * 0.5, 0.002);
-    float backAmount = saturate(backFactor * smoothstep(backParams.x - halfBlur, backParams.x + halfBlur, backLn));
+    float backAmount = saturate(backFactor * ComputeTooningStep(backLn, backParams.x, backParams.y));
     float3 backTint = lerp(backColor.rgb, backColor.rgb * albedo, saturate(backExtra.x));
     // GTA V HDR guard: the contour may reach a few times the light, never an unbounded spike
     float3 backAdd = min(backAmount * backColor.w * backTint * lightColor, lightColor * 2.0);

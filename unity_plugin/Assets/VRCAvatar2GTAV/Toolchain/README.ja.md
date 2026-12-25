@@ -110,7 +110,7 @@
 - **GTA V 出血・傷デカール (`ped.sps` + 6 ゾーン `UVMap 1`) & 自然なまばたき**: [`scripts/common_tools/ped_damage_helper.py`](scripts/common_tools/ped_damage_helper.py)（`--blood-decals` 既定有効 / `--no-blood-decals`）および [`scripts/common_tools/eye_blink_helper.py`](scripts/common_tools/eye_blink_helper.py)（`--eye-blink` `auto` / `--eye-blink-strength` / `--no-eye-blink`）。
   - **まばたきはVRChatと同様にアバターに従います**: アバターのアニメーター（FaceEmo や FX メニュー）がまばたきを動かす、または意図的に止める場合はアニメーターが優先され、手続き型のまばたきは無効のままです。アニメーターがまばたきに触れないアバターは Avatar Descriptor のまばたきを使います。`--force-blink` は例外指定で、アニメーターの設定に関わらず手続き型のまばたきを有効にします。
 - **一人称視点 (`GTAVView.ini`)**: Avatar Descriptor の `ViewPosition` をペドの頭ボーンに変換します。ゲームの一人称視点ではカメラがアバターの目の位置に置かれ（頭に追従）、目の周りの髪や顔が映らないようニアクリップを上げます。
-- **ログ・3 言語ローカライズ (`en`/`ja`/`pt`)・自動検証**: [`scripts/common_tools/error_handler_helper.py`](scripts/common_tools/error_handler_helper.py) による `logs/` 出力、[`scripts/common_tools/test_mod_suite.py`](scripts/common_tools/test_mod_suite.py) による **14** 項目のソース検証 (`--source-only`) と **17** 項目のフル検証スイートを収録。
+- **ログ・3 言語ローカライズ (`en`/`ja`/`pt`)・自動検証**: [`scripts/common_tools/error_handler_helper.py`](scripts/common_tools/error_handler_helper.py) による `logs/` 出力、[`scripts/common_tools/test_mod_suite.py`](scripts/common_tools/test_mod_suite.py) による **15** 項目のソース検証 (`--source-only`) と **18** 項目のフル検証スイートを収録。
 
 ---
 
@@ -261,8 +261,8 @@ python3 scripts/physbones_asi/build_physbones_asi.py --game-dir /tmp/no-game
 | `python run_mod_manager.py --character all --blood-decals --eye-blink` | 出血デカール (`--no-blood-decals`)・まばたき (`--eye-blink-strength`, `--no-eye-blink`)・`--mouth-open-strength` (`0.70` 既定) の指定 |
 | `python run_mod_manager.py --npc ig_lamardavis --avatar-zip "/path/Avatar.zip"` | `.zip`/`.unitypackage`/Unity から任意の NPC (`ig_*`, `cs_*`) や街中歩行者 (`a_f_*`, `a_m_*`) を直接ビルド＆配置 (`--all-npcs` / `--target-ped ... --deploy-npc`) |
 | `python run_mod_manager.py --deploy-only` | 既存ビルド・登録済み NPC・ASI プラグインを `mods/` へ再梱包・配置 |
-| `python scripts/common_tools/test_mod_suite.py --source-only` | 全 **14** 項目のソース/Unity/VToon/MA-Shape/Cross-Avatar/i18n/AST 検証を実行（クローン直後対応） |
-| `python scripts/common_tools/test_mod_suite.py` | 全 **17** 項目の統合検証を実行（ビルド・配置済み環境が必要） |
+| `python scripts/common_tools/test_mod_suite.py --source-only` | 全 **15** 項目のソース/Unity/VToon/MA-Shape/Cross-Avatar/i18n/AST 検証を実行（クローン直後対応） |
+| `python scripts/common_tools/test_mod_suite.py` | 全 **18** 項目の統合検証を実行（ビルド・配置済み環境が必要） |
 
 ## トラブルシューティングと FAQ
 

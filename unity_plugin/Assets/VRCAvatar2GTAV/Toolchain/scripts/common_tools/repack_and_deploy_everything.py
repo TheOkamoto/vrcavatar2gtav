@@ -590,14 +590,27 @@ def deploy_candidate_archives(
     return candidates
 
 
-def preflight_deploy(requested_peds: Optional[Sequence[str]] = None, forced_peds: Optional[Sequence[str]] = None) -> None:
-    """Everything a deploy can refuse, checked once and up front: the protagonist guard and the worst-case backup space."""
+def preflight_deploy(
+    requested_peds: Optional[Sequence[str]] = None,
+    forced_peds: Optional[Sequence[str]] = None,
+    defer_space_without_backup: bool = False,
+) -> None:
+    """Everything a deploy can refuse, checked once and up front: the protagonist guard and the worst-case backup space.
+
+    `defer_space_without_backup` is for a caller that knows no ped yet but names them to the very next check (the command-line build):
+    without a backup it leaves the room to that check. Any other call that names no ped is a full deploy, which repacks every
+    archive, so the room for all of them is checked whether or not a backup is made."""
     deploy_safety_helper.start_independent_operation()
     preflight_protagonist_guard()
     if not project_paths.has_project_config_file():
         return
-    if not deploy_safety_helper.space_already_checked():
+    # without a backup the worst case (every registered ped) is not a need of a run that names its peds: only those count
+    if not deploy_safety_helper.space_already_checked() and (
+        deploy_safety_helper.backup_enabled() or _normalized_peds(requested_peds) or not defer_space_without_backup
+    ):
         candidates = deploy_candidate_archives(requested_peds, forced_peds)
+        if not deploy_safety_helper.backup_enabled():
+            candidates = _requested_destinations(requested_peds, forced_peds) or candidates
         deploy_safety_helper.assert_backup_space(
             list(candidates),
             project_paths.get_backups_dir(),
@@ -633,6 +646,22 @@ def _backup_archives(targets: Sequence[Path]) -> None:
         )
 
 
+def _requested_destinations(requested_peds: Optional[Sequence[str]], forced_peds: Optional[Sequence[str]] = None) -> Dict[Path, Optional[Path]]:
+    """Every archive the requested peds overwrite, each with the file the repack leaves in staging (an unknown ped is the build's to report)."""
+    if not project_paths.has_project_config_file():
+        return {}
+    registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
+    targets: Dict[Path, Optional[Path]] = {}
+    forced = set(_normalized_peds(forced_peds))
+    for ped_name in _normalized_peds(requested_peds):
+        try:
+            location = npc_registry_helper.resolve_ped_location(ped_name, registered.get(ped_name), ped_name in forced)
+            targets.update(_ped_destinations(ped_name, location))
+        except (KeyError, OSError, ValueError, RuntimeError):
+            continue
+    return targets
+
+
 def backup_requested_destinations(requested_peds: Sequence[str], forced_peds: Optional[Sequence[str]] = None) -> None:
     """Back up, once and in this process, every archive the requested peds will overwrite (before any slot starts).
 
@@ -640,16 +669,7 @@ def backup_requested_destinations(requested_peds: Sequence[str], forced_peds: Op
     so one build never makes the same backup several times nor spends the retention on look-alike sets."""
     if not project_paths.has_project_config_file() or not deploy_safety_helper.backup_enabled():
         return
-    registered = npc_registry_helper.load_npc_registry(project_paths.get_project_root()).get("npcs", {})
-    targets: List[Path] = []
-    forced = set(_normalized_peds(forced_peds))
-    for ped_name in _normalized_peds(requested_peds):
-        try:
-            location = npc_registry_helper.resolve_ped_location(ped_name, registered.get(ped_name), ped_name in forced)
-            targets.extend(_ped_destinations(ped_name, location))
-        except (KeyError, OSError, ValueError, RuntimeError):
-            continue  # an unknown ped is reported by the build itself, as before
-    _backup_archives(targets)
+    _backup_archives(list(_requested_destinations(requested_peds, forced_peds)))
 
 
 def backup_destinations_before_build(ped_name: str, location: Dict[str, Any]) -> None:
@@ -658,10 +678,10 @@ def backup_destinations_before_build(ped_name: str, location: Dict[str, Any]) ->
     Runs before the registry and the ini files are written. Whatever the up-front work guessed (re-discovery, extractions that
     used the room), a refusal for lack of space comes before the first write: when no batch checked the room already, the full
     per-disk check (backups, the repack output, the temporary copy) is made again here, now that the extractions are done."""
-    if not project_paths.has_project_config_file() or not deploy_safety_helper.backup_enabled():
+    if not project_paths.has_project_config_file():
         return
     destinations = _ped_destinations(ped_name, location)
-    if not deploy_safety_helper.space_already_checked():
+    if not deploy_safety_helper.space_already_checked():  # --no-backup takes the copies out of the sum, not the room for the repack
         deploy_safety_helper.assert_backup_space(
             list(destinations),
             project_paths.get_backups_dir(),
@@ -669,7 +689,8 @@ def backup_destinations_before_build(ped_name: str, location: Dict[str, Any]) ->
             project_paths.get_staging_dir(),
             staging_outputs=destinations,
         )
-    _backup_archives(list(destinations))
+    if deploy_safety_helper.backup_enabled():
+        _backup_archives(list(destinations))
 
 
 def install_archive_to_game(source_file_path: Path, game_file_path: Path, copy_label: str) -> None:

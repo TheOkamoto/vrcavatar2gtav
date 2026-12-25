@@ -342,8 +342,16 @@ class BackupSetTest(PlanFixture):
             self.assertEqual(self.sets(), before)
             self.assertEqual(helper._session_backed_up, set())  # a second try in the same run copies both again
             replacement.save_backups([first, second])
-            self.assertEqual(len(self.sets()), 1)  # complete now: the retention runs
+            # complete now, so the retention runs: the newest set plus the user's first copy of each file (the set made before)
+            self.assertEqual(len(self.sets()), 2)
+            self.assertIn(before[0], self.sets())
             self.assertNotEqual(self.sets(), before)
+            helper.reset_session_for_tests()
+            first.write_bytes(b"changed again one")
+            second.write_bytes(b"changed again two")
+            replacement.save_backups([first, second])
+            self.assertEqual(len(self.sets()), 2)  # the middle set is the one pruned: the first copy never is
+            self.assertIn(before[0], self.sets())
             self.assertEqual(os.environ["VRC2GTAV_BACKUP_KEEP"], "1")
 
     def test_failed_backup_does_not_push_older_set_out(self):

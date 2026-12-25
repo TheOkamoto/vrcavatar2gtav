@@ -13,8 +13,10 @@ Two safety nets in front of every archive the deploy copies into `GTAV/mods`:
 2. Backup. The archive that is about to be overwritten is copied into `backups/deploy_<stamp>/` first, with its
    SHA-256 in a manifest. It is on by default; `--no-backup` (or `VRC2GTAV_NO_BACKUP=1`, which child processes
    inherit) turns it off. A file whose size and timestamp match the newest earlier backup (and whose backup copy is
-   still there) is not copied again. Only the newest sets are kept (`VRC2GTAV_BACKUP_KEEP`, default 3) plus any
-   older set that still holds the newest copy of some file, so the disk does not fill up and no sole copy is lost.
+   still there) is not copied again. The retention works PER FILE: of every archive the newest copies are kept
+   (`VRC2GTAV_BACKUP_KEEP`, default 3) plus its very first copy, which is the user's own mod from before the tool
+   touched it. Older copies are deleted one by one (a small archive that never changes no longer holds a whole set,
+   with its 2 GB x64v, on the disk); a set that ends up with no copy is removed.
    Only the archives the deploy overwrites are covered, not the runtime .asi/.ini files it synchronises.
 """
 
@@ -44,11 +46,16 @@ BACKUP_SET_PATTERN = re.compile(r"^deploy_\d{8}_\d{6}(_\d+)?$")
 MANIFEST_NAME = "manifest.json"
 FREE_SPACE_MARGIN_BYTES = 1024 ** 3
 HASH_CHUNK_BYTES = 8 * 1024 * 1024
+ORPHAN_GRACE_SECONDS = 3600  # a copy or a set younger than this may belong to a run that is still copying
+COPY_TEMP_PATTERN = re.compile(r"^\..+\.tmp\.\d+$")  # the temporary name `copy_file_with_progress` writes while it copies
 
 _session_dir: Optional[Path] = None
 _session_backed_up: set = set()
 _session_installed: set = set()
 _operation_pinned = False
+_session_entries: Dict[str, Dict[str, Dict[str, object]]] = {}  # set folder -> what THIS run already listed in it
+_no_backup_before: Optional[str] = None  # what VRC2GTAV_NO_BACKUP held before `disable_backup` set it (None = it was not set)
+_no_backup_set_here = False
 SET_MARKER_NAME = ".vrc2gtav_backup_set"
 SET_MARKER_TEXT = "vrc2gtav deploy backup set v1"
 
@@ -85,7 +92,11 @@ def backup_enabled() -> bool:
 
 
 def disable_backup() -> None:
-    """Turn the backup off for this process and for every child process it starts."""
+    """Turn the backup off for this process and for every child process it starts (until `end_operation`)."""
+    global _no_backup_before, _no_backup_set_here
+    if not _no_backup_set_here:
+        _no_backup_before = os.environ.get(NO_BACKUP_ENV)
+        _no_backup_set_here = True
     os.environ[NO_BACKUP_ENV] = "1"
 
 
@@ -169,7 +180,10 @@ def _list_backup_sets(backups_root: Path) -> List[Path]:
     def _age_key(set_dir: Path) -> tuple:
         # by when the set was last written, not by name: a name is reused after its set was pruned within the same second
         stamp_path = set_dir / MANIFEST_NAME if (set_dir / MANIFEST_NAME).exists() else set_dir
-        return (stamp_path.stat().st_mtime_ns, set_dir.name)
+        try:
+            return (stamp_path.stat().st_mtime_ns, set_dir.name)
+        except OSError:  # another run removed the set between the listing and now
+            return (0, set_dir.name)
 
     return sorted(sets, key=_age_key, reverse=True)
 
@@ -193,12 +207,28 @@ def _read_manifest(set_dir: Path) -> Optional[Dict[str, Dict[str, object]]]:
     return dict(files_map)
 
 
-def _write_manifest(set_dir: Path, files_map: Dict[str, Dict[str, object]]) -> None:
-    """Write through a temporary file so a crash never leaves a half-written manifest."""
-    payload = {"created": time.strftime("%Y-%m-%d %H:%M:%S"), "files": files_map}
-    temp_path = Path(set_dir) / (MANIFEST_NAME + ".tmp")
-    temp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(temp_path, Path(set_dir) / MANIFEST_NAME)
+def _write_manifest(set_dir: Path, files_map: Dict[str, Dict[str, object]], keep_age: bool = False) -> None:
+    """Write through a temporary file so a crash never leaves a half-written manifest. `keep_age` leaves the stamp and the file time of an
+    older manifest alone: the sets are ordered by that time, so pruning a set must not make it look new."""
+    manifest_path = Path(set_dir) / MANIFEST_NAME
+    created_stamp, old_times = time.strftime("%Y-%m-%d %H:%M:%S"), None
+    if keep_age and manifest_path.is_file():
+        old_stat = manifest_path.stat()
+        old_times = (old_stat.st_atime_ns, old_stat.st_mtime_ns)
+        try:
+            created_stamp = str(json.loads(manifest_path.read_text(encoding="utf-8")).get("created") or created_stamp)
+        except (OSError, ValueError):
+            pass
+    payload = {"created": created_stamp, "files": files_map}
+    temp_path = Path(set_dir) / f".{MANIFEST_NAME}.tmp.{os.getpid()}"  # one name per process, and the shape of a copy's temporary: the clean-up sweeps a leftover
+    try:
+        temp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        if old_times is not None:
+            os.utime(temp_path, ns=old_times)  # the replace carries the time along: the set is never seen as new, not even for a moment
+        os.replace(temp_path, manifest_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def _relative_key(game_file: Path, gtav_root: Path) -> str:
@@ -243,27 +273,118 @@ def _holds_copy(set_dir: Path, file_key: str, expected_size: object = None) -> b
     return expected_size is None or copy_path.stat().st_size == expected_size
 
 
+def _is_recent(path: Path) -> bool:
+    """Written in the last hour. The change time counts too: a copy inherits the modification time of the file it copies."""
+    try:
+        file_stat = Path(path).stat()
+    except OSError:
+        return True  # cannot tell: treat it as in use
+    return time.time() - max(file_stat.st_mtime, file_stat.st_ctime) <= ORPHAN_GRACE_SECONDS
+
+
+def _drop_dead_first_copy(set_dir: Path) -> None:
+    """A set with our marker and no manifest at all is a run that died while it made its FIRST copy (the manifest is written after the
+    copy is whole), before it overwrote anything. It goes when it only holds the temporary names our copier uses and nothing is recent;
+    a set with any other file, or one that just began, is left alone."""
+    if (Path(set_dir) / MANIFEST_NAME).exists():
+        return  # an unreadable manifest is never touched: it may be somebody's
+    items = [item for item in Path(set_dir).rglob("*") if item.is_file() and item.name != SET_MARKER_NAME]
+    if any(not COPY_TEMP_PATTERN.match(item.name) or _is_recent(item) for item in items):
+        return
+    if not items and _is_recent(Path(set_dir) / SET_MARKER_NAME):
+        return  # a set that has just been claimed
+    shutil.rmtree(set_dir, ignore_errors=True)
+
+
+def _creation_order(set_dir: Path) -> tuple:
+    """Order a set was created in, from its name alone: the stamp, then the number `_claim_new_set` adds when two runs begin in the
+    same second (the one with no number came first)."""
+    stamp_length = len("deploy_00000000_000000")
+    set_name = Path(set_dir).name
+    extra_part = set_name[stamp_length + 1:]
+    return set_name[:stamp_length], int(extra_part) if extra_part.isdigit() else 0
+
+
 def _prune_old_sets(backups_root: Path, current_set: Path) -> None:
+    """Per-file retention: of each archive the newest `VRC2GTAV_BACKUP_KEEP` copies stay, and so does its first copy (the user's own
+    mod from before the tool touched it). Every other copy is deleted by itself, so an archive that never changes (copied once,
+    long ago) cannot hold a whole old set, with its big archives, on the disk. A set left with no copy is removed; a set whose
+    manifest cannot be read is never touched, and neither is the set of this run. What a run that died left behind goes too."""
     keep_count = _backup_keep_count()
-    all_sets = _list_backup_sets(backups_root)
-    # a set that is the newest holder of some file stays: later sets skip unchanged files instead of copying them again
-    protected_names = {current_set.name}
-    newest_holder: Dict[str, str] = {}
-    for set_dir in all_sets:
+    current_name = Path(current_set).name
+    holders: Dict[str, List[Path]] = {}  # file key -> the sets that really hold its copy, newest first
+    manifests: Dict[str, Dict[str, Dict[str, object]]] = {}
+    for set_dir in _list_backup_sets(backups_root):
         files_map = _read_manifest(set_dir)
         if files_map is None:
-            protected_names.add(set_dir.name)  # unreadable manifest: do not guess what it holds
-            continue
+            if set_dir.name != current_name:
+                _drop_dead_first_copy(set_dir)
+            continue  # unreadable manifest: do not guess what it holds
+        manifests[set_dir.name] = files_map
         for file_key, file_entry in files_map.items():
             if _holds_copy(set_dir, file_key, (file_entry or {}).get("size")):
-                newest_holder.setdefault(file_key, set_dir.name)
-    protected_names.update(newest_holder.values())
-    for stale_set in all_sets[keep_count:]:
-        if stale_set.name in protected_names:
+                holders.setdefault(file_key, []).append(set_dir)
+    stale: Dict[str, List[str]] = {}  # set name -> the file keys whose copy goes
+    for file_key, set_dirs in holders.items():
+        stays = set_dirs[:keep_count]
+        stays.append(set_dirs[-1])  # the first copy ever made of this file (by the time the manifest was last written)
+        stays.append(min(set_dirs, key=_creation_order))  # and by the name, which is the moment the set was created
+        for set_dir in set_dirs:
+            if set_dir not in stays and set_dir.name != current_name:
+                stale.setdefault(set_dir.name, []).append(file_key)
+    for set_dir in _list_backup_sets(backups_root):
+        if set_dir.name == current_name or set_dir.name not in manifests:
             continue
-        shutil.rmtree(stale_set, ignore_errors=True)
-        if not stale_set.exists():
-            print(project_i18n.translate("deploy.backup_pruned", path=stale_set), flush=True)
+        try:
+            _prune_one_set(set_dir, manifests[set_dir.name], stale.get(set_dir.name, []), holders)
+        except OSError:
+            continue  # another run or an antivirus has the set: the next run tries again
+
+
+def _prune_one_set(set_dir: Path, files_map: Dict[str, Dict[str, object]], removed_keys: List[str], holders: Dict[str, List[Path]]) -> None:
+    held_here = {file_key for file_key, set_dirs in holders.items() if set_dir in set_dirs}
+    # an entry whose copy is gone is dead; one whose copy has another size stays listed (it may be the only copy that exists)
+    dead_keys = [file_key for file_key in files_map if file_key not in held_here and not (set_dir / file_key).is_file()]
+    gone_keys = set(dead_keys)
+    for file_key in removed_keys:
+        try:
+            (set_dir / file_key).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue  # in use: it stays in the manifest and goes at the next run
+        gone_keys.add(file_key)
+    own_names = (MANIFEST_NAME, MANIFEST_NAME + ".tmp", SET_MARKER_NAME)
+    # a copy the manifest does not list is what a run that died halfway left behind (the entry is only written after the copy is whole);
+    # a set written in the last hour, or a copy written in the last hour, may belong to a run that is still copying: left alone
+    if not _is_recent(set_dir / MANIFEST_NAME):
+        for orphan in [item for item in set_dir.rglob("*") if item.is_file() and item.name not in own_names]:
+            # only the temporary names of our own copier are garbage for sure: a whole copy or a file of the user stays
+            if COPY_TEMP_PATTERN.match(orphan.name) and orphan.relative_to(set_dir).as_posix() not in files_map and not _is_recent(orphan):
+                try:
+                    orphan.unlink()
+                except OSError:
+                    pass
+    if not gone_keys:
+        return
+    latest = _read_manifest(set_dir)  # read again just before writing: the run that owns the set may have listed a new copy meanwhile
+    if latest is None:
+        return
+    remaining = {file_key: entry for file_key, entry in latest.items() if file_key not in gone_keys}
+    leftovers = [item for item in set_dir.rglob("*") if item.is_file() and item.name not in own_names]
+    if not remaining and not leftovers:
+        shutil.rmtree(set_dir, ignore_errors=True)
+        if not set_dir.exists():
+            print(project_i18n.translate("deploy.backup_pruned", path=set_dir), flush=True)
+        return
+    if remaining:
+        _write_manifest(set_dir, remaining, keep_age=True)
+    print(project_i18n.translate("deploy.backup_pruned", path=", ".join(sorted(gone_keys)) + " -> " + set_dir.name), flush=True)
+    for empty_dir in sorted((item for item in set_dir.rglob("*") if item.is_dir()), reverse=True):
+        try:
+            empty_dir.rmdir()  # only succeeds on an empty folder
+        except OSError:
+            pass
 
 
 def _claim_new_set(backups_root: Path) -> Path:
@@ -323,14 +444,14 @@ def assert_backup_space(
       file already there for it, which the repack deletes before it builds the new one;
     - the extractions the batch still has to make into staging (`staging_extra_bytes`, on the staging disk);
     - one temporary copy at a time next to each target (on the game disk), about as big as the largest archive there.
-    Every new archive is taken to be about as big as the one it replaces. Each disk also keeps a 1 GiB margin."""
-    if not backup_enabled():
-        return
+    Every new archive is taken to be about as big as the one it replaces. Each disk also keeps a 1 GiB margin.
+    `--no-backup` takes the first line (the backups) out of the sum, never the others: the repacks and the temporary copies
+    need the room whether or not a backup is made."""
     existing_files = [Path(item) for item in set(map(Path, game_files)) if Path(item).is_file()]
     if not existing_files:
         return
     sizes = {item: item.stat().st_size for item in existing_files}
-    pending_backup = [
+    pending_backup = [] if not backup_enabled() else [
         item for item in existing_files
         if gtav_root is None
         or (str(item.resolve()) not in _session_backed_up and not _already_saved(item, backups_root, gtav_root))
@@ -343,7 +464,8 @@ def assert_backup_space(
         need_by_disk[disk_key] = need_by_disk.get(disk_key, 0) + amount
         sample_by_disk.setdefault(disk_key, Path(path))
 
-    _add(Path(backups_root), sum(sizes[item] for item in pending_backup))
+    if pending_backup:
+        _add(Path(backups_root), sum(sizes[item] for item in pending_backup))
     def _staging_need(archive: Path) -> int:
         previous = (staging_outputs or {}).get(archive)
         return max(0, sizes[archive] - (previous.stat().st_size if previous is not None and Path(previous).is_file() else 0))
@@ -368,7 +490,7 @@ def assert_backup_space(
         if free_bytes < needed_bytes:
             raise BackupSpaceError(
                 project_i18n.translate(
-                    "deploy.backup_no_space",
+                    "deploy.backup_no_space" if backup_enabled() else "deploy.no_space_without_backup",
                     name=", ".join(sorted({item.name for item in existing_files})),
                     need=f"{needed_bytes / 1024 ** 3:.2f}",
                     free=f"{free_bytes / 1024 ** 3:.2f}",
@@ -428,23 +550,28 @@ def backup_before_install(
                 path=backups_root,
             )
         )
-    if _session_dir is None:
+    if _session_dir is None or not (_session_dir / SET_MARKER_NAME).is_file():  # a set another run removed is claimed again
         _session_dir = _claim_new_set(backups_root)
+        _session_entries.pop(str(_session_dir), None)  # a set that comes back under the name of the removed one (same second) holds none of what that one listed
     backup_file = _session_dir / rel_key
     backup_file.parent.mkdir(parents=True, exist_ok=True)
     print(project_i18n.translate("deploy.backup_start", name=rel_key, path=backup_file), flush=True)
     copier(game_file, backup_file, project_i18n.translate("deploy.backup_label", name=game_file.name))
     if backup_file.stat().st_size != file_stat.st_size:
         raise RuntimeError(project_i18n.translate("deploy.backup_size_mismatch", name=game_file.name, path=backup_file))
-    manifest_files = _read_manifest(_session_dir) or {}
-    manifest_files[rel_key] = {
+    known_entries = _session_entries.setdefault(str(_session_dir), {})
+    manifest_files = {**known_entries, **(_read_manifest(_session_dir) or {})}  # a manifest that cannot be read now never drops what this run listed
+    manifest_files[rel_key] = known_entries[rel_key] = {
         "size": file_stat.st_size,
         "mtime_ns": file_stat.st_mtime_ns,
         "sha256": _file_sha256(backup_file),
     }
     _write_manifest(_session_dir, manifest_files)
     _session_backed_up.add(resolved_key)
-    _prune_old_sets(backups_root, _session_dir)
+    try:
+        _prune_old_sets(backups_root, _session_dir)
+    except OSError as prune_error:  # the clean-up never takes down a deploy whose backup is already made
+        print(project_i18n.translate("deploy.backup_prune_failed", error=prune_error), flush=True)
     return backup_file
 
 
@@ -470,11 +597,19 @@ def begin_operation() -> None:
     _operation_pinned = True
 
 
-def end_operation() -> None:
-    """End of a pinned command-line run (before it hands over to the interactive menu): later operations start clean."""
-    global _operation_pinned
+def end_operation(keep_no_backup: bool = False) -> None:
+    """End of a pinned command-line run (before it hands over to the interactive menu): later operations start clean,
+    and a `--no-backup` given to the run that has just ended does not stay on for what the menu does next. With no run before the
+    menu (`keep_no_backup`) the flag was given for the menu itself, so it stays."""
+    global _operation_pinned, _no_backup_before, _no_backup_set_here
     _operation_pinned = False
     os.environ.pop(SPACE_CHECKED_ENV, None)
+    if _no_backup_set_here and not keep_no_backup:
+        if _no_backup_before is None:
+            os.environ.pop(NO_BACKUP_ENV, None)
+        else:
+            os.environ[NO_BACKUP_ENV] = _no_backup_before
+        _no_backup_before, _no_backup_set_here = None, False
     reset_session_for_tests()
 
 
@@ -491,3 +626,4 @@ def reset_session_for_tests() -> None:
     _session_dir = None
     _session_backed_up.clear()
     _session_installed.clear()
+    _session_entries.clear()

@@ -1,5 +1,6 @@
 """Source-only checks for the per-feature lilToon modules (vtoon_<feature>.py), called from the PhysBones/Unity suite."""
 
+import os
 import tempfile
 from pathlib import Path
 
@@ -186,7 +187,7 @@ def _check_terminal_output(size) -> tuple:
         # only finished work moves the bar: two of four steps = 50 %, and waiting does not change it (a stuck step must show as stuck)
         probe = terminal_progress.ProgressBarStream(io.StringIO(), lambda: "Progress")
         terminal_progress._active = probe
-        terminal_progress.set_overall(0, 1)  # alone: inside the six-run suite the bar counts all six runs
+        terminal_progress.set_overall(0, 1)  # alone: inside the two-run suite the bar counts both runs
         terminal_progress.expect_steps(4)
         terminal_progress.step()
         terminal_progress.step()
@@ -388,6 +389,11 @@ def run_vtoon_feature_checks(print_status_result) -> bool:
     suite_passed &= _radial_sensitivity_puppet_checks(print_status_result)
     suite_passed &= _terminal_progress_checks(print_status_result)
     suite_passed &= _gem_checks(print_status_result)
+    suite_passed &= _shadow_model_checks(print_status_result)
+    suite_passed &= _warp_shadow_checks(print_status_result)
+    suite_passed &= _hlsl_literal_size_checks(print_status_result)
+    suite_passed &= _packaged_asi_checks(print_status_result)
+    suite_passed &= _micro_normal_checks(print_status_result)
     return suite_passed
 
 
@@ -501,7 +507,8 @@ def _slot_variant_checks(print_status_result) -> bool:
         and button_slot["matcap_color"][:3] == (0.80, 0.72, 0.68) and button_slot["use_rim"] == 1.0  # preset metal shine kept
         and crowded[:8] == [0, 9, 10, 11, 12, 13, 14, 15] and crowded[8:] == [15, 15]  # pool used up: closest slot of the type
     )
-    # Shinano's Big_Body skin sets `_ShadowBorderRange: 0` with a pink border colour: no pink band along the terminator
+    # Shinano's Big_Body skin sets `_ShadowBorderRange: 0` with a pink border colour: the profile keeps the 0 (forcing the 0.08 default drew
+    # a wide pink band along the terminator); in the shader a range of 0 leaves lilToon's own tint inside the blur of the 1st shadow only
     skin_off = vtp.build_vtoon_slot_from_mat({"floats": {"_ShadowBorderRange": 0.0}, "colors": {"_ShadowBorderColor": (1.0, 0.46, 0.64, 1.0)}}, vtp.SLOT_SKIN)
     skin_default = vtp.build_vtoon_slot_from_mat({"floats": {}, "colors": {}}, vtp.SLOT_SKIN)
     variants_ok &= skin_off["shadow_border_range"] == 0.0 and skin_default["shadow_border_range"] == 0.08
@@ -717,6 +724,358 @@ def _outline_texture_checks(print_status_result) -> bool:
         multiplied and untouched,
         f"textured={textured} plain={plain}",
     )
+
+
+def _text_before(text: str, first: str, second: str) -> bool:
+    """`first` and `second` are both in `text`, `first` earlier (a missing piece fails the check instead of raising)."""
+    return first in text and second in text and text.index(first) < text.index(second)
+
+
+def _lil_raw(value: float, border: float, blur: float, range_below: float = 0.0) -> float:
+    """Python mirror of ComputeTooningRaw (vtoon_tooning_hlsl.hpp): lilToon lilTooningNoSaturateScale with the 0.004 width floor."""
+    def sat(number: float) -> float:
+        return min(1.0, max(0.0, number))
+
+    lower = sat(border - blur * 0.5 - range_below)
+    upper = sat(border + blur * 0.5)
+    return (value - lower) / max(upper - lower, 0.004)
+
+
+def _lil_step(value: float, border: float, blur: float, range_below: float = 0.0) -> float:
+    """ComputeTooningStep: the raw ramp clamped to 0..1."""
+    return min(1.0, max(0.0, _lil_raw(value, border, blur, range_below)))
+
+
+def _lil_reference(albedo, shades, alphas, steps, band, main, strength, edge):
+    """ONE channel in the order of lil_common_frag.hlsl 1066-1133: shadow colours blended by alpha * (1 - step), main strength,
+    min against the lit colour, border colour, and the strength only in the final mix. Written apart from the shader mirror below."""
+    def mix(start, end, amount):
+        return start + (end - start) * amount
+
+    indirect = albedo * shades[0]
+    indirect = mix(indirect, albedo * shades[1], alphas[0] - steps[1] * alphas[0])
+    indirect = mix(indirect, albedo * shades[2], alphas[1] - steps[2] * alphas[1])
+    indirect = min(mix(indirect, indirect * albedo, main), albedo)
+    indirect = mix(indirect, albedo, band * edge)
+    return mix(indirect, albedo, mix(1.0, steps[0], strength))
+
+
+def _lil_cel(albedo, shades, alphas, steps, band, main, strength, edge):
+    """ONE channel of the shadow block of EvaluateLilToonSurface (vtoon_shaders_hlsl.hpp), written the way the shader writes it."""
+    base = albedo * shades[0]
+    base = base + (albedo * shades[1] - base) * min(1.0, max(0.0, alphas[0])) * (1.0 - steps[1])
+    base = base + (albedo * shades[2] - base) * min(1.0, max(0.0, alphas[1])) * (1.0 - steps[2])
+    base = base + (base * albedo - base) * min(1.0, max(0.0, main))
+    base = min(base, albedo)
+    base = base + (albedo - base) * min(1.0, max(0.0, band * edge))
+    blend = 1.0 + (steps[0] - 1.0) * strength
+    return base + (albedo - base) * blend
+
+
+def _shadow_model_checks(print_status_result) -> bool:
+    """The cel shadow follows lilToon: ramps clamped to 0..1, 2nd shadow alpha, lilToon's own order, border colour that lightens."""
+    import random
+
+    import vtoon_profile_helper as vtp
+    import vtoon_slot_variants as variants
+
+    asi_dir = Path(__file__).resolve().parent.parent / "vtoon_asi"
+    shaders = (asi_dir / "vtoon_shaders_hlsl.hpp").read_text(encoding="utf-8")
+    tooning = (asi_dir / "vtoon_tooning_hlsl.hpp").read_text(encoding="utf-8")
+    config = (asi_dir / "vtoon_config.hpp").read_text(encoding="utf-8")
+    features = {name: (asi_dir / f"vtoon_{name}_hlsl.hpp").read_text(encoding="utf-8") for name in ("rimshade", "backlight", "reflection")}
+    alpha_slot = vtp.build_vtoon_slot_from_mat({"colors": {"_Shadow2ndColor": (0.5, 0.5, 0.5, 0.25)}, "floats": {}})
+    plain_slot = vtp.build_vtoon_slot_from_mat({"floats": {}})
+    off_slot = vtp.build_vtoon_slot_from_mat({"colors": {"_Shadow2ndColor": (0.5, 0.5, 0.5, 0.0)}, "floats": {"_UseShadow": 0.0}})
+    zero_slot = vtp.build_vtoon_slot_from_mat({"colors": {"_Shadow2ndColor": (0.5, 0.5, 0.5, 0.0)}, "floats": {}})
+    # the profile keeps the alpha (alpha 0 is a real value), a material without the property keeps the shader default, 1
+    passed = alpha_slot["shadow_2nd_alpha"] == 0.25 and zero_slot["shadow_2nd_alpha"] == 0.0
+    passed &= plain_slot["shadow_2nd_alpha"] == 1.0 and off_slot["shadow_2nd_alpha"] == 1.0
+    passed &= 'keyStr == "shadow_2nd_alpha") {' in config and "rimShadeParams[3] = std::strtof" in config and "mat.rimShadeParams[3] = 1.0f;" in config
+    passed &= "slots have no shadow_2nd_alpha" in config and "secondAlphaKeys < secondColorKeys" in config  # a mixed ini is told in the log
+    # one definition of the ramp, first in the shared shader text; the three features use it instead of their own smoothstep
+    passed &= shaders.count("float ComputeTooningStep(") == 0 and tooning.count("float ComputeTooningStep(") == 1
+    passed &= _text_before(shaders, '#include "vtoon_tooning_hlsl.hpp"', '#include "vtoon_rimshade_hlsl.hpp"')
+    passed &= all("smoothstep(" not in text and "ComputeTooningStep(" in text for text in features.values())
+    passed &= "saturate(borderVal - blurVal * 0.5 - rangeVal)" in tooning and "(lightVal - borderMin) / max(borderMax - borderMin, 0.004)" in tooning
+    passed &= "ComputeTooningBand" not in shaders and "ComputeTooningBand" not in tooning
+    # the shadow block: unclamped steps times the AO mask, then clamped; lilToon's order; only the final mix takes the strength
+    block = shaders[max(0, shaders.find("float step1 =")):max(0, shaders.find("float3 outColor = baseCelAlbedo"))]
+    passed &= block.count("saturate(ComputeTooningRaw(") == 4 and "* aoAfter.r);" in block and "0.85" not in block and "borderFactor" not in block
+    passed &= "saturate(matSlot.rimShadeParams.w) * (1.0 - step2)" in block and "saturate(matSlot.shadow3rdColor.w) * (1.0 - step3)" in block
+    passed &= _text_before(block, "min(shadowedAlbedo, tintedAlbedo)", "saturate(borderStep * matSlot.shadowBorderColor.rgb)")
+    passed &= "lerp(1.0, step1, shadowMaskWeight)" in block and "shadowMaskWeight" not in block.partition("float shadowMaskWeight")[2].partition("lerp(1.0, step1")[0].partition("\n")[2]
+    # numbers: a border below blur/2 no longer opens a ramp on the wrong side (6 installed slots lit the middle of the surface)
+    passed &= _lil_step(0.0, 0.1, 0.5) == 0.0 and abs(_lil_step(0.5, 0.5, 0.2) - 0.5) < 1e-9
+    passed &= abs(_lil_step(0.3, 0.5, 0.1, 0.3) - 0.375) < 1e-9
+    # _ShadowPostAO: the ramp is NOT clamped before the AO mask (lit pixel 0.9, mask 0.5: still lit; clamping first gave 0.5)
+    passed &= abs(min(1.0, max(0.0, _lil_raw(0.9, 0.5, 0.16) * 0.5)) - 1.0) < 1e-9 and abs(_lil_step(0.9, 0.5, 0.16) * 0.5 - 0.5) < 1e-9
+    # the shader order equals the lilToon order over seeded random materials (strength below 1, main strength, 3rd shadow, border colour)
+    generator = random.Random(20261224)
+    worst = 0.0
+    for case_index in range(4000):
+        albedo, strength, main = generator.uniform(0.05, 1.0), generator.choice((1.0, generator.uniform(0.0, 1.0))), generator.choice((0.0, generator.uniform(0.0, 1.0)))
+        shades = [generator.uniform(0.0, generator.choice((1.0, 1.5))) for channel_index in range(3)]
+        alphas = (generator.choice((0.0, 1.0, generator.uniform(0.0, 1.0))), generator.choice((0.0, generator.uniform(0.0, 1.0))))
+        steps = [generator.uniform(0.0, 1.0) for channel_index in range(3)]
+        band, edge = generator.uniform(0.0, 1.0), generator.choice((0.0, 1.0, generator.uniform(0.0, 1.0)))
+        worst = max(worst, abs(_lil_cel(albedo, shades, alphas, steps, band, main, strength, edge) - _lil_reference(albedo, shades, alphas, steps, band, main, strength, edge)))
+    passed &= worst < 1e-9
+    # alpha 0 switches the 2nd shadow off; a black 2nd shadow reaches black (the old 0.85 weight stopped at 15 % of the albedo)
+    base = _lil_cel(0.8, (0.7, 0.0, 0.0), (0.0, 0.0), (0.0, 0.0, 1.0), 0.0, 0.0, 1.0, 0.0)
+    deep = _lil_cel(0.8, (0.7, 0.0, 0.0), (1.0, 0.0), (0.0, 0.0, 1.0), 0.0, 0.0, 1.0, 0.0)
+    passed &= abs(base - 0.56) < 1e-9 and abs(deep) < 1e-9
+    # the border colour only lightens (black = nothing) and never passes the lit colour
+    edge = _lil_cel(0.8, (0.5, 0.5, 0.5), (1.0, 0.0), (0.0, 0.0, 1.0), 0.5, 0.0, 1.0, 1.0)
+    none = _lil_cel(0.8, (0.5, 0.5, 0.5), (1.0, 0.0), (0.0, 0.0, 1.0), 0.5, 0.0, 1.0, 0.0)
+    passed &= edge > none > 0.0 and edge <= 0.8
+    # skin and face: the 1st shadow colour is replaced when it is light, so the 2nd follows (left alone it would be LIGHTER than the 1st)
+    for slot_kind in (vtp.SLOT_SKIN, vtp.SLOT_FACE):
+        light = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.93, 0.94, 1.0), "_Shadow2ndColor": (0.945, 0.909, 0.935, 1.0)}, "floats": {}}, slot_kind)
+        dark = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.5, 0.4, 0.45, 1.0), "_Shadow2ndColor": (0.3, 0.2, 0.25, 1.0)}, "floats": {}}, slot_kind)
+        passed &= all(second <= first + 1e-9 for first, second in zip(light["shadow_color"], light["shadow_2nd_color"]))
+        passed &= dark["shadow_2nd_color"] == tuple(pow(channel, 2.2) for channel in (0.3, 0.2, 0.25))  # a dark 1st shadow keeps the author's 2nd untouched
+        # a light 1st with a 2nd that is already darker than the replacement: the author's 2nd (the Unity colour) is kept, not darkened again
+        dark_second = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.95, 0.95, 1.0), "_Shadow2ndColor": (0.3, 0.2, 0.25, 1.0)}, "floats": {}}, slot_kind)
+        passed &= dark_second["shadow_2nd_color"] == tuple(pow(channel, 2.2) for channel in (0.3, 0.2, 0.25))
+        # the 3rd shadow follows the replaced 1st: never lighter than it in any channel; one that is not lighter is left alone; none (alpha 0) stays none
+        third_light = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.93, 0.94, 1.0), "_Shadow3rdColor": (0.95, 0.92, 0.94, 1.0)}, "floats": {}}, slot_kind)
+        third_dark = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.93, 0.94, 1.0), "_Shadow3rdColor": (0.3, 0.2, 0.25, 0.6)}, "floats": {}}, slot_kind)
+        third_none = vtp.build_vtoon_slot_from_mat({"colors": {"_ShadowColor": (0.98, 0.93, 0.94, 1.0)}, "floats": {}}, slot_kind)
+        passed &= all(third <= first + 1e-9 for first, third in zip(third_light["shadow_color"], third_light["shadow_3rd_color"][:3]))
+        passed &= third_light["shadow_3rd_color"][3] == 1.0 and third_dark["shadow_3rd_color"][3] == 0.6
+        passed &= all(abs(third - pow(channel, 2.2)) < 1e-9 for third, channel in zip(third_dark["shadow_3rd_color"][:3], (0.3, 0.2, 0.25)))
+        passed &= third_none["shadow_3rd_color"] == (0.0, 0.0, 0.0, 0.0)
+    # the default border colour is lilToon's (1, 0.1, 0): it tints by lightening, so it keeps almost nothing in green and blue
+    border = plain_slot["shadow_border_color"]
+    passed &= border[0] == 1.0 and border[1] < 0.01 and border[2] == 0.0 and "mat.shadowBorderColor[1] = 0.0063f;" in config
+    # slots: a 2nd shadow switched off shows nothing, so its colour never splits two slots; alpha 0 against alpha 1 still does
+    zero_first = {"shadow_2nd_alpha": 0.0, "shadow_2nd_color": (0.0, 0.0, 0.0), "shadow_2nd_border": 0.3}
+    zero_second = {"shadow_2nd_alpha": 0.0, "shadow_2nd_color": (0.9, 0.8, 0.7), "shadow_2nd_border": 0.6}
+    one_first = {"shadow_2nd_alpha": 1.0, "shadow_2nd_color": (0.0, 0.0, 0.0), "shadow_2nd_border": 0.3}
+    passed &= variants.slot_settings_distance(zero_first, zero_second) == 0.0 and variants.slot_settings_distance(zero_first, one_first) > variants.SAME_SETTINGS_DISTANCE
+    return print_status_result("VToon cel shadow: lilToon ramps and order (strength last, PostAO after the mask), 2nd shadow alpha, lighter border colour, skin 2nd shadow, slot split", passed, f"worst={worst:.2e} edge={edge:.3f}")
+
+
+LUMINANCE_WEIGHTS = (0.2126, 0.7152, 0.0722)
+
+
+def _find_vcvars() -> str:
+    """vcvars64.bat of a Visual Studio install (VRC2GTAV_VCVARS overrides the search), or an empty string."""
+    override = os.environ.get("VRC2GTAV_VCVARS", "")
+    if override and Path(override).is_file():
+        return override
+    for program_dir in ("C:/Program Files (x86)/Microsoft Visual Studio", "C:/Program Files/Microsoft Visual Studio"):
+        for candidate in sorted(Path(program_dir).glob("*/*/VC/Auxiliary/Build/vcvars64.bat"), reverse=True):
+            return str(candidate)
+    return ""
+
+
+def _shade_input(normal, sun_direction, sun_color, ambient, shadow, occlusion, receive) -> float:
+    """The `shadeInput` of EvaluateLilToonSurface for the harness inputs (sun soft cap 1, shadow scale 1, ambient boost 1)."""
+    def unit(vector):
+        length = sum(channel * channel for channel in vector) ** 0.5 or 1.0
+        return [channel / length for channel in vector]
+
+    def luminance(color):
+        return sum(channel * weight for channel, weight in zip(color, LUMINANCE_WEIGHTS))
+
+    normal, sun_direction = unit(normal), unit(sun_direction)
+    ambient_luminance = max(luminance(ambient), 1e-4)
+    sun_ratio = max(luminance(sun_color), 0.0) / max(ambient_luminance, 0.04)
+    soft_luminance = luminance(sun_color) / (1.0 + sun_ratio * (0.08 / 1.0))
+    direction_strength = min(1.0, max(0.0, soft_luminance / max(soft_luminance + ambient_luminance * 0.85, 1e-4)))
+    half_lambert = min(1.0, max(0.0, sum(left * right for left, right in zip(normal, sun_direction)) * 0.5 + 0.5))
+    hemisphere = min(1.0, max(0.0, normal[2] * 0.30 + 0.70))
+    directional = hemisphere + (half_lambert - hemisphere) * direction_strength
+    shadow_weight = 1.0 + (shadow - 1.0) * min(1.0, max(0.0, receive * direction_strength))
+    return directional * shadow_weight * (0.88 + (1.0 - 0.88) * occlusion)
+
+
+def _warp_case(generator):
+    """One seeded random material and light for the WARP harness: (the 144 floats, the lilToon-order colour ratio per channel)."""
+    def clamp01(number):
+        return min(1.0, max(0.0, number))
+
+    shade_top = generator.choice((1.0, 1.5))  # a colour above 1 is rare, but then lilToon's min against the lit colour decides the result
+    first_shade, second_shade, third_shade = ([generator.uniform(0.0, shade_top) for channel_index in range(3)] for repeat_index in range(3))
+    edge = [generator.choice((0.0, 1.0, generator.uniform(0.0, 1.0))) for channel_index in range(3)]
+    first_border, first_blur = generator.uniform(0.05, 0.95), generator.choice((0.0, 0.02, generator.uniform(0.0, 0.5)))
+    second_border, second_blur = generator.uniform(0.05, 0.95), generator.uniform(0.0, 0.5)
+    third_border, third_blur = generator.uniform(0.05, 0.95), generator.uniform(0.0, 0.5)
+    border_range = generator.choice((0.0, 0.08, generator.uniform(0.0, 0.4)))
+    strength = generator.choice((1.0, generator.uniform(0.05, 1.0)))
+    second_alpha = generator.choice((1.0, 0.0, generator.uniform(0.0, 1.0)))
+    third_alpha = generator.choice((0.0, generator.uniform(0.0, 1.0)))
+    main_strength = generator.choice((0.0, generator.uniform(0.0, 1.0)))
+    post_occlusion = generator.choice((0.0, 1.0))
+    receive = 0.65
+    albedo = [generator.uniform(0.05, 1.0) for channel_index in range(3)]
+    mask_color = [generator.choice((1.0, generator.uniform(0.1, 1.0))) for channel_index in range(3)]
+    strength_mask = generator.choice((1.0, generator.uniform(0.3, 1.0)))
+    lut_green = generator.choice((0.9, 1.0))
+    normal = [generator.uniform(-1.0, 1.0) for channel_index in range(3)]
+    sun_direction = [generator.uniform(-1.0, 1.0) for channel_index in range(3)]
+    sun_color = [generator.uniform(0.3, 3.0)] * 3
+    ambient = [generator.uniform(0.0, 0.8)] * 3
+    shadow = generator.choice((1.0, generator.uniform(0.0, 1.0)))
+    occlusion = generator.choice((1.0, generator.uniform(0.0, 1.0)))
+    material = [[0.0] * 4 for row_index in range(29)]
+    material[0] = [1.0, 1.0, 1.0, 0.001]                                # colorTint
+    material[1] = first_shade + [first_border]                          # shadowColor, _ShadowBorder
+    material[2] = second_shade + [first_blur]                           # shadow2ndColor, _ShadowBlur
+    material[3] = list(edge) + [border_range]                           # shadowBorderColor, _ShadowBorderRange
+    material[4] = [0.75, 0.75, 0.8, 0.5]                                # rimColor (rim light stays off: tuningC.y = 0)
+    material[5] = [1.0, 1.0, 1.0, 0.5]                                  # matcapColor (off: tuningC.z = 0)
+    material[6] = [strength, second_border, second_blur, receive]       # tuningA
+    material[7] = [0.12, 1.0, 0.15, 2.5]                                # tuningB
+    material[8] = [0.25, 0.0, 0.0, 0.0]                                 # tuningC: no rim, no MatCap, no specular
+    material[11] = third_shade + [third_alpha]                          # shadow3rdColor
+    material[12] = [third_border, third_blur, main_strength, post_occlusion]  # shadowExtra
+    material[14] = [0.5, 1.0, 1.0, second_alpha]                        # rimShadeParams, w = _Shadow2ndColor alpha
+    material[16] = [0.35, 0.05, 5.0, 1.0]                               # backlightParams
+    material[24] = [0.0, -1.0, -1.0, 0.0]                               # matcap2ndExtra
+    floats = [value for row in material for value in row]
+    floats += normal + [shadow] + sun_direction + [occlusion] + sun_color + [0.0] + ambient + [0.0] + albedo + [0.0]
+    floats += [0.0, lut_green, 0.0, 0.0] + mask_color + [strength_mask]
+    shade = _shade_input(normal, sun_direction, sun_color, ambient, shadow, occlusion, receive)
+    after = mask_color if post_occlusion >= 0.5 else [1.0, 1.0, 1.0]
+    before = [1.0, 1.0, 1.0] if post_occlusion >= 0.5 else mask_color
+    steps = [
+        clamp01(_lil_raw(shade * before[0], first_border, first_blur) * after[0]),
+        clamp01(_lil_raw(shade * before[1], second_border, second_blur) * after[1]),
+        clamp01(_lil_raw(shade * before[2], third_border, third_blur) * after[2]),
+    ]
+    band = clamp01(_lil_raw(shade * before[0], first_border, first_blur, border_range) * after[0])
+    weight = clamp01(strength * lut_green * strength_mask)
+    expected = [
+        _lil_reference(albedo[channel], (first_shade[channel], second_shade[channel], third_shade[channel]),
+                       (clamp01(second_alpha), clamp01(third_alpha)), steps, band, main_strength, weight, edge[channel]) / albedo[channel]
+        for channel in range(3)
+    ]
+    return floats, expected
+
+
+def _warp_shadow_checks(print_status_result) -> bool:
+    """The REAL shader code, built the way the game builds it. Compiles every shader variant GTAVVToon.asi compiles at load (a failure there
+    keeps the whole VToon off in the game), then draws the shadow block on a software (WARP) device for seeded random materials and compares
+    it with the lilToon-order reference. Windows with Visual Studio only; elsewhere (Linux, CI, no MSVC) it reports that it was skipped."""
+    import random
+    import subprocess
+
+    label = "VToon shaders: the 13 variants of the game compile, and the shadow block draws what lilToon's order says (WARP, seeded random materials)"
+    vcvars = _find_vcvars() if os.name == "nt" else ""
+    if not vcvars:
+        return print_status_result(label, True, "skipped: needs Windows with Visual Studio (vcvars64.bat)")
+    asi_dir = Path(__file__).resolve().parent.parent / "vtoon_asi"
+    harness = asi_dir / "vtoon_shadow_harness.cpp"
+    with tempfile.TemporaryDirectory() as work_dir:
+        # one command line instead of a .bat: a folder with accents or Japanese in its name works too
+        command = ('cmd.exe /c ""%s" >nul && cd /d "%s" && cl /nologo /EHsc /std:c++17 /utf-8 /I"%s" "%s" /Fe:harness.exe /Fo:harness.obj '
+                   '/link d3d11.lib d3dcompiler.lib dxgi.lib"' % (vcvars, work_dir, asi_dir, harness))
+        try:
+            build = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        except (subprocess.TimeoutExpired, OSError) as error:
+            return print_status_result(label, False, f"the harness did not build in time or could not start: {error}")
+        harness_exe = Path(work_dir, "harness.exe")
+        if build.returncode != 0 or not harness_exe.is_file():
+            return print_status_result(label, False, "harness did not build: " + (build.stdout + build.stderr)[-400:])
+        generator = random.Random(20261224)
+        cases = [_warp_case(generator) for case_index in range(400)]
+        cases.append(_warp_case(random.Random(7)))
+        cases_path, out_path = Path(work_dir, "cases.txt"), Path(work_dir, "out.txt")
+        cases_path.write_text("\n".join(" ".join(repr(float(value)) for value in case[0]) for case in cases) + "\n", encoding="ascii")
+        try:
+            compile_run = subprocess.run([str(harness_exe), "--compile"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+            run = subprocess.run([str(harness_exe), str(cases_path), str(out_path)], capture_output=True, text=True, timeout=600)
+        except (subprocess.TimeoutExpired, OSError) as error:
+            return print_status_result(label, False, f"the harness did not finish: {error}")
+        lines = out_path.read_text(encoding="ascii").splitlines() if out_path.is_file() else []
+    if compile_run.returncode != 0 or "variants=13 failures=0" not in compile_run.stdout:
+        return print_status_result(label, False, "a shader variant of the game does not compile: " + compile_run.stdout[-500:])
+    if run.returncode != 0 or len(lines) != len(cases):
+        return print_status_result(label, False, f"harness failed (code {run.returncode}): {(run.stdout + run.stderr)[-300:]}")
+    worst, checked = 0.0, 0
+    for (floats, expected), line in zip(cases, lines):
+        shaded_and_lit = [float(value) for value in line.split()]
+        for channel in range(3):
+            lit = shaded_and_lit[3 + channel]
+            if lit < 1e-6 or lit >= 63.9:  # a clamped or black light term has no ratio
+                continue
+            checked += 1
+            worst = max(worst, abs(shaded_and_lit[channel] / lit - expected[channel]))
+    return print_status_result(label, checked > 1000 and worst < 2e-4, f"variants=13 cases={len(cases)} channels={checked} worst_error={worst:.2e}")
+
+
+def _hlsl_literal_size_checks(print_status_result) -> bool:
+    """MSVC refuses a single string literal of more than 16380 bytes (C2026). Each `R"HLSL(...)HLSL"` piece of the shader sources stays under 16300,
+    so the build breaks here, with a clear message, before the next line pushes it over: then split the piece in two."""
+    import re
+
+    asi_dir = Path(__file__).resolve().parent.parent / "vtoon_asi"
+    largest, largest_file = 0, ""
+    for source in sorted(asi_dir.glob("*hlsl.hpp")):
+        text = source.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        for piece in re.findall(r'R"HLSL\((.*?)\)HLSL"', text, re.S):
+            if len(piece.encode("utf-8")) > largest:
+                largest, largest_file = len(piece.encode("utf-8")), source.name
+    return print_status_result("VToon HLSL: every string-literal piece stays under the MSVC limit (16380 bytes) with a margin", 0 < largest <= 16300, f"largest={largest} bytes in {largest_file}")
+
+
+def _packaged_asi_checks(print_status_result) -> bool:
+    """The GTAVVToon.asi that ships in the package was built from the shader text of this checkout: every `R"HLSL(...)HLSL"` piece of the sources is
+    inside the binary (the compiler embeds them as they are) and so is the ini key the shader reads. A shader change without a rebuilt ASI fails here;
+    the deploy copies the packaged ASI over the installed one, so an old binary would undo the change in the game."""
+    import re
+
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    asi_dir = repo_root / "scripts" / "vtoon_asi"
+    binaries = [repo_root / "player_zero" / "5_rpf_package" / "GTAVVToon.asi",
+                repo_root / "unity_plugin" / "Assets" / "VRCAvatar2GTAV" / "Toolchain" / "player_zero" / "5_rpf_package" / "GTAVVToon.asi"]
+    if not asi_dir.is_dir() or not binaries[0].is_file():
+        return print_status_result("The packaged GTAVVToon.asi matches the shader source", True, "skipped: not a full checkout")
+    missing = []
+    for binary in binaries:
+        if not binary.is_file():
+            continue  # the Unity copy is mirrored only where the plugin folder exists
+        payload = binary.read_bytes()
+        for source in sorted(asi_dir.glob("*hlsl.hpp")):
+            text = source.read_bytes().decode("utf-8").replace("\r\n", "\n")
+            for piece in re.findall(r'R"HLSL\((.*?)\)HLSL"', text, re.S):
+                if piece.encode("utf-8") not in payload:
+                    missing.append(f"{binary.parent.parent.parent.name}:{source.name}")
+        if b"shadow_2nd_alpha" not in payload:
+            missing.append(f"{binary.parent.parent.parent.name}:shadow_2nd_alpha")
+    identical = len({binary.read_bytes() for binary in binaries if binary.is_file()}) == 1  # the package and the Unity copy are the same file
+    return print_status_result("The packaged GTAVVToon.asi matches the shader source (every HLSL piece and the profile key are inside; both copies equal)", not missing and identical, f"missing={sorted(set(missing))[:6]}")
+
+
+def _micro_normal_checks(print_status_result) -> bool:
+    """A normal map tiled 8 times or more (skin pores at 100x) is not baked into the atlas cell at 1x: the parser reads the tiling and
+    the atlas builder skips such a map (the cell stays flat). The reader takes plain, signed, scientific and CRLF forms."""
+    import universal_atlas_builder
+
+    def tiling_of(mat_body: str) -> tuple:
+        with tempfile.TemporaryDirectory() as mat_dir:
+            mat_path = Path(mat_dir) / "Tiled.mat"
+            mat_path.write_bytes(mat_body.encode("utf-8"))
+            return tuple(universal_atlas_builder.parse_unity_material_file(mat_path, {})["bump_tiling"])
+
+    def bump_block(scale_text: str, line_end: str = "\n") -> str:
+        return line_end.join(["m_Name: Tiled", "    - _BumpMap:", "        m_Texture: {fileID: 2800000, guid: 0123456789abcdef0123456789abcdef, type: 3}",
+                              "        m_Scale: " + scale_text, "        m_Offset: {x: 0, y: 0}", ""])
+
+    passed = tiling_of(bump_block("{x: 100, y: 100}")) == (100.0, 100.0)
+    passed &= tiling_of(bump_block("{x: -100, y: 2.5}")) == (-100.0, 2.5)
+    passed &= tiling_of(bump_block("{x: 1e+02, y: 1E-05}")) == (100.0, 1e-05)
+    passed &= tiling_of(bump_block("{x: 30, y: 30}", "\r\n")) == (30.0, 30.0)
+    passed &= tiling_of("m_Name: Plain\n") == (1.0, 1.0)  # no normal map: the default, 1x1
+    builder_text = (Path(__file__).resolve().parent / "universal_atlas_builder.py").read_text(encoding="utf-8")
+    passed &= "max_bump_tile = max(abs(float(bump_tiling[0])), abs(float(bump_tiling[1])))" in builder_text and "and max_bump_tile < 8.0" in builder_text
+    passed &= '"bump_tiling": mat_info.get("bump_tiling", [1.0, 1.0]),' in builder_text  # the value reaches the cell that decides
+    passed &= 'bump_scale_uv = _tex_scale_prop("_BumpMap") or tuple(parent_info.get("bump_tiling") or (1.0, 1.0))' in builder_text  # a child keeps its parent's tiling
+    passed &= 'entry_data.get("bump_tiling")' in builder_text
+    return print_status_result("Atlas: a normal map tiled 8x or more is not baked at 1x (the tiling is read in plain, signed, scientific and CRLF forms)", passed)
 
 
 def _gem_checks(print_status_result) -> bool:

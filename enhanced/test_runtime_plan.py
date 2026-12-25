@@ -512,7 +512,8 @@ class BackupRootsTest(PlanFixture):
                 archive.write_bytes(b"A" * (1000 + build))
                 os.utime(archive, ns=(build * 10 ** 9, build * 10 ** 9))
                 replacement.protect_batch([archive], [runtime])
-        self.assertEqual(len(list(replacement.backups_dir().glob("deploy_*"))), 2)  # the retention of the archives is the number asked for
+        # the retention of the archives is the number asked for plus the user's first copy (and the unchanged runtime file adds none)
+        self.assertEqual(len(list(replacement.backups_dir().glob("deploy_*"))), 3)
 
 
 class DlcSearchTest(PlanFixture):

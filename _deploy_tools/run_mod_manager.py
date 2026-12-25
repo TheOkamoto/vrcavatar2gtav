@@ -1132,7 +1132,9 @@ def main() -> None:
 
     parsed_arguments = argument_parser.parse_args()
     if parsed_arguments.no_backup:
-        os.environ["VRC2GTAV_NO_BACKUP"] = "1"  # every child process (repack, builder) inherits it
+        import deploy_safety_helper
+
+        deploy_safety_helper.disable_backup()  # every child process (repack, builder) inherits it; end_operation gives it back
     active_language = project_i18n.set_active_language(parsed_arguments.lang)
     os.environ[project_i18n.LANG_ENV_VAR] = active_language
     if parsed_arguments.verbose:
@@ -1241,8 +1243,15 @@ def main() -> None:
         import repack_and_deploy_everything as repack_guard
 
         deploy_safety_helper.begin_operation()  # one command-line run = one operation
+        builds_one_ped = bool(  # `--npc` with a source builds that one ped, which names it to its own check; every other run here is a full deploy
+            parsed_arguments.npc
+            and (parsed_arguments.unity_scene or parsed_arguments.avatar_zip or parsed_arguments.unity_project)
+            and parsed_arguments.character is None
+            and not parsed_arguments.deploy_only
+            and not parsed_arguments.all_npcs
+        )
         try:
-            repack_guard.preflight_deploy()
+            repack_guard.preflight_deploy(defer_space_without_backup=builds_one_ped)
         except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
             print(guard_error, flush=True)
             sys.exit(1)
@@ -1428,7 +1437,9 @@ def main() -> None:
             sys.exit(0)
         import deploy_safety_helper
 
-        deploy_safety_helper.end_operation()  # a command-line run that falls into the menu hands over a clean memory
+        # a command-line run that falls into the menu hands over a clean memory. Nothing was installed before the menu on this path
+        # (`--avatar-zip` / `--unity-project` only build), so a `--no-backup` was given for what the menu deploys next
+        deploy_safety_helper.end_operation(keep_no_backup=True)
         run_interactive_menu()
         sys.exit(0)
 

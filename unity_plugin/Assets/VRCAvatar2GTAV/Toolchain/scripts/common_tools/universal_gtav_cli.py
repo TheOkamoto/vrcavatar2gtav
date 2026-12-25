@@ -202,7 +202,7 @@ def _run(builder, destination=None, preflight=None) -> int:
 
         deploy_safety_helper.begin_operation()  # one command-line run = one operation, whatever the number of peds
         try:
-            repack_guard.preflight_deploy()
+            repack_guard.preflight_deploy(defer_space_without_backup=True)  # the slots and builds that follow name their peds to their own checks
         except (deploy_safety_helper.ProtagonistRevertError, RuntimeError) as guard_error:
             print(guard_error, flush=True)
             return 1

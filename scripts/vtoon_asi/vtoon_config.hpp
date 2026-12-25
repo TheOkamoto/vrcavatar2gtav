@@ -48,7 +48,7 @@ struct alignas(16) VToonGpuMaterial {
     float shadow3rdColor[4];   // rgb = _Shadow3rdColor (linear), w = its alpha (0 = no 3rd shadow)
     float shadowExtra[4];      // x=_Shadow3rdBorder, y=_Shadow3rdBlur, z=_ShadowMainStrength, w=_ShadowPostAO
     float rimShadeColor[4];    // rgb = _RimShadeColor (linear), w = its alpha (0 = no Rim Shade)
-    float rimShadeParams[4];   // x=_RimShadeBorder, y=_RimShadeBlur, z=_RimShadeFresnelPower, w=reserved
+    float rimShadeParams[4];   // x=_RimShadeBorder, y=_RimShadeBlur, z=_RimShadeFresnelPower, w=_Shadow2ndColor alpha (1 = full 2nd shadow)
     float backlightColor[4];   // rgb = _BacklightColor (linear HDR), w = its alpha (0 = no Backlight)
     float backlightParams[4];  // x=_BacklightBorder, y=_BacklightBlur, z=_BacklightDirectivity, w=_BacklightViewStrength
     float backlightExtra[4];   // x=_BacklightMainStrength, y=_BacklightReceiveShadow, zw=reserved
@@ -235,9 +235,9 @@ inline VToonGpuMaterial MakeDefaultMaterialSlot() {
     mat.shadow2ndColor[1] = 0.76f;
     mat.shadow2ndColor[2] = 0.82f;
     mat.shadow2ndColor[3] = 0.17f;
-    mat.shadowBorderColor[0] = 1.0f;
-    mat.shadowBorderColor[1] = 0.75f;
-    mat.shadowBorderColor[2] = 0.82f;
+    mat.shadowBorderColor[0] = 1.0f;   // lilToon default _ShadowBorderColor (1, 0.1, 0), linear: it lightens the shadow edge per channel
+    mat.shadowBorderColor[1] = 0.0063f;
+    mat.shadowBorderColor[2] = 0.0f;
     mat.shadowBorderColor[3] = 0.08f;
     mat.rimColor[0] = 0.75f;
     mat.rimColor[1] = 0.75f;
@@ -265,6 +265,7 @@ inline VToonGpuMaterial MakeDefaultMaterialSlot() {
     mat.rimShadeParams[0] = 0.5f; // rimShadeBorder
     mat.rimShadeParams[1] = 1.0f; // rimShadeBlur
     mat.rimShadeParams[2] = 1.0f; // rimShadeFresnelPower
+    mat.rimShadeParams[3] = 1.0f; // shadow2ndAlpha: a profile written before the key existed keeps the full 2nd shadow
     mat.backlightParams[0] = 0.35f; // backlightBorder
     mat.backlightParams[1] = 0.05f; // backlightBlur
     mat.backlightParams[2] = 5.0f;  // backlightDirectivity
@@ -312,6 +313,8 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
     std::string curSection;
     VToonCharacterProfile* curCharPtr = nullptr;
     VToonGpuMaterial* curMatPtr = nullptr;
+    int secondColorKeys = 0;  // slots that have a 2nd shadow colour...
+    int secondAlphaKeys = 0;  // ...and how many of them also carry its alpha (a profile written before shadow_2nd_alpha lacks it)
 
     std::string lineTxt;
     while (std::getline(iniFile, lineTxt)) {
@@ -401,7 +404,7 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "cutoff") curMatPtr->colorTint[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_color") ParseVec4Field(valStr, curMatPtr->shadowColor, 3);
             else if (keyStr == "shadow_border") curMatPtr->shadowColor[3] = std::strtof(valStr.c_str(), nullptr);
-            else if (keyStr == "shadow_2nd_color") ParseVec4Field(valStr, curMatPtr->shadow2ndColor, 3);
+            else if (keyStr == "shadow_2nd_color") { ParseVec4Field(valStr, curMatPtr->shadow2ndColor, 3); ++secondColorKeys; }
             else if (keyStr == "shadow_blur") curMatPtr->shadow2ndColor[3] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "shadow_border_color") ParseVec4Field(valStr, curMatPtr->shadowBorderColor, 3);
             else if (keyStr == "shadow_border_range") curMatPtr->shadowBorderColor[3] = std::strtof(valStr.c_str(), nullptr);
@@ -434,6 +437,7 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
             else if (keyStr == "rim_shade_border") curMatPtr->rimShadeParams[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "rim_shade_blur") curMatPtr->rimShadeParams[1] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "rim_shade_fresnel") curMatPtr->rimShadeParams[2] = std::strtof(valStr.c_str(), nullptr);
+            else if (keyStr == "shadow_2nd_alpha") { curMatPtr->rimShadeParams[3] = std::strtof(valStr.c_str(), nullptr); ++secondAlphaKeys; }
             else if (keyStr == "backlight_color") ParseVec4Field(valStr, curMatPtr->backlightColor, 4);
             else if (keyStr == "backlight_border") curMatPtr->backlightParams[0] = std::strtof(valStr.c_str(), nullptr);
             else if (keyStr == "backlight_blur") curMatPtr->backlightParams[1] = std::strtof(valStr.c_str(), nullptr);
@@ -481,6 +485,11 @@ inline bool LoadVToonIniConfig(const std::string& iniPath, VToonRuntimeConfig& o
         }
     }
 
+    if (secondAlphaKeys < secondColorKeys) {
+        // a slot without the alpha keeps its 2nd shadow at full strength, which a 2nd shadow switched off in Unity (alpha 0) shows as a dark band
+        LogVToonMessage("GTAVVToon.ini: " + std::to_string(secondColorKeys - secondAlphaKeys) +
+                        " slots have no shadow_2nd_alpha; rebuild those avatars so the 2nd shadow follows the lilToon alpha");
+    }
     outConfig = parsedCfg;
     return !outConfig.characters.empty();
 }
