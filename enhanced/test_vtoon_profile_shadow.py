@@ -15,7 +15,6 @@ import unittest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vtoon"))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "common_tools"))
 import vtoon_gen9_profiles as profiles  # noqa: E402
 
 
@@ -55,17 +54,20 @@ class MissingShadowTest(unittest.TestCase):
 class LutPanelsTest(unittest.TestCase):
     """The Legacy writes the LUT alone for an avatar with no feature masks (the Mafuyu of ig_davenorton, whose slot was refused with "expected two or three panels")."""
 
-    def test_lut_alone_gets_the_neutral_mask_and_white_glitter_panel(self):
+    def test_lut_alone_gets_white_mask_and_glitter_panels(self):
         bank = profiles.full_lut_bank(Image.new("RGBA", (512, 512), (9, 8, 7, 255)))
         self.assertEqual(bank.size, (1536, 512))
         self.assertEqual(bank.getpixel((10, 10)), (9, 8, 7, 255))
-        self.assertEqual(bank.getpixel((512 + 10, 10)), (255, 0, 255, 255))
+        self.assertEqual(bank.getpixel((512 + 10, 10)), (255, 255, 255, 255))
         self.assertEqual(bank.getpixel((1024 + 10, 10)), (255, 255, 255, 255))
 
-    def test_neutral_mask_is_the_value_the_legacy_writes_for_missing_masks(self):
-        import vtoon_feature_mask_lut as legacy_mask  # scripts/common_tools: shared code, the value is read from there so the two cannot drift
-        neutral = tuple(legacy_mask.NEUTRAL_BYTES[channel] for channel in legacy_mask.MASK_CHANNELS)
-        self.assertEqual(profiles.NEUTRAL_MASK_PIXEL, neutral)
+    def test_missing_panels_are_what_the_legacy_shader_reads_for_them(self):
+        # The Legacy reads a LUT without a mask half as featureMask = glitterMask = (1, 1, 1, 1): white. Read from its source so the two cannot drift.
+        legacy = (Path(__file__).resolve().parent.parent / "scripts" / "vtoon_asi" / "vtoon_feature_mask_hlsl.hpp").read_text(encoding="utf-8")
+        flat = " ".join(legacy.split())
+        self.assertIn("featureMask = hasMaskHalf ? maskTap : float4(1.0, 1.0, 1.0, 1.0);", flat)
+        self.assertIn("glitterMask = float4(1.0, 1.0, 1.0, 1.0);", flat)
+        self.assertEqual(profiles.WHITE_PIXEL, (255, 255, 255, 255))
 
     def test_two_panels_keep_their_mask_and_get_white_third(self):
         two = Image.new("RGBA", (1024, 512), (1, 2, 3, 255))
@@ -96,7 +98,7 @@ class LutPanelsTest(unittest.TestCase):
             data = stream.getvalue()
             self.assertEqual(len(data), 1536 * 512 * 4 + 2048 * 2048 * 4 + 1024 * 512 * 4)
             mask_start = (512 * 4)  # first pixel of the second panel, row 0
-            self.assertEqual(data[mask_start:mask_start + 4], bytes([255, 0, 255, 255]))
+            self.assertEqual(data[mask_start:mask_start + 4], bytes([255, 255, 255, 255]))
 
 
 class MatcapPanelsTest(unittest.TestCase):

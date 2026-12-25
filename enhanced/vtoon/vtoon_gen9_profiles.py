@@ -114,9 +114,10 @@ def resolve_char_section(ini, ped_name):
 
 
 # The Legacy writes only the LUT panels an avatar needs (vtoon_feature_mask_lut.attach_feature_mask_half): the LUT alone when it has no feature
-# masks and no glitter mask (a Mafuyu), two panels with masks, three with glitter. This bank always has three; a mask panel the avatar does not have reads as
-# the neutral value of every channel (the Legacy's NEUTRAL_BYTES), a glitter panel it does not have as white.
-NEUTRAL_MASK_PIXEL = (255, 0, 255, 255)
+# masks and no glitter mask (a Mafuyu), two panels with masks, three with glitter. This bank always has three, and a panel the file lacks is WHITE:
+# that is what the Legacy shader READS for it (SampleVToonLut in vtoon_feature_mask_hlsl.hpp returns featureMask = glitterMask = (1, 1, 1, 1) for a
+# LUT without those halves), so a material with a MatCap 2nd but no blend mask keeps its full strength. It is not the NEUTRAL_BYTES the writer puts in
+# the cells of a multi-panel LUT that have no mask: those are for a panel that exists.
 WHITE_PIXEL = (255, 255, 255, 255)
 
 
@@ -126,21 +127,19 @@ def check_lut_panels(lut):
 
 
 def full_lut_bank(lut):
-    """[LUT | feature mask | glitter mask] as one image three panels wide; the panels the file lacks are filled as the Legacy reads them."""
+    """[LUT | feature mask | glitter mask] as one image three panels wide; the panels the file lacks are white, as the Legacy shader reads them."""
     check_lut_panels(lut)
     panel = lut.height
     if lut.width == 3 * panel:
         return lut
     bank = Image.new("RGBA", (3 * panel, panel), WHITE_PIXEL)
     bank.paste(lut, (0, 0))
-    if lut.width == panel:
-        bank.paste(Image.new("RGBA", (panel, panel), NEUTRAL_MASK_PIXEL), (panel, 0))
     return bank
 
 
 def full_matcap_bank(matcap):
-    """[matcap | MatCap 2nd grid] as one image twice as wide as tall. The Legacy returns the matcap alone when no slot uses a MatCap 2nd or a main MatCap
-    texture (vtoon_matcap2nd.attach_matcap2nd_grid); the grid it would have written is black, and no slot points at a tile of it (-1)."""
+    """[matcap | MatCap 2nd grid] as one image twice as wide as tall. The Legacy writes the matcap alone when no slot uses a MatCap 2nd or a main MatCap
+    texture (vtoon_matcap2nd.attach_matcap2nd_grid); the grid it would have written is black, and no slot points at a tile of it (-1), so it is never read."""
     panel = matcap.height
     if matcap.width == 2 * panel:
         return matcap
