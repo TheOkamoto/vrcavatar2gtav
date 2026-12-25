@@ -50,7 +50,7 @@ class LabelTest(unittest.TestCase):
         for protagonist in ('return " (Michael)";', 'return " (Franklin)";', 'return " (Trevor)";'):
             self.assertIn(protagonist, text)
         self.assertIn('!_stricmp(name, "player_zero")', text)  # the model names are case-insensitive, so is the character note
-        self.assertIn('shot.face ? "rosto" : "corpo"', text)
+        self.assertIn('shot.distant ? "longe" : shot.face ? "rosto" : "corpo"', text)
 
     def test_label_stays_in_static_storage_and_goes_away_after_the_photos(self):
         text = squeeze(SWITCH)

@@ -192,12 +192,11 @@ class CommittedPluginsTest(unittest.TestCase):
     def test_the_committed_plugins_were_built_from_the_committed_sources(self):
         """Audit 58: `sources` was written and never compared. Sources committed without building the plugins again make this fail until
         both plugins are built (their scripts stamp them) and update_plugins.bat has been run."""
-        manifest = json.loads((Path(__file__).resolve().parent / "runtime" / sync.PLUGIN_MANIFEST).read_text("utf-8"))
-        try:
-            trees = plugin_manifest.source_trees()
+        try:  # only the files a plugin is made of count: the test ASI that sits in the same folder, the READMEs and the ini do not
+            stale = plugin_manifest.stale_sources(Path(__file__).resolve().parent / "runtime")
         except SystemExit as problem:  # no git, or a checkout git does not trust: nothing can be said about the sources
             self.skipTest(str(problem))
-        self.assertEqual(manifest["sources"], trees, "the sources of the plugins changed after the plugins were built: build both and run enhanced\\runtime\\update_plugins.bat")
+        self.assertEqual(stale, [], "the sources of the plugins changed after the plugins were built: build both and run enhanced\\runtime\\update_plugins.bat")
 
 
 class GitStateTest(unittest.TestCase):

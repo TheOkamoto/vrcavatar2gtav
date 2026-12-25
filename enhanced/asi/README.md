@@ -16,7 +16,7 @@ The batch file locates `vcvars64.bat`, compiles the ASI with the static runtime,
 
 1. Close the game. Use an Enhanced setup with an ASI loader and compatible ScriptHookV. The loader must have `ScriptHookV.dll` in memory when this ASI attaches.
 2. Copy only `EnhancedModelSwitch.asi` and `EnhancedModelSwitch.ini` from the staging folder to `E:\GTAVEnhanced\`, beside the game executable.
-3. Edit the INI before launching Story Mode. Use a known ped model. The script cannot check whether a model is a ped with the seven allowed natives.
+3. Edit the INI before launching Story Mode. Use a known ped model. The script cannot check whether a model is a ped (it only uses the closed list of natives in `enhanced_model_switch.cpp`).
 4. Check `E:\GTAVEnhanced\EnhancedModelSwitch.log` for the result. After testing, close the game and remove the ASI and INI. Keep or remove the log as needed.
 
 ## Configuration
@@ -24,12 +24,12 @@ The batch file locates `vcvars64.bat`, compiles the ASI with the static runtime,
 ```ini
 [switch]
 model=player_two        ; ASCII ped name or a hash such as 0x9B810FA2
-delay_ms=20000          ; milliseconds from the first ScriptMain callback
+delay_ms=0              ; extra wait after the world is ready (the switch waits for it by itself)
 ```
 
 The script reads the INI once per ASI load. Names use lowercase JOAAT. A nonzero `0x`-prefixed 32-bit hash is used directly. A missing file, absent or empty model, or invalid numeric value skips the switch. An omitted or blank delay defaults to 20000 ms. Zero starts immediately.
 
-The seven allowed natives cannot report when controls become available. The delay starts when ScriptHookV first runs the script. Increase it if loading or a cutscene lasts longer.
+The switch waits for the world by itself (no loading screen, no character switch, the player ped exists, four seconds in a row); `delay_ms` is only an extra wait on top of that.
 
 After the delay, the script requests the model once and yields each frame for up to 10 seconds. On load it switches the model, gets the new ped, and applies default components. It releases the request even on timeout. The script then sleeps in one-second intervals with no retries or INI polling.
 
@@ -38,7 +38,7 @@ After the delay, the script requests the model once and yields each frame for up
 The ASI appends one line per step in local time, using `[YYYY-MM-DD HH:MM:SS.mmm] message`. Example lines from a successful sequence would look like this.
 
 ```text
-[2026-12-17 10:00:00.012] model=player_two hash=0x9B810FA2 delay_ms=20000
+[2026-12-17 10:00:00.012] model=player_two hash=0x9B810FA2 delay_ms=0
 [2026-12-17 10:00:20.018] REQUEST_MODEL 0x9B810FA2 (player=0)
 [2026-12-17 10:00:20.153] Success: switch sequence completed
 [2026-12-17 10:00:20.154] Idle
@@ -50,7 +50,7 @@ The ASI appends one line per step in local time, using `[YYYY-MM-DD HH:MM:SS.mmm
 
 `EnhancedModelSwitch.ini` accepts `models=a,b,c` (one game session, every model in turn; `model=a` still works). Each model visits
 every `[shotN]` place: the ini `place` is `x, y, z, heading` where z is the ground (the game adds the ped's standing height itself),
-`frame=body` or `frame=face` picks the camera distance. The switch waits for the world to be ready (no loading screen, no character
+`frame=body`, `frame=face` or `frame=far` (a telephoto view from 100 m) picks the camera distance. The switch waits for the world to be ready (no loading screen, no character
 switch, the player ped exists for 4 s) using the same natives as the Legacy autotest, then sets the clock, removes the wanted level,
 hides the radar and HUD every frame and keeps the ped still and invincible during the shots.
 

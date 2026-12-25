@@ -243,6 +243,7 @@ bool WaitForModel(uint32_t hash) {
 struct Shot {
     float x, y, z, heading;
     bool face;
+    bool distant;  // frame=far: a telephoto view from 100 m (`far` is a macro of windows.h)
 };
 
 bool ReadShot(int index, Shot& shot) {
@@ -253,6 +254,7 @@ bool ReadShot(int index, Shot& shot) {
     if (swscanf_s(text, L"%f , %f , %f , %f", &shot.x, &shot.y, &shot.z, &shot.heading) != 4) return false;
     GetPrivateProfileStringW(section, L"frame", L"body", frame, 16, iniPath);
     shot.face = wcsncmp(frame, L"face", 4) == 0;
+    shot.distant = wcsncmp(frame, L"far", 3) == 0;
     return true;
 }
 
@@ -298,9 +300,9 @@ void RunShots() {
         auto result = Call(Native::PlayerPedId);
         ped = result ? static_cast<uint32_t>(*result) : 0;
         if (!ped) { Log("Shot %d skipped: no ped", index); continue; }
-        Log("Shot %d: place %.2f %.2f %.2f heading %.0f frame=%s", index, shot.x, shot.y, shot.z, shot.heading, shot.face ? "face" : "body");
+        Log("Shot %d: place %.2f %.2f %.2f heading %.0f frame=%s", index, shot.x, shot.y, shot.z, shot.heading, shot.distant ? "far" : shot.face ? "face" : "body");
         snprintf(shotLabel, sizeof(shotLabel), "modelo %d/%d  %s%s  foto %d/%d  %s", modelIndex, modelCount, modelName, CharacterOf(modelName), index, total,
-                 shot.face ? "rosto" : "corpo");
+                 shot.distant ? "longe" : shot.face ? "rosto" : "corpo");
         const bool samePlace = StandsAt(ped, shot);
         if (!samePlace) Call(Native::FreezePosition, ped, false);  // a ped frozen by the previous shot would hang in the air at the new place
         Call(Native::SetClockTime, hour, 0, 0);
@@ -335,9 +337,9 @@ void RunShots() {
         }
         Call(Native::FreezePosition, ped, true);
         const float radians = shot.heading * 0.0174533f;
-        const float dist = shot.face ? 0.95f : 2.4f, fov = shot.face ? 35.0f : 40.0f;
+        const float dist = shot.distant ? 100.0f : shot.face ? 0.95f : 2.4f, fov = shot.distant ? 6.0f : shot.face ? 35.0f : 40.0f;
         // The ini place is the standing height of the ped root; the head sits about 0.7 above it.
-        const float aimZ = rootZ + (shot.face ? 0.68f : 0.05f);
+        const float aimZ = rootZ + (shot.distant ? 0.9f : shot.face ? 0.68f : 0.05f);
         if (cam) Call(Native::DestroyCam, cam, false);
         auto made = Call(Native::CreateCamParams, "DEFAULT_SCRIPTED_CAMERA", rootX - std::sin(radians) * dist,
                          rootY + std::cos(radians) * dist, aimZ + (shot.face ? 0.0f : 0.15f), 0.0f, 0.0f, 0.0f, fov, true, 2);
