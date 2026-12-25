@@ -1268,6 +1268,11 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "デプロイ事前チェックはビルドと同じ方法で ped の場所を決め、これから行う展開の容量も数える",
         "pt": "O preflight do deploy escolhe a localização do ped exatamente como o build e conta as extrações que ainda faltam",
     },
+    "tests.deploy_backup_per_file_and_env": {
+        "en": "Backup retention is per file (newest copies plus the user's first one), --no-backup keeps the space check and end_operation gives it back",
+        "ja": "バックアップの保持はファイル単位（新しいコピーとユーザー自身の最初のコピー）で、--no-backup でも容量確認は残り、end_operation で元に戻る",
+        "pt": "A retenção de backups é por arquivo (as cópias mais novas e a primeira, do usuário), --no-backup mantém a checagem de espaço e end_operation devolve a variável",
+    },
     "tests.deploy_props_first_slot": {
         "en": "A ped with props that runs first on a new staging extracts the x64v it needs, never leaving the folder with the props archive alone",
         "ja": "新しい staging で最初に処理される props 付きの ped は必要な x64v を展開し、props アーカイブだけのフォルダを残さない",

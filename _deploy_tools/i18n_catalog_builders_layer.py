@@ -255,9 +255,31 @@ BUILDERS_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "O backup de {name} tem tamanho diferente do original e não foi aceito: {path}",
     },
     "deploy.backup_pruned": {
-        "en": "[Backup] Removed the oldest backup set: {path}",
-        "ja": "[バックアップ] 最も古いバックアップセットを削除しました: {path}",
-        "pt": "[Backup] Removido o conjunto de backup mais antigo: {path}",
+        "en": "[Backup] Removed old backup copies (the newest ones and your first copy of each file stay): {path}",
+        "ja": "[バックアップ] 古いバックアップのコピーを削除しました（各ファイルの新しいコピーと最初のコピーは残ります）: {path}",
+        "pt": "[Backup] Removidas cópias antigas de backup (as mais novas e a primeira cópia de cada arquivo ficam): {path}",
+    },
+    "deploy.backup_prune_failed": {
+        "en": "[Backup] The clean-up of old backup copies failed ({error}). Your backup is made and the deploy goes on; the clean-up runs again next time.",
+        "ja": "[バックアップ] 古いバックアップのコピーの整理に失敗しました（{error}）。バックアップは完了しており、デプロイは続行します。整理は次回に再実行されます。",
+        "pt": "[Backup] A faxina das cópias antigas de backup falhou ({error}). O seu backup está feito e o deploy continua; a faxina roda de novo na próxima vez.",
+    },
+    "deploy.no_space_without_backup": {
+        "en": (
+            "The deploy was stopped before changing anything: there is not enough free space for the repacked archives and the temporary copies "
+            "(about {need} GB needed, {free} GB free on {path}). --no-backup already leaves the backup copies out of the sum. Free some space "
+            "on that disk, or point `staging` in vrc2gtav.cfg to a disk with more room, and run it again."
+        ),
+        "ja": (
+            "何も変更する前にデプロイを停止しました。再パックしたアーカイブと一時コピーに必要な空き容量が足りません"
+            "（{path} に約 {need} GB 必要、空き {free} GB）。--no-backup ではバックアップのコピー分はすでに除外されています。"
+            "そのディスクの空きを増やすか、vrc2gtav.cfg の `staging` を空きの多いディスクに向けて、もう一度実行してください。"
+        ),
+        "pt": (
+            "O deploy foi interrompido antes de mudar qualquer coisa: não há espaço livre para os arquivos reempacotados e as cópias temporárias "
+            "(precisa de cerca de {need} GB, há {free} GB livres em {path}). O --no-backup já tira as cópias de backup da conta. Libere espaço "
+            "nesse disco, ou aponte `staging` no vrc2gtav.cfg para um disco com mais espaço, e rode de novo."
+        ),
     },
     "deploy.cli_no_backup": {
         "en": "Do not copy the game archives into backups/ before the deploy overwrites them (the backup is on by default)",

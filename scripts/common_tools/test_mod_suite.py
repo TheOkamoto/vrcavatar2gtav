@@ -1905,7 +1905,7 @@ def main() -> int:
 
     import terminal_progress
 
-    # VRC2GTAV_RUN_INDEX / VRC2GTAV_RUN_COUNT: this process is one of several runs (the six-run suite): one bar for all of them
+    # VRC2GTAV_RUN_INDEX / VRC2GTAV_RUN_COUNT: this process is one of several runs (the two-run suite: Windows and WSL): one bar for all of them
     try:
         run_count = max(1, int(os.environ.get("VRC2GTAV_RUN_COUNT", "1")))
         run_index = int(os.environ.get("VRC2GTAV_RUN_INDEX", "0"))

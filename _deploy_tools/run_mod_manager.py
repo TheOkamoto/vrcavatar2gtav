@@ -1132,7 +1132,9 @@ def main() -> None:
 
     parsed_arguments = argument_parser.parse_args()
     if parsed_arguments.no_backup:
-        os.environ["VRC2GTAV_NO_BACKUP"] = "1"  # every child process (repack, builder) inherits it
+        import deploy_safety_helper
+
+        deploy_safety_helper.disable_backup()  # every child process (repack, builder) inherits it; end_operation gives it back
     active_language = project_i18n.set_active_language(parsed_arguments.lang)
     os.environ[project_i18n.LANG_ENV_VAR] = active_language
     if parsed_arguments.verbose:
@@ -1428,7 +1430,8 @@ def main() -> None:
             sys.exit(0)
         import deploy_safety_helper
 
-        deploy_safety_helper.end_operation()  # a command-line run that falls into the menu hands over a clean memory
+        # a command-line run that falls into the menu hands over a clean memory; with no run before the menu, `--no-backup` was given for the menu
+        deploy_safety_helper.end_operation(keep_no_backup=not (parsed_arguments.avatar_zip or parsed_arguments.unity_project))
         run_interactive_menu()
         sys.exit(0)
 

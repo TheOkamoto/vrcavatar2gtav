@@ -658,10 +658,10 @@ def backup_destinations_before_build(ped_name: str, location: Dict[str, Any]) ->
     Runs before the registry and the ini files are written. Whatever the up-front work guessed (re-discovery, extractions that
     used the room), a refusal for lack of space comes before the first write: when no batch checked the room already, the full
     per-disk check (backups, the repack output, the temporary copy) is made again here, now that the extractions are done."""
-    if not project_paths.has_project_config_file() or not deploy_safety_helper.backup_enabled():
+    if not project_paths.has_project_config_file():
         return
     destinations = _ped_destinations(ped_name, location)
-    if not deploy_safety_helper.space_already_checked():
+    if not deploy_safety_helper.space_already_checked():  # --no-backup takes the copies out of the sum, not the room for the repack
         deploy_safety_helper.assert_backup_space(
             list(destinations),
             project_paths.get_backups_dir(),
@@ -669,7 +669,8 @@ def backup_destinations_before_build(ped_name: str, location: Dict[str, Any]) ->
             project_paths.get_staging_dir(),
             staging_outputs=destinations,
         )
-    _backup_archives(list(destinations))
+    if deploy_safety_helper.backup_enabled():
+        _backup_archives(list(destinations))
 
 
 def install_archive_to_game(source_file_path: Path, game_file_path: Path, copy_label: str) -> None:
