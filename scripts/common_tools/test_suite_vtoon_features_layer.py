@@ -1051,8 +1051,9 @@ def _packaged_asi_checks(print_status_result) -> bool:
 
 
 def _micro_normal_checks(print_status_result) -> bool:
-    """A normal map tiled 8 times or more (skin pores at 100x) is not baked into the atlas cell at 1x: the parser reads the tiling and
-    the atlas builder skips such a map (the cell stays flat). The reader takes plain, signed, scientific and CRLF forms."""
+    """A normal map tiled 8 times or more (skin pores at 100x) is not stretched once over the atlas cell: the parser reads the tiling and
+    the atlas builder repeats such a map as Unity does while one repeat is 32 px wide, and leaves the cell flat after that. The reader
+    takes plain, signed, scientific and CRLF forms."""
     import universal_atlas_builder
 
     def tiling_of(mat_body: str) -> tuple:
@@ -1071,11 +1072,38 @@ def _micro_normal_checks(print_status_result) -> bool:
     passed &= tiling_of(bump_block("{x: 30, y: 30}", "\r\n")) == (30.0, 30.0)
     passed &= tiling_of("m_Name: Plain\n") == (1.0, 1.0)  # no normal map: the default, 1x1
     builder_text = (Path(__file__).resolve().parent / "universal_atlas_builder.py").read_text(encoding="utf-8")
-    passed &= "max_bump_tile = max(abs(float(bump_tiling[0])), abs(float(bump_tiling[1])))" in builder_text and "and max_bump_tile < 8.0" in builder_text
+    passed &= "bump_img = _bump_cell_image(bump_tex, bump_tiling, cell_width, cell_height)" in builder_text and "max_bump_tile" not in builder_text
+    passed &= "_MICRO_NORMAL_TILING = 8.0" in builder_text and "_MICRO_NORMAL_MIN_REPEAT_PX = 32" in builder_text
     passed &= '"bump_tiling": mat_info.get("bump_tiling", [1.0, 1.0]),' in builder_text  # the value reaches the cell that decides
     passed &= 'bump_scale_uv = _tex_scale_prop("_BumpMap") or tuple(parent_info.get("bump_tiling") or (1.0, 1.0))' in builder_text  # a child keeps its parent's tiling
     passed &= 'entry_data.get("bump_tiling")' in builder_text
-    return print_status_result("Atlas: a normal map tiled 8x or more is not baked at 1x (the tiling is read in plain, signed, scientific and CRLF forms)", passed)
+    if universal_atlas_builder.Image is not None:
+        passed &= _micro_normal_behaviour(universal_atlas_builder)
+    return print_status_result("Atlas: a normal map tiled 8x or more is repeated as Unity does, not stretched once (the tiling is read in plain, signed, scientific and CRLF forms)", passed)
+
+
+def _micro_normal_behaviour(builder) -> bool:
+    """The cell a tiled normal map fills: stretched once under 8x; repeated at 8x or more while one repeat is 32 px wide; flat after that."""
+    ramp = builder.Image.new("RGBA", (256, 256))
+    ramp.putdata([(column, 128, 255, 255) for _row in range(256) for column in range(256)])  # red climbs from 0 to 255 along every row
+    with tempfile.TemporaryDirectory() as folder:
+        ramp_path = Path(folder) / "ramp.png"
+        ramp.save(ramp_path)
+
+        def red_at(tiling, cell, column):
+            cell_image = builder._bump_cell_image(ramp_path, tiling, cell, cell)
+            return None if cell_image is None else cell_image.getpixel((column, 0))[0]
+
+        passed = red_at((4, 4), 1024, 1) < 8 and red_at((4, 4), 1024, 1020) > 240  # under 8x: one ramp over the whole cell, as before
+        passed &= red_at((12, 12), 1024, 1) < 8 and red_at((12, 12), 1024, 40) > 100 and red_at((12, 12), 1024, 86) < 24  # 12x: the ramp starts again
+        passed &= red_at((-12, -12), 1024, 86) < 24  # a mirrored tiling repeats the same way
+        passed &= red_at((0, 0), 1024, 1020) > 240  # a degenerate tiling stays one stretch
+        passed &= red_at((100, 100), 1024, 0) is None  # pores at 100x: a repeat is 10 px, the cell stays flat
+        passed &= red_at((8, 8), 512, 0) is not None and red_at((16, 16), 512, 0) is not None and red_at((17, 17), 512, 0) is None  # the 32 px limit
+        passed &= red_at((1, 10), 1024, 0) is not None and red_at((100, 1), 1024, 0) is None  # each axis counts by itself
+        cell_image = builder._bump_cell_image(ramp_path, (12, 12), 1000, 700)
+        passed &= cell_image is not None and cell_image.size == (1000, 700)  # a cell that does not divide still comes out whole
+    return passed
 
 
 def _gem_checks(print_status_result) -> bool:

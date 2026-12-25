@@ -800,6 +800,33 @@ def collect_avatar_materials(
     return materials_by_name
 
 
+_MICRO_NORMAL_TILING = 8.0  # a normal map tiled this many times or more is micro-detail (skin pores at 100x)
+_MICRO_NORMAL_MIN_REPEAT_PX = 32  # ...and stays in the cell only while one repeat is still this wide there
+
+
+def _bump_cell_image(bump_path: Union[str, Path], bump_tiling: Sequence[float], cell_width: int, cell_height: int) -> Optional["Image.Image"]:
+    """The normal map as it fills one atlas cell (RGBA), or None when the cell stays flat. A map tiled less than 8 times is stretched
+    once over the cell. A map tiled 8 times or more is micro-detail: stretched once it would enlarge the grain into deep wrinkles (skin
+    pores at 100x), and left out it would take the ONLY relief of a material away (a weave tiled 12 times). So it is repeated the way
+    Unity tiles it, and only while one repeat is at least 32 px wide in the cell: a finer one is under what the cell can show, and
+    stays flat, as the pores do."""
+    tile_x, tile_y = (abs(float(value)) for value in tuple(bump_tiling)[:2])
+    micro = max(tile_x, tile_y) >= _MICRO_NORMAL_TILING
+    repeat_x = max(1, int(round(tile_x))) if micro else 1
+    repeat_y = max(1, int(round(tile_y))) if micro else 1
+    repeat_width, repeat_height = cell_width // repeat_x, cell_height // repeat_y
+    if micro and min(repeat_width, repeat_height) < _MICRO_NORMAL_MIN_REPEAT_PX:
+        return None
+    with Image.open(bump_path) as raw_bump_img:
+        repeat_img = raw_bump_img.convert("RGBA").resize((max(1, repeat_width), max(1, repeat_height)), Image.Resampling.LANCZOS)
+    if repeat_x == 1 and repeat_y == 1:
+        return repeat_img
+    tiled = Image.fromarray(numpy_lib.tile(numpy_lib.array(repeat_img), (repeat_y, repeat_x, 1)), "RGBA")
+    if tiled.size != (cell_width, cell_height):  # the division left a few pixels over: spread them (under 3 % of a repeat)
+        tiled = tiled.resize((cell_width, cell_height), Image.Resampling.NEAREST)
+    return tiled
+
+
 def _load_tinted_tile(
     tex_path: Path,
     tile_size: int,
@@ -1250,17 +1277,13 @@ def build_universal_avatar_atlas(
         normal_tile = None
         bump_tex = entry_data.get("bump_tex")
         bump_tiling = entry_data.get("bump_tiling") or (1.0, 1.0)
-        max_bump_tile = max(abs(float(bump_tiling[0])), abs(float(bump_tiling[1])))
-        # High-frequency micro-detail normal maps (e.g. skin pores tiled 100x100 in Unity)
-        # cannot be baked at 1x1 into an atlas cell without enlarging micro-grain into deep wrinkles.
-        if (
-            bump_tex
-            and Path(bump_tex).is_file()
-            and effective_alpha_mode != "transparent"
-            and max_bump_tile < 8.0
-        ):
-            with Image.open(bump_tex) as raw_bump_img:
-                bump_img = raw_bump_img.convert("RGBA").resize((cell_width, cell_height), Image.Resampling.LANCZOS)
+        # High-frequency micro-detail normal maps (e.g. skin pores tiled 100x100 in Unity) cannot be baked at 1x1 into an atlas
+        # cell without enlarging micro-grain into deep wrinkles: one tiled 8x or more is repeated as Unity does, or left flat when
+        # one repeat is under 32 px in the cell.
+        bump_img = None
+        if bump_tex and Path(bump_tex).is_file() and effective_alpha_mode != "transparent":
+            bump_img = _bump_cell_image(bump_tex, bump_tiling, cell_width, cell_height)
+        if bump_img is not None:
             bump_arr = numpy_lib.array(bump_img, dtype=numpy_lib.float32)
             bscale = max(0.15, min(1.0, float(entry_data.get("bump_scale", 0.5))))
             bump_arr[:, :, 0] = 128.0 + (bump_arr[:, :, 0] - 128.0) * bscale
