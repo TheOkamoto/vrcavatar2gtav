@@ -1292,9 +1292,9 @@ def build_universal_avatar_atlas(
         bump_img = None
         if bump_tex and Path(bump_tex).is_file() and effective_alpha_mode != "transparent":
             bump_img = _bump_cell_image(bump_tex, bump_tiling, cell_width, cell_height, normal_ratio)
-            tiling_xy = tuple(abs(float(value)) for value in tuple(bump_tiling)[:2])
+            tiling_pair = tuple(abs(float(value)) for value in tuple(bump_tiling)[:2])
             # above 32x (pores) a flat cell is the design and says nothing; neither does a normal atlas that was asked flat (--normal-size 64 or less)
-            if (bump_img is None and all(math.isfinite(value) for value in tiling_xy) and _MICRO_NORMAL_TILING <= max(tiling_xy) <= 32.0
+            if (bump_img is None and all(math.isfinite(value) for value in tiling_pair) and _MICRO_NORMAL_TILING <= max(tiling_pair) <= 32.0
                     and not 0 < normal_size <= 64):
                 advice = "--normal-size raises it" if normal_ratio < 1.0 else "the cell itself is too small: raise --atlas-size"
                 print(f"[Atlas] {ped_name}: the normal map of {Path(entry_data.get('mat_path') or 'a material').stem} (tiled "
