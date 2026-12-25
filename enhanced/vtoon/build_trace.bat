@@ -77,7 +77,7 @@ dxc.exe -T vs_6_0 -E MainLinkAlphaVertex -WX "%src%vtoon_link_test_vs.hlsl" -Fh 
 dxc.exe -T cs_6_0 -E MainMaskLayoutTest -WX "%src%vtoon_mask_layout_test.hlsl" -Fh vtoon_mask_layout_test.inc -Vn g_maskLayoutTest || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe.inc -Vn g_cbProbeOpaque || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D PROBE_ALPHA=1 -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe_alpha.inc -Vn g_cbProbeAlpha || goto failed
-cl.exe %flags% /LD "%src%vtoon_asi.cpp" /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib || goto failed
+cl.exe %flags% /LD "%src%vtoon_asi.cpp" /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib winmm.lib || goto failed
 rem The ASI reads these four files from its own folder (see ReadSidecar), so they ship beside it and the ASI stays small.
 copy /y vtoon_panels.bin VToonTrace_panels.bin >nul || goto failed
 copy /y vtoon_normal.bin VToonTrace_normal.bin >nul || goto failed

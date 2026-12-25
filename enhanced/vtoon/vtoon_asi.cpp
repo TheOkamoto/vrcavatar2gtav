@@ -12,6 +12,7 @@
 #include "vtoon_live.hpp"
 #include "vtoon_scene.hpp"
 #include "vtoon_pipeline.hpp"
+#include "u2r_host_gen9.hpp"
 
 namespace vtoon_live {
 void ReportRoot(FILE* log, uintptr_t id) {
@@ -283,6 +284,11 @@ DWORD WINAPI RunBody(void* module) {
     for (int tries = 0; tries < 600 && !(shv = GetModuleHandleW(L"ScriptHookV.dll")); ++tries) Sleep(100);
     if (!shv) { fclose(log); return 0; }
     const auto self = static_cast<HMODULE>(module);
+    // M1 of the parity plan: the Legacy's animator runtime as a ScriptHookV script (headless: it evaluates the layers and logs, nothing is applied yet)
+    if (GetPrivateProfileIntW(L"Global", L"u2r_host", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
+        const bool hosted = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
+        std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hosted ? "registered" : "NOT registered: ScriptHookV has no script API");
+    }
     if (materialEnabled && !vtoon_gen9::Subscribe(shv,self)) {
         std::fprintf(log,"Scene callback unavailable\n");
         fclose(log);

@@ -1,0 +1,66 @@
+"""M1 of the parity plan: the Legacy's animator runtime hosted in the Enhanced plugin (off unless the ini asks)."""
+
+from pathlib import Path
+import re
+import unittest
+
+REPO = Path(__file__).resolve().parent.parent
+HOST = (REPO / "enhanced" / "vtoon" / "u2r_host_gen9.hpp").read_text(encoding="utf-8")
+PLUGIN = (REPO / "enhanced" / "vtoon" / "vtoon_asi.cpp").read_text(encoding="utf-8")
+BUILD = (REPO / "enhanced" / "vtoon" / "build_trace.bat").read_text(encoding="utf-8")
+INI = (REPO / "enhanced" / "asi" / "VToonTrace.ini").read_text(encoding="utf-8")
+RUNTIME = (REPO / "scripts" / "vtoon_asi" / "u2r" / "u2r_animator_runtime.hpp").read_text(encoding="utf-8")
+
+# The natives the animator runtime calls. ScriptHookV ends the game on a hash its build does not know, so each one was proved in the Enhanced game:
+# the in-game run of 25/12/2026 (VToonTrace_u2r.log) evaluated the layers of two avatars with all of them. A native that is not in this set was never
+# run in the Enhanced: check it in the game first, then add it here.
+NATIVES_PROVED_IN_THE_ENHANCED = {
+    "0x4F8644AF03D0E0D6", "0xD80958FC74E988A6", "0x7239B21A38F536BA", "0x9F47B058362C84B5", "0xD5037BA82E12416F", "0x9A8D700A51CB7B0D",
+    "0x997ABD671D25CA0B", "0x47E4E977581C5B55", "0x2E397FD2ECD37C87", "0x4859F1FC66A6278E", "0x9DE327631295B4C2", "0x53E8CB4F48BFE623",
+    "0xFB92A102F1C4DFA3",
+}
+
+
+class HostWiringTest(unittest.TestCase):
+    def test_the_host_ticks_the_legacy_runtime_from_one_scripthookv_script(self):
+        self.assertIn('#include "../../scripts/vtoon_asi/u2r/u2r_animator_runtime.hpp"', HOST)
+        self.assertIn("runtime.Tick(g_natives, seconds);", HOST)
+        self.assertIn("runtime.Initialize(g_self);", HOST)
+        for export in ("?scriptRegister@@YAXPEAUHINSTANCE__@@P6AXXZ@Z", "?scriptWait@@YAXK@Z"):
+            self.assertIn(export, HOST)
+        self.assertIn("registerScript(self, ScriptMain);", HOST)
+
+    def test_host_logs_to_its_own_file_and_only_on_change(self):
+        self.assertIn("if (summary != lastSummary)", HOST)
+        self.assertIn("if (shapes != lastShapes)", HOST)
+        self.assertIn('folder + L"VToonTrace_u2r.log"', PLUGIN)
+
+    def test_long_frames_do_not_advance_the_layers_by_that_much(self):
+        self.assertIn("if (seconds > 0.25f) seconds = 1.0f / 60.0f;", HOST)
+
+    def test_host_is_off_unless_the_ini_asks(self):
+        self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_host", 0,', PLUGIN)
+        self.assertRegex(INI, r"(?m)^u2r_host = 0\s*$")
+
+    def test_host_registers_after_scripthookv_is_there_and_before_the_scene_callback(self):
+        self.assertLess(PLUGIN.index("vtoon_u2r_host::Register(shv, self"), PLUGIN.index("vtoon_gen9::Subscribe(shv,self)"))
+        self.assertLess(PLUGIN.index('GetModuleHandleW(L"ScriptHookV.dll")'), PLUGIN.index("vtoon_u2r_host::Register(shv, self"))
+
+    def test_the_plugin_links_the_audio_library_the_runtime_pulls_in(self):
+        self.assertIn("winmm.lib", BUILD)
+
+
+class NativeListTest(unittest.TestCase):
+    def test_every_native_of_the_runtime_was_proved_in_the_enhanced_game(self):
+        used = {value.upper().replace("0X", "0x") for value in re.findall(r"kNative\w+ = (0x[0-9A-Fa-f]{16})ull", RUNTIME)}
+        proved = {value.upper().replace("0X", "0x") for value in NATIVES_PROVED_IN_THE_ENHANCED}
+        self.assertEqual(used - proved, set(), "the runtime uses a native that was never run in the Enhanced: prove it in the game, then add it to this test")
+
+    def test_the_list_has_no_native_the_runtime_stopped_using(self):
+        used = {value.upper().replace("0X", "0x") for value in re.findall(r"kNative\w+ = (0x[0-9A-Fa-f]{16})ull", RUNTIME)}
+        proved = {value.upper().replace("0X", "0x") for value in NATIVES_PROVED_IN_THE_ENHANCED}
+        self.assertEqual(proved - used, set())
+
+
+if __name__ == "__main__":
+    unittest.main()
