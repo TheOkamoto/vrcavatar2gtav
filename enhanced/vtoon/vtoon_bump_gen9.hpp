@@ -255,6 +255,27 @@ inline bool ParseProfiles(const uint8_t* data, size_t size, ProfileInfo& info) {
     info.furCrc = head[13];
     return true;
 }
+// How many avatars of a parsed profile file have 0 in the 2nd shadow strength (rimShadeParams.w, field 12) of ALL their slots: what a file
+// made before the shadow_2nd_alpha key looks like (the generator wrote 0 in that reserved value). An avatar that really switched the 2nd
+// shadow off everywhere looks the same, so the plugin only says it in the log and draws what the file says. Call after ParseProfiles.
+inline uint32_t CountBanksWithoutSecondShadow(const uint8_t* data, size_t size, const ProfileInfo& info) {
+    constexpr uint32_t kRimShadeParamsField = 12u;
+    const uint64_t directory = (uint64_t(info.banks) + 3u) & ~uint64_t(3u);
+    uint32_t count = 0;
+    for (uint32_t bank = 0; bank < info.banks; ++bank) {
+        const uint64_t slots = uint64_t(kProfileHeaderWords) + directory + uint64_t(bank) * kProfileBlockWords + 12u;
+        bool allZero = true;
+        for (uint32_t slot = 0; slot < kProfileSlots && allZero; ++slot) {
+            const uint64_t word = slots + uint64_t(slot) * kProfileFields * 4u + kRimShadeParamsField * 4u + 3u;
+            if ((word + 1u) * 4u > size) return 0u;  // a file ParseProfiles accepted always fits; never read past it anyway
+            float value = 0.0f;
+            std::memcpy(&value, data + word * 4u, 4);
+            allZero = (value == 0.0f);
+        }
+        if (allZero) ++count;
+    }
+    return count;
+}
 inline HRESULT UploadProfiles(ID3D12Device* device, const uint8_t* data, size_t size) {
     ProfileInfo info;
     if (!ParseProfiles(data, size, info)) return E_INVALIDARG;

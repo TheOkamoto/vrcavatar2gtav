@@ -248,7 +248,14 @@ int main() {
         if (vtoon_gen9::ParseProfiles(broken.data(), broken.size(), info) || vtoon_gen9::ParseProfiles(wrongMagic.data(), wrongMagic.size(), info) ||
             vtoon_gen9::ParseProfiles(tooMany.data(), tooMany.size(), info) || vtoon_gen9::ParseProfiles(wrongFields.data(), wrongFields.size(), info) ||
             vtoon_gen9::ParseProfiles(nullptr, 0, info) || vtoon_gen9::ParseProfiles(file.data(), 32u, info)) return 94;
-        std::puts("PASS profile file: CRC32, a fitting file parses, truncated or inconsistent ones are refused");
+        // a file made before shadow_2nd_alpha has 0 in the 2nd shadow strength of every slot: counted per avatar (the plugin only says it in the log)
+        if (vtoon_gen9::CountBanksWithoutSecondShadow(file.data(), file.size(), info) != banks) return 97;
+        auto withAlpha = file;
+        const float one = 1.0f;
+        const size_t alphaWord = size_t(16u + 4u) + 12u + 5u * vtoon_gen9::kProfileFields * 4u + 12u * 4u + 3u;  // avatar 0, slot 5, rimShadeParams.w
+        std::memcpy(withAlpha.data() + alphaWord * 4u, &one, 4);
+        if (vtoon_gen9::CountBanksWithoutSecondShadow(withAlpha.data(), withAlpha.size(), info) != banks - 1u) return 98;
+        std::puts("PASS profile file: CRC32, a fitting file parses, truncated or inconsistent ones are refused, a stale 2nd shadow strength is counted");
     }
     {
         // The two outline keys: defaults, out-of-range values brought to the limit, a long inline comment, a missing file.

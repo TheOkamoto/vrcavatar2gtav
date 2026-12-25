@@ -330,6 +330,9 @@ DWORD WINAPI RunBody(void* module) {
         HRESULT profileStatus = vtoon_gen9::UploadProfiles(device.Get(),profiles.data(),profiles.size());
         std::fprintf(log,"Avatar profiles HRESULT=%08lX avatars=%u\n",profileStatus,info.banks);
         if (FAILED(profileStatus)) { fclose(log); return 0; }
+        if (const uint32_t staleBanks = vtoon_gen9::CountBanksWithoutSecondShadow(profiles.data(), profiles.size(), info))
+            std::fprintf(log,"profiles: the 2nd shadow strength is 0 in every slot of %u of %u avatars (data files older than this plugin?): "
+                         "run the builder again so the data and the plugin match\n",staleBanks,info.banks);
         const auto& panels = blobs[0];
         HRESULT status = vtoon_gen9::Upload(device.Get(),panels.data(),panels.size());
         std::fprintf(log,"Material panels HRESULT=%08lX bytes=%zu banks=%u\n",status,panels.size(),info.banks);

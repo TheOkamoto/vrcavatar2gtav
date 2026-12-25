@@ -54,7 +54,8 @@ FIELDS = dict(
 
 # Older exports lack some keys: a missing key reads as "feature off" instead of a KeyError. The exception is shadow_2nd_alpha: a
 # package built before the Legacy v2.7.7 has no such key and keeps its 2nd shadow at full strength (1), as the Legacy does; 0 would
-# switch the 2nd shadow off and show a dark band where the avatar has one.
+# drop the 2nd shadow of every material. (The price of 1: a material whose 2nd shadow is off in Unity shows a dark band until the
+# avatar is built again, which is what the warning of the builder says.)
 INI_DEFAULTS = {"matcap_tile": "-1", "outline_color": "0, 0, 0", "outline_width": "0",
                 "gem_env_contrast": "0", "gem_particle_loop": "0", "gem_chromatic": "0", "gem_particle_strength": "0",
                 "shadow_2nd_alpha": "1"}
@@ -283,6 +284,15 @@ def write_emission_bin(output_path, package, ini, char_section="Char_1"):
     output_path.write_bytes(struct.pack("<IIII", 0, 0, 0, 0))
 
 
+def materials_without_second_shadow_alpha(ini_path, char_id):
+    """How many Mat_<char_id>_<slot> sections of a GTAVVToon.ini have no shadow_2nd_alpha of their own (a package built before the Legacy
+    v2.7.7): the generator gives them 1. Read without the defaults, which would make every section look as if it had the key."""
+    raw = configparser.ConfigParser(interpolation=None)
+    with Path(ini_path).open(encoding="utf-8-sig") as stream:
+        raw.read_file(stream)
+    return sum(1 for section in raw.sections() if section.startswith(f"Mat_{char_id}_") and not raw.has_option(section, "shadow_2nd_alpha"))
+
+
 def _emit_char_block(ped, ped_name):
     manifest = json.loads((ped / "3_textures_gtav/atlas_manifest.json").read_text(encoding="utf-8-sig"))
     package = profile_folder(ped)
@@ -309,6 +319,10 @@ def _emit_char_block(ped, ped_name):
         presets[field] = [literal(row) for row in rows]
     print(f"Ped {ped_name} (ID {char_id}) normal=", normal_path.name if has_real_normal else "flat",
           "bump2nd=", bump2nd_path.name if bump2nd_path else "none")
+    without_alpha = materials_without_second_shadow_alpha(package / "GTAVVToon.ini", char_id)
+    if without_alpha:
+        print(f"Ped {ped_name}: {without_alpha} materials have no shadow_2nd_alpha (the package is older than the Legacy v2.7.7): their 2nd shadow "
+              "stays at full strength; build the avatar again from Unity so it follows the lilToon alpha")
     return {
         "ped": ped, "ped_name": ped_name, "char_section": char_section, "char_id": char_id,
         "package": package, "ini": ini, "manifest": manifest,

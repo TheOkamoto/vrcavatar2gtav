@@ -11,6 +11,7 @@ import configparser
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vtoon"))
@@ -55,6 +56,40 @@ class SecondShadowAlphaTest(unittest.TestCase):
     def test_material_without_rim_shade_still_gets_the_alpha(self):
         values = rim_shade_values("[Mat_3_0]\nrim_shade_border = 0.5\nrim_shade_blur = 1\nrim_shade_fresnel = 1\nshadow_2nd_alpha = 0.6\n")
         self.assertEqual(values[3], 0.6)
+
+
+class OldPackageWarningTest(unittest.TestCase):
+    INI = ("[Global]\nname = x\n[Mat_3_0]\nshadow_2nd_alpha = 0\n[Mat_3_1]\ncolor = 1\n[Mat_3_2]\ncolor = 1\n"
+           "[Mat_30_0]\ncolor = 1\n[Mat_4_0]\ncolor = 1\n")
+
+    def count(self, char_id):
+        with tempfile.TemporaryDirectory() as folder:
+            ini_path = Path(folder) / "GTAVVToon.ini"
+            ini_path.write_text(self.INI, encoding="utf-8")
+            return profiles.materials_without_second_shadow_alpha(ini_path, char_id)
+
+    def test_only_the_materials_of_that_character_without_the_key_are_counted(self):
+        self.assertEqual(self.count(3), 2)  # Mat_3_1 and Mat_3_2; Mat_3_0 has the key (even at 0) and Mat_30_0 is another character
+        self.assertEqual(self.count(30), 1)
+        self.assertEqual(self.count(4), 1)
+
+    def test_character_with_no_material_counts_none(self):
+        self.assertEqual(self.count(9), 0)
+
+    def test_the_generator_warns_for_every_avatar(self):
+        text = (REPO / "enhanced" / "vtoon" / "vtoon_gen9_profiles.py").read_text(encoding="utf-8")
+        self.assertIn("without_alpha = materials_without_second_shadow_alpha(package / \"GTAVVToon.ini\", char_id)", text)
+        self.assertIn("have no shadow_2nd_alpha", text)
+
+
+class PluginWarningTest(unittest.TestCase):
+    def test_the_plugin_counts_and_logs_the_avatars_with_zero_second_shadow(self):
+        header = squeeze("enhanced/vtoon/vtoon_bump_gen9.hpp")
+        self.assertIn("inline uint32_t CountBanksWithoutSecondShadow(", header)
+        self.assertIn("kRimShadeParamsField = 12u", header)  # the field of rimShadeParams in FIELDS
+        self.assertEqual(list(profiles.FIELDS).index("rimShadeParams"), 12)
+        self.assertIn("vtoon_gen9::CountBanksWithoutSecondShadow(profiles.data(), profiles.size(), info)", squeeze("enhanced/vtoon/vtoon_asi.cpp"))
+        self.assertIn("CountBanksWithoutSecondShadow(file.data(), file.size(), info) != banks", squeeze("enhanced/vtoon/vtoon_trace_test.cpp"))
 
 
 class SharedCoreTest(unittest.TestCase):
