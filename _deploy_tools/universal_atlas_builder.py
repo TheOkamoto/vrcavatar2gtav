@@ -811,7 +811,8 @@ def _bump_cell_image(bump_path: Union[str, Path], bump_tiling: Sequence[float], 
     pores at 100x), and left out it would take the ONLY relief of a material away (a weave tiled 12 times). So it is repeated the way
     Unity tiles it, and only while one repeat is still at least 8 px wide in the normal atlas the game receives: that atlas is the
     diffuse one scaled by `normal_ratio` (512 px out of 2048 by default, so 32 px in the cell), and a finer repeat is under what it can
-    show and stays flat, as the pores do. The sign of the tiling is ignored, as it always was: a mirrored map repeats unmirrored."""
+    show and stays flat, as the pores do at the default sizes (a larger normal atlas can show them, and then they are repeated, as in Unity).
+    The sign of the tiling is ignored, as it always was: a mirrored map repeats unmirrored."""
     tile_x, tile_y = (abs(float(value)) for value in tuple(bump_tiling)[:2])
     if not (math.isfinite(tile_x) and math.isfinite(tile_y)):
         return None  # a tiling no one writes (1e999 in the .mat) must not stop the build: the cell stays flat
@@ -826,7 +827,7 @@ def _bump_cell_image(bump_path: Union[str, Path], bump_tiling: Sequence[float], 
     if repeat_x == 1 and repeat_y == 1:
         return repeat_img
     tiled = Image.fromarray(numpy_lib.tile(numpy_lib.array(repeat_img), (repeat_y, repeat_x, 1)), "RGBA")
-    if tiled.size != (cell_width, cell_height):  # the division left a few pixels over: spread them (under 3 % of a repeat)
+    if tiled.size != (cell_width, cell_height):  # the division left a few pixels over: spread them (less than 1 px per repeat)
         tiled = tiled.resize((cell_width, cell_height), Image.Resampling.BILINEAR)
     return tiled
 
@@ -1241,7 +1242,8 @@ def build_universal_avatar_atlas(
     grid_dim = int(atlas_plan["grid_dim"])
     # the normal atlas the game receives is this fraction of the diffuse one (decided below once the tiles are known; it only matters when a
     # tile has a normal map, and then it is this size)
-    normal_ratio = (min(atlas_size, normal_size) if normal_size > 0 else min(atlas_size, 512)) / float(atlas_size)
+    planned_normal_size = min(atlas_size, normal_size) if normal_size > 0 else min(atlas_size, 512)
+    normal_ratio = planned_normal_size / float(atlas_size)
     print(
         f"[Atlas] {ped_name}: {len(tile_entries)} tiles -> {grid_dim}x{grid_dim} grid of {atlas_plan['cell_px']} px, "
         f"{atlas_plan['swatch_count']} flat colours packed as swatches",
@@ -1286,14 +1288,18 @@ def build_universal_avatar_atlas(
         bump_tiling = entry_data.get("bump_tiling") or (1.0, 1.0)
         # High-frequency micro-detail normal maps (e.g. skin pores tiled 100x100 in Unity) cannot be baked at 1x1 into an atlas
         # cell without enlarging micro-grain into deep wrinkles: one tiled 8x or more is repeated as Unity does, or left flat when
-        # one repeat is under 32 px in the cell.
+        # one repeat would be under 8 px in the normal atlas the game receives (32 px in the cell at the default 1/4).
         bump_img = None
         if bump_tex and Path(bump_tex).is_file() and effective_alpha_mode != "transparent":
             bump_img = _bump_cell_image(bump_tex, bump_tiling, cell_width, cell_height, normal_ratio)
-            if bump_img is None and _MICRO_NORMAL_TILING <= max(abs(float(value)) for value in tuple(bump_tiling)[:2]) <= 32.0:
+            tiling_xy = tuple(abs(float(value)) for value in tuple(bump_tiling)[:2])
+            # above 32x (pores) a flat cell is the design and says nothing; neither does a normal atlas that was asked flat (--normal-size 64 or less)
+            if (bump_img is None and all(math.isfinite(value) for value in tiling_xy) and _MICRO_NORMAL_TILING <= max(tiling_xy) <= 32.0
+                    and not 0 < normal_size <= 64):
+                advice = "--normal-size raises it" if normal_ratio < 1.0 else "the cell itself is too small: raise --atlas-size"
                 print(f"[Atlas] {ped_name}: the normal map of {Path(entry_data.get('mat_path') or 'a material').stem} (tiled "
                       f"{bump_tiling[0]:g}x{bump_tiling[1]:g}) stays flat: one repeat would be under {_MICRO_NORMAL_MIN_REPEAT_PX} px in the "
-                      f"{int(atlas_size * normal_ratio)} px normal atlas (--normal-size raises it)", flush=True)
+                      f"{planned_normal_size} px normal atlas ({advice})", flush=True)
         if bump_img is not None:
             bump_arr = numpy_lib.array(bump_img, dtype=numpy_lib.float32)
             bscale = max(0.15, min(1.0, float(entry_data.get("bump_scale", 0.5))))

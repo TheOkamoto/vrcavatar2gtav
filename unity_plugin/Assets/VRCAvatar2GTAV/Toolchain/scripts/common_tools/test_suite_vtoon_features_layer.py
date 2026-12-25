@@ -1052,7 +1052,8 @@ def _packaged_asi_checks(print_status_result) -> bool:
 
 def _micro_normal_checks(print_status_result) -> bool:
     """A normal map tiled 8 times or more (skin pores at 100x) is not stretched once over the atlas cell: the parser reads the tiling and
-    the atlas builder repeats such a map as Unity does while one repeat is 32 px wide, and leaves the cell flat after that. The reader
+    the atlas builder repeats such a map as Unity does while one repeat is 8 px wide in the normal atlas the game receives (32 px in the cell
+    at the default 1/4), and leaves the cell flat after that. The reader
     takes plain, signed, scientific and CRLF forms."""
     import universal_atlas_builder
 
@@ -1074,7 +1075,8 @@ def _micro_normal_checks(print_status_result) -> bool:
     builder_text = (Path(__file__).resolve().parent / "universal_atlas_builder.py").read_text(encoding="utf-8")
     passed &= "bump_img = _bump_cell_image(bump_tex, bump_tiling, cell_width, cell_height, normal_ratio)" in builder_text and "max_bump_tile" not in builder_text
     passed &= "_MICRO_NORMAL_TILING = 8.0" in builder_text and "_MICRO_NORMAL_MIN_REPEAT_PX = 8" in builder_text
-    passed &= "normal_ratio = (min(atlas_size, normal_size) if normal_size > 0 else min(atlas_size, 512)) / float(atlas_size)" in builder_text
+    passed &= "planned_normal_size = min(atlas_size, normal_size) if normal_size > 0 else min(atlas_size, 512)" in builder_text
+    passed &= "normal_ratio = planned_normal_size / float(atlas_size)" in builder_text
     passed &= '"bump_tiling": mat_info.get("bump_tiling", [1.0, 1.0]),' in builder_text  # the value reaches the cell that decides
     passed &= 'bump_scale_uv = _tex_scale_prop("_BumpMap") or tuple(parent_info.get("bump_tiling") or (1.0, 1.0))' in builder_text  # a child keeps its parent's tiling
     passed &= 'entry_data.get("bump_tiling")' in builder_text
@@ -1115,7 +1117,8 @@ def _micro_normal_behaviour(builder) -> bool:
         # each axis counts by itself and is not swapped: (1, 10) is one ramp across and ten down, (10, 1) the other way round
         passed &= red_at((1, 10), 1024, 1020) > 240 and green_at((1, 10), 1024, 1) < 8 and green_at((1, 10), 1024, 50) > 100 and green_at((1, 10), 1024, 103) < 24
         passed &= green_at((10, 1), 1024, 1020) > 240 and red_at((10, 1), 1024, 1) < 8 and red_at((10, 1), 1024, 50) > 100 and red_at((10, 1), 1024, 103) < 24
-        passed &= red_at((100, 1), 1024, 0) is None
+        passed &= red_at((100, 1), 1024, 0) is None and red_at((1, 100), 1024, 0) is None  # the height counts too
+        passed &= red_at((8.6, 8.6), 1024, 116) < 24 and green_at((8.6, 8.6), 1024, 116) < 24  # 8.6 rounds to 9 repeats of 113 px, not 8 of 128
         # the limit follows the normal atlas the game receives, not the diffuse cell: 12x in 1024 px is 85 px a repeat
         passed &= pixel_at((12, 12), 1024, 0, 0, 0, 0.25) is not None and pixel_at((12, 12), 1024, 0, 0, 0, 0.125) is not None
         passed &= pixel_at((12, 12), 1024, 0, 0, 0, 0.0625) is None and pixel_at((24, 24), 1024, 0, 0, 0, 0.125) is None
@@ -1128,6 +1131,7 @@ def _micro_normal_behaviour(builder) -> bool:
         passed &= wide is not None and wide.size == (1000, 700) and wide.getpixel((99, 0))[0] > 240 and wide.getpixel((102, 0))[0] < 24
         passed &= wide.getpixel((0, 49))[1] > 240 and wide.getpixel((0, 52))[1] < 24
     return passed
+
 
 def _gem_checks(print_status_result) -> bool:
     """lilToon Gem materials reach the shader through gem_* keys (and only they do); the shader piece is wired after the reflection."""
