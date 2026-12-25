@@ -67,6 +67,8 @@ OWNER_MARK = ".vrc2gtav-owner"  # a folder the builder made carries this file: a
 JOURNAL_NAME = ".vrc2gtav_publication.json"  # what an update of the run-time files is doing, so an interrupted one can be finished or undone
 FUR_MAGIC, FUR_SLICE_SIZE, FUR_HEADER_BYTES, FUR_PARAM_SLICES, FUR_MAX_SLICES = 0x31524656, 512, 512, 4, 254  # vtoon_fur_gen9.hpp
 FUR_MIP_BYTES = 349524
+BUNDLE_DIR = "animator_profiles"  # <game folder>/animator_profiles/<ped>/: the Animator bundle of each avatar (the Legacy's folder, the same files)
+BUNDLE_MARK = ".vrc2gtav-bundle.json"  # the names the builder put in a ped's folder: only those are its to replace or remove (animator_state.json is the user's)
 STALE_SUFFIX = ".vrc2gtav-stale"  # what a `.old` that could not be deleted is renamed to (a name of our own: a user's `.stale` is never touched)
 
 
@@ -1284,6 +1286,98 @@ def strip_peds(root, peds, replace=os.replace, warn=None):
             (Path(scratch_name) / name).write_bytes(encode_like(text, encodings[name]))
             pairs.append((Path(scratch_name) / name, root / name))
         return [name.replace(" (removed)", "") for name in publish_all(pairs, replace, removals, warn, root / JOURNAL_NAME)]
+
+
+# ---- the Animator bundle of each avatar ---------------------------------------------------------------------------------------------------
+
+def bundle_source(folder):
+    """The Animator bundle the conversion exported for the package folder of a ped (animator_runtime), or None when it has none."""
+    for candidate in (Path(folder) / "5_rpf_package" / "animator_runtime", Path(folder) / "animator_runtime"):
+        if (candidate / "animator_manifest.json").is_file():
+            return candidate
+    return None
+
+
+def bundle_names(source):
+    """{name relative to the bundle: file} of everything the bundle holds (the audio folder too)."""
+    return {path.relative_to(source).as_posix(): path for path in sorted(Path(source).rglob("*")) if path.is_file()}
+
+
+def read_bundle_mark(target):
+    try:
+        names = json.loads((Path(target) / BUNDLE_MARK).read_text("utf-8"))["files"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [name for name in names if isinstance(name, str) and name and not name.startswith(("/", "\\")) and ".." not in Path(name).parts]
+
+
+def swap_in_folders(target, pairs, removals, replace, warn):
+    """One `publish_all` for each folder the files are in (its journal lives in the folder of the files it describes); returns whether anything changed."""
+    folders = {}
+    for source, path in pairs:
+        folders.setdefault(path.parent, ([], []))[0].append((source, path))
+    for path in removals:
+        folders.setdefault(path.parent, ([], []))[1].append(path)
+    changed = False
+    for folder, (folder_pairs, folder_removals) in sorted(folders.items(), key=lambda item: str(item[0])):
+        if folder_pairs:
+            folder.mkdir(parents=True, exist_ok=True)
+        if folder.is_dir():
+            changed = bool(publish_all(folder_pairs, replace, folder_removals, warn, folder / JOURNAL_NAME)) or changed
+    return changed
+
+
+def publish_bundle(root, ped, source, replace=os.replace, warn=None):
+    """Puts the bundle of `ped` in <root>/animator_profiles/<ped>/: every folder all or nothing, the files of an older bundle that this one no longer has
+    taken away, and the names written down last in BUNDLE_MARK (what a later run or a restore may remove). Returns whether anything changed."""
+    target = Path(root) / BUNDLE_DIR / ped
+    files = bundle_names(source)
+    old = read_bundle_mark(target)
+    changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name not in files],
+                              replace, warn)
+    if sorted(files) != sorted(old):
+        mark = target / BUNDLE_MARK
+        scratch = beside(mark, ".new")
+        scratch.write_text(json.dumps({"files": sorted(files)}, indent=1), "utf-8")
+        os.replace(scratch, mark)
+        changed = True
+    return changed
+
+
+def publish_bundles(root, entries, replace=os.replace, warn=None):
+    """The bundle of every avatar of `entries` ((ped, package folder) pairs) that has one; each avatar on its own, so one that fails does not stop the
+    others. Returns ({peds changed}, [(name, error)]): an avatar without its bundle still plays, only the Animator is missing, so this never fails the build."""
+    changed, problems = [], []
+    for ped, folder in entries:
+        source = bundle_source(folder)
+        if source is None:
+            continue
+        try:
+            if publish_bundle(root, ped, source, replace, warn):
+                changed.append(ped)
+        except (OSError, ValueError, RuntimeRefused) as failure:
+            problems.append((f"{BUNDLE_DIR}/{ped}", str(failure)))
+    return changed, problems
+
+
+def remove_bundles(root, peds, replace=os.replace, warn=None):
+    """The avatars of `peds` leave: the files of their bundle that the builder published go (not the user's state file) and the folders that stay empty.
+    Returns the peds whose folder had something of the builder's."""
+    removed = []
+    for ped in sorted(set(peds)):
+        target = Path(root) / BUNDLE_DIR / ped
+        names = read_bundle_mark(target)
+        if not names:
+            continue
+        swap_in_folders(target, [], [target / name for name in names], replace, warn)
+        (target / BUNDLE_MARK).unlink(missing_ok=True)
+        for folder in sorted({(target / name).parent for name in names}, key=lambda path: -len(path.parts)):
+            with contextlib.suppress(OSError):
+                folder.rmdir()
+        with contextlib.suppress(OSError):
+            target.rmdir()
+        removed.append(ped)
+    return removed
 
 
 def remove_runtime_data(root, replace=os.replace, warn=None):

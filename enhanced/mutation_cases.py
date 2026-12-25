@@ -890,4 +890,20 @@ CASES = [
         '    if False:\n        return False\n',
         False,
     ),
+    Case(
+        'a file the new Animator bundle no longer has stays in the game folder',
+        'um arquivo que o novo bundle do Animator não tem mais fica na pasta do jogo',
+        'enhanced/runtime_sync.py',
+        '[target / name for name in old if name not in files],',
+        '[],',
+        False,
+    ),
+    Case(
+        'the list of a bundle may name a path outside its folder',
+        'a lista de um bundle pode citar um caminho fora da pasta dele',
+        'enhanced/runtime_sync.py',
+        ' and ".." not in Path(name).parts]',
+        ']',
+        False,
+    ),
 ]

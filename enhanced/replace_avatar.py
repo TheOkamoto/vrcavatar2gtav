@@ -1251,6 +1251,12 @@ def publish_runtime(prepared, entries, batch, report=say):
         refuse("runtime_failed", reason=message(refusal.key, **refusal.values), path=root)
     except (OSError, ValueError) as failure:
         refuse("runtime_failed", reason=str(failure), path=root)
+    # The Animator bundle of every installed avatar goes to animator_profiles/<ped>/ (what the runtime in the plugin reads): the build already
+    # exported it next to the package. An avatar whose bundle cannot be put there still plays, so a problem is a warning, never a failed build.
+    bundles, bundle_problems = runtime_sync.publish_bundles(root, entries, replace_with_retry,
+                                                            warn=lambda name, error: print(message("runtime_cleanup_warning", name=name, error=error), flush=True))
+    result = {**result, "changed": [*result["changed"], *(f"{runtime_sync.BUNDLE_DIR}/{ped}" for ped in bundles)],
+              "warnings": [*result.get("warnings", ()), *bundle_problems]}
     report_sync(result)
     if not confirm_or_tell(prepared.ids, prepared.leaving):
         return False
@@ -1289,6 +1295,10 @@ def runtime_after_restore(removed, report=None):
     def warn(name, error):
         print(message("runtime_cleanup_warning", name=name, error=error), flush=True)
 
+    try:  # the Animator bundles of the avatars that leave go first: without their avatar they mean nothing, and a restore that stops later leaves them gone
+        runtime_sync.remove_bundles(root, sorted(set(removed) | leaving), replace_with_retry, warn)
+    except (OSError, ValueError, runtime_sync.RuntimeRefused) as failure:
+        warn(runtime_sync.BUNDLE_DIR, str(failure))
     try:
         if not entries_all:
             reason = message("runtime_reason_unregistered")
