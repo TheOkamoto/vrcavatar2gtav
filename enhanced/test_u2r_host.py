@@ -80,7 +80,7 @@ class HostRaceTest(unittest.TestCase):
     def test_frame_hook_is_atomic_and_read_once_per_tick(self):
         text = re.sub(r"\s+", " ", HOST)
         self.assertIn("inline std::atomic<FrameHook> g_frameHook{nullptr};", text)
-        self.assertIn("const FrameHook frameHook = g_frameHook.load(std::memory_order_acquire); if (frameHook && runtime.IsLoaded()) {", text)
+        self.assertIn("const FrameHook frameHook = g_frameHook.load(std::memory_order_acquire); if (frameHook) {", text)
         self.assertNotIn("g_frameHook(", text)
 
     def test_the_m2_starts_only_when_the_host_script_was_registered(self):

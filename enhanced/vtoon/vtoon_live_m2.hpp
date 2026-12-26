@@ -11,7 +11,7 @@ inline M2ExecuteFn originalM2Execute{};
 inline HRESULT STDMETHODCALLTYPE M2Committed(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                              D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) {
     const HRESULT hr = originalM2Committed(device, props, flags, desc, state, clear, riid, result);
-    const bool sameDevice = (traceDevice && device == traceDevice) || (!traceDevice && g_m2 && g_m2->MatchesDevice(device));
+    const bool sameDevice = g_m2 && g_m2->MatchesDevice(device);  // SetDevice ran before this hook was attached: no other global is read
     if (SUCCEEDED(hr) && g_m2 && sameDevice && result && *result && props && desc && props->Type == D3D12_HEAP_TYPE_CUSTOM &&
         props->CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE && desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
         ID3D12Resource* resource{};
@@ -50,7 +50,10 @@ inline std::atomic<ID3D12CommandQueue*> m2GameQueue{nullptr};  // the queue the 
 inline std::atomic<DWORD> m2GameThread{0};                     // the thread that presents the game's window: the queue that executes lists on it is the main queue when the swap chain does not tell
 inline bool IsGameWindow(HWND window) {
     wchar_t text[96]{};
-    return window && ((GetClassNameW(window, text, 96) && !wcscmp(text, L"grcWindow")) || (GetWindowTextW(window, text, 96) && !wcsncmp(text, L"Grand Theft Auto", 16)));
+    if (!window) return false;
+    if (GetClassNameW(window, text, 96) && (!wcscmp(text, L"grcWindow") || !wcscmp(text, L"sgaWindow"))) return true;
+    // InternalGetWindowText never sends a message to the thread of the window (GetWindowTextW does, and this runs inside the present of the game: audit 66 round 2, Opus 1)
+    return InternalGetWindowText(window, text, 96) > 0 && !wcsncmp(text, L"Grand Theft Auto", 16);
 }
 // A known swap chain answers from the table; every 64th time (or when its window is gone) it is asked again, so an address the game reuses for another swap chain never keeps the verdict of the old one.
 inline bool IsGameSwapChain(IDXGISwapChain* chain) {
@@ -129,8 +132,9 @@ inline bool AttachM2Present(ID3D12CommandQueue* queue, Method& presentSlot, Meth
     ComPtr<IDXGISwapChain1> chain;
     bool attached = false;
     if (SUCCEEDED(factory->CreateSwapChainForHwnd(queue, window, &desc, nullptr, nullptr, &chain))) {
-        attached = presentSlot.Attach(chain.Get(), 8, M2Present, originalM2Present);
-        present1Slot.Attach(chain.Get(), 22, M2Present1, originalM2Present1);
+        const bool present = presentSlot.Attach(chain.Get(), 8, M2Present, originalM2Present);
+        const bool present1 = present1Slot.Attach(chain.Get(), 22, M2Present1, originalM2Present1);
+        attached = present || present1;  // either one is enough to know the frames the game presents
     }
     chain.Reset();
     DestroyWindow(window);

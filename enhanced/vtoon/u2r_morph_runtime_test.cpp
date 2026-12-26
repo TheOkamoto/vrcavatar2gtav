@@ -243,6 +243,7 @@ int main() {
         // 4. Stop drawing for 4 presented frames: mesh goes gone, Inject returns nullptr, counters do not advance.
         const size_t writtenBefore = runtime.WrittenUpdates();
         const uint64_t bytesBefore = runtime.CopiedBytes();
+        Sleep(150);  // gone means no draw for three presents AND for 100 ms (frame generation presents a drawn frame several times)
         for (int quiet = 0; quiet < 4; ++quiet) {
             runtime.OnPresent();
             if (ID3D12CommandList* trailing = runtime.Inject()) {

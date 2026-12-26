@@ -81,7 +81,7 @@ inline void ScriptMain() {
         if (seconds > 0.25f) seconds = 1.0f / 60.0f;
         runtime.Tick(g_natives, seconds);
         const FrameHook frameHook = g_frameHook.load(std::memory_order_acquire);
-        if (frameHook && runtime.IsLoaded()) {
+        if (frameHook) {  // also with no avatar of ours loaded: the active ped is then empty and the avatars that had cloth get their mesh without it
             std::string drivenPed;
             gtav_vtoon::U2RShapeValues driven;
             runtime.CopyShapeValues(drivenPed, driven);

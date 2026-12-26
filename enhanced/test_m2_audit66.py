@@ -68,6 +68,40 @@ class PoolLifetimeTest(unittest.TestCase):
         for key in ("m2_morph = 0", "m2_cloth = 1", "m2_perf = 0", "crash_report = 1"):
             self.assertIn(key, ini)
 
+    def test_round_two_mesh_is_gone_by_time_too_and_binds_in_the_right_order(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("kGoneMillis = 100;", text)  # frame generation presents a drawn frame several times (Opus 4)
+        self.assertIn("bool SlotVisible(const Slot& slot, uint64_t frameStamp) const {", text)
+        bind = text[text.index("slot.address.store(address, std::memory_order_release);"):text.index("foundPoolAddress = pool.address;")]
+        self.assertLess(bind.index("slot.generation.fetch_add(1u"), bind.index("RequestResync(slot, 2u);"))  # the generation first: who reads the request reads it too (agy 1)
+        self.assertIn("slot.usable && avatar.evalGenerations[mesh] ? slot.resync.exchange(0u", text)  # no request is taken before the mesh is bound
+        self.assertIn("slot.address.store(0u, std::memory_order_release);", text)  # an address no buffer contains is looked up again on the next draw (agy 2)
+        self.assertIn("announce = slot.saidAddress != address;", text)  # one log line per address, not one per return (Opus 2)
+
+    def test_round_two_only_buffers_nobody_else_holds_are_evicted(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("static bool OnlyOurs(ID3D12Resource* resource) { resource->AddRef(); return resource->Release() == 1u; }", text)
+        self.assertIn("(pass == 1 || !pools_[index].hosted)", text)  # first the pool that never held an avatar mesh
+
+    def test_round_two_failures_of_the_writer_and_refused_queue_stop_the_injection(self):
+        runtime = squeeze(RUNTIME)
+        writer = squeeze(WRITER)
+        self.assertIn("failed_ = true; // a slot that cannot be reset", writer)
+        self.assertIn("if (!closed) failed_ = true;", writer)
+        self.assertIn("if (!same) DisableInjection(nullptr);", runtime)
+        self.assertIn("MirrorCarry(); // before pendingBytes_ goes to 0", runtime)  # Backlog() never reads less than what waits
+        self.assertIn("if (data.size() + got > kMaxFileBytes) {", runtime)
+
+    def test_round_two_the_window_of_the_game_is_read_without_sending_message(self):
+        live = squeeze((VTOON / "vtoon_live_m2.hpp").read_text(encoding="utf-8"))
+        self.assertNotIn("GetWindowTextW(window", live)  # it sends WM_GETTEXT to the thread of the window, from inside the present of the game
+        self.assertIn("InternalGetWindowText(window, text, 96)", live)
+        self.assertIn('!wcscmp(text, L"sgaWindow")', live)
+        self.assertIn("const bool sameDevice = g_m2 && g_m2->MatchesDevice(device);", live)  # no unsynchronised global
+        self.assertIn("attached = present || present1;", live)
+        host = squeeze((VTOON / "u2r_host_gen9.hpp").read_text(encoding="utf-8"))
+        self.assertIn("if (frameHook) {", host)  # also with no avatar of ours loaded
+
     def test_the_cpp_programs_exist_and_have_batch_each(self):
         for name in ("u2r_morph_runtime_test.cpp", "u2r_pool_writer_safety_test.cpp"):
             self.assertTrue((VTOON / name).is_file(), name)

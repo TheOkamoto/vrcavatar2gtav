@@ -75,7 +75,10 @@ public:
         Slot& slot = slots_[next_];
         if (completed < slot.signal) return nullptr;
         slot.keepAlive.clear();
-        if (FAILED(slot.allocator->Reset()) || FAILED(slot.list->Reset(slot.allocator.Get(), nullptr))) return nullptr;
+        if (FAILED(slot.allocator->Reset()) || FAILED(slot.list->Reset(slot.allocator.Get(), nullptr))) {
+            failed_ = true;  // a slot that cannot be reset will not be reset next frame either: the injection stops instead of holding the backlog for good
+            return nullptr;
+        }
         uint64_t cursor = 0;
         size_t copiedUpdates = 0;
         for (const auto& update : updates) {
@@ -96,6 +99,7 @@ public:
             ++copiedUpdates;
         }
         const bool closed = SUCCEEDED(slot.list->Close());  // always closed: a list left recording would break the next Reset
+        if (!closed) failed_ = true;
         if (!copiedUpdates || !closed) {
             slot.keepAlive.clear();
             return nullptr;
