@@ -77,8 +77,10 @@ inline std::vector<uint8_t> Write(const Sidecar& sidecar) {
 }
 
 // Parses and validates; on any inconsistency returns false with a reason and leaves `out` empty. Never reads outside the buffer, never allocates from an
-// unchecked count. `idLimit` (the vertex count of the avatar's morph set) is optional: when given, an id at or above it is refused.
-inline bool Parse(const uint8_t* data, size_t size, Sidecar& out, std::string& error, uint32_t idLimit = 0) {
+// unchecked count. `idLimit` (the vertex count of the avatar's morph set) is optional: when given, an id at or above it is refused. A limit of ZERO is a limit
+// too (a morph set without vertices: only -1 is allowed); the default kNoIdLimit applies none.
+inline constexpr uint32_t kNoIdLimit = 0xFFFFFFFFu;
+inline bool Parse(const uint8_t* data, size_t size, Sidecar& out, std::string& error, uint32_t idLimit = kNoIdLimit) {
     out.meshes.clear();
     auto fail = [&](const char* reason) {
         out.meshes.clear();
@@ -114,7 +116,7 @@ inline bool Parse(const uint8_t* data, size_t size, Sidecar& out, std::string& e
             uint32_t raw = 0;
             detail::Get(data, end, at, raw);
             const int32_t id = static_cast<int32_t>(raw);
-            if (id < -1 || (idLimit && id >= 0 && uint32_t(id) >= idLimit)) return fail("vertex id out of range");
+            if (id < -1 || (idLimit != kNoIdLimit && id >= 0 && uint32_t(id) >= idLimit)) return fail("vertex id out of range");
             mesh.vertexIds[vertex] = id;
         }
         mesh.original.assign(data + at, data + at + mesh.bytes);

@@ -916,8 +916,12 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
         D3D12_COMMAND_QUEUE_DESC queueDesc{};
         queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         if (SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&dummyQueue)))) {
+            // the present first, the execute hook after it: the queue is only ever chosen once the present of the game window can tell (audit 66, Opus 11)
+            m2PresentHooked.store(AttachM2Present(dummyQueue.Get(), methods[20], methods[21]), std::memory_order_release);
+            m2PresentAttachDone.store(true, std::memory_order_release);
             methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
-            m2PresentHooked = AttachM2Present(dummyQueue.Get(), methods[20], methods[21]);
+        } else {
+            m2PresentAttachDone.store(true, std::memory_order_release);
         }
     }
     if (materialEnabled && vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire)) {

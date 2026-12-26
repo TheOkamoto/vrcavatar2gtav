@@ -293,15 +293,16 @@ DWORD WINAPI RunBody(void* module) {
         return 0;
     }
     // M1 of the parity plan: the Legacy's animator runtime as a ScriptHookV script (headless: it evaluates the layers and logs, nothing is applied yet)
+    bool hostRegistered = false;  // the M2 below needs the host's script to be there, not only the ini line
     if (GetPrivateProfileIntW(L"Global", L"u2r_host", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
-        const bool hosted = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
-        std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hosted ? "registered" : "NOT registered: ScriptHookV has no script API");
+        hostRegistered = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
+        std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hostRegistered ? "registered" : "NOT registered: ScriptHookV has no script API");
     }
     // M2: the vertices of the avatars (blendshapes, toggles, loops) written into the game's vertex pool. Needs the M1 host for the shape values.
     static u2r_morph_rt::Runtime m2Runtime;
     if (GetPrivateProfileIntW(L"Global", L"m2_morph", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
-        if (GetPrivateProfileIntW(L"Global", L"u2r_host", 0, (folder + L"VToonTrace.ini").c_str()) == 0) {
-            std::fprintf(log, "m2_morph=1 needs u2r_host=1 (the animator supplies the shape values): the vertices are not written\n");
+        if (!hostRegistered) {
+            std::fprintf(log, "m2_morph=1 needs the animator host (u2r_host=1 and its script registered: it supplies the shape values): the vertices are not written\n");
         } else {
             char narrow[MAX_PATH]{};
             WideCharToMultiByte(CP_ACP, 0, folder.c_str(), -1, narrow, MAX_PATH, nullptr, nullptr);
@@ -316,6 +317,7 @@ DWORD WINAPI RunBody(void* module) {
                 m2Runtime.SetPresentDriven(true);  // the hook of IDXGISwapChain::Present (vtoon_live.hpp) drives it; the runtime hands the work back to the script thread if nothing fires
                 std::fprintf(log, "m2_morph: present callback %s\n", registerPresent ? "registered (the cloth steps once per presented frame)" : "NOT available: the script thread steps it");
                 m2Runtime.EnableCloth(GetPrivateProfileIntW(L"Global", L"m2_cloth", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
+                m2Runtime.EnablePerfLog(GetPrivateProfileIntW(L"Global", L"m2_perf", 0, (folder + L"VToonTrace.ini").c_str()) != 0);
                 vtoon_u2r_host::g_frameHook = [](const std::string& ped, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives) { (void)seconds; m2Runtime.Publish(ped, values, natives); };
             }
         }
@@ -406,7 +408,7 @@ DWORD WINAPI RunBody(void* module) {
         ComPtr<ID3D12RootSignature> signature;
         HRESULT rootStatus = vtoon_dx12::CreateRoot(device.Get(), &signature);
         std::fprintf(log, "trace started, VToon root HRESULT=%08lX\n", rootStatus);
-        if (vtoon_live::g_m2) std::fprintf(log, "m2_morph: hook of IDXGISwapChain::Present %s\n", vtoon_live::m2PresentHooked ? "attached (the cloth steps once per presented frame)" : "NOT attached: the ScriptHookV callback or the script thread drives it");
+        if (vtoon_live::g_m2) std::fprintf(log, "m2_morph: hook of IDXGISwapChain::Present %s\n", vtoon_live::m2PresentHooked.load() ? "attached (the cloth steps once per presented frame)" : "NOT attached: the ScriptHookV callback or the script thread drives it");
         if (forwardEnabled) {
             // Started only now that the hooks are in, and pinned so FreeLibrary can never unmap the code under the polling thread.
             HMODULE pinned{};

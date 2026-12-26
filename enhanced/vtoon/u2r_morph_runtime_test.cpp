@@ -1,0 +1,311 @@
+// Offline WARP + debug layer test for Group A (pool lifetime, gone-mesh pruning, resync on return at same address,
+// concurrent OnDraw, device filter, honest written/copiedBytes counters).
+#include "vtoon_m2_gpu_test_rig.hpp"
+
+using m2rig::Check;  // the DX() macro of the rig calls it
+
+#include <atomic>
+#include <cstdarg>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "u2r_morph_gen9_runtime.hpp"
+
+namespace {
+int failureCount = 0;
+std::mutex logMutex;
+std::vector<std::string> logLines;
+
+void CaptureLog(const char* format, ...) {
+    char buffer[512]{};
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    std::lock_guard<std::mutex> hold(logMutex);
+    logLines.emplace_back(buffer);
+}
+
+void Expect(bool condition, const char* what) {
+    if (!condition) {
+        std::printf("FAIL %s\n", what);
+        ++failureCount;
+    }
+}
+
+void WaitIdle(m2rig::Rig& rig) {
+    DX(rig.queue->Signal(rig.fence.Get(), ++rig.fenceValue));
+    HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    DX(rig.fence->SetEventOnCompletion(rig.fenceValue, done));
+    WaitForSingleObject(done, 60000);
+    CloseHandle(done);
+}
+
+ComPtr<ID3D12Resource> CustomPool(ID3D12Device* device, uint64_t bytes) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_CUSTOM;
+    heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    heap.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;  // valid on WARP (UMA) and discrete GPUs
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = bytes;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> resource;
+    DX(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)));
+    return resource;
+}
+
+template <class Value>
+void AppendPod(std::string& out, const Value& value) {
+    out.append(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+// Writes a valid synthetic avatar with 1 toggle (@cloak, default off), 1 blendshape (smile) and 1 looping track.
+u2r_gen9::Mesh WriteSyntheticAvatar(const std::filesystem::path& folder, uint32_t indices, uint32_t vertexCount) {
+    std::filesystem::create_directories(folder);
+    std::string morph;
+    morph.append("U2RM", 4);
+    AppendPod(morph, uint32_t{1u});           // version
+    AppendPod(morph, vertexCount);            // vertexCount
+    AppendPod(morph, uint32_t{2u});           // shapeCount
+    for (uint32_t vertex = 0; vertex < vertexCount; ++vertex) {
+        const float pos[3] = {float(vertex) * 0.01f, 1.0f, 0.0f};
+        AppendPod(morph, pos);
+    }
+    // Shape 0: toggle "@cloak" defaultWeight = 0.0f (hidden by default) covering vertices [0, 8)
+    const std::string toggleName = "@cloak";
+    AppendPod(morph, static_cast<uint16_t>(toggleName.size()));
+    morph.append(toggleName);
+    AppendPod(morph, 0.0f);
+    AppendPod(morph, uint32_t{8u});
+    for (uint32_t id = 0; id < 8u; ++id) AppendPod(morph, id);
+    for (uint32_t id = 0; id < 8u; ++id) {
+        const float zero[3] = {0.0f, 0.0f, 0.0f};
+        AppendPod(morph, zero);
+    }
+    // Shape 1: blendshape "body.smile" defaultWeight = 100.0f moving vertices [8, 16) by +0.5 on X
+    const std::string smileName = "body.smile";
+    AppendPod(morph, static_cast<uint16_t>(smileName.size()));
+    morph.append(smileName);
+    AppendPod(morph, 100.0f);
+    AppendPod(morph, uint32_t{8u});
+    for (uint32_t id = 8u; id < 16u; ++id) AppendPod(morph, id);
+    for (uint32_t id = 8u; id < 16u; ++id) {
+        const float delta[3] = {0.5f, 0.0f, 0.0f};
+        AppendPod(morph, delta);
+    }
+    // LOOP section: moves vertices [16, 24) continuously over time
+    morph.append("LOOP", 4);
+    AppendPod(morph, uint32_t{1u});   // trackCount
+    AppendPod(morph, 0.5f);           // period
+    AppendPod(morph, uint32_t{2u});   // sampleCount
+    const float sampleOne[7] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
+    const float sampleTwo[7] = {0.0f, 0.0f, 0.0f, 1.0f, 0.25f, 0.0f, 0.0f};
+    AppendPod(morph, sampleOne);
+    AppendPod(morph, sampleTwo);
+    AppendPod(morph, uint32_t{8u});
+    for (uint32_t id = 16u; id < 24u; ++id) AppendPod(morph, id);
+    for (uint32_t id = 16u; id < 24u; ++id) AppendPod(morph, 1.0f);
+
+    std::ofstream morphOut(folder / "u2r_morph.bin", std::ios::binary);
+    morphOut.write(morph.data(), static_cast<std::streamsize>(morph.size()));
+
+    u2r_gen9::Mesh mesh;
+    mesh.indices = indices;
+    mesh.stride = 72u;
+    mesh.vertexCount = vertexCount;
+    mesh.bytes = vertexCount * 72u;
+    mesh.vertexIds.resize(vertexCount);
+    mesh.original.assign(mesh.bytes, 0x5Au);
+    for (uint32_t vertex = 0; vertex < vertexCount; ++vertex) {
+        mesh.vertexIds[vertex] = static_cast<int32_t>(vertex);
+        const float pos[3] = {float(vertex) * 0.01f, 1.0f, 0.0f};
+        std::memcpy(&mesh.original[size_t(vertex) * 72u], pos, sizeof(pos));
+    }
+    u2r_gen9::Sidecar sidecar;
+    sidecar.meshes = {mesh};
+    const auto encoded = u2r_gen9::Write(sidecar);
+    std::ofstream sidecarOut(folder / "u2r_gen9_vertices.bin", std::ios::binary);
+    sidecarOut.write(reinterpret_cast<const char*>(encoded.data()), static_cast<std::streamsize>(encoded.size()));
+    return mesh;
+}
+}  // namespace
+
+int main() {
+    try {
+        const auto root = std::filesystem::temp_directory_path() / ("u2r_group_a_" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(root);
+        const u2r_gen9::Mesh mesh = WriteSyntheticAvatar(root / "player_zero", 12345u, 64u);
+
+        m2rig::Rig rig;
+        m2rig::Setup(rig);
+        const uint64_t poolBytes = 4ull << 20;
+        const uint64_t sliceOffset = 4096u;
+        auto poolMain = CustomPool(rig.device.Get(), poolBytes);
+        auto upload = rig.Buffer(mesh.bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto readback = rig.Buffer(mesh.bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+
+        auto refillPool = [&](ID3D12Resource* targetPool) {
+            void* mapped = nullptr;
+            DX(upload->Map(0, nullptr, &mapped));
+            std::memcpy(mapped, mesh.original.data(), mesh.bytes);
+            upload->Unmap(0, nullptr);
+            rig.Begin();
+            rig.list->CopyBufferRegion(targetPool, sliceOffset, upload.Get(), 0, mesh.bytes);
+            rig.Run();
+        };
+        auto readSlice = [&](ID3D12Resource* targetPool) {
+            rig.Begin();
+            rig.list->CopyBufferRegion(readback.Get(), 0, targetPool, sliceOffset, mesh.bytes);
+            rig.Run();
+            void* mapped = nullptr;
+            D3D12_RANGE range{0, mesh.bytes};
+            DX(readback->Map(0, &range, &mapped));
+            std::vector<uint8_t> out(mesh.bytes);
+            std::memcpy(out.data(), mapped, mesh.bytes);
+            readback->Unmap(0, nullptr);
+            return out;
+        };
+
+        refillPool(poolMain.Get());
+
+        u2r_morph_rt::Runtime runtime;
+        Expect(runtime.Load(root.string() + "\\", &CaptureLog) == 1u, "one synthetic avatar loads");
+        runtime.SetDevice(rig.device.Get());
+
+        // 1. Device filter check: a second WARP device must not match.
+        ComPtr<IDXGIFactory4> factory;
+        ComPtr<IDXGIAdapter> warp;
+        ComPtr<ID3D12Device> foreignDevice;
+        DX(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+        DX(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
+        DX(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&foreignDevice)));
+        Expect(runtime.MatchesDevice(rig.device.Get()), "game device matches");
+        // (a second D3D12CreateDevice on the same adapter returns the SAME device object, so a foreign device is a pointer of another object)
+        Expect(!runtime.MatchesDevice(reinterpret_cast<ID3D12Device*>(static_cast<uintptr_t>(0x1000))) && !runtime.MatchesDevice(nullptr), "foreign device is rejected");
+
+        // 2. Absent avatar produces zero copies and honest counters stay 0.
+        runtime.OnPresent();
+        Expect(runtime.Inject() == nullptr, "absent mesh produces no command list");
+        Expect(runtime.WrittenUpdates() == 0u && runtime.CopiedBytes() == 0u, "counters stay zero when no mesh is visible");
+
+        // 3. Register poolMain, bind mesh, hold GPU behind a gate fence, then push 20 extra pools (forcing eviction past kMaxPools = 16)
+        //    and drop our external ref to a secondary pool while in flight.
+        const uint64_t mainAddr = poolMain->GetGPUVirtualAddress() + sliceOffset;
+        runtime.OnResource(poolMain.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+        runtime.OnDraw(mesh.indices, mesh.stride, mesh.bytes, mainAddr);
+
+        ComPtr<ID3D12Fence> gate;
+        DX(rig.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)));
+        DX(rig.queue->Wait(gate.Get(), 1));
+
+        gtav_vtoon::U2RShapeValues smileValues;  // what the animator publishes: the factor is (weight - defaultWeight) / 100, and the mesh already carries the default 100, so 200 moves it by the whole delta
+        smileValues["body.smile"] = {200.0f, 1.0f};
+        gtav_vtoon::VToonNativeInvoker noNatives;
+        runtime.Publish("player_zero", smileValues, noNatives);
+        runtime.OnPresent();
+        ID3D12CommandList* list = runtime.Inject();
+        Expect(list != nullptr, "visible mesh records GPU copy");
+        if (list) {
+            ID3D12CommandList* lists[] = {list};
+            rig.queue->ExecuteCommandLists(1, lists);
+            runtime.Submitted(rig.queue.Get());
+        }
+        for (int extra = 0; extra < 20; ++extra) {
+            auto spare = CustomPool(rig.device.Get(), poolBytes);
+            runtime.OnResource(spare.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+        }
+        // poolMain is still visible and in flight behind gate; another frame while gated must stay valid.
+        runtime.OnDraw(mesh.indices, mesh.stride, mesh.bytes, mainAddr);
+        runtime.OnPresent();
+        if (ID3D12CommandList* second = runtime.Inject()) {
+            ID3D12CommandList* lists[] = {second};
+            rig.queue->ExecuteCommandLists(1, lists);
+            runtime.Submitted(rig.queue.Get());
+        }
+        DX(gate->Signal(1));
+        WaitIdle(rig);
+        Expect(rig.Errors("group_a_eviction") == 0u, "zero debug layer errors after 20 extra pools and gated submission");
+
+        const auto posed = readSlice(poolMain.Get());
+        float hiddenX = 0.0f;
+        float smileX = 0.0f;
+        std::memcpy(&hiddenX, &posed[0], sizeof(hiddenX));
+        std::memcpy(&smileX, &posed[size_t(8u) * 72u], sizeof(smileX));
+        Expect(std::isnan(hiddenX), "toggled-off vertex is hidden (NaN) in pool");
+        Expect(std::fabs(smileX - (8.0f * 0.01f + 0.5f)) < 1e-4f, "blendshape vertex moved in pool");
+
+        // 4. Stop drawing for 4 presented frames: mesh goes gone, Inject returns nullptr, counters do not advance.
+        const size_t writtenBefore = runtime.WrittenUpdates();
+        const uint64_t bytesBefore = runtime.CopiedBytes();
+        for (int quiet = 0; quiet < 4; ++quiet) {
+            runtime.OnPresent();
+            if (ID3D12CommandList* trailing = runtime.Inject()) {
+                ID3D12CommandList* lists[] = {trailing};
+                rig.queue->ExecuteCommandLists(1, lists);
+                runtime.Submitted(rig.queue.Get());
+            }
+        }
+        WaitIdle(rig);
+        const size_t writtenAfterGone = runtime.WrittenUpdates();
+        const uint64_t bytesAfterGone = runtime.CopiedBytes();
+        runtime.OnPresent();
+        Expect(runtime.Inject() == nullptr, "gone mesh after 4 frames without draw emits no command list");
+        Expect(runtime.WrittenUpdates() == writtenAfterGone && runtime.CopiedBytes() == bytesAfterGone, "counters do not increase while mesh is gone");
+        (void)writtenBefore;
+        (void)bytesBefore;
+
+        // 5. Game streams the mesh back into the SAME address with converted originals -> OnDraw must trigger full resync.
+        refillPool(poolMain.Get());
+        runtime.OnResource(poolMain.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+        runtime.OnDraw(mesh.indices, mesh.stride, mesh.bytes, mainAddr);
+        runtime.OnPresent();
+        ID3D12CommandList* resyncList = runtime.Inject();
+        Expect(resyncList != nullptr, "returning at the same address schedules a full resync");
+        if (resyncList) {
+            ID3D12CommandList* lists[] = {resyncList};
+            rig.queue->ExecuteCommandLists(1, lists);
+            runtime.Submitted(rig.queue.Get());
+            WaitIdle(rig);
+        }
+        const auto restored = readSlice(poolMain.Get());
+        std::memcpy(&hiddenX, &restored[0], sizeof(hiddenX));
+        std::memcpy(&smileX, &restored[size_t(8u) * 72u], sizeof(smileX));
+        Expect(std::isnan(hiddenX), "resync at same address hides toggled-off vertices again");
+        Expect(std::fabs(smileX - (8.0f * 0.01f + 0.5f)) < 1e-4f, "resync at same address restores blendshape offset");
+
+        // 6. Concurrent OnDraw from 8 threads for a new pool address -> exactly one log line.
+        auto poolNext = CustomPool(rig.device.Get(), poolBytes);
+        runtime.OnResource(poolNext.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+        const uint64_t nextAddr = poolNext->GetGPUVirtualAddress() + sliceOffset;
+        {
+            std::lock_guard<std::mutex> hold(logMutex);
+            logLines.clear();
+        }
+        std::vector<std::thread> workers;
+        for (int worker = 0; worker < 8; ++worker) {
+            workers.emplace_back([&]() { runtime.OnDraw(mesh.indices, mesh.stride, mesh.bytes, nextAddr); });
+        }
+        for (auto& worker : workers) worker.join();
+        size_t bindLogs = 0;
+        {
+            std::lock_guard<std::mutex> hold(logMutex);
+            for (const std::string& line : logLines)
+                if (line.find("is at pool") != std::string::npos) ++bindLogs;
+        }
+        Expect(bindLogs == 1u, "8 concurrent OnDraw calls log the new binding exactly once");
+        Expect(rig.Errors("group_a_final") == 0u, "zero debug layer errors overall");
+
+        std::filesystem::remove_all(root);
+        std::printf("%s (%d failures)\n", failureCount ? "FAILED" : "OK: group A runtime lifetime", failureCount);
+        return failureCount ? 2 : 0;
+    } catch (const std::exception& failure) {
+        std::fprintf(stderr, "test failed: %s\n", failure.what());
+        return 1;
+    }
+}

@@ -8,9 +8,11 @@
 // natives of the runtime are checked one slice at a time.
 #include <windows.h>
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
 
 #include "../../scripts/vtoon_asi/u2r/u2r_animator_runtime.hpp"
@@ -27,9 +29,11 @@ inline std::wstring g_logPath;
 inline gtav_vtoon::VToonNativeInvoker g_natives;
 // M2: called once per frame from the script thread with the shape values of the avatar the animator drives (null: not used)
 using FrameHook = void (*)(const std::string& activePed, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives);
-inline FrameHook g_frameHook{};
+inline std::atomic<FrameHook> g_frameHook{nullptr};  // set by the plugin thread, read by the script thread
+inline std::mutex g_logMutex;  // the script thread, the present hook and the loader all write lines: two opens of the file at once drop one of them
 
 inline void Log(const char* format, ...) {
+    std::lock_guard<std::mutex> hold(g_logMutex);
     FILE* file = nullptr;
     if (_wfopen_s(&file, g_logPath.c_str(), L"a") != 0 || !file) return;
     SYSTEMTIME now;
@@ -76,11 +80,12 @@ inline void ScriptMain() {
         last = now;
         if (seconds > 0.25f) seconds = 1.0f / 60.0f;
         runtime.Tick(g_natives, seconds);
-        if (g_frameHook && runtime.IsLoaded()) {
+        const FrameHook frameHook = g_frameHook.load(std::memory_order_acquire);
+        if (frameHook && runtime.IsLoaded()) {
             std::string drivenPed;
             gtav_vtoon::U2RShapeValues driven;
             runtime.CopyShapeValues(drivenPed, driven);
-            g_frameHook(drivenPed, driven, static_cast<double>(now) * 0.001, g_natives);
+            frameHook(drivenPed, driven, static_cast<double>(now) * 0.001, g_natives);
         }
         if (!sceneChecked && now - startedAt >= 15000) {  // the plugin's own script (camera, water, hour) must still be running next to this one
             sceneChecked = true;

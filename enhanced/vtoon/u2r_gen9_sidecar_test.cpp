@@ -86,6 +86,7 @@ int main(int argc, char** argv) {
         Sidecar again;
         Expect(!Parse(file.data(), file.size(), again, error, 30) && error == "vertex id out of range", "an id at or above the morph vertex count is refused");
         Expect(Parse(file.data(), file.size(), again, error, 1000), "the same file against a large enough morph set is accepted");
+        Expect(!Parse(file.data(), file.size(), again, error, 0) && error == "vertex id out of range", "a morph set without vertices (limit 0) allows no id but -1");
     }
     {
         auto lying = file;  // first mesh: bytes field (header 16 + indices 4 + stride 4 = offset 24)

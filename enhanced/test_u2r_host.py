@@ -69,5 +69,25 @@ class NativeListTest(unittest.TestCase):
         self.assertEqual(proved - used, set())
 
 
+class HostRaceTest(unittest.TestCase):
+    """Audit 66 (agy 9, Codex 14): the log lines of three threads and the hook the plugin thread sets while the script thread reads it."""
+
+    def test_log_lines_of_every_thread_are_written_one_at_time(self):
+        text = re.sub(r"\s+", " ", HOST)
+        self.assertIn("inline std::mutex g_logMutex;", text)
+        self.assertIn("inline void Log(const char* format, ...) { std::lock_guard<std::mutex> hold(g_logMutex);", text)
+
+    def test_frame_hook_is_atomic_and_read_once_per_tick(self):
+        text = re.sub(r"\s+", " ", HOST)
+        self.assertIn("inline std::atomic<FrameHook> g_frameHook{nullptr};", text)
+        self.assertIn("const FrameHook frameHook = g_frameHook.load(std::memory_order_acquire); if (frameHook && runtime.IsLoaded()) {", text)
+        self.assertNotIn("g_frameHook(", text)
+
+    def test_the_m2_starts_only_when_the_host_script_was_registered(self):
+        text = re.sub(r"\s+", " ", PLUGIN)
+        self.assertIn("hostRegistered = vtoon_u2r_host::Register(", text)
+        self.assertIn("if (!hostRegistered) { std::fprintf(log, \"m2_morph=1 needs the animator host", text)
+
+
 if __name__ == "__main__":
     unittest.main()

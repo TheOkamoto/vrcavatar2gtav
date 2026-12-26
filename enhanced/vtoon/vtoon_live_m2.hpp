@@ -11,7 +11,8 @@ inline M2ExecuteFn originalM2Execute{};
 inline HRESULT STDMETHODCALLTYPE M2Committed(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                              D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) {
     const HRESULT hr = originalM2Committed(device, props, flags, desc, state, clear, riid, result);
-    if (SUCCEEDED(hr) && g_m2 && result && *result && props && desc && props->Type == D3D12_HEAP_TYPE_CUSTOM &&
+    const bool sameDevice = (traceDevice && device == traceDevice) || (!traceDevice && g_m2 && g_m2->MatchesDevice(device));
+    if (SUCCEEDED(hr) && g_m2 && sameDevice && result && *result && props && desc && props->Type == D3D12_HEAP_TYPE_CUSTOM &&
         props->CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE && desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
         ID3D12Resource* resource{};
         if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&resource))) && resource) {
@@ -28,34 +29,61 @@ using M2PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using M2Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
 inline M2PresentFn originalM2Present{};
 inline M2Present1Fn originalM2Present1{};
-inline bool m2PresentHooked{};
+inline std::atomic<bool> m2PresentHooked{false};      // the hook of Present is attached
+inline std::atomic<bool> m2PresentAttachDone{false};  // the attempt to attach it ended: the count of executed lists never starts before (it would race the attach)
 // Which swap chain is the game's: the one of its own window. The Social Club overlay has a thread and a queue of its own and presents and executes lists through the same
 // vtables; on 26/12/2026 it was that thread that ran the injection (stack of the crash: SocialClubD3D12Renderer -> M2Execute -> Inject -> free) after the count of
 // executed lists had picked ITS queue as the main one, and the game died while it loaded in about one start of ten (heap corruption, or ERR_GFX_STATE).
 inline std::mutex m2ChainMutex;
-inline IDXGISwapChain* m2Chains[4]{};
-inline bool m2ChainIsGame[4]{};
-inline ID3D12CommandQueue* m2GameQueue{};  // the queue the game's swap chain presents on: the main queue (when the swap chain tells it)
-inline volatile DWORD m2GameThread{};      // the thread that presents the game's window: the queue that executes lists on it is the main queue when the swap chain does not tell
+// Audit 66 (agy 2, Codex 4/5, Opus 11): every global below that two threads touch is atomic or lives under m2ChainMutex; the DXGI calls and the log run outside the mutex.
+constexpr unsigned kM2Chains = 8;
+struct M2ChainEntry {
+    IDXGISwapChain* chain{};  // an address, never dereferenced from the table
+    HWND window{};
+    bool isGame{};
+    unsigned hits{};
+};
+inline M2ChainEntry m2Chains[kM2Chains]{};
+inline unsigned m2ChainNext{};  // the entry that goes when the table is full (the oldest first)
+inline unsigned m2ChainLogs{};  // lines said about swap chains: at most sixteen
+inline std::atomic<ID3D12CommandQueue*> m2GameQueue{nullptr};  // the queue the game's swap chain presents on: the main queue (when the swap chain tells it)
+inline std::atomic<DWORD> m2GameThread{0};                     // the thread that presents the game's window: the queue that executes lists on it is the main queue when the swap chain does not tell
 inline bool IsGameWindow(HWND window) {
     wchar_t text[96]{};
     return window && ((GetClassNameW(window, text, 96) && !wcscmp(text, L"grcWindow")) || (GetWindowTextW(window, text, 96) && !wcsncmp(text, L"Grand Theft Auto", 16)));
 }
+// A known swap chain answers from the table; every 64th time (or when its window is gone) it is asked again, so an address the game reuses for another swap chain never keeps the verdict of the old one.
 inline bool IsGameSwapChain(IDXGISwapChain* chain) {
-    std::lock_guard<std::mutex> hold(m2ChainMutex);
-    for (unsigned index = 0; index < 4; ++index)
-        if (m2Chains[index] == chain) return m2ChainIsGame[index];
+    {
+        std::lock_guard<std::mutex> hold(m2ChainMutex);
+        for (M2ChainEntry& entry : m2Chains) {
+            if (entry.chain != chain) continue;
+            if ((++entry.hits & 63u) != 0u && entry.window && IsWindow(entry.window)) return entry.isGame;
+            break;
+        }
+    }
     DXGI_SWAP_CHAIN_DESC desc{};
     const bool game = SUCCEEDED(chain->GetDesc(&desc)) && IsGameWindow(desc.OutputWindow);
     ComPtr<ID3D12CommandQueue> queue;
-    if (game && !m2GameQueue && SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&queue)))) m2GameQueue = queue.Get();
-    for (unsigned index = 0; index < 4; ++index) {
-        if (m2Chains[index]) continue;
-        m2ChainIsGame[index] = game;
-        m2Chains[index] = chain;
-        break;
+    if (game && !m2GameQueue.load(std::memory_order_acquire) && SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&queue))) && queue) {
+        ID3D12CommandQueue* none = nullptr;
+        m2GameQueue.compare_exchange_strong(none, queue.Get(), std::memory_order_acq_rel);
     }
-    if (g_m2) g_m2->NoteSwapChain(game, game ? m2GameQueue : nullptr);
+    bool announce = false;
+    {
+        std::lock_guard<std::mutex> hold(m2ChainMutex);
+        M2ChainEntry* slot = nullptr;
+        for (M2ChainEntry& entry : m2Chains)
+            if (entry.chain == chain) { slot = &entry; break; }
+        if (!slot)
+            for (M2ChainEntry& entry : m2Chains)
+                if (!entry.chain) { slot = &entry; break; }
+        if (!slot) slot = &m2Chains[m2ChainNext++ % kM2Chains];
+        announce = (slot->chain != chain || slot->isGame != game) && m2ChainLogs < 16u;
+        if (announce) ++m2ChainLogs;
+        *slot = M2ChainEntry{chain, desc.OutputWindow, game, 1u};
+    }
+    if (announce && g_m2) g_m2->NoteSwapChain(game, game ? m2GameQueue.load(std::memory_order_acquire) : nullptr);
     return game;
 }
 // A present that fails is what the game answers with ERR_GFX_STATE (seen on 26/12/2026 while it loaded): the log says which result and why the device went away.
@@ -64,12 +92,15 @@ inline void NotePresentResult(IDXGISwapChain* chain, HRESULT result) {
     HRESULT removed = S_OK;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Device> device;
-    if (SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&queue))) && SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&device)))) removed = device->GetDeviceRemovedReason();
+    if (FAILED(chain->GetDevice(IID_PPV_ARGS(&device))) && SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&queue)))) queue->GetDevice(IID_PPV_ARGS(&device));  // the device itself, or the one of the queue
+    if (device) removed = device->GetDeviceRemovedReason();
     g_m2->OnPresentFailed(result, removed);
+    // a removed or reset device is gone for good: nothing more is written to it (the copies would go to a dead queue)
+    if (removed != S_OK || result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) g_m2->DisableInjection("m2: the device was removed or reset: injection stopped");
 }
 inline HRESULT STDMETHODCALLTYPE M2Present(IDXGISwapChain* chain, UINT sync, UINT flags) {
     const bool counted = g_m2 && !(flags & DXGI_PRESENT_TEST) && IsGameSwapChain(chain);
-    if (counted) m2GameThread = GetCurrentThreadId();
+    if (counted) m2GameThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (counted) g_m2->OnPresentHook();
     const HRESULT result = originalM2Present(chain, sync, flags);
     if (counted) NotePresentResult(chain, result);
@@ -77,7 +108,7 @@ inline HRESULT STDMETHODCALLTYPE M2Present(IDXGISwapChain* chain, UINT sync, UIN
 }
 inline HRESULT STDMETHODCALLTYPE M2Present1(IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* parameters) {
     const bool counted = g_m2 && !(flags & DXGI_PRESENT_TEST) && IsGameSwapChain(chain);
-    if (counted) m2GameThread = GetCurrentThreadId();
+    if (counted) m2GameThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (counted) g_m2->OnPresentHook();
     const HRESULT result = originalM2Present1(chain, sync, flags, parameters);
     if (counted) NotePresentResult(chain, result);
@@ -107,55 +138,69 @@ inline bool AttachM2Present(ID3D12CommandQueue* queue, Method& presentSlot, Meth
 }
 // The main direct queue is the queue of the game's own swap chain (IsGameSwapChain); until it is known nothing is injected. Only when the present hook could not be attached
 // is it the direct queue that executes the most lists in the first stretch of calls (the old rule, which could pick the queue of the Social Club overlay).
-inline ID3D12CommandQueue* m2Main{};
-inline bool m2MainRefused{};  // the queue found belongs to another device: said once, nothing is injected
+inline std::atomic<ID3D12CommandQueue*> m2Main{nullptr};  // published once (release); the hot path of every executed list only reads it and compares
+inline std::atomic<bool> m2MainRefused{false};            // the queue found belongs to another device: said once, nothing is injected
+inline std::mutex m2ChooseMutex;                          // one thread at a time chooses the main queue; the counters below belong to it
 inline ID3D12CommandQueue* m2Seen[4]{};
 inline unsigned m2Counts[4]{};
 inline unsigned m2Calls{};
 // Who executes lists on which queue, said once per pair (thread, queue), the first sixteen: the log that shows which queue is the game's and which is the overlay's.
+// The pairs below `known` never change again, so they are read without the mutex.
 inline void NoteExecuteSeen(ID3D12CommandQueue* queue, DWORD thread) {
     static std::pair<ID3D12CommandQueue*, DWORD> seen[16];
-    static unsigned known = 0;
-    for (unsigned index = 0; index < known && index < 16; ++index)
+    static std::atomic<unsigned> known{0};
+    unsigned count = known.load(std::memory_order_acquire);
+    for (unsigned index = 0; index < count; ++index)
         if (seen[index].first == queue && seen[index].second == thread) return;
-    std::lock_guard<std::mutex> hold(m2ChainMutex);
-    for (unsigned index = 0; index < known && index < 16; ++index)
-        if (seen[index].first == queue && seen[index].second == thread) return;
-    if (known >= 16) return;
-    seen[known] = {queue, thread};
-    ++known;
-    g_m2->NoteExecute(queue, thread, thread == m2GameThread, queue->GetDesc().Type);
+    if (count >= 16) return;
+    {
+        std::lock_guard<std::mutex> hold(m2ChainMutex);
+        count = known.load(std::memory_order_relaxed);
+        for (unsigned index = 0; index < count; ++index)
+            if (seen[index].first == queue && seen[index].second == thread) return;
+        if (count >= 16) return;
+        seen[count] = {queue, thread};
+        known.store(count + 1, std::memory_order_release);
+    }
+    g_m2->NoteExecute(queue, thread, thread == m2GameThread.load(std::memory_order_relaxed), queue->GetDesc().Type);
+}
+inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
+    std::lock_guard<std::mutex> hold(m2ChooseMutex);
+    if (m2Main.load(std::memory_order_acquire) || m2MainRefused.load(std::memory_order_acquire)) return;  // another thread chose while this one waited
+    const auto settle = [](ID3D12CommandQueue* candidate, const char* how) {
+        if (g_m2->NoteMainQueue(candidate, how)) m2Main.store(candidate, std::memory_order_release);
+        else m2MainRefused.store(true, std::memory_order_release);
+    };
+    ID3D12CommandQueue* const gameQueue = m2GameQueue.load(std::memory_order_acquire);
+    const DWORD gameThread = m2GameThread.load(std::memory_order_relaxed);
+    if (gameQueue) {
+        settle(gameQueue, "the swap chain of the game window");
+    } else if (gameThread && thread == gameThread && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+        settle(queue, "the queue that executes lists on the thread that presents the game window");
+    } else if (m2PresentHooked.load(std::memory_order_acquire) || !m2PresentAttachDone.load(std::memory_order_acquire)) {
+        // wait for the present of the game window to tell (or for the attempt to hook it to end: the count below is only for when it could not be attached)
+    } else if (m2Calls++ < 900) {
+        for (unsigned slot = 0; slot < 4; ++slot) {
+            if (!m2Seen[slot] && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) m2Seen[slot] = queue;
+            if (m2Seen[slot] == queue) { ++m2Counts[slot]; break; }
+        }
+    } else {
+        unsigned best = 0;
+        for (unsigned slot = 1; slot < 4; ++slot) if (m2Counts[slot] > m2Counts[best]) best = slot;
+        settle(m2Seen[best], "the count of executed lists");
+    }
 }
 inline void STDMETHODCALLTYPE M2Execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
     if (g_m2 && count) {
-        const DWORD thread = GetCurrentThreadId();
-        NoteExecuteSeen(queue, thread);
-        if (!m2Main && !m2MainRefused && m2GameQueue) {
-            if (g_m2->NoteMainQueue(m2GameQueue, "the swap chain of the game window")) m2Main = m2GameQueue;
-            else m2MainRefused = true;
-        } else if (!m2Main && !m2MainRefused && m2GameThread && thread == m2GameThread && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            if (g_m2->NoteMainQueue(queue, "the queue that executes lists on the thread that presents the game window")) m2Main = queue;
-            else m2MainRefused = true;
-        }
-        if (!m2Main && !m2MainRefused) {
-            if (m2PresentHooked) {
-                // wait for the present of the game window to tell
-            } else if (m2Calls++ < 900) {
-                for (unsigned slot = 0; slot < 4; ++slot) {
-                    if (!m2Seen[slot] && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) m2Seen[slot] = queue;
-                    if (m2Seen[slot] == queue) { ++m2Counts[slot]; break; }
-                }
-            } else {
-                unsigned best = 0;
-                for (unsigned slot = 1; slot < 4; ++slot) if (m2Counts[slot] > m2Counts[best]) best = slot;
-                if (g_m2->NoteMainQueue(m2Seen[best], "the count of executed lists")) m2Main = m2Seen[best];
-                else m2MainRefused = true;
-            }
-        } else if (queue == m2Main) {
+        NoteExecuteSeen(queue, GetCurrentThreadId());
+        ID3D12CommandQueue* const main = m2Main.load(std::memory_order_acquire);
+        if (queue == main) {  // the hot path of every list the game executes: one atomic read and one comparison
             if (ID3D12CommandList* ours = g_m2->Inject()) {
                 originalM2Execute(queue, 1, &ours);  // before the game's lists of this call: they draw with what we just wrote
                 g_m2->Submitted(queue);
             }
+        } else if (!main && !m2MainRefused.load(std::memory_order_acquire)) {
+            ChooseMainQueue(queue, GetCurrentThreadId());
         }
     }
     originalM2Execute(queue, count, lists);

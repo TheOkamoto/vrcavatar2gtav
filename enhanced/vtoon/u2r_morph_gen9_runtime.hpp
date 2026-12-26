@@ -50,6 +50,9 @@ struct Avatar {
     int clothPed = 0;
     long long lastClothTicks = 0;
     uint32_t reportedWeights = 0;  // the host's weights version the log last described
+    std::vector<uint64_t> evalGenerations;  // generation snapshot per mesh taken at the start of EvaluateFrame
+    std::vector<float> restCloth;           // zero offsets per avatar vertex: the mesh without cloth, for when the avatar stops being the active one
+    bool clothApplied = false;              // the pool holds a simulated cloth of this avatar
 };
 
 class Runtime {
@@ -84,11 +87,19 @@ public:
             avatar->model = gtav_vtoon::U2RJoaat(ped);
             avatar->host = std::make_unique<u2r_morph_gen9::Host>(avatar->set, avatar->sidecar);
             avatar->firstMesh = slots_.size();
+            avatar->evalGenerations.assign(avatar->sidecar.meshes.size(), 0u);
             for (size_t mesh = 0; mesh < avatar->sidecar.meshes.size(); ++mesh) {
                 const u2r_gen9::Mesh& source = avatar->sidecar.meshes[mesh];
                 const MeshKey key{source.indices, source.stride, source.bytes};
-                if (byKey_.count(key)) {  // two avatars with the same key could not be told apart in the pool: neither is written
-                    Say("m2: the mesh key %u/%u/%u of %s is also in another avatar: skipped", key.indices, key.stride, key.bytes, ped.c_str());
+                if (const auto taken = byKey_.find(key); taken != byKey_.end()) {  // two avatars with the same key could not be told apart in the pool: NEITHER is written
+                    slots_[taken->second].usable = false;  // the first one too: its bytes would land in the mesh of the other (audit 66: Opus 2, agy 4, Codex 7)
+                    Say("m2: the mesh key %u/%u/%u of %s is also in another avatar: neither is written", key.indices, key.stride, key.bytes, ped.c_str());
+                    slots_.emplace_back();
+                    continue;
+                }
+                if (source.bytes > kSlotBytes) {  // one mesh is written as one update: it has to fit the upload slot
+                    Say("m2: the mesh %u/%u/%u of %s is larger than the %llu MB upload slot: not written", key.indices, key.stride, key.bytes, ped.c_str(),
+                        static_cast<unsigned long long>(kSlotBytes >> 20));
                     slots_.emplace_back();
                     continue;
                 }
@@ -198,7 +209,13 @@ private:
     // The body of one presented frame; the caller holds presentMutex_.
     void EvaluateFrame() {
         presentCalls_.fetch_add(1);
-        if (avatars_.empty()) return;
+        const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
+        if (avatars_.empty() || disabled_.load(std::memory_order_acquire)) return;
+        if (Backlog() >= kMaxPendingBytes) {  // nobody is taking the updates (no main queue, a busy ring): do not make more, so what the host believes is in the pool stays true
+            if (!overflowLogged_.exchange(true, std::memory_order_relaxed)) Say("m2: %llu MB of updates are waiting for the copies: not evaluating until they are written", static_cast<unsigned long long>(Backlog() >> 20));
+            return;
+        }
+        PruneGoneSlots(frameStamp);
         {
             std::lock_guard<std::mutex> hold(shotMutex_);
             if (shot_.version != seenVersion_) {
@@ -214,29 +231,49 @@ private:
         std::vector<Pending> made;
         for (size_t index = 0; index < avatars_.size(); ++index) {
             Avatar& avatar = *avatars_[index];
+            if (!AvatarVisible(avatar, frameStamp)) continue;
             for (size_t mesh = 0; mesh < avatar.sidecar.meshes.size(); ++mesh) {
                 Slot& slot = slots_[avatar.firstMesh + mesh];
-                if (slot.usable && slot.resync.exchange(0)) avatar.host->Invalidate(mesh);
+                avatar.evalGenerations[mesh] = slot.generation.load(std::memory_order_acquire);
+                const uint8_t resyncMode = slot.usable ? slot.resync.exchange(0u, std::memory_order_acq_rel) : 0u;
+                if (resyncMode == 2u) avatar.host->ForceRewrite(mesh);
+                else if (resyncMode == 1u) avatar.host->Invalidate(mesh);
             }
             const bool active = avatar.ped == local_.activePed;
             const std::vector<float>* clothOffsets = nullptr;
             bool clothMoved = false;
-            if (active && cloth_ && !avatar.set.cloths.empty()) clothMoved = FeedCloth(avatar, local_.cloth, clothOffsets, counter.QuadPart, static_cast<double>(frequency.QuadPart));
+            if (active && cloth_ && !avatar.set.cloths.empty()) {
+                clothMoved = FeedCloth(avatar, local_.cloth, clothOffsets, counter.QuadPart, static_cast<double>(frequency.QuadPart));
+                if (clothOffsets) avatar.clothApplied = true;
+            } else if (!active && avatar.clothApplied) {
+                // it stops being the avatar the cloth is fed for (the Legacy keeps a solver per avatar, here only the active one runs): its mesh gets the shape it has without the
+                // cloth, once, instead of staying frozen in the last simulated one (audit 66: agy 10, Codex 15)
+                if (avatar.restCloth.empty()) avatar.restCloth.assign(static_cast<size_t>(avatar.set.vertexCount) * 3u, 0.0f);
+                clothOffsets = &avatar.restCloth;
+                clothMoved = true;
+                avatar.clothApplied = false;
+            }
             for (auto& update : avatar.host->Evaluate(local_.values, clothOffsets, {seconds, clothMoved, active})) {
-                if (!slots_[avatar.firstMesh + update.mesh].usable) continue;
+                const size_t localMesh = update.mesh;
+                const Slot& slot = slots_[avatar.firstMesh + localMesh];
+                const uint64_t meshGen = avatar.evalGenerations[localMesh];
+                if (!slot.usable || !meshGen || !IsSlotVisible(slot.seen.load(std::memory_order_relaxed), frameStamp)) continue;
                 update.mesh += avatar.firstMesh;  // from here on a flat mesh index
-                made.push_back({std::move(update)});
+                made.push_back({std::move(update), meshGen});
             }
             if (avatar.host->Version() != avatar.reportedWeights) ReportWeights(avatar);
         }
         frameMicros_ += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
         ++frames_;
         if (!made.empty()) {
+            uint64_t madeBytes = 0;
+            for (const auto& item : made) madeBytes += item.update.bytes.size();
             std::lock_guard<std::mutex> hold(pendingMutex_);
             for (auto& item : made) pending_.push_back(std::move(item));
+            pendingBytes_ += madeBytes;
         }
         if (frames_ == 600) {
-            Say("m2 perf: %.1f us per presented frame on average (600 frames, %s), %zu updates written, %.1f MB copied, cloth: %zu frames, solver %.2f ms, step avg %.2f min %.2f max %.2f ms, present hook calls %llu (%llu skipped as duplicates), render thread Inject avg %.1f us over %llu calls",
+            if (perfLog_.load(std::memory_order_relaxed)) Say("m2 perf: %.1f us per presented frame on average (600 frames, %s), %zu updates written, %.1f MB copied, cloth: %zu frames, solver %.2f ms, step avg %.2f min %.2f max %.2f ms, present hook calls %llu (%llu skipped as duplicates), render thread Inject avg %.1f us over %llu calls",
                 frameMicros_ / 600.0, presentDriven_.load() ? "present hook" : "script thread", written_.load(), double(copiedBytes_.load()) / 1048576.0, clothFrames_, clothSolveMillis_,
                 stepCount_ ? stepSum_ / double(stepCount_) : 0.0, stepCount_ ? stepMin_ : 0.0, stepMax_,
                 static_cast<unsigned long long>(presentHookCalls_.load()), static_cast<unsigned long long>(presentHookSkipped_.load()),
@@ -248,13 +285,14 @@ private:
             stepCount_ = 0;
             frames_ = 0;
             frameMicros_ = 0;
-            if (presentContended_.load()) Say("m2: %llu presents found another thread inside the evaluation and left", static_cast<unsigned long long>(presentContended_.load()));
+            if (perfLog_.load(std::memory_order_relaxed) && presentContended_.load()) Say("m2: %llu presents found another thread inside the evaluation and left", static_cast<unsigned long long>(presentContended_.load()));
         }
     }
 
 public:
 
     void EnableCloth(bool on) { cloth_ = on; }
+    void EnablePerfLog(bool on) { perfLog_.store(on, std::memory_order_relaxed); }  // `m2_perf = 1`: the line every 600 frames goes to the log
 
     // What the avatar's pose switches off, for the plugin log (every change of the weights, at most 60 lines in all: the log must not grow with the play time)
     void ReportWeights(Avatar& avatar) {
@@ -291,20 +329,48 @@ public:
     // The draw hook calls this for every draw that matches the geometry table; the first time a mesh shows its address, and whenever it changes, the host is told
     // to compare the whole mesh again (the game streamed it in again).
     void OnDraw(uint32_t indices, uint32_t stride, uint32_t bytes, uint64_t address) {
-        if (slots_.empty()) return;
+        if (slots_.empty() || !address) return;
         const auto found = byKey_.find({indices, stride, bytes});
         if (found == byKey_.end()) return;
         Slot& slot = slots_[found->second];
-        if (!slot.usable || slot.address.load(std::memory_order_relaxed) == address) return;
-        std::lock_guard<std::mutex> hold(poolMutex_);
-        for (const Pool& pool : pools_) {
-            if (address < pool.address || address + bytes > pool.address + pool.size) continue;
-            slot.target = {pool.resource, address - pool.address, stride};
-            slot.address.store(address);
-            slot.resync.store(1);
-            Say("m2: %s mesh %u/%u/%u is at pool 0x%llX + %llu", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes, static_cast<unsigned long long>(pool.address),
-                static_cast<unsigned long long>(address - pool.address));
-            return;
+        if (!slot.usable) return;
+        const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
+        const uint64_t previousSeen = slot.seen.exchange(frameStamp, std::memory_order_relaxed);
+        const bool cameBack = !IsSlotVisible(previousSeen, frameStamp);
+        if (!cameBack && slot.address.load(std::memory_order_acquire) == address) return;
+        uint64_t foundPoolAddress = 0;
+        uint64_t foundOffset = 0;
+        bool bound = false;
+        Microsoft::WRL::ComPtr<ID3D12Resource> oldPool;
+        {
+            std::lock_guard<std::mutex> hold(poolMutex_);
+            if (!cameBack && slot.address.load(std::memory_order_relaxed) == address) return;
+            for (const Pool& pool : pools_) {
+                if (address < pool.address || bytes > pool.size || address - pool.address > pool.size - bytes) continue;
+                oldPool = std::move(slot.target.pool);
+                slot.target = {pool.resource, address - pool.address, stride};
+                slot.address.store(address, std::memory_order_release);
+                RequestResync(slot, 2u);  // WHOLE: the pool may still hold bytes of an earlier pose that the originals do not describe (audit 66: Opus, Codex)
+                slot.generation.fetch_add(1u, std::memory_order_acq_rel);
+                foundPoolAddress = pool.address;
+                foundOffset = address - pool.address;
+                bound = true;
+                break;
+            }
+            if (!bound) {  // an address no buffer we know contains: the old target must not go on being written
+                oldPool = std::move(slot.target.pool);
+                slot.target = {};
+                slot.address.store(address, std::memory_order_release);
+                slot.generation.fetch_add(1u, std::memory_order_acq_rel);
+            }
+        }
+        if (!bound) {
+            Say("m2: %s mesh %u/%u/%u is at 0x%llX, in no buffer the plugin knows: it is not written", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes,
+                static_cast<unsigned long long>(address));
+        }
+        if (bound) {
+            Say("m2: %s mesh %u/%u/%u is at pool 0x%llX + %llu", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes,
+                static_cast<unsigned long long>(foundPoolAddress), static_cast<unsigned long long>(foundOffset));
         }
     }
 
@@ -313,20 +379,61 @@ public:
         if (!resource || heapType != D3D12_HEAP_TYPE_CUSTOM || size < (4ull << 20) || size > (512ull << 20)) return;
         const uint64_t address = resource->GetGPUVirtualAddress();
         if (!address) return;
-        resource->AddRef();
-        std::lock_guard<std::mutex> hold(poolMutex_);
-        if (pools_.size() >= kMaxPools) {
-            pools_.front().resource->Release();
-            pools_.erase(pools_.begin());
+        Microsoft::WRL::ComPtr<ID3D12Resource> incoming(resource);
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> released;
+        const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
+        {
+            std::lock_guard<std::mutex> hold(poolMutex_);
+            PruneGoneSlotsLocked(frameStamp, released);
+            for (size_t index = 0; index < pools_.size(); ++index) {
+                if (pools_[index].resource.Get() == resource) {
+                    Pool moved = std::move(pools_[index]);
+                    pools_.erase(pools_.begin() + static_cast<ptrdiff_t>(index));
+                    pools_.push_back(std::move(moved));
+                    return;
+                }
+            }
+            if (pools_.size() >= kMaxPools) {
+                size_t victim = pools_.size();
+                for (size_t index = 0; index < pools_.size(); ++index) {
+                    if (!PoolInUseLocked(pools_[index].resource.Get())) {
+                        victim = index;
+                        break;
+                    }
+                }
+                if (victim < pools_.size()) {
+                    released.push_back(std::move(pools_[victim].resource));
+                    pools_.erase(pools_.begin() + static_cast<ptrdiff_t>(victim));
+                } else if (pools_.size() >= kHardMaxPools) {
+                    released.push_back(std::move(pools_.front().resource));
+                    pools_.erase(pools_.begin());
+                }
+            }
+            pools_.push_back({std::move(incoming), address, size});
         }
-        pools_.push_back({resource, address, size});
     }
 
-    void SetDevice(ID3D12Device* device) { device_ = device; }
+    void SetDevice(ID3D12Device* device) { device_.store(device, std::memory_order_release); }
+    bool MatchesDevice(ID3D12Device* device) const { return device && device == device_.load(std::memory_order_acquire); }
+    size_t WrittenUpdates() const { return written_.load(std::memory_order_relaxed); }
+    uint64_t CopiedBytes() const { return copiedBytes_.load(std::memory_order_relaxed); }
+    bool InjectionDisabled() const { return disabled_.load(std::memory_order_acquire); }
+    uint64_t WaitingBytes() const { return Backlog(); }  // what is made and not yet written: pending plus what Inject keeps for a free slot
+    uint64_t PendingBytes() const {
+        std::lock_guard<std::mutex> hold(pendingMutex_);
+        return pendingBytes_;
+    }
+    void DisableInjection(const char* reason) {
+        if (!disabled_.exchange(true, std::memory_order_acq_rel) && reason) Say("%s", reason);
+        std::lock_guard<std::mutex> hold(pendingMutex_);
+        pending_.clear();
+        pendingBytes_ = 0;
+    }
 
     // From the hook of ExecuteCommandLists of the main direct queue, before the game's own lists are forwarded. Returns the list to execute first (or nullptr).
     ID3D12CommandList* Inject() {
-        if (!device_) return nullptr;
+        ID3D12Device* activeDevice = device_.load(std::memory_order_acquire);
+        if (!activeDevice || disabled_.load(std::memory_order_acquire)) return nullptr;
         // One thread at a time from the record to Submitted: the vectors of the carry and the slots of the writer are not shared. Busy: the updates wait for the next call.
         std::unique_lock<std::mutex> turn(injectMutex_, std::try_to_lock);
         if (!turn.owns_lock()) return nullptr;
@@ -340,18 +447,54 @@ public:
             }
         } timer{*this, injectStart};
         if (!writerReady_) {
-            writerReady_ = writer_.Init(device_, kSlotBytes);
+            writerReady_ = writer_.Init(activeDevice, kSlotBytes);
             if (!writerReady_) {
-                device_ = nullptr;
-                Say("m2: the upload ring could not be created: nothing is written");
+                DisableInjection("m2: the upload ring could not be created: nothing is written");
                 return nullptr;
             }
         }
+        writer_.ReclaimCompleted();
         {
             std::lock_guard<std::mutex> hold(pendingMutex_);
             for (auto& item : pending_) carry_.push_back(std::move(item));
             pending_.clear();
+            pendingBytes_ = 0;
         }
+        if (carry_.empty()) return nullptr;
+        uint64_t carryBytes = 0;
+        for (const auto& item : carry_) carryBytes += item.update.bytes.size();
+        carryMirror_.store(carryBytes, std::memory_order_relaxed);
+        if (carryBytes > kHardPendingBytes) {  // far past what one frame of whole meshes can make: something is wrong, stop for good rather than grow
+            carry_.clear();
+            carryMirror_.store(0, std::memory_order_relaxed);
+            DisableInjection("m2: more than 512 MB of updates are waiting: injection stopped");
+            return nullptr;
+        }
+        const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
+        std::vector<u2r_pool_writer::Target> targets(slots_.size());
+        std::vector<uint64_t> generations(slots_.size(), 0u);
+        {
+            std::lock_guard<std::mutex> hold(poolMutex_);
+            for (size_t index = 0; index < slots_.size(); ++index) {
+                const bool visible = slots_[index].usable && IsSlotVisible(slots_[index].seen.load(std::memory_order_relaxed), frameStamp);
+                generations[index] = slots_[index].generation.load(std::memory_order_acquire);
+                if (visible && slots_[index].target.pool) targets[index] = slots_[index].target;
+            }
+        }
+        size_t writePos = 0;
+        for (size_t readPos = 0; readPos < carry_.size(); ++readPos) {
+            Pending& item = carry_[readPos];
+            const size_t mesh = item.update.mesh;
+            if (mesh >= slots_.size() || !targets[mesh].pool) continue;
+            if (item.generation != generations[mesh]) {
+                RequestResync(slots_[mesh], 2u);
+                continue;
+            }
+            if (writePos != readPos) carry_[writePos] = std::move(item);
+            ++writePos;
+        }
+        carry_.resize(writePos);
+        MirrorCarry();
         if (carry_.empty()) return nullptr;
         std::vector<u2r_morph_gen9::Update> batch;
         size_t take = 0;
@@ -361,14 +504,14 @@ public:
             if (total && total + size > kSlotBytes) break;
             total += size;
         }
-        std::vector<u2r_pool_writer::Target> targets(slots_.size());
-        {
-            std::lock_guard<std::mutex> hold(poolMutex_);
-            for (size_t index = 0; index < slots_.size(); ++index) targets[index] = slots_[index].target;
-        }
         for (size_t index = 0; index < take; ++index) batch.push_back(carry_[index].update);
         ID3D12CommandList* list = writer_.Record(batch, targets);
         if (!list) {
+            if (writer_.Failed()) {
+                carry_.clear();
+                DisableInjection("m2: D3D12 device lost while checking the upload fence: injection stopped");
+                return nullptr;
+            }
             if (writer_.TooBig()) {  // a single update larger than a slot cannot ever be written: drop it and say so
                 Say("m2: an update of %llu bytes does not fit the upload slot: dropped", static_cast<unsigned long long>(total));
                 carry_.erase(carry_.begin(), carry_.begin() + take);
@@ -376,31 +519,97 @@ public:
             return nullptr;  // a slot is still busy: the same updates are tried again on the next call
         }
         carry_.erase(carry_.begin(), carry_.begin() + take);
-        written_ += batch.size();
-        copiedBytes_ += total;
+        MirrorCarry();
+        written_ += writer_.LastCopiedUpdates();
+        copiedBytes_ += writer_.LastCopiedBytes();
+        overflowLogged_.store(false, std::memory_order_relaxed);
         turn.release();  // stays locked until Submitted: the caller executes the list and signals the fence in between
         return list;
     }
     void Submitted(ID3D12CommandQueue* queue) {
-        writer_.Submitted(queue);
+        if (!writer_.Submitted(queue)) {
+            carry_.clear();
+            DisableInjection("m2: queue->Signal failed: injection stopped to protect GPU command allocators");
+        }
         injectMutex_.unlock();
     }
 
 private:
     struct Pool {
-        ID3D12Resource* resource{};
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
         uint64_t address{}, size{};
     };
     struct Slot {
         size_t avatar{}, mesh{};
         bool usable = false;
         std::atomic<uint64_t> address{0};
-        std::atomic<char> resync{0};
+        std::atomic<uint64_t> seen{0};
+        std::atomic<uint64_t> generation{0};
+        std::atomic<uint8_t> resync{0};
         u2r_pool_writer::Target target{};
     };
     struct Pending {
         u2r_morph_gen9::Update update;
+        uint64_t generation{};
     };
+
+    // What waits to be written: the updates made but not yet taken by Inject and the ones Inject keeps for a free slot.
+    uint64_t Backlog() const {
+        std::lock_guard<std::mutex> hold(pendingMutex_);
+        return pendingBytes_ + carryMirror_.load(std::memory_order_relaxed);
+    }
+    void MirrorCarry() {
+        uint64_t bytes = 0;
+        for (const auto& item : carry_) bytes += item.update.bytes.size();
+        carryMirror_.store(bytes, std::memory_order_relaxed);
+    }
+    static void RequestResync(Slot& slot, uint8_t mode) {
+        uint8_t current = slot.resync.load(std::memory_order_relaxed);
+        while (current < mode && !slot.resync.compare_exchange_weak(current, mode, std::memory_order_release, std::memory_order_relaxed)) {
+        }
+    }
+
+    static bool IsSlotVisible(uint64_t lastSeen, uint64_t frameStamp) {
+        return lastSeen != 0u && (frameStamp <= lastSeen || frameStamp - lastSeen <= kGoneFrames);
+    }
+    bool AvatarVisible(const Avatar& avatar, uint64_t frameStamp) const {
+        for (size_t mesh = 0; mesh < avatar.sidecar.meshes.size(); ++mesh) {
+            const Slot& slot = slots_[avatar.firstMesh + mesh];
+            if (slot.usable && slot.generation.load(std::memory_order_relaxed) != 0u &&
+                IsSlotVisible(slot.seen.load(std::memory_order_relaxed), frameStamp))
+                return true;
+        }
+        return false;
+    }
+    bool PoolInUseLocked(const ID3D12Resource* resource) const {
+        for (const Slot& slot : slots_)
+            if (slot.target.pool.Get() == resource) return true;
+        return false;
+    }
+    void PruneGoneSlotsLocked(uint64_t frameStamp, std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>& released) {
+        for (Slot& slot : slots_) {
+            if (!slot.target.pool) continue;
+            if (IsSlotVisible(slot.seen.load(std::memory_order_relaxed), frameStamp)) continue;
+            released.push_back(std::move(slot.target.pool));
+            slot.target = {};
+            slot.address.store(0u, std::memory_order_release);
+            slot.generation.fetch_add(1u, std::memory_order_acq_rel);
+        }
+    }
+    void PruneGoneSlots(uint64_t frameStamp) {
+        bool anyGone = false;
+        for (const Slot& slot : slots_) {
+            if (slot.address.load(std::memory_order_relaxed) != 0u &&
+                !IsSlotVisible(slot.seen.load(std::memory_order_relaxed), frameStamp)) {
+                anyGone = true;
+                break;
+            }
+        }
+        if (!anyGone) return;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> released;
+        std::lock_guard<std::mutex> hold(poolMutex_);
+        PruneGoneSlotsLocked(frameStamp, released);
+    }
 
     // What the script thread learned about the cloth of the avatar the player ped wears (natives): the ped, its model, the bone index of every sheet bone and, when
     // GTAVPhysBones.asi publishes no skeleton, the Legacy locator's answer.
@@ -491,7 +700,7 @@ private:
             why = "the solver has no result yet";
         }
         const ULONGLONG now = GetTickCount64();
-        if (why != clothWhy_ || now - clothSaid_ > 5000) {
+        if (why != clothWhy_) {  // only when the reason changes: the log must not grow with the play time (audit 66: Opus 8)
             clothWhy_ = why;
             clothSaid_ = now;
             Say("m2 cloth: %s: %s", avatar.ped.c_str(), why);
@@ -519,17 +728,25 @@ private:
     }
 
     static constexpr size_t kMaxPools = 16;
+    static constexpr size_t kHardMaxPools = 32;
+    static constexpr uint64_t kGoneFrames = 3;
     static constexpr uint64_t kSlotBytes = 16ull << 20;
+    static constexpr uint64_t kMaxPendingBytes = 64ull << 20;   // above this the avatars are not evaluated until the copies catch up
+    static constexpr uint64_t kHardPendingBytes = 512ull << 20;  // above this the injection stops for good
     LogFn log_ = nullptr;
     std::vector<std::unique_ptr<Avatar>> avatars_;
     std::deque<Slot> slots_;  // by flat mesh index; a deque because the atomics inside cannot be moved
     std::unordered_map<MeshKey, size_t, KeyHash> byKey_;
     std::vector<uint8_t> wanted_ = std::vector<uint8_t>(65536, 0);
     std::vector<Pool> pools_;
-    std::mutex poolMutex_, pendingMutex_;
+    std::mutex poolMutex_;
+    mutable std::mutex pendingMutex_;
     std::vector<Pending> pending_, carry_;
+    uint64_t pendingBytes_ = 0;
+    std::atomic<bool> disabled_{false}, overflowLogged_{false}, perfLog_{false};
+    std::atomic<uint64_t> carryMirror_{0};  // bytes of `carry_` (which only Inject touches), for the evaluation to read
     u2r_pool_writer::Writer writer_;
-    ID3D12Device* device_ = nullptr;
+    std::atomic<ID3D12Device*> device_{nullptr};
     bool writerReady_ = false;
     gtav_vtoon::VToonAnimatorSkeleton skeleton_;
     u2r_share::Share share_;

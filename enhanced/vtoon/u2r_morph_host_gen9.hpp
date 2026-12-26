@@ -140,7 +140,17 @@ public:
                 ApplyLoops(mesh, loops_[index], poses_, hidden_, first, count, slice.data());
                 Diff(index, first, count, slice, update);
             };
-            if (weights || resync_[index]) {
+            if (resync_[index] == 2) {
+                resync_[index] = 0;
+                slice.resize(size_t(mesh.vertexCount) * mesh.stride);
+                ComposeRange(mesh, moved_, hidden_, cloth, 0u, mesh.vertexCount, slice.data());
+                ApplyLoops(mesh, loops_[index], poses_, hidden_, 0u, mesh.vertexCount, slice.data());
+                if (mesh.vertexCount > 0u) {
+                    update.runs.push_back({0u, mesh.vertexCount, 0u});
+                    update.bytes = slice;
+                }
+                applied_[index] = slice;
+            } else if (weights || resync_[index]) {
                 resync_[index] = 0;
                 compare(0u, mesh.vertexCount);
             } else {
@@ -157,6 +167,11 @@ public:
     void Invalidate(size_t mesh) {
         applied_[mesh] = sidecar_.meshes[mesh].original;
         resync_[mesh] = 1;
+        anyResync_ = true;
+    }
+    // The pool holds unknown bytes (dropped updates after hitting the queue cap): rewrite the whole mesh unconditionally and refresh `applied_`.
+    void ForceRewrite(size_t mesh) {
+        resync_[mesh] = 2;
         anyResync_ = true;
     }
 

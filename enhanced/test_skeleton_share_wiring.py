@@ -73,8 +73,8 @@ class PublishTest(unittest.TestCase):
         text = squeeze(RUNTIME)
         self.assertIn("presentSlot.Attach(chain.Get(), 8, M2Present, originalM2Present)", live)
         self.assertIn("present1Slot.Attach(chain.Get(), 22, M2Present1, originalM2Present1)", live)
-        self.assertIn("const bool counted = g_m2 && !(flags & DXGI_PRESENT_TEST) && IsGameSwapChain(chain); if (counted) m2GameThread = GetCurrentThreadId(); if (counted) g_m2->OnPresentHook();", live)
-        self.assertIn("m2PresentHooked = AttachM2Present(dummyQueue.Get(), methods[20], methods[21]);", live)
+        self.assertIn("const bool counted = g_m2 && !(flags & DXGI_PRESENT_TEST) && IsGameSwapChain(chain); if (counted) m2GameThread.store(GetCurrentThreadId(), std::memory_order_relaxed); if (counted) g_m2->OnPresentHook();", live)
+        self.assertIn("m2PresentHooked.store(AttachM2Present(dummyQueue.Get(), methods[20], methods[21]), std::memory_order_release);", live)
         hook = text[text.index("void OnPresentHook() {"):text.index("// ---- once per presented frame")]
         self.assertIn("if (!presentDriven_.load()) return;", hook)  # the watchdog can still hand the work back to the script thread
         self.assertIn("* 1000 < frequency.QuadPart * 2", hook)  # two presents within 2 ms are one frame
