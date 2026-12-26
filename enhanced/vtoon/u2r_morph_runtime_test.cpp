@@ -318,6 +318,56 @@ int main() {
             Expect(twins.WrittenUpdates() == 0u && twins.CopiedBytes() == 0u, "nothing is counted as written for the shared key");
             std::filesystem::remove_all(twinRoot);
         }
+
+        // 8. Audit 66 round 4 (Opus 1, agy 1): an update made while the mesh was written to, taken by Inject after the writing window (50 ms) but before the binding window (100 ms)
+        //    ran out, used to be dropped for good (the host believed it written) and the mesh came back without a rewrite. It must come back whole.
+        {
+            auto poolLate = CustomPool(rig.device.Get(), poolBytes);
+            refillPool(poolLate.Get());
+            u2r_morph_rt::Runtime late;
+            Expect(late.Load(root.string() + "\\", &CaptureLog) == 1u, "the avatar loads for the writing window test");
+            late.SetDevice(rig.device.Get());
+            late.OnResource(poolLate.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            const uint64_t lateAddr = poolLate->GetGPUVirtualAddress() + sliceOffset;
+            gtav_vtoon::VToonNativeInvoker lateNatives;
+            auto step = [&](float smile) {  // draw, evaluate, write, wait for the GPU
+                gtav_vtoon::U2RShapeValues values;
+                values["body.smile"] = {smile, 1.0f};
+                late.Publish("player_zero", values, lateNatives);
+                late.OnDraw(mesh.indices, mesh.stride, mesh.bytes, lateAddr);
+                late.OnPresent();
+                if (ID3D12CommandList* list = late.Inject()) {
+                    ID3D12CommandList* lists[] = {list};
+                    rig.queue->ExecuteCommandLists(1, lists);
+                    late.Submitted(rig.queue.Get());
+                    WaitIdle(rig);
+                }
+            };
+            step(200.0f);
+            step(200.0f);
+            // the new pose is evaluated while the mesh is written to ...
+            gtav_vtoon::U2RShapeValues newer;
+            newer["body.smile"] = {250.0f, 1.0f};
+            late.Publish("player_zero", newer, lateNatives);
+            late.OnDraw(mesh.indices, mesh.stride, mesh.bytes, lateAddr);
+            late.OnPresent();
+            Sleep(70);  // ... and Inject takes it between the writing window and the binding window (four presents have gone by too: the frame rule alone no longer holds the mesh)
+            for (int quiet = 0; quiet < 4; ++quiet) late.OnPresent();
+            ID3D12CommandList* stale = late.Inject();
+            if (stale) {
+                ID3D12CommandList* lists[] = {stale};
+                rig.queue->ExecuteCommandLists(1, lists);
+                late.Submitted(rig.queue.Get());
+                WaitIdle(rig);
+            }
+            Expect(stale == nullptr, "a mesh not drawn for 70 ms is not written");
+            step(250.0f);  // the mesh is drawn again inside the binding window
+            step(250.0f);
+            const auto lateBytes = readSlice(poolLate.Get());
+            float lateSmile = 0.0f;
+            std::memcpy(&lateSmile, &lateBytes[size_t(8u) * 72u], sizeof(lateSmile));
+            Expect(std::fabs(lateSmile - (8.0f * 0.01f + 0.75f)) < 1e-4f, "the update dropped inside the window between writing and binding comes back whole");
+        }
         Expect(rig.Errors("group_a_final") == 0u, "zero debug layer errors overall");
 
         std::filesystem::remove_all(root);

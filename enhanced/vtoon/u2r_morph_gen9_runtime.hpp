@@ -236,9 +236,12 @@ private:
             for (size_t mesh = 0; mesh < avatar.sidecar.meshes.size(); ++mesh) {
                 Slot& slot = slots_[avatar.firstMesh + mesh];
                 // the request is taken FIRST and the generation read after it: OnDraw raises the generation before it posts the request, so whoever sees the request sees the generation
-                const bool bound = slot.usable && slot.generation.load(std::memory_order_acquire) != 0u;  // a request is only taken once the mesh is bound
-                const uint8_t resyncMode = bound ? slot.resync.exchange(0u, std::memory_order_acq_rel) : 0u;
-                avatar.evalGenerations[mesh] = slot.generation.load(std::memory_order_acquire);
+                const uint64_t genBefore = slot.generation.load(std::memory_order_acquire);
+                const bool takeRequest = slot.usable && genBefore != 0u && SlotWritable(slot, frameStamp);  // a request is only taken while the mesh is bound AND written to, else it waits (audit 66 round 4)
+                const uint8_t resyncMode = takeRequest ? slot.resync.exchange(0u, std::memory_order_acq_rel) : 0u;
+                // a whole rewrite is stamped with the generation read after the request (OnDraw raised it before posting it); a diff keeps the one read before: if a bind came in between,
+                // Inject finds another generation, drops the diff and asks for the whole rewrite
+                avatar.evalGenerations[mesh] = resyncMode == 2u ? slot.generation.load(std::memory_order_acquire) : genBefore;
                 if (resyncMode == 2u) avatar.host->ForceRewrite(mesh);
                 else if (resyncMode == 1u) avatar.host->Invalidate(mesh);
             }
@@ -258,9 +261,13 @@ private:
             }
             for (auto& update : avatar.host->Evaluate(local_.values, clothOffsets, {seconds, clothMoved, active})) {
                 const size_t localMesh = update.mesh;
-                const Slot& slot = slots_[avatar.firstMesh + localMesh];
+                Slot& slot = slots_[avatar.firstMesh + localMesh];
                 const uint64_t meshGen = avatar.evalGenerations[localMesh];
-                if (!slot.usable || !meshGen || !SlotWritable(slot, frameStamp)) continue;
+                if (!slot.usable || !meshGen) continue;
+                if (!SlotWritable(slot, frameStamp)) {  // the host believes it wrote this: the mesh gets the whole image when it is written to again (audit 66 round 4: Opus 1, agy 1)
+                    if (slot.address.load(std::memory_order_acquire) != 0u) RequestResync(slot, 2u);
+                    continue;
+                }
                 update.mesh += avatar.firstMesh;  // from here on a flat mesh index
                 made.push_back({std::move(update), meshGen});
             }
@@ -495,11 +502,13 @@ public:
         const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
         std::vector<u2r_pool_writer::Target> targets(slots_.size());
         std::vector<uint64_t> generations(slots_.size(), 0u);
+        std::vector<char> bound(slots_.size(), 0);  // has a buffer, even if it is not written to at this moment
         {
             std::lock_guard<std::mutex> hold(poolMutex_);
             for (size_t index = 0; index < slots_.size(); ++index) {
                 const bool visible = slots_[index].usable && SlotWritable(slots_[index], frameStamp);
                 generations[index] = slots_[index].generation.load(std::memory_order_acquire);
+                bound[index] = slots_[index].usable && slots_[index].target.pool ? 1 : 0;
                 if (visible && slots_[index].target.pool) targets[index] = slots_[index].target;
             }
         }
@@ -507,7 +516,11 @@ public:
         for (size_t readPos = 0; readPos < carry_.size(); ++readPos) {
             Pending& item = carry_[readPos];
             const size_t mesh = item.update.mesh;
-            if (mesh >= slots_.size() || !targets[mesh].pool) continue;
+            if (mesh >= slots_.size()) continue;
+            if (!targets[mesh].pool) {  // not written to now: the host still believes it was, so ask for the whole image if the mesh has a buffer
+                if (bound[mesh]) RequestResync(slots_[mesh], 2u);
+                continue;
+            }
             if (item.generation != generations[mesh]) {
                 RequestResync(slots_[mesh], 2u);
                 continue;
