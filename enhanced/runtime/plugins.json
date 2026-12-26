@@ -7,16 +7,16 @@
   },
   "files": {
     "VToonTrace.asi": {
-      "sha256": "99935ea8ca38cacd9e8ae70b68f7250b047dbfe4ef2c38de39d55cb11109419f",
+      "sha256": "d15f5076e7671fc30eec54dc29e684bb8c53b979956b42257917bcdc87962d33",
       "size": 1314304
     },
     "GTAVPhysBones.asi": {
-      "sha256": "88fe18618594022eaef6d31e9c06b91167f8001845c5522922c57be7bfb403b4",
+      "sha256": "53f800db9d4f21974843b3cee4243b3d09c93160cb68ce754ea8cd8e997b5c0b",
       "size": 5991936
     }
   },
   "sources": {
-    "enhanced/vtoon": "bc29fb93ef2a46b9ba1d9d6c77393580f3734755",
+    "enhanced/vtoon": "5b41b03f2eaf9df8da457daa515e8c880fbbe84a",
     "enhanced/asi": "b9f6c857f555ffad1ac1f864d7b2386dd61082be",
     "scripts/vtoon_asi": "e7edddedaccca67f5dd9be543a5f3c68a14b5f60",
     "scripts/physbones_asi": "c1d3bdbe328e206a678bcb0f5d5088a4af2d52b2"
