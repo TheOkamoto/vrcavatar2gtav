@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import struct
-from typing import Iterable, List, Sequence
+from typing import Iterable, List, Optional, Sequence
 import zlib
 
 MAGIC = b"U2GV"
@@ -66,8 +66,8 @@ def pack(meshes: Iterable[SidecarMesh]) -> bytes:
     return bytes(out)
 
 
-def unpack(data: bytes, id_limit: int = 0) -> List[SidecarMesh]:
-    """The reader of the tests: refuses what the C++ reader refuses."""
+def unpack(data: bytes, id_limit: Optional[int] = None) -> List[SidecarMesh]:
+    """The reader of the tests: refuses what the C++ reader refuses. `id_limit` None: no limit; 0 (a morph set without vertices): no id but -1 is allowed."""
     if len(data) < 20 or data[:4] != MAGIC:
         raise ValueError("bad magic or too short")
     if struct.unpack_from("<I", data, len(data) - 4)[0] != zlib.crc32(data[:-4]) & 0xFFFFFFFF:
@@ -87,7 +87,7 @@ def unpack(data: bytes, id_limit: int = 0) -> List[SidecarMesh]:
             raise ValueError("truncated mesh data")
         ids = struct.unpack_from(f"<{vertices}i", data, cursor)
         cursor += vertices * 4
-        if min(ids) < -1 or (id_limit and max(ids) >= id_limit):
+        if min(ids) < -1 or (id_limit is not None and max(ids) >= id_limit):
             raise ValueError("vertex id out of range")
         meshes.append(SidecarMesh(indices, stride, ids, data[cursor:cursor + size]))
         cursor += size

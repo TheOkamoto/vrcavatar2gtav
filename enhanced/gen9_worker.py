@@ -242,8 +242,8 @@ def main(job_path: str) -> None:
         if rel.lower() == f"{ped}/{job.get('body_name') or 'uppr_000_u.ydd'}".lower():
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from animator_gen9 import apply_startup_pose
-            apply_startup_pose(gen9, out / rel, sources[rel], ped)
-            runtime_folders.add(sources[rel].parent / "animator_runtime")
+            if apply_startup_pose(gen9, out / rel, sources[rel], ped):  # only a sidecar written NOW is refreshed: an older one was deleted
+                runtime_folders.add(sources[rel].parent / "animator_runtime")
         if job.get("shrink") and rel.lower().endswith(".ytd"):
             shrink_oversized(out / rel, job["shrink"])
         print(f"[WORKER {number}/{len(first_with)}] {rel}", flush=True)

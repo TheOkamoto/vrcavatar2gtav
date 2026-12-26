@@ -58,6 +58,16 @@ class FormatTest(unittest.TestCase):
             sidecar.unpack(data, id_limit=30)
         self.assertEqual(len(sidecar.unpack(data, id_limit=1000)), 1)
 
+    def test_morph_set_without_vertices_allows_no_id_but_minus_one(self):
+        # a limit of 0 once meant "no limit" and switched the check off for a morph file with no vertices (audit 66: Codex 9, agy 16)
+        data = sidecar.pack([make_mesh(57999, 72, 40, 1)])
+        with self.assertRaises(ValueError):
+            sidecar.unpack(data, id_limit=0)
+        mesh = make_mesh(57999, 72, 40, 1)
+        free = sidecar.SidecarMesh(mesh.indices, mesh.stride, [-1] * len(mesh.vertex_ids), mesh.original)
+        self.assertEqual(len(sidecar.unpack(sidecar.pack([free]), id_limit=0)), 1)
+        self.assertEqual(len(sidecar.unpack(data)), 1)  # no limit given: none applied
+
 
 @unittest.skipUnless(READER.is_file(), "the C++ reader test is built by tools/handoff/enhanced/sidecar_test.bat")
 class CrossLanguageTest(unittest.TestCase):

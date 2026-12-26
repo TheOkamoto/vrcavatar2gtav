@@ -738,9 +738,16 @@ def write_journal(path, phase, files, replace=os.replace):
             time.sleep(JOURNAL_RETRY_SECONDS)
 
 
-def read_journal(path):
+def is_simple_name(name):
+    """A file name of ONE folder: no separator, drive or stream, no dot parts, and none of the builder's own bookkeeping names."""
+    return (isinstance(name, str) and bool(name) and name not in (".", "..", JOURNAL_NAME, BUNDLE_MARK) and not any(char in name for char in '/\\:*?"<>|')
+            and not name.endswith((".new", ".old", STALE_SUFFIX)))
+
+
+def read_journal(path, simple_names=False):
     """The journal judged whole before anything is done with it: (phase, [item]) or RuntimeRefused. Names must be files of the run-time folder the
-    builder manages (a journal that names anything else, a path, a duplicate or a value of another type was not written by it)."""
+    builder manages (a journal that names anything else, a path, a duplicate or a value of another type was not written by it). The journal of an
+    Animator bundle folder (`simple_names`) lives beside plain files of that folder, which are not in the list of the game folder."""
     path = Path(path)
     try:
         journal = json.loads(path.read_text("utf-8-sig"))
@@ -749,7 +756,7 @@ def read_journal(path):
         allowed, names, items = set(managed_names()), set(), []
         for item in journal["files"]:
             name = item["name"]
-            if not isinstance(name, str) or name not in allowed or name in names:
+            if not isinstance(name, str) or not (name in allowed or (simple_names and is_simple_name(name))) or name in names:
                 raise ValueError(f"{name!r} is not a file of the run-time folder, or is listed twice")
             if not isinstance(item["existed"], bool) or not isinstance(item["removal"], bool):
                 raise ValueError(f"{name}: existed and removal must be true or false")
@@ -799,7 +806,7 @@ def finished_in_place(root, item):
     return is_the_new_file(target, item)
 
 
-def recover_publication(root, replace=os.replace):
+def recover_publication(root, replace=os.replace, simple_names=False):
     """Finishes or undoes an update of the run-time files that did not end (the process died, or a rollback could not be completed), from the
     journal it left. Judged whole first, and nothing is touched until every file has been judged. While it was staging or swapping, every file
     goes back to what it was: the `.old` back over the new file, a file the update created removed (only when it still is the file the update
@@ -815,7 +822,7 @@ def recover_publication(root, replace=os.replace):
         beside(path, ".new").unlink(missing_ok=True)  # the page a journal was written on when the process died: the builder's own name, nobody else's
     if not path.is_file():
         return "", []
-    phase, items = read_journal(path)
+    phase, items = read_journal(path, simple_names)
     switched = phase == "done" and not all(finished_in_place(root, item) for item in items)
     if switched:
         phase = "swapping"
@@ -969,7 +976,7 @@ def describe_unrecovered(entries):
     return ", ".join(pieces)
 
 
-def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None):
+def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None, simple_names=False):
     """Puts every `source` at its `target` and takes the `removals` away, all or nothing; returns the names changed.
 
     Every new file is first copied beside its target (`.new`), then the swaps go one by one, the old file kept beside it (`.old`) until the end;
@@ -983,7 +990,7 @@ def publish_all(pairs, replace=os.replace, removals=(), warn=None, journal=None)
     all the new files are in place: a process that dies in between leaves what `recover_publication` needs to undo it or finish it. If the last note
     cannot be written the update is undone and fails: it is never reported as done with a journal that would undo it later."""
     if journal is not None and Path(journal).is_file():
-        recover_publication(Path(journal).parent, replace)  # an earlier update that did not end is dealt with first
+        recover_publication(Path(journal).parent, replace, simple_names)  # an earlier update that did not end is dealt with first
     todo = [(Path(source), Path(target)) for source, target in pairs if not same_bytes(source, target)]
     removing = [Path(target) for target in removals if Path(target).is_file()]
     touched = [target for _source, target in todo] + removing
@@ -1298,9 +1305,32 @@ def bundle_source(folder):
     return None
 
 
+BUNDLE_KEEP = ("animator_state.json",)  # the plugin writes it: never the builder's, even if a source folder had one
+
+
+def safe_bundle_name(name):
+    """A name the bundle may hold: a relative path of plain parts with `/` (no drive, stream, root, `..`, backslash), not a bookkeeping or state file."""
+    if not isinstance(name, str) or not name or "\\" in name or ":" in name or name.startswith("/"):
+        return False
+    parts = name.split("/")
+    return all(part not in ("", ".", "..") for part in parts) and parts[-1] not in (JOURNAL_NAME, BUNDLE_MARK, *BUNDLE_KEEP) and not parts[-1].endswith(
+        (".new", ".old", STALE_SUFFIX))
+
+
+def inside_folder(folder, name):
+    """The name stays inside the folder once links and junctions are followed (a junction to a sibling folder is refused)."""
+    base = Path(folder).resolve()
+    try:
+        (base / name).resolve().relative_to(base)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def bundle_names(source):
-    """{name relative to the bundle: file} of everything the bundle holds (the audio folder too)."""
-    return {path.relative_to(source).as_posix(): path for path in sorted(Path(source).rglob("*")) if path.is_file()}
+    """{name relative to the bundle: file} of everything the bundle holds (the audio folder too), without the names `safe_bundle_name` refuses."""
+    return {path.relative_to(source).as_posix(): path for path in sorted(Path(source).rglob("*"))
+            if path.is_file() and safe_bundle_name(path.relative_to(source).as_posix())}
 
 
 def read_bundle_mark(target):
@@ -1308,7 +1338,9 @@ def read_bundle_mark(target):
         names = json.loads((Path(target) / BUNDLE_MARK).read_text("utf-8"))["files"]
     except (OSError, ValueError, KeyError, TypeError):
         return []
-    return [name for name in names if isinstance(name, str) and name and not name.startswith(("/", "\\")) and ".." not in Path(name).parts]
+    if not isinstance(names, list):
+        return []
+    return [name for name in names if safe_bundle_name(name) and inside_folder(target, name)]
 
 
 def swap_in_folders(target, pairs, removals, replace, warn):
@@ -1323,7 +1355,7 @@ def swap_in_folders(target, pairs, removals, replace, warn):
         if folder_pairs:
             folder.mkdir(parents=True, exist_ok=True)
         if folder.is_dir():
-            changed = bool(publish_all(folder_pairs, replace, folder_removals, warn, folder / JOURNAL_NAME)) or changed
+            changed = bool(publish_all(folder_pairs, replace, folder_removals, warn, folder / JOURNAL_NAME, simple_names=True)) or changed
     return changed
 
 
@@ -1350,9 +1382,11 @@ def publish_bundles(root, entries, replace=os.replace, warn=None):
     changed, problems = [], []
     for ped, folder in entries:
         source = bundle_source(folder)
-        if source is None:
-            continue
         try:
+            if source is None:  # this avatar has none: what the builder published for an earlier one in the same ped must not stay (the Animator of another avatar)
+                if remove_bundles(root, [ped], replace, warn):
+                    changed.append(ped)
+                continue
             if publish_bundle(root, ped, source, replace, warn):
                 changed.append(ped)
         except (OSError, ValueError, RuntimeRefused) as failure:

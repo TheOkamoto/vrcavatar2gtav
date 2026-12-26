@@ -39,6 +39,9 @@ def all_geometries(dictionary):
     return [geom for drawable in dictionary.drawables.values() for lod, group in drawable.lods.items() for model in group.models for geom in model.geometries]
 
 
+MAX_INDEX_COUNT = 2 ** 31 - 1  # the index count of a geometry is a 32-bit field
+
+
 def geometry_key(geometry):
     buffer = geometry.vb.buffer
     return (len(geometry.ib.indices), buffer.dtype.itemsize, len(buffer) * buffer.dtype.itemsize)
@@ -48,7 +51,8 @@ def separate_twin_meshes(geometries):
     """The plugin finds a mesh in the game's vertex pool by (index count, stride, bytes), so two meshes with the same three numbers cannot be told apart and would be
     left out of the sidecar: every toggle and shape on them would never be applied (a hidden staff drawn all the same). The k-th mesh of such a group gets k degenerate
     triangles appended (three indices that repeat vertex 0: no area, never drawn), which changes its index count and nothing else. Returns how many meshes were
-    changed; meshes whose index type cannot hold more indices stay twins (write_runtime_sidecar then leaves them out)."""
+    changed; only a mesh whose index count would pass the 32-bit count field of the drawable stays a twin (write_runtime_sidecar then leaves it out): an index
+    of 16 bits limits the vertex NUMBERS to 65535, not how many indices a mesh has."""
     changed = 0
     for _ in range(64):
         groups = {}
@@ -58,7 +62,7 @@ def separate_twin_meshes(geometries):
         for group in groups.values():
             for rank, geometry in enumerate(group[1:], 1):
                 indices = geometry.ib.indices
-                if len(indices) + 3 * rank > numpy.iinfo(indices.dtype).max:
+                if len(indices) + 3 * rank > MAX_INDEX_COUNT:
                     continue
                 geometry.ib.indices = numpy.concatenate([indices, numpy.zeros(3 * rank, dtype=indices.dtype)])
                 changed += 1
@@ -115,7 +119,7 @@ def refresh_runtime_sidecar(gen9, paths, runtime, ped):
     target = Path(runtime) / SIDECAR_NAME
     if not target.is_file():
         return 0, 0
-    final = {}
+    final, repeated = {}, set()
     for path in paths:
         dictionary = gen9.DrawableDictionary.import_rsc(str(path)).result
         for drawable in dictionary.drawables.values():
@@ -123,11 +127,16 @@ def refresh_runtime_sidecar(gen9, paths, runtime, ped):
                 for model in group.models:
                     for geometry in model.geometries:
                         buffer = geometry.vb.buffer
-                        final[(len(geometry.ib.indices), buffer.dtype.itemsize, len(buffer) * buffer.dtype.itemsize)] = buffer.tobytes()
+                        key, data = (len(geometry.ib.indices), buffer.dtype.itemsize, len(buffer) * buffer.dtype.itemsize), buffer.tobytes()
+                        if final.get(key, data) != data:
+                            repeated.add(key)  # two final meshes with this key and different bytes: neither can be the one the sidecar describes
+                        final[key] = data
     kept, refreshed, dropped = [], 0, 0
     for mesh in sidecar.unpack(target.read_bytes()):
         bytes_now = final.get(mesh.key)
-        if bytes_now is None:
+        if bytes_now is None or mesh.key in repeated:
+            if mesh.key in repeated:
+                print(f"[Animator] {ped} a mesh key is shared by final meshes with different bytes: left as converted", flush=True)
             dropped += 1
             continue
         if bytes_now != mesh.original:
@@ -140,15 +149,18 @@ def refresh_runtime_sidecar(gen9, paths, runtime, ped):
 
 
 def apply_startup_pose(gen9, path, source, ped):
+    """Poses the body of `ped`. Returns whether the sidecar of vertices was written (only with the run-time pose): the one of an earlier conversion (another
+    mode, other meshes) is deleted first, so a baked mesh never carries a sidecar whose "original" bytes are already posed and the plugin never poses twice."""
     runtime = source.parent / "animator_runtime"
+    (runtime / SIDECAR_NAME).unlink(missing_ok=True)
     if not (runtime / "u2r_morph.bin").is_file():
-        return
+        return False
     if not (runtime / "animator_manifest.json").is_file():
-        return
+        return False
     exe = Path(__file__).resolve().parents[2] / "staging/enhanced_vtoon/vtoon_animator.exe"
     if not exe.is_file():
         print("[Animator] missing vtoon_animator.exe (enhanced/vtoon/build_animator.bat)", flush=True)
-        return
+        return False
     metadata = json.loads((runtime / "animator_manifest.json").read_text(encoding="utf-8-sig"))
     baked = metadata.get("modular_avatar_summary", {}).get("ndmf_baked", False)
     print(f"[Animator] {ped} NDMF={baked} playable={metadata.get('summary', {}).get('playable_layer_count', 0)} layers", flush=True)
@@ -168,7 +180,7 @@ def apply_startup_pose(gen9, path, source, ped):
                 print(f"[Animator] {ped} {padded} meshes were told apart from identical twins by a degenerate triangle", flush=True)
             write_runtime_sidecar(dictionary, runtime, exe, ped, work)
         print(f"[Animator] {ped} runtime pose: the mesh keeps every vertex and triangle (the plugin poses it)", flush=True)
-        return
+        return True
     geos = [geom for drawable in dictionary.drawables.values() for lod, group in drawable.lods.items()
             if lod.name == "HIGH" for model in group.models for geom in model.geometries]
     if not geos:
@@ -206,3 +218,4 @@ def apply_startup_pose(gen9, path, source, ped):
                 raise ValueError("Animator output does not match the evaluated pose")
         os.replace(tmp,path)
         print(f"[Animator] {ped} hidden triangles={removed} HIGH meshes={len(geos)}", flush=True)
+    return False

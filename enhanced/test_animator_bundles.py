@@ -1,7 +1,10 @@
 """The Animator bundle of each avatar is delivered by the builder to animator_profiles/<ped>/ and leaves with the avatar."""
 
 from pathlib import Path
+from unittest.mock import patch
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 
@@ -71,6 +74,51 @@ class PublishTest(unittest.TestCase):
         self.assertEqual([name for name, _error in problems], ["animator_profiles/player_one"])
         self.assertFalse((self.root / "animator_profiles" / "ig_denise").exists())
 
+    def test_avatar_without_bundle_takes_away_the_bundle_of_the_avatar_replaces(self):
+        runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        (self.target / "animator_state.json").write_text('{"toggles": 1}')
+        bare = Path(self.scratch.name) / "npcs" / "bare_player_one"
+        bare.mkdir(parents=True)
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", bare)])
+        self.assertEqual((changed, problems), (["player_one"], []))
+        self.assertEqual(sorted(path.name for path in self.target.rglob("*") if path.is_file()), ["animator_state.json"])
+
+    def test_journal_left_in_bundle_folder_is_recovered_by_the_next_run_not_refused_for_ever(self):
+        runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        (self.package / "5_rpf_package" / "animator_runtime" / "animator_clips.bin").write_bytes(b"new clips")
+        real = Path.unlink
+
+        def held(path, missing_ok=False):
+            if path.name == "animator_clips.bin.new" and path.exists():
+                raise PermissionError("held")
+            return real(path, missing_ok=missing_ok)
+
+        def swap(old, new):
+            if str(old).endswith("animator_clips.bin.new"):
+                raise PermissionError("held")
+            os.replace(old, new)
+
+        with patch.object(Path, "unlink", held):
+            changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], swap)
+        self.assertEqual((changed, len(problems)), ([], 1))
+        self.assertTrue((self.target / runtime_sync.JOURNAL_NAME).is_file())
+        self.assertEqual(runtime_sync.publish_bundles(self.root, [("player_one", self.package)]), (["player_one"], []))
+        self.assertEqual((self.target / "animator_clips.bin").read_bytes(), b"new clips")
+        self.assertFalse((self.target / runtime_sync.JOURNAL_NAME).exists())
+
+    def test_journal_of_the_game_folder_still_refuses_name_the_builder_does_not_manage(self):
+        journal = {"version": runtime_sync.JOURNAL_VERSION, "phase": "staging",
+                   "files": [{"name": "animator_manifest.json", "existed": False, "removal": False, "size": None, "sha256": None}]}
+        (self.root / runtime_sync.JOURNAL_NAME).write_text(json.dumps(journal))
+        with self.assertRaises(runtime_sync.RuntimeRefused):
+            runtime_sync.recover_publication(self.root)
+
+    def test_state_file_that_source_folder_happens_to_hold_is_never_published(self):
+        (self.package / "5_rpf_package" / "animator_runtime" / "animator_state.json").write_text("{}")
+        runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        self.assertFalse((self.target / "animator_state.json").exists())
+        self.assertNotIn("animator_state.json", json.loads((self.target / runtime_sync.BUNDLE_MARK).read_text())["files"])
+
 
 class RemoveTest(unittest.TestCase):
     def setUp(self):
@@ -107,6 +155,32 @@ class RemoveTest(unittest.TestCase):
         runtime_sync.remove_bundles(self.root, ["player_one"])
         self.assertTrue(outside.is_file())
         self.assertFalse((self.target / "animator_manifest.json").exists())
+
+    def test_list_with_drive_stream_or_list_of_the_wrong_type_removes_nothing_outside(self):
+        outside = self.root / "fora.txt"
+        outside.write_text("keep")
+        mark = self.target / runtime_sync.BUNDLE_MARK
+        mark.write_text(json.dumps({"files": [f"{self.root.drive}/{outside.relative_to(self.root.anchor).as_posix()}", f"{self.root.drive}fora.txt", "a:b", "audio\\hit.wav"]}))
+        self.assertEqual(runtime_sync.read_bundle_mark(self.target), [])
+        mark.write_text(json.dumps({"files": {"animator_manifest.json": 1}}))
+        self.assertEqual(runtime_sync.read_bundle_mark(self.target), [])
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertTrue(outside.is_file())
+
+    def test_junction_to_folder_outside_the_ped_folder_is_not_followed(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "hit.wav").write_text("not ours")
+        shutil_audio = self.target / "audio"
+        for child in list(shutil_audio.iterdir()):
+            child.unlink()
+        shutil_audio.rmdir()
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(shutil_audio), str(elsewhere)], capture_output=True)
+        if result.returncode != 0:
+            self.skipTest("a junction could not be made here")
+        self.assertEqual(runtime_sync.read_bundle_mark(self.target).count("audio/hit.wav"), 0)
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertTrue((elsewhere / "hit.wav").is_file())
 
 
 class BuilderWiringTest(unittest.TestCase):

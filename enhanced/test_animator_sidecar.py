@@ -192,12 +192,15 @@ class RuntimeSidecarTest(unittest.TestCase):
             self.assertEqual(geometry_.vb.buffer.tobytes(), old_bytes)  # only the index buffer changes
         self.assertTrue(all(int(value) == 0 for value in twins[1].ib.indices[90:]))  # the appended triangles repeat vertex 0: no area
 
-    def test_twin_meshes_stay_twins_when_the_index_type_cannot_hold_more(self):
-        full = geometry(40, 90, 1)
-        full.ib.indices = numpy.zeros(65535, dtype=numpy.uint16)
-        other = geometry(40, 90, 2)
-        other.ib.indices = numpy.zeros(65535, dtype=numpy.uint16)
-        self.assertEqual(animator_gen9.separate_twin_meshes([full, other]), 0)
+    def test_twin_meshes_with_more_indices_than_sixteen_bit_index_can_name_are_still_told_apart(self):
+        # a 16-bit index limits the vertex NUMBERS to 65535, not how many indices a mesh has: 70000 indices of uint16 are a valid mesh
+        first = geometry(40, 90, 1)
+        first.ib.indices = numpy.zeros(70000, dtype=numpy.uint16)
+        second = geometry(40, 90, 2)
+        second.ib.indices = numpy.zeros(70000, dtype=numpy.uint16)
+        self.assertEqual(animator_gen9.separate_twin_meshes([first, second]), 1)
+        self.assertEqual(len(second.ib.indices), 70003)
+        self.assertNotEqual(animator_gen9.geometry_key(first), animator_gen9.geometry_key(second))
 
     def test_runtime_pose_writes_the_drawable_again_only_to_tell_twin_meshes_apart(self):
         dictionary = fake_dictionary(("HIGH", [geometry(40, 90, 1), geometry(40, 90, 2), geometry(10, 12, 3)]))
@@ -236,6 +239,35 @@ class RuntimeSidecarTest(unittest.TestCase):
             keys = [mesh.key for mesh in sidecar.unpack((runtime / "u2r_gen9_vertices.bin").read_bytes())]
         self.assertEqual(len(keys), 3)  # every mesh is in the sidecar, none left out as a twin
         self.assertEqual(len(set(keys)), 3)
+
+
+    def test_baked_conversion_deletes_the_sidecar_earlier_run_time_conversion_left(self):
+        # with the sidecar kept, refresh_runtime_sidecar would turn the "originals" into bytes that are already posed and the plugin would pose them twice
+        dictionary = fake_dictionary(("HIGH", [geometry(40, 90, 1)]))
+        gen9, _exported = fake_gen9(dictionary)
+        with tempfile.TemporaryDirectory() as folder:
+            source, runtime, exe = self.prepare(folder)
+            (runtime / "u2r_gen9_vertices.bin").write_bytes(b"left by an earlier conversion")
+            fake_root = Path(folder) / "repo" / "enhanced"  # a tree without staging/enhanced_vtoon/vtoon_animator.exe: the conversion stops after the clean-up
+            with mock.patch.dict(os.environ, {animator_gen9.RUNTIME_POSE_ENV: ""}), mock.patch.object(animator_gen9, "__file__", str(fake_root / "animator_gen9.py")):
+                self.assertFalse(animator_gen9.apply_startup_pose(gen9, source, source, "player_one"))
+            self.assertFalse((runtime / "u2r_gen9_vertices.bin").exists())
+
+    def test_worker_only_refreshes_sidecar_written_by_this_conversion(self):
+        text = (HERE / "gen9_worker.py").read_text(encoding="utf-8")
+        self.assertIn("if apply_startup_pose(gen9, out / rel, sources[rel], ped):", text)
+        self.assertIn("runtime_folders.add(", text[text.index("if apply_startup_pose("):text.index("if job.get(\"shrink\")")])
+
+    def test_refresh_drops_key_that_two_final_meshes_share_with_different_bytes(self):
+        dictionary = fake_dictionary(("HIGH", [geometry(40, 90, 1)]))
+        with tempfile.TemporaryDirectory() as folder:
+            runtime, _calls = self.run_pose(folder, dictionary)
+            twin = geometry(40, 90, 9)  # the same three numbers as the sidecar mesh, other bytes, in another drawable file
+            final = fake_dictionary(("HIGH", [geometry(40, 90, 1), twin]))
+            gen9, _exported = fake_gen9(final)
+            refreshed, dropped = animator_gen9.refresh_runtime_sidecar(gen9, [Path(folder) / "a.ydd"], runtime, "player_one")
+            kept = sidecar.unpack((runtime / "u2r_gen9_vertices.bin").read_bytes())
+        self.assertEqual((refreshed, dropped, len(kept)), (0, 1, 0))  # neither candidate can be the one the sidecar describes
 
 
 if __name__ == "__main__":
