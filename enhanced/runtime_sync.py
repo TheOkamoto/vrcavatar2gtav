@@ -719,15 +719,32 @@ JOURNAL_VERSION = 1
 JOURNAL_RETRIES, JOURNAL_RETRY_SECONDS = 20, 0.5  # an antivirus that holds the journal for a moment is waited for, as the swaps of the files are
 
 
+def clear_name(path):
+    """Takes away whatever is at `path` without following it: a file, a symlink, or a junction/empty folder (only the link goes, never what it leads to)."""
+    path = Path(path)
+    try:
+        path.unlink(missing_ok=True)
+    except (PermissionError, IsADirectoryError):
+        os.rmdir(path)
+
+
+def write_fresh_text(path, text, durable=False):
+    """Writes `text` at `path` as a NEW file (exclusive creation after clearing the name): a link left at the name of a temporary cannot make the write truncate another
+    file (audit 66 final: Codex 3)."""
+    clear_name(path)
+    with open(path, "x", encoding="utf8") as stream:
+        stream.write(text)
+        if durable:
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
 def write_journal(path, phase, files, replace=os.replace):
     """The journal of an update, on the disk before the first file is touched: {"version", "phase": "staging" | "swapping" | "done", "files": [{name,
     existed, removal, size, sha256}]} where `name` is a file of the run-time folder (the journal lives in it), `size` and `sha256` those of the new file
     (None for a removal). Written beside the journal and put in place like the swaps are, waiting out a lock of a moment."""
     temporary = Path(path).with_name(Path(path).name + ".new")
-    with temporary.open("w", encoding="utf8") as stream:
-        json.dump({"version": JOURNAL_VERSION, "phase": phase, "files": files}, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
+    write_fresh_text(temporary, json.dumps({"version": JOURNAL_VERSION, "phase": phase, "files": files}), durable=True)
     for attempt in range(JOURNAL_RETRIES):
         try:
             replace(temporary, path)
@@ -1390,7 +1407,7 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
     def write_mark(names):
         target.mkdir(parents=True, exist_ok=True)
         scratch = beside(mark, ".new")
-        scratch.write_text(json.dumps({"files": sorted(names)}, indent=1), "utf-8")
+        write_fresh_text(scratch, json.dumps({"files": sorted(names)}, indent=1))
         replace(scratch, mark)
 
     fresh = {name for name in files if name not in old and not (target / name).exists()}  # a file that is already there may be the user's: only what we are about to create is claimed
@@ -1401,14 +1418,21 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
         changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name.lower() not in wanted],
                                   replace, warn)
     except BaseException:  # also RuntimeRefused: it is raised before any write too, and what stayed behind (same bytes as ours) is claimed by the reconciliation below
-        # the mark goes back to what it was plus what really got published (a folder finished before the next one failed, a file that stayed because the undo could not
-        # put it back); a name that was only an intention must not stay claimed, or a file the user puts there later would be removed by a restore (audit 66, Codex 3)
-        published = {name for name, path in files.items() if (target / name).is_file() and same_bytes(path, target / name)}
-        keep = set(old) | (published & fresh)
-        if keep:
-            write_mark(keep)
-        else:
-            mark.unlink(missing_ok=True)
+        # the mark goes back to what it was minus what a finished folder already removed, plus what really got published (a folder finished before the next one failed, a file
+        # that stayed because the undo could not put it back); a name that was only an intention, or a file already removed, must not stay claimed, or a file the user puts
+        # there later would be removed by a restore (audit 66, Codex 3, and the final confirmation 1)
+        def same(path, other):
+            try:
+                return path.is_file() and same_bytes(path, other)
+            except OSError:  # held by somebody: it is not claimed
+                return False
+
+        keep = {name for name in old if (target / name).exists()} | {name for name, path in files.items() if name in fresh and same(target / name, path)}
+        with contextlib.suppress(OSError):  # the original error is the one that matters
+            if keep:
+                write_mark(keep)
+            else:
+                mark.unlink(missing_ok=True)
         raise
     if sorted(files) != sorted(old):
         write_mark(files)

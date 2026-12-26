@@ -278,6 +278,64 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertTrue(any(path.name.lower() == "hit.wav" for path in (self.target / "audio").iterdir()))  # the sound is still there under whichever case
 
+    def test_file_removed_by_finished_folder_is_not_claimed_when_the_next_folder_fails(self):
+        # audit 66 final confirmation (Codex 1A): the morph of the old bundle goes with the first folder, the audio folder fails, and the user then puts their own file there
+        runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        runtime = self.package / "5_rpf_package" / "animator_runtime"
+        (runtime / "u2r_morph.bin").unlink()
+        (runtime / "audio" / "hit.wav").write_bytes(b"a new sound")
+
+        def fail_on_audio(old, new):
+            if Path(new).name == "hit.wav":
+                raise OSError("antivirus")
+            os.replace(old, new)
+
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], fail_on_audio)
+        self.assertEqual(len(problems), 1)
+        self.assertFalse((self.target / "u2r_morph.bin").exists())  # the finished folder did remove it
+        self.assertNotIn("u2r_morph.bin", runtime_sync.read_bundle_mark(self.target))  # so it is not ours any more
+        mine = self.target / "u2r_morph.bin"
+        mine.write_bytes(b"the user's own file")
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(mine.read_bytes(), b"the user's own file")
+
+    def test_reconciliation_that_cannot_compare_file_claims_only_what_is_certain(self):
+        # audit 66 final confirmation (Codex 1B): a file held by somebody must not make the reconciliation raise instead of the real error
+        runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        (self.package / "5_rpf_package" / "animator_runtime" / "audio" / "hit.wav").write_bytes(b"changed")
+        armed = []
+        real = runtime_sync.same_bytes
+
+        def fail_on_audio(old, new):
+            if Path(new).name == "hit.wav":
+                armed.append(True)
+                raise OSError("antivirus")
+            os.replace(old, new)
+
+        def held(source, target):
+            if armed:
+                raise OSError("held by somebody")
+            return real(source, target)
+
+        with patch.object(runtime_sync, "same_bytes", held):
+            changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], fail_on_audio)
+        self.assertEqual((changed, len(problems)), ([], 1))
+        self.assertIn("animator_manifest.json", runtime_sync.read_bundle_mark(self.target))  # what the old mark had and still exists stays claimed
+
+    def test_temporary_of_the_mark_that_is_link_is_replaced_never_followed(self):
+        # audit 66 final confirmation (Codex 3): a link left at the name of a temporary must not make the write truncate another file
+        self.target.mkdir(parents=True)
+        decoy = self.root / "decoy.txt"
+        decoy.write_text("not ours")
+        try:
+            os.symlink(decoy, self.target / (runtime_sync.BUNDLE_MARK + ".new"))
+        except (OSError, NotImplementedError):
+            self.skipTest("a symbolic link could not be made here")
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        self.assertEqual(problems, [])
+        self.assertEqual(decoy.read_text(), "not ours")
+        self.assertIn("animator_manifest.json", runtime_sync.read_bundle_mark(self.target))
+
 
 class RemoveTest(unittest.TestCase):
     def setUp(self):
