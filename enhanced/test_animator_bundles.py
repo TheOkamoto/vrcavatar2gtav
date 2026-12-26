@@ -119,6 +119,51 @@ class PublishTest(unittest.TestCase):
         self.assertFalse((self.target / "animator_state.json").exists())
         self.assertNotIn("animator_state.json", json.loads((self.target / runtime_sync.BUNDLE_MARK).read_text())["files"])
 
+    def test_first_publication_that_dies_half_way_leaves_mark_the_next_avatar_can_use(self):
+        replace_calls = []
+
+        def dying_replace(old, new):
+            replace_calls.append(Path(new).name)
+            if Path(new).name == "u2r_morph.bin":  # the second file of the folder: the process "dies" here
+                raise OSError("killed")
+            os.replace(old, new)
+
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], dying_replace)
+        self.assertEqual(changed, [])
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(replace_calls and replace_calls[0] == runtime_sync.BUNDLE_MARK)  # the mark went first
+        bare = Path(self.scratch.name) / "npcs" / "bare_player_one"
+        bare.mkdir(parents=True)
+        runtime_sync.publish_bundles(self.root, [("player_one", bare)])  # a different avatar without bundle takes whatever the dead one left
+        self.assertFalse((self.target / "animator_manifest.json").exists())
+
+    def test_publication_goes_through_the_replace_function_given_and_never_through_junction(self):
+        seen = []
+
+        def tracked(old, new):
+            seen.append(Path(new).name)
+            os.replace(old, new)
+
+        runtime_sync.publish_bundles(self.root, [("player_one", self.package)], tracked)
+        self.assertIn(runtime_sync.BUNDLE_MARK, seen)
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "hit.wav").write_text("not ours")
+        audio = self.target / "audio"
+        for child in list(audio.iterdir()):
+            child.unlink()
+        audio.rmdir()
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(audio), str(elsewhere)], capture_output=True)
+        if result.returncode != 0:
+            self.skipTest("a junction could not be made here")
+        (self.package / "5_rpf_package" / "animator_runtime" / "audio" / "hit.wav").write_bytes(b"new sound")
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        self.assertEqual(len(problems), 1)
+        self.assertEqual((elsewhere / "hit.wav").read_text(), "not ours")
+
+    def test_journal_naming_the_state_file_is_refused(self):
+        self.assertFalse(runtime_sync.is_simple_name("animator_state.json"))
+
 
 class RemoveTest(unittest.TestCase):
     def setUp(self):

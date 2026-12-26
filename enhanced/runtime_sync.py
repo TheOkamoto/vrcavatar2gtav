@@ -740,7 +740,7 @@ def write_journal(path, phase, files, replace=os.replace):
 
 def is_simple_name(name):
     """A file name of ONE folder: no separator, drive or stream, no dot parts, and none of the builder's own bookkeeping names."""
-    return (isinstance(name, str) and bool(name) and name not in (".", "..", JOURNAL_NAME, BUNDLE_MARK) and not any(char in name for char in '/\\:*?"<>|')
+    return (isinstance(name, str) and bool(name) and name not in (".", "..", JOURNAL_NAME, BUNDLE_MARK, *BUNDLE_KEEP) and not any(char in name for char in '/\\:*?"<>|')
             and not name.endswith((".new", ".old", STALE_SUFFIX)))
 
 
@@ -1361,17 +1361,28 @@ def swap_in_folders(target, pairs, removals, replace, warn):
 
 def publish_bundle(root, ped, source, replace=os.replace, warn=None):
     """Puts the bundle of `ped` in <root>/animator_profiles/<ped>/: every folder all or nothing, the files of an older bundle that this one no longer has
-    taken away, and the names written down last in BUNDLE_MARK (what a later run or a restore may remove). Returns whether anything changed."""
+    taken away, and the names written down last in BUNDLE_MARK (what a later run or a restore may remove). The mark is also written BEFORE the swaps with the names of
+    both bundles, so a publication that dies half way leaves files that the next avatar of the ped can still remove. Returns whether anything changed."""
     target = Path(root) / BUNDLE_DIR / ped
     files = bundle_names(source)
+    outside = [name for name in files if not inside_folder(target, name)]
+    if outside:  # a junction in the folder of the ped would make the swap replace a file somewhere else
+        raise ValueError(f"{outside[0]}: the folder leads outside {target}")
     old = read_bundle_mark(target)
+    mark = target / BUNDLE_MARK
+
+    def write_mark(names):
+        target.mkdir(parents=True, exist_ok=True)
+        scratch = beside(mark, ".new")
+        scratch.write_text(json.dumps({"files": sorted(names)}, indent=1), "utf-8")
+        replace(scratch, mark)
+
+    if set(files) - set(old):
+        write_mark(set(old) | set(files))
     changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name not in files],
                               replace, warn)
     if sorted(files) != sorted(old):
-        mark = target / BUNDLE_MARK
-        scratch = beside(mark, ".new")
-        scratch.write_text(json.dumps({"files": sorted(files)}, indent=1), "utf-8")
-        os.replace(scratch, mark)
+        write_mark(files)
         changed = True
     return changed
 
