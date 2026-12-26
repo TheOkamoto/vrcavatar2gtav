@@ -192,6 +192,47 @@ class RuntimeSidecarTest(unittest.TestCase):
             self.assertEqual(geometry_.vb.buffer.tobytes(), old_bytes)  # only the index buffer changes
         self.assertTrue(all(int(value) == 0 for value in twins[1].ib.indices[90:]))  # the appended triangles repeat vertex 0: no area
 
+    def neighbour_sidecar(self, base, name, meshes, folder="5_rpf_package"):
+        runtime = Path(base) / name / folder / "animator_runtime"
+        runtime.mkdir(parents=True)
+        (runtime / animator_gen9.SIDECAR_NAME).write_bytes(sidecar.pack([sidecar.SidecarMesh(indices, 72, [0] * count, bytes(count * 72)) for indices, count in meshes]))
+        return runtime
+
+    def test_mesh_with_the_key_another_avatar_holds_is_told_apart(self):
+        # audit 66 final (Opus 1): the plugin finds a mesh by its key in the whole game, so a key two avatars share would leave both unposed
+        first, second, free = geometry(40, 90, 1), geometry(40, 90, 2), geometry(10, 12, 3)
+        taken = {animator_gen9.geometry_key(first)}
+        changed = animator_gen9.separate_twin_meshes([first, second, free], taken)
+        keys = [animator_gen9.geometry_key(item) for item in (first, second, free)]
+        self.assertEqual(len(set(keys)), 3)
+        self.assertFalse(taken.intersection(keys))  # none of the meshes of this avatar keeps a key another avatar has
+        self.assertEqual(len(free.ib.indices), 12)  # a mesh with a free key is left alone
+        self.assertGreaterEqual(changed, 2)
+
+    def test_key_taken_again_after_the_move_is_moved_again(self):
+        mesh = geometry(40, 90, 1)
+        taken = {(90, 72, 40 * 72), (93, 72, 40 * 72), (96, 72, 40 * 72)}
+        animator_gen9.separate_twin_meshes([mesh], taken)
+        self.assertEqual(len(mesh.ib.indices), 99)
+
+    def test_neighbour_packages_give_the_keys_other_avatars_hold(self):
+        with tempfile.TemporaryDirectory() as base:
+            own = Path(base) / "ig_own" / "5_rpf_package" / "animator_runtime"
+            own.mkdir(parents=True)
+            (own / animator_gen9.SIDECAR_NAME).write_bytes(sidecar.pack([sidecar.SidecarMesh(5, 72, [0] * 4, bytes(4 * 72))]))
+            self.neighbour_sidecar(base, "ig_other", [(90, 40)])
+            self.neighbour_sidecar(base, "ig_flat", [(12, 10)], folder="")  # the bundle right under the avatar folder is read too
+            (Path(base) / "ig_broken" / "5_rpf_package" / "animator_runtime").mkdir(parents=True)
+            (Path(base) / "ig_broken" / "5_rpf_package" / "animator_runtime" / animator_gen9.SIDECAR_NAME).write_bytes(b"not a sidecar")
+            taken = animator_gen9.other_avatar_keys(own, "ig_own")
+            self.assertEqual(taken, {(90, 72, 40 * 72), (12, 72, 10 * 72)})  # not its own meshes, not the broken file
+
+    def test_runtime_pose_asks_the_neighbours_for_their_keys_before_writing_the_sidecar(self):
+        text = (HERE / "animator_gen9.py").read_text(encoding="utf-8")
+        body = text[text.index("def apply_startup_pose"):]
+        self.assertLess(body.index("other_avatar_keys(runtime, ped)"), body.index("separate_twin_meshes(all_geometries(dictionary), taken)"))
+        self.assertLess(body.index("separate_twin_meshes(all_geometries(dictionary), taken)"), body.index("write_runtime_sidecar(dictionary, runtime, exe, ped, work)"))
+
     def test_twin_meshes_with_more_indices_than_sixteen_bit_index_can_name_are_still_told_apart(self):
         # a 16-bit index limits the vertex NUMBERS to 65535, not how many indices a mesh has: 70000 indices of uint16 are a valid mesh
         first = geometry(40, 90, 1)

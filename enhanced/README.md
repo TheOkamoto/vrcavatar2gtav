@@ -14,7 +14,7 @@ O Enhanced está em desenvolvimento. Os testes usam o modo história com OpenRPF
 | Builder | Pipeline Unity e Blender original | Mesmos argumentos de CLI e barra em PT, EN e JA. Cadastro separado em enhanced_build e saída automática do CMD em 10 s |
 | Texturas | Atlas 8K utilizável | 4K BC3 com mips. 8K adiado por falha visual |
 | Rosto e franja | Transferência de luz da superfície opaca vizinha | Aproximação por horário e ambiente. Ainda há diferenças de exposição e cor |
-| Animator | Camadas e controles em tempo real | NDMF, Modular Avatar e FX avaliados na pose inicial das malhas HIGH. Menus e troca dinâmica pendentes |
+| Animator | Camadas e controles em tempo real | NDMF, Modular Avatar e FX avaliados em tempo de execução pelo plugin (M2, ligado por padrão): blendshapes, partes ligáveis, laços e cloth. O menu de expressões ainda está pendente |
 | Física | Runtime de PhysBones do Legacy | Builder exporta os dados. A simulação completa no jogo ainda não foi validada |
 
 ### Instalação de teste
@@ -40,7 +40,7 @@ The common builder keeps the Enhanced registry and intermediate assets under
 `<project_root>/enhanced_build`. Use a new NDMF export whose referenced assets still exist.
 Run `enhanced\vtoon\build_animator.bat` before conversion for startup pose evaluation.
 The optional `animator_runtime/startup_parameters.txt` takes one NAME=VALUE per line.
-This applies one initial pose to HIGH meshes. Live menu changes are still pending.
+By default the mesh keeps every vertex and triangle and the plugin poses it while you play (the M2: `u2r_host = 1` and `m2_morph = 1` in `VToonTrace.ini`, both on by default): blendshapes, toggles of parts, looping parts and the cloth. The builder converts every avatar for it, and tells the meshes of an avatar apart from those of the others (a key two installed avatars share would leave both unposed; the install warns if one still does). With `U2R_RUNTIME_POSE=0` and `m2_morph = 0` the initial pose is baked into the HIGH meshes instead (`startup_parameters.txt` only counts then). The menu of expressions is still pending.
 For compatible meshes the Gen9 worker also writes a per-character draw filter in
 `5_rpf_package/VToonTrace.txt`. Regenerate it after changing the mesh or Animator.
 After the archives are installed the builder also brings the run-time files to the game folder (the folder that holds `mods`, or

@@ -38,8 +38,8 @@ class HostWiringTest(unittest.TestCase):
         self.assertIn("vtoon_gen9::frame.load()", HOST)  # the host says in its log whether the scene script is alive
 
     def test_host_logs_to_its_own_file_and_only_on_change(self):
-        self.assertIn("if (summary != lastSummary)", HOST)
-        self.assertIn("if (shapes != lastShapes)", HOST)
+        self.assertIn("if (summary != lastSummary && logged < kMaxLayerLines)", HOST)
+        self.assertIn("if (shapes != lastShapes && logged < kMaxLayerLines)", HOST)
         self.assertIn('folder + L"VToonTrace_u2r.log"', PLUGIN)
 
     def test_long_frames_do_not_advance_the_layers_by_that_much(self):

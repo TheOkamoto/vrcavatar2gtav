@@ -53,6 +53,7 @@ struct Avatar {
     std::vector<uint64_t> evalGenerations;  // generation snapshot per mesh taken at the start of EvaluateFrame
     std::vector<float> restCloth;           // zero offsets per avatar vertex: the mesh without cloth, for when the avatar stops being the active one
     bool clothApplied = false;              // the pool holds a simulated cloth of this avatar
+    bool clothStarted = false;              // the solver of this avatar was fed (its first result may not have come back yet)
 };
 
 class Runtime {
@@ -95,6 +96,7 @@ public:
                     slots_[taken->second].usable = false;  // the first one too: its bytes would land in the mesh of the other (audit 66: Opus 2, agy 4, Codex 7)
                     Say("m2: the mesh key %u/%u/%u of %s is also in another avatar: neither is written", key.indices, key.stride, key.bytes, ped.c_str());
                     slots_.emplace_back();
+                    slots_.back().rangeBytes = key.bytes;  // known by its key and its size: where it is drawn is remembered (OnDraw)
                     continue;
                 }
                 if (source.bytes > kSlotBytes) {  // one mesh is written as one update: it has to fit the upload slot
@@ -103,6 +105,7 @@ public:
                     byKey_[key] = slots_.size();  // still known by its key: when the game draws it, whoever was bound to those bytes lets go of them
                     wanted_[key.indices & 0xFFFFu] = 1;
                     slots_.emplace_back();
+                    slots_.back().rangeBytes = key.bytes;
                     continue;
                 }
                 byKey_[key] = slots_.size();
@@ -236,7 +239,13 @@ private:
         std::vector<Pending> made;
         for (size_t index = 0; index < avatars_.size(); ++index) {
             Avatar& avatar = *avatars_[index];
-            if (!AvatarVisible(avatar, frameStamp)) continue;
+            if (!AvatarVisible(avatar, frameStamp)) {
+                if (avatar.clothStarted && avatar.ped != local_.activePed) {  // it stops being the active avatar while none of its meshes is drawn: the solver starts clean when it is the active one again (Codex 7)
+                    avatar.cloth.Advance(avatar.set.cloths, std::vector<char>(), avatar.model, gtav_vtoon::U2RClothPose{}, 0, 1.0, avatar.set.vertexCount);
+                    avatar.clothStarted = false;
+                }
+                continue;
+            }
             for (size_t mesh = 0; mesh < avatar.sidecar.meshes.size(); ++mesh) {
                 Slot& slot = slots_[avatar.firstMesh + mesh];
                 // the request is taken FIRST and the generation read after it: OnDraw raises the generation before it posts the request, so whoever sees the request sees the generation
@@ -254,14 +263,18 @@ private:
             bool clothMoved = false;
             if (active && cloth_ && !avatar.set.cloths.empty()) {
                 clothMoved = FeedCloth(avatar, local_.cloth, clothOffsets, counter.QuadPart, static_cast<double>(frequency.QuadPart));
+                avatar.clothStarted = true;
                 if (clothOffsets) avatar.clothApplied = true;
-            } else if (!active && avatar.clothApplied) {
+            } else if (!active && (avatar.clothApplied || avatar.clothStarted)) {
                 // it stops being the avatar the cloth is fed for (the Legacy keeps a solver per avatar, here only the active one runs): its mesh gets the shape it has without the
                 // cloth, once, instead of staying frozen in the last simulated one (audit 66: agy 10, Codex 15)
-                if (avatar.restCloth.empty()) avatar.restCloth.assign(static_cast<size_t>(avatar.set.vertexCount) * 3u, 0.0f);
-                clothOffsets = &avatar.restCloth;
-                clothMoved = true;
-                avatar.clothApplied = false;
+                if (avatar.clothApplied) {
+                    if (avatar.restCloth.empty()) avatar.restCloth.assign(static_cast<size_t>(avatar.set.vertexCount) * 3u, 0.0f);
+                    clothOffsets = &avatar.restCloth;
+                    clothMoved = true;
+                    avatar.clothApplied = false;
+                }
+                avatar.clothStarted = false;
                 avatar.cloth.Advance(avatar.set.cloths, std::vector<char>(), avatar.model, gtav_vtoon::U2RClothPose{}, 0, 1.0, avatar.set.vertexCount);  // a pose of no model: the solver is stopped and starts clean when the avatar is the active one again (audit 66: agy 4)
             }
             for (auto& update : avatar.host->Evaluate(local_.values, clothOffsets, {seconds, clothMoved, active})) {
@@ -367,7 +380,8 @@ public:
         Microsoft::WRL::ComPtr<ID3D12Resource> oldPool;
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> overlapped;  // released outside the mutex
         {
-            std::lock_guard<std::mutex> hold(poolMutex_);
+            std::unique_lock<std::mutex> hold(poolMutex_);
+            WaitForSubmission(hold);  // a list that was checked and not yet submitted must not meet the new owner of its bytes (audit 66 final: Codex 3)
             if (!cameBack && slot.address.load(std::memory_order_relaxed) == address) return;
             for (Pool& pool : pools_) {
                 if (address < pool.address || bytes > pool.size || address - pool.address > pool.size - bytes) continue;
@@ -381,6 +395,7 @@ public:
                 foundOffset = address - pool.address;
                 bound = true;
                 UnbindOverlappingLocked(pool.resource.Get(), foundOffset, bytes, found->second, overlapped);  // the game reuses the range of a mesh it stopped drawing
+                ForgetUnwrittenOverlappingLocked(address, bytes, found->second);  // and the mesh nobody writes that was drawn there is not "already known at this address" when it comes back (Codex 2, Opus 3)
                 break;
             }
             if (!bound) {  // an address no buffer we know contains: the old target must not go on being written; the address stays 0 so the next draw looks again (the buffer may arrive later)
@@ -417,9 +432,32 @@ public:
             }
         }
     }
+    // The meshes nobody writes (an ambiguous key, one too large) remember the address they were drawn at, so that a mesh that stays put costs one comparison per draw. When a
+    // mesh we write is bound over that address the memory is wrong: the next draw of the unwritten mesh must look again and free the range.
+    void ForgetUnwrittenOverlappingLocked(uint64_t address, uint64_t bytes, size_t except) {
+        for (size_t index = 0; index < slots_.size(); ++index) {
+            Slot& other = slots_[index];
+            if (index == except || other.usable) continue;
+            const uint64_t where = other.address.load(std::memory_order_relaxed);
+            if (where && where < address + bytes && address < where + other.rangeBytes) other.address.store(0u, std::memory_order_relaxed);
+        }
+    }
+    // The list Inject handed out is between its last check and its submission (Submitted): rebinding a range now could put its copies on the bytes of another mesh. A bind waits
+    // for it, a few milliseconds at most (`hold` is let go while it waits: nothing else needs the pools for that long, and the list may need the thread to go on).
+    void WaitForSubmission(std::unique_lock<std::mutex>& hold) {
+        if (!listInFlight_.load(std::memory_order_acquire) || injectThread_.load(std::memory_order_relaxed) == GetCurrentThreadId()) return;
+        const auto begin = std::chrono::steady_clock::now();
+        while (listInFlight_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(submitWaitMillis_.load(std::memory_order_relaxed))) {
+            hold.unlock();
+            std::this_thread::yield();
+            hold.lock();
+        }
+    }
+    void SetSubmitWaitMillis(unsigned millis) { submitWaitMillis_.store(millis, std::memory_order_relaxed); }  // for the test
     void ReleaseRange(uint64_t address, uint64_t bytes) {
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> released;  // let go outside the mutex
-        std::lock_guard<std::mutex> hold(poolMutex_);
+        std::unique_lock<std::mutex> hold(poolMutex_);
+        WaitForSubmission(hold);
         for (Pool& pool : pools_) {
             if (address < pool.address || bytes > pool.size || address - pool.address > pool.size - bytes) continue;
             UnbindOverlappingLocked(pool.resource.Get(), address - pool.address, bytes, SIZE_MAX, released);
@@ -590,6 +628,10 @@ public:
                         RequestResync(slots_[mesh], 2u);
                     }
                 }
+                if (!stale) {  // set under the same lock as the check: a bind that gets the lock after it sees the list in flight and waits for Submitted
+                    injectThread_.store(GetCurrentThreadId(), std::memory_order_relaxed);
+                    listInFlight_.store(true, std::memory_order_release);
+                }
             }
             if (stale) {
                 writer_.Abandon();
@@ -618,6 +660,7 @@ public:
         return list;
     }
     void Submitted(ID3D12CommandQueue* queue) {
+        listInFlight_.store(false, std::memory_order_release);  // the list is on the queue (or never will be): the binds that waited go on
         if (!writer_.Submitted(queue)) {
             carry_.clear();
             carryMirror_.store(0, std::memory_order_relaxed);
@@ -887,6 +930,9 @@ private:
     uint64_t published_ = 0;
     std::atomic<uint64_t> presentCalls_{0};
     std::mutex injectMutex_;                                   // Inject .. Submitted: see Inject
+    std::atomic<bool> listInFlight_{false};                    // between the last check of Inject and Submitted
+    std::atomic<DWORD> injectThread_{0};                       // the thread that holds that list (it never waits for itself)
+    std::atomic<unsigned> submitWaitMillis_{3};                // the longest a bind waits for it
     std::mutex presentMutex_;                                  // one thread inside the evaluation of a frame at a time (OnPresent, OnPresentHook)
     std::atomic<uint64_t> presentContended_{0};
     std::atomic<uint32_t> presentFailures_{0};                // presents that found it busy

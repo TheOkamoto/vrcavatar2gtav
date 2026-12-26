@@ -285,7 +285,7 @@ DWORD WINAPI RunBody(void* module) {
     }
     HMODULE shv{};
     for (int tries = 0; tries < 600 && !(shv = GetModuleHandleW(L"ScriptHookV.dll")); ++tries) Sleep(100);
-    if (!shv) { fclose(log); return 0; }
+    if (!shv) { std::fprintf(log, "ScriptHookV.dll was not found: the animator host (u2r_host) and the M2 do not start, the avatars are drawn as converted\n"); fclose(log); return 0; }
     const auto self = static_cast<HMODULE>(module);
     if (materialEnabled && !vtoon_gen9::Subscribe(shv,self)) {
         std::fprintf(log,"Scene callback unavailable\n");

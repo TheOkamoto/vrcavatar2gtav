@@ -516,6 +516,80 @@ int main() {
             Expect(std::fabs(smileAt(offsetB, meshB.bytes) - (8.0f * 0.01f + 0.75f)) < 1e-4f, "the update dropped for the second mesh comes back whole when it is drawn again");
             std::filesystem::remove_all(pairRoot);
         }
+        // 10b. Audit 66 final (Codex 2, Opus 3): B (not written) is drawn at X, then A (written) is bound at X, then B comes back to X. The address B remembered is the same, but the bytes
+        //      belong to A now: B drawn again must free them.
+        {
+            const auto againRoot = std::filesystem::temp_directory_path() / ("u2r_group_a_again_" + std::to_string(GetCurrentProcessId()));
+            std::filesystem::remove_all(againRoot);
+            const u2r_gen9::Mesh meshA = WriteSyntheticAvatar(againRoot / "player_zero", 12345u, 64u);
+            const u2r_gen9::Mesh twinOne = WriteSyntheticAvatar(againRoot / "player_one", 31337u, 48u);
+            WriteSyntheticAvatar(againRoot / "player_two", 31337u, 48u);
+            auto poolAgain = CustomPool(rig.device.Get(), poolBytes);
+            refillPool(poolAgain.Get());
+            u2r_morph_rt::Runtime again;
+            Expect(again.Load(againRoot.string() + "\\", &CaptureLog) == 3u, "three avatars load for the returning twin test");
+            again.SetDevice(rig.device.Get());
+            again.OnResource(poolAgain.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            const uint64_t where = poolAgain->GetGPUVirtualAddress() + sliceOffset;
+            gtav_vtoon::U2RShapeValues smile;
+            smile["body.smile"] = {250.0f, 1.0f};
+            gtav_vtoon::VToonNativeInvoker againNatives;
+            again.Publish("player_zero", smile, againNatives);
+            again.OnDraw(twinOne.indices, twinOne.stride, twinOne.bytes, where);  // the mesh nobody writes is here first
+            again.OnPresent();
+            again.OnDraw(meshA.indices, meshA.stride, meshA.bytes, where);        // a mesh that is written takes the bytes
+            again.OnPresent();                                                    // an update of A is waiting
+            again.OnDraw(twinOne.indices, twinOne.stride, twinOne.bytes, where);  // and the one nobody writes comes back to the same address
+            again.OnPresent();
+            const size_t writtenBefore = again.WrittenUpdates();
+            if (ID3D12CommandList* list = again.Inject()) {
+                ID3D12CommandList* lists[] = {list};
+                rig.queue->ExecuteCommandLists(1, lists);
+                again.Submitted(rig.queue.Get());
+                WaitIdle(rig);
+            }
+            Expect(again.WrittenUpdates() == writtenBefore, "the mesh that came back to the same address is not written over");
+            const auto untouched = readSlice(poolAgain.Get());
+            Expect(std::memcmp(untouched.data(), mesh.original.data(), mesh.bytes) == 0, "the bytes stay as the game made them");
+            std::filesystem::remove_all(againRoot);
+        }
+        // 12. Audit 66 final (Codex 3): a bind that comes while the list Inject handed out is not submitted yet waits for it, so the copies never meet the new owner of the bytes.
+        {
+            auto poolWait = CustomPool(rig.device.Get(), poolBytes);
+            refillPool(poolWait.Get());
+            u2r_morph_rt::Runtime waiter;
+            Expect(waiter.Load(root.string() + "\\", &CaptureLog) == 1u, "the avatar loads for the submission test");
+            waiter.SetDevice(rig.device.Get());
+            waiter.OnResource(poolWait.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            waiter.SetSubmitWaitMillis(5000);  // long: the test decides when the list is submitted
+            const uint64_t first = poolWait->GetGPUVirtualAddress() + sliceOffset;
+            const uint64_t second = first + 16384u;
+            gtav_vtoon::U2RShapeValues smile;
+            smile["body.smile"] = {250.0f, 1.0f};
+            gtav_vtoon::VToonNativeInvoker waitNatives;
+            waiter.Publish("player_zero", smile, waitNatives);
+            waiter.OnDraw(mesh.indices, mesh.stride, mesh.bytes, first);
+            waiter.OnPresent();
+            ID3D12CommandList* list = waiter.Inject();  // checked and recorded, not submitted
+            Expect(list != nullptr, "the update of the bound mesh is recorded");
+            std::atomic<bool> started{false}, finished{false};
+            std::thread rebinder([&]() {
+                started = true;
+                waiter.OnDraw(mesh.indices, mesh.stride, mesh.bytes, second);  // the game moves the mesh
+                finished = true;
+            });
+            while (!started) std::this_thread::yield();
+            Sleep(150);
+            Expect(!finished, "the bind waits while the list is in flight");
+            if (list) {
+                ID3D12CommandList* lists[] = {list};
+                rig.queue->ExecuteCommandLists(1, lists);
+                waiter.Submitted(rig.queue.Get());
+                WaitIdle(rig);
+            }
+            rebinder.join();
+            Expect(finished, "the bind goes on after the list is submitted");
+        }
         Expect(rig.Errors("group_a_final") == 0u, "zero debug layer errors overall");
 
         std::filesystem::remove_all(root);

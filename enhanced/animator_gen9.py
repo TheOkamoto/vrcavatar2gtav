@@ -47,10 +47,32 @@ def geometry_key(geometry):
     return (len(geometry.ib.indices), buffer.dtype.itemsize, len(buffer) * buffer.dtype.itemsize)
 
 
-def separate_twin_meshes(geometries):
+def other_avatar_keys(runtime, ped=""):
+    """The mesh keys the sidecars of the OTHER avatars hold: the packages that sit beside this one (`<npcs>/<avatar>/5_rpf_package/animator_runtime`, or the bundle
+    folder right under the avatar). The plugin finds a mesh by its key in the whole game, so a key two avatars share leaves BOTH unposed (audit 66 final, Opus 1)."""
+    import u2r_gen9_sidecar as sidecar
+    package = Path(runtime).parent.parent
+    taken = set()
+    try:
+        neighbours = sorted(package.parent.iterdir())
+    except OSError:
+        return taken
+    for other in neighbours:
+        if other == package or not other.is_dir():
+            continue
+        for candidate in (other / "5_rpf_package" / "animator_runtime", other / "animator_runtime"):
+            try:
+                taken.update(mesh.key for mesh in sidecar.unpack((candidate / SIDECAR_NAME).read_bytes()))
+            except (OSError, ValueError):
+                pass
+    return taken
+
+
+def separate_twin_meshes(geometries, taken=frozenset()):
     """The plugin finds a mesh in the game's vertex pool by (index count, stride, bytes), so two meshes with the same three numbers cannot be told apart and would be
     left out of the sidecar: every toggle and shape on them would never be applied (a hidden staff drawn all the same). The k-th mesh of such a group gets k degenerate
-    triangles appended (three indices that repeat vertex 0: no area, never drawn), which changes its index count and nothing else. Returns how many meshes were
+    triangles appended (three indices that repeat vertex 0: no area, never drawn), which changes its index count and nothing else. A key that `taken` holds (another
+    avatar has it: `other_avatar_keys`) is not kept by any mesh of this one: every mesh with it is moved too. Returns how many meshes were
     changed; only a mesh whose index count would pass the 32-bit count field of the drawable stays a twin (write_runtime_sidecar then leaves it out): an index
     of 16 bits limits the vertex NUMBERS to 65535, not how many indices a mesh has."""
     changed = 0
@@ -59,8 +81,8 @@ def separate_twin_meshes(geometries):
         for geometry in geometries:
             groups.setdefault(geometry_key(geometry), []).append(geometry)
         moved = False
-        for group in groups.values():
-            for rank, geometry in enumerate(group[1:], 1):
+        for key, group in groups.items():
+            for rank, geometry in enumerate(group if key in taken else group[1:], 1):
                 indices = geometry.ib.indices
                 if len(indices) + 3 * rank > MAX_INDEX_COUNT:
                     continue
@@ -167,7 +189,8 @@ def apply_startup_pose(gen9, path, source, ped):
     dictionary = gen9.DrawableDictionary.import_rsc(str(path)).result
     if runtime_pose_enabled():
         with tempfile.TemporaryDirectory(dir=path.parent) as work:
-            padded = separate_twin_meshes(all_geometries(dictionary))
+            taken = other_avatar_keys(runtime, ped)
+            padded = separate_twin_meshes(all_geometries(dictionary), taken)
             if padded:  # the drawable changes (and only then is it written again): the sidecar and the game must see the same index counts
                 tmp = Path(work) / path.name
                 gen9.DrawableDictionary.export_rsc(dictionary, str(tmp))
@@ -175,9 +198,11 @@ def apply_startup_pose(gen9, path, source, ped):
                 keys = [geometry_key(geometry) for geometry in all_geometries(loaded)]
                 if len(set(keys)) != len(keys):
                     raise ValueError("Animator output still has meshes that share a key")
+                if taken.intersection(keys):
+                    print(f"[Animator] {ped} WARNING: meshes still share a key with another avatar (too many indices to tell them apart): the plugin leaves them unposed", flush=True)
                 os.replace(tmp, path)
                 dictionary = loaded  # the buffers of the dictionary that was exported are stale: the sidecar is made from what the file really holds
-                print(f"[Animator] {ped} {padded} meshes were told apart from identical twins by a degenerate triangle", flush=True)
+                print(f"[Animator] {ped} {padded} meshes were told apart from identical twins (or from the meshes of another avatar) by a degenerate triangle", flush=True)
             write_runtime_sidecar(dictionary, runtime, exe, ped, work)
         print(f"[Animator] {ped} runtime pose: the mesh keeps every vertex and triangle (the plugin poses it)", flush=True)
         return True

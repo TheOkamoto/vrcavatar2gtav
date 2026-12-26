@@ -354,6 +354,42 @@ class RemoveTest(unittest.TestCase):
         self.assertEqual(runtime_sync.remove_bundles(self.root, ["player_one", "ig_denise"]), ["player_one"])
         self.assertEqual(sorted(path.name for path in self.target.rglob("*")), ["animator_state.json"])
 
+    def test_restore_that_stops_between_folders_names_only_what_is_still_there(self):
+        # audit 66 final (Codex 1 A): the root files go with the first folder, the audio folder fails, and the user puts their own morph file where the removed one was
+        def fail_on_audio(old, new):
+            if "hit.wav" in str(old) or "hit.wav" in str(new):
+                raise OSError("antivirus")
+            os.replace(old, new)
+
+        with self.assertRaises(OSError):
+            runtime_sync.remove_bundles(self.root, ["player_one"], fail_on_audio)
+        self.assertFalse((self.target / "u2r_morph.bin").exists())  # the finished folder did remove it
+        self.assertNotIn("u2r_morph.bin", runtime_sync.read_bundle_mark(self.target))
+        self.assertIn("audio/hit.wav", runtime_sync.read_bundle_mark(self.target))  # what is still there stays the builder's
+        mine = self.target / "u2r_morph.bin"
+        mine.write_bytes(b"the user's own file")
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(mine.read_bytes(), b"the user's own file")
+
+    def test_mark_that_fails_to_write_after_the_swaps_is_taken_away_not_left_with_the_old_names(self):
+        # audit 66 final (Codex 1 B): the new bundle has no morph file; the swaps finish and the mark cannot be replaced: the old list would still name the morph file
+        runtime = self.package / "5_rpf_package" / "animator_runtime"
+        (runtime / "u2r_morph.bin").unlink()
+
+        def fail_on_mark(old, new):
+            if Path(new).name == runtime_sync.BUNDLE_MARK:
+                raise OSError("antivirus")
+            os.replace(old, new)
+
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], fail_on_mark)
+        self.assertEqual(len(problems), 1)
+        self.assertFalse((self.target / "u2r_morph.bin").exists())  # the swap did remove it
+        self.assertEqual(runtime_sync.read_bundle_mark(self.target), [])  # nothing is claimed that the user could put there
+        mine = self.target / "u2r_morph.bin"
+        mine.write_bytes(b"the user's own file")
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(mine.read_bytes(), b"the user's own file")
+
     def test_with_nothing_of_the_users_the_folder_goes_too(self):
         runtime_sync.remove_bundles(self.root, ["player_one"])
         self.assertFalse(self.target.exists())

@@ -25,6 +25,8 @@ FROZEN = {
     "137c076": "ade7e8af92a47224b88818a8307156567f069ecf1df9c2ab65b432b2bd41823b",
     "47aece5": "a7f2bd357a3cd9f0594fe99729319a17bd7f66a71b65ee619dc73f3d1b7edae0",
     "v2": "v2:02a19e6719fdd30b3bc02b05d61c1d94c2760ccfc660238040fd315601aa4fe0",
+    # the current algorithm adds the files of the Animator bundle: for a package that has none the inputs are the v2 ones, so the digest is the same under the new prefix
+    "v3": "v3:02a19e6719fdd30b3bc02b05d61c1d94c2760ccfc660238040fd315601aa4fe0",
 }
 
 
@@ -461,10 +463,11 @@ class FingerprintFreezeTest(unittest.TestCase):
     def test_the_three_algorithms_give_the_values_their_commits_gave(self):
         self.assertEqual(sync.legacy_fingerprint(self.avatar), FROZEN["137c076"])
         self.assertEqual(sync.middle_fingerprint(self.avatar), FROZEN["47aece5"])
-        self.assertEqual(sync.package_fingerprint(self.avatar), FROZEN["v2"])
+        self.assertEqual(sync.package_fingerprint(self.avatar, with_animator=False), FROZEN["v2"])
+        self.assertEqual(sync.package_fingerprint(self.avatar), FROZEN["v3"])
 
     def test_registry_of_either_earlier_commit_still_recognises_its_package(self):
-        for recorded in (FROZEN["137c076"], FROZEN["47aece5"], FROZEN["v2"]):
+        for recorded in (FROZEN["137c076"], FROZEN["47aece5"], FROZEN["v2"], FROZEN["v3"]):
             self.assertTrue(sync.same_package(self.avatar, recorded), recorded)
         self.assertFalse(sync.same_package(self.avatar, "0" * 64))
         self.write("5_rpf_package/VToonTrace.txt", b"7117\nvtoon-forward\n7117 72 7200\n")

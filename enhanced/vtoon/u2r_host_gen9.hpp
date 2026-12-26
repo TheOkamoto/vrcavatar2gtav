@@ -74,6 +74,8 @@ inline void ScriptMain() {
     ULONGLONG last = GetTickCount64(), lastLog = 0, startedAt = last;
     bool sceneChecked = false;
     std::string lastSummary, lastShapes;
+    constexpr int kMaxLayerLines = 240;  // the lines of the layers and shapes per game start (about the first minutes of play)
+    int logged = 0;
     for (;;) {
         const ULONGLONG now = GetTickCount64();
         float seconds = static_cast<float>(now - last) * 0.001f;
@@ -95,13 +97,13 @@ inline void ScriptMain() {
         if (now - lastLog >= 1000) {  // at most once a second, and only when it changed
             lastLog = now;
             const std::string summary = runtime.DescribeStateSummary();
-            if (summary != lastSummary) { Log("%s", summary.c_str()); lastSummary = summary; }
+            if (summary != lastSummary && logged < kMaxLayerLines) { Log("%s", summary.c_str()); lastSummary = summary; ++logged; if (logged == kMaxLayerLines) Log("u2r host: the log of the layers stops here (%d lines): it would grow with the play time", kMaxLayerLines); }
             if (runtime.IsLoaded()) {
                 std::string pedName;
                 gtav_vtoon::U2RShapeValues values;
                 runtime.CopyShapeValues(pedName, values);
                 const std::string shapes = DescribeShapes(values);
-                if (shapes != lastShapes) { Log("%s %s", pedName.c_str(), shapes.c_str()); lastShapes = shapes; }
+                if (shapes != lastShapes && logged < kMaxLayerLines) { Log("%s %s", pedName.c_str(), shapes.c_str()); lastShapes = shapes; ++logged; }
             }
         }
         g_wait(0);
@@ -118,6 +120,10 @@ inline bool Register(HMODULE shv, HMODULE self, const std::wstring& logPath) {
     if (!additional || !g_wait || !g_natives.Bind(shv)) return false;  // no fallback to scriptRegister: it would take the scene script's place
     g_self = self;
     g_logPath = logPath;
+    {  // one log per game start (the plugin's own VToonTrace.log does the same): the file does not grow with the play time (audit 66 final, Opus 2)
+        FILE* fresh = nullptr;
+        if (_wfopen_s(&fresh, logPath.c_str(), L"w") == 0 && fresh) fclose(fresh);
+    }
     g_registeredWith = "scriptRegisterAdditionalThread";
     additional(self, ScriptMain);
     return true;

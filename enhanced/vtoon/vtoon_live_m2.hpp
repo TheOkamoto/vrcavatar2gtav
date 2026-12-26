@@ -46,7 +46,7 @@ struct M2ChainEntry {
 inline M2ChainEntry m2Chains[kM2Chains]{};
 inline unsigned m2ChainNext{};  // the entry that goes when the table is full (the oldest first)
 inline unsigned m2ChainLogs{};  // lines said about swap chains: at most sixteen
-inline std::atomic<ID3D12CommandQueue*> m2GameQueue{nullptr};  // the queue the game's swap chain presents on: the main queue (when the swap chain tells it)
+inline std::atomic<ID3D12CommandQueue*> m2GameQueue{nullptr};  // the queue the game's swap chain presents on: the main queue, WHEN the swap chain tells it (on the machines measured it does not: GetDevice answers no queue and the rule of the thread decides; known limit, audit 66 final: Opus 4)
 inline std::atomic<DWORD> m2GameThread{0};                     // the thread that presents the game's window: the queue that executes lists on it is the main queue when the swap chain does not tell
 inline bool IsGameWindow(HWND window) {
     wchar_t text[96]{};

@@ -54,8 +54,8 @@ class PoolLifetimeTest(unittest.TestCase):
 
     def test_avatar_that_stops_being_active_gets_its_mesh_without_cloth_once(self):
         text = squeeze(RUNTIME)
-        self.assertIn("} else if (!active && avatar.clothApplied) {", text)
-        self.assertIn("clothOffsets = &avatar.restCloth; clothMoved = true; avatar.clothApplied = false;", text)
+        self.assertIn("} else if (!active && (avatar.clothApplied || avatar.clothStarted)) {", text)
+        self.assertIn("clothOffsets = &avatar.restCloth; clothMoved = true; avatar.clothApplied = false; }", text)
         self.assertIn("if (clothOffsets) avatar.clothApplied = true;", text)
 
     def test_logs_do_not_grow_with_the_play_time(self):
@@ -168,6 +168,33 @@ class PoolLifetimeTest(unittest.TestCase):
         physbones = (root / "scripts" / "physbones_asi" / "gtav_physbones.cpp").read_text(encoding="utf-8")
         self.assertIn("g_skeletonShare.Clear(GetTickCount64());", physbones)  # agy 13, Codex 16: nothing stale stays published
         self.assertEqual(physbones.count("ClearSkeletonShare();"), 2)  # the two calls: no ped at all, and the matrix of the player is gone
+
+    def test_final_batch_unwritten_mesh_forgets_its_address_and_binds_wait_for_the_list_in_flight(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("ForgetUnwrittenOverlappingLocked(address, bytes, found->second);", text)  # Codex 2, Opus 3
+        self.assertIn("slots_.back().rangeBytes = key.bytes; // known by its key and its size", text)
+        self.assertEqual(text.count("WaitForSubmission(hold);"), 2)  # the bind of OnDraw and ReleaseRange (Codex 3)
+        self.assertIn("listInFlight_.store(true, std::memory_order_release);", text)
+        self.assertIn("listInFlight_.store(false, std::memory_order_release);", text)
+
+    def test_final_batch_cloth_restarts_when_the_avatar_stops_being_active_even_if_not_drawn(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("if (avatar.clothStarted && avatar.ped != local_.activePed) {", text)  # Codex 7
+        self.assertIn("avatar.clothStarted = true;", text)
+
+    def test_final_batch_log_of_the_host_is_one_per_game_start_and_has_the_ceiling(self):
+        host = (VTOON / "u2r_host_gen9.hpp").read_text(encoding="utf-8")
+        self.assertIn('_wfopen_s(&fresh, logPath.c_str(), L"w")', host)  # Opus 2
+        self.assertIn("logged < kMaxLayerLines", host)
+
+    def test_final_batch_missing_script_hook_is_said_in_the_log(self):
+        asi = (VTOON / "vtoon_asi.cpp").read_text(encoding="utf-8")
+        self.assertIn("ScriptHookV.dll was not found: the animator host (u2r_host) and the M2 do not start", asi)  # Codex 9
+
+    def test_final_batch_player_skeleton_block_is_cleared_when_the_frame_did_not_publish(self):
+        physbones = (Path(__file__).resolve().parents[1] / "scripts" / "physbones_asi" / "gtav_physbones.cpp").read_text(encoding="utf-8")
+        self.assertIn("if (!playerPublished) ClearSkeletonShare();", physbones)  # Opus 7, Codex 6
+        self.assertIn("playerPublished = true;", physbones)
 
     def test_the_cpp_programs_exist_and_have_batch_each(self):
         for name in ("u2r_morph_runtime_test.cpp", "u2r_pool_writer_safety_test.cpp"):

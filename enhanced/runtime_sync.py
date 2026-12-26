@@ -121,7 +121,8 @@ def is_usable(folder, filters=True):
             and (not filters or (folder / "5_rpf_package" / "VToonTrace.txt").is_file()))
 
 
-FINGERPRINT_VERSION = "v2:"  # a fingerprint without it was made by the first algorithm (`legacy_fingerprint`)
+FINGERPRINT_VERSION = "v3:"  # the current algorithm, with the files of the Animator bundle in it (26/12/2026); a fingerprint without a version was made by the first one (`legacy_fingerprint`)
+OLD_FINGERPRINT_VERSION = "v2:"  # the second one: the same inputs without the Animator files; only registries written before 26/12/2026 hold it
 
 
 def char_sections(profile):
@@ -165,9 +166,19 @@ def package_inputs(folder, with_animator=True):
     if source is not None:  # a package whose only change is the Animator (a toggle, a loop, the start pose) is another package (audit 66, Opus 5, agy 11, Codex 12)
         try:
             parts += [("animator:" + path.relative_to(source).as_posix(), path) for path in sorted(source.rglob("*")) if path.is_file()]
-        except OSError:
-            pass
+        except OSError:  # a folder that cannot be listed is not a folder without files: the label tells (the print changes, the next build looks again)
+            parts.append(("animator:unreadable", Path("<unreadable>")))
     return profile, parts
+
+
+def feed_file(hasher, path):
+    """The bytes of the file into the hasher in blocks (a morph file or a sidecar can take tens of MB), or `<missing>` for what is not a file."""
+    if not path.is_file():
+        hasher.update(b"<missing>")
+        return
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            hasher.update(block)
 
 
 def package_fingerprint(folder, with_animator=True):
@@ -178,8 +189,8 @@ def package_fingerprint(folder, with_animator=True):
     hasher.update(b"profile-folder\0" + profile.name.encode("utf-8") + b"\0")
     for label, path in parts:
         hasher.update(label.encode("utf-8") + b"\0")
-        hasher.update(path.read_bytes() if path.is_file() else b"<missing>")
-    return FINGERPRINT_VERSION + hasher.hexdigest()
+        feed_file(hasher, path)
+    return (FINGERPRINT_VERSION if with_animator else OLD_FINGERPRINT_VERSION) + hasher.hexdigest()
 
 
 def legacy_fingerprint(folder):
@@ -234,10 +245,13 @@ def middle_fingerprint(folder):
 
 
 def same_package(folder, recorded):
-    """The package in `folder` is the one the registry recorded: a current fingerprint, or one of the two earlier kinds (written by commits
-    137c076 and 47aece5, which a registry of an earlier install may still hold). Anything else is not the same package."""
-    if recorded.startswith(FINGERPRINT_VERSION):  # one made before 26/12/2026 has no Animator files in it: it still names the same package until the next install records the new one
-        return recorded in (package_fingerprint(folder), package_fingerprint(folder, with_animator=False))
+    """The package in `folder` is the one the registry recorded: a current fingerprint, or one of the earlier kinds (written by commits 137c076, 47aece5 and
+    the one before 26/12/2026, which a registry of an earlier install may still hold). Anything else is not the same package. A fingerprint with the current version
+    is only compared with the current algorithm: an Animator that was added after the avatar was recorded is noticed (audit 66 final: Opus 6, Codex 5)."""
+    if recorded.startswith(FINGERPRINT_VERSION):
+        return package_fingerprint(folder) == recorded
+    if recorded.startswith(OLD_FINGERPRINT_VERSION):  # written before the Animator files counted: the learning after a sync records the current one
+        return package_fingerprint(folder, with_animator=False) == recorded
     return recorded in (legacy_fingerprint(folder), middle_fingerprint(folder))
 
 
@@ -1442,9 +1456,58 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
                 mark.unlink(missing_ok=True)
         raise
     if sorted(files) != sorted(old):
-        write_mark(files)
+        try:
+            write_mark(files)
+        except OSError:
+            with contextlib.suppress(OSError):  # fail closed: a mark that still names files this bundle removed would let a restore take what the user puts there (audit 66 final, Codex 1 B)
+                mark.unlink(missing_ok=True)
+            raise
         changed = True
     return changed
+
+
+def sidecar_module():
+    """The reader of the sidecar (u2r_gen9_sidecar.py, next to this file) as a module that is also in sys.modules: its dataclass needs to find its own module."""
+    module = sys.modules.get("u2r_gen9_sidecar")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("u2r_gen9_sidecar", Path(__file__).with_name("u2r_gen9_sidecar.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["u2r_gen9_sidecar"] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop("u2r_gen9_sidecar", None)
+            raise
+    return module
+
+
+def shared_mesh_keys(root):
+    """{(index count, stride, bytes): [peds]} of the keys that the sidecars installed in <root>/animator_profiles hold for MORE THAN ONE avatar. The plugin finds a mesh
+    in the game's vertex pool by that key alone, so a mesh both avatars share is written for neither: it stays as converted, unposed (audit 66 final, Opus 1)."""
+    sidecar = sidecar_module()
+    holders = {}
+    try:
+        folders = sorted(path for path in (Path(root) / BUNDLE_DIR).iterdir() if path.is_dir() and not path.is_symlink())
+    except OSError:
+        return {}
+    for folder in folders:
+        try:
+            keys = {mesh.key for mesh in sidecar.unpack((folder / "u2r_gen9_vertices.bin").read_bytes())}
+        except (OSError, ValueError):
+            continue
+        for key in keys:
+            holders.setdefault(key, []).append(folder.name)
+    return {key: peds for key, peds in holders.items() if len(peds) > 1}
+
+
+def m2_keys_off(root):
+    """The M2 keys that the installed VToonTrace.ini sets to 0 (`u2r_host`, `m2_morph`): [] when the file is not there or both are on. The builder converts the avatars for the
+    M2 unless U2R_RUNTIME_POSE=0, and an avatar converted that way is drawn with every part visible when the plugin does not pose it (audit 66 final: Opus 5, Codex 4)."""
+    try:
+        text = (Path(root) / "VToonTrace.ini").read_text(encoding="latin-1")
+    except OSError:
+        return []
+    return [key for key in ("u2r_host", "m2_morph") if re.search(rf"(?mi)^\s*{key}\s*=\s*0\s*(?:;.*)?$", text)]
 
 
 def publish_bundles(root, entries, replace=os.replace, warn=None):
@@ -1462,6 +1525,17 @@ def publish_bundles(root, entries, replace=os.replace, warn=None):
                 changed.append(ped)
         except (OSError, ValueError, RuntimeRefused) as failure:
             problems.append((f"{BUNDLE_DIR}/{ped}", str(failure)))
+    if warn:  # a mesh key two installed avatars share is written for neither: the builder pads them apart, so this only happens with avatars converted apart from each other
+        try:
+            shared = shared_mesh_keys(root)
+        except Exception:  # a word about the avatars is never worth a failed build
+            shared = {}
+        for key, peds in sorted(shared.items()):
+            warn(BUNDLE_DIR, f"the mesh {key[0]}/{key[1]}/{key[2]} is in the Animator bundle of {', '.join(peds)}: the plugin cannot tell them apart and leaves it unposed; convert them again")
+        off = m2_keys_off(root)
+        posed = [ped for ped, folder in entries if bundle_source(folder) is not None and (bundle_source(folder) / "u2r_gen9_vertices.bin").is_file()]
+        if off and posed:  # converted for the M2 and the plugin is told not to run it: the parts that should be hidden are drawn
+            warn("VToonTrace.ini", f"{' and '.join(off)} = 0, but {', '.join(posed)} was converted for the M2 (every part kept, posed by the plugin): set it to 1, or convert again with U2R_RUNTIME_POSE=0")
     return changed, problems
 
 
@@ -1479,7 +1553,19 @@ def remove_bundles(root, peds, replace=os.replace, warn=None):
         names = read_bundle_mark(target)
         if not names:
             continue
-        swap_in_folders(target, [], [target / name for name in names], replace, warn)
+        try:
+            swap_in_folders(target, [], [target / name for name in names], replace, warn)
+        except BaseException:
+            # the folders that finished did remove their files: the mark names only what is still there, or a file the user puts in the place of a removed one would be taken by
+            # the next restore (audit 66 final, Codex 1 A)
+            keep = [name for name in names if (target / name).exists()]
+            with contextlib.suppress(OSError):
+                if keep:
+                    write_fresh_text(beside(target / BUNDLE_MARK, ".new"), json.dumps({"files": sorted(keep)}, indent=1))
+                    replace(beside(target / BUNDLE_MARK, ".new"), target / BUNDLE_MARK)
+                else:
+                    (target / BUNDLE_MARK).unlink(missing_ok=True)
+            raise
         (target / BUNDLE_MARK).unlink(missing_ok=True)
         for folder in sorted({(target / name).parent for name in names}, key=lambda path: -len(path.parts)):
             with contextlib.suppress(OSError):

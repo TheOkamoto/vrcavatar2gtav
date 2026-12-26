@@ -1,6 +1,7 @@
 """What audit 57 found: the provenance of the plugins, the cleanup tool, the suite layer, the formats and the proofs the mutations missed."""
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -709,11 +710,106 @@ class FingerprintMigrationTest(unittest.TestCase):
         self.package()
         self.write("5_rpf_package/animator_runtime/animator_manifest.json", "{}")
         old = sync.package_fingerprint(self.avatar, with_animator=False)
-        self.assertTrue(old.startswith(sync.FINGERPRINT_VERSION))
-        self.assertNotEqual(old, sync.package_fingerprint(self.avatar))
+        self.assertTrue(old.startswith(sync.OLD_FINGERPRINT_VERSION))
+        self.assertNotEqual(sync.OLD_FINGERPRINT_VERSION, sync.FINGERPRINT_VERSION)
+        self.assertTrue(sync.package_fingerprint(self.avatar).startswith(sync.FINGERPRINT_VERSION))
         self.assertTrue(sync.same_package(self.avatar, old))  # not "the package changed" for every avatar of the registries written before
         self.write("5_rpf_package/VToonTrace.txt", GOOD.replace("7116", "7117"))
         self.assertFalse(sync.same_package(self.avatar, old))  # and a package that did change is still noticed
+
+    def test_animator_added_after_the_package_was_recorded_is_noticed(self):
+        # audit 66 final (Opus 6, Codex 5): the current version has its own prefix, so a package recorded with no Animator is not the same once it gets one
+        self.package()
+        recorded = sync.package_fingerprint(self.avatar)
+        self.assertTrue(sync.same_package(self.avatar, recorded))
+        self.write("5_rpf_package/animator_runtime/animator_manifest.json", "{}")
+        self.assertFalse(sync.same_package(self.avatar, recorded))
+
+    def test_folder_of_the_animator_that_fails_to_list_is_not_taken_for_the_folder_without_files(self):
+        self.package()
+        self.write("5_rpf_package/animator_runtime/animator_manifest.json", "{}")
+        with_files = sync.package_fingerprint(self.avatar)
+        with patch.object(Path, "rglob", side_effect=OSError("locked")):
+            unreadable = sync.package_fingerprint(self.avatar)
+        self.assertNotEqual(unreadable, with_files)
+        self.assertNotEqual(unreadable, sync.package_fingerprint(self.avatar, with_animator=False).replace(sync.OLD_FINGERPRINT_VERSION, sync.FINGERPRINT_VERSION))
+
+    def test_fingerprint_hashes_big_files_in_blocks_with_the_same_digest(self):
+        self.package()
+        self.write("5_rpf_package/animator_runtime/animator_manifest.json", "{}")
+        (self.avatar / "5_rpf_package" / "animator_runtime" / "u2r_gen9_vertices.bin").write_bytes(bytes(range(256)) * 20000)  # five blocks of a megabyte are not needed: one is
+        whole = hashlib.sha256()
+        whole.update((self.avatar / "5_rpf_package" / "animator_runtime" / "u2r_gen9_vertices.bin").read_bytes())
+        blocks = hashlib.sha256()
+        sync.feed_file(blocks, self.avatar / "5_rpf_package" / "animator_runtime" / "u2r_gen9_vertices.bin")
+        self.assertEqual(blocks.hexdigest(), whole.hexdigest())
+        missing = hashlib.sha256()
+        sync.feed_file(missing, self.avatar / "nothing.bin")
+        self.assertEqual(missing.hexdigest(), hashlib.sha256(b"<missing>").hexdigest())
+
+
+class SharedMeshKeysTest(unittest.TestCase):
+    """Two installed avatars that hold a mesh with the same key are written for neither: the install says which (audit 66 final, Opus 1)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def install(self, ped, meshes):
+        sidecar = sync.sidecar_module()
+        target = self.root / sync.BUNDLE_DIR / ped
+        target.mkdir(parents=True)
+        (target / "u2r_gen9_vertices.bin").write_bytes(sidecar.pack([sidecar.SidecarMesh(indices, 72, [0] * count, bytes(count * 72)) for indices, count in meshes]))
+
+    def test_keys_in_two_installed_sidecars_are_found_with_the_names(self):
+        self.install("ig_molly", [(57999, 100), (3, 3)])
+        self.install("ig_patricia", [(57999, 100), (5, 5)])
+        self.install("ig_chef", [(7, 7)])
+        self.assertEqual(sync.shared_mesh_keys(self.root), {(57999, 72, 7200): ["ig_molly", "ig_patricia"]})
+
+    def test_install_says_which_avatars_share_the_key(self):
+        self.install("ig_molly", [(57999, 100)])
+        self.install("ig_patricia", [(57999, 100)])
+        heard = []
+        sync.publish_bundles(self.root, [], warn=lambda name, text: heard.append((name, text)))
+        self.assertEqual(len(heard), 1)
+        self.assertIn("ig_molly, ig_patricia", heard[0][1])
+
+    def test_install_says_when_the_ini_turns_the_m2_off_for_avatars_converted_for_the_m2(self):
+        sidecar = sync.sidecar_module()
+        package = self.root / "package"
+        runtime = package / "5_rpf_package" / "animator_runtime"
+        runtime.mkdir(parents=True)
+        (runtime / "animator_manifest.json").write_text("{}")
+        (runtime / "u2r_gen9_vertices.bin").write_bytes(sidecar.pack([sidecar.SidecarMesh(1, 72, [0], bytes(72))]))
+        (self.root / "VToonTrace.ini").write_text("[Global]\nu2r_host = 0\nm2_morph = 0 ; the old default\nm2_cloth = 1\n")
+        heard = []
+        sync.publish_bundles(self.root, [("ig_molly", package)], warn=lambda name, text: heard.append((name, text)))
+        words = [text for name, text in heard if name == "VToonTrace.ini"]
+        self.assertEqual(len(words), 1)
+        self.assertIn("u2r_host and m2_morph = 0", words[0])
+        self.assertIn("U2R_RUNTIME_POSE=0", words[0])
+        (self.root / "VToonTrace.ini").write_text("[Global]\nu2r_host = 1\nm2_morph = 1\n")
+        heard.clear()
+        sync.publish_bundles(self.root, [("ig_molly", package)], warn=lambda name, text: heard.append((name, text)))
+        self.assertEqual([name for name, _text in heard if name == "VToonTrace.ini"], [])  # both on: nothing to say
+
+    def test_reader_of_the_sidecar_is_found_when_nothing_imported_the_module_before(self):
+        # the builder reaches publish_bundles with the reader not imported yet: its dataclass needs the module to be in sys.modules (found by the suite, not by the unit test)
+        self.install("ig_molly", [(57999, 100)])
+        self.install("ig_patricia", [(57999, 100)])
+        with patch.dict(sys.modules):
+            sys.modules.pop("u2r_gen9_sidecar", None)
+            self.assertEqual(sorted(sum(sync.shared_mesh_keys(self.root).values(), [])), ["ig_molly", "ig_patricia"])
+            self.assertIn("u2r_gen9_sidecar", sys.modules)
+
+    def test_no_shared_key_no_word(self):
+        self.install("ig_molly", [(1, 1)])
+        self.install("ig_patricia", [(2, 2)])
+        heard = []
+        sync.publish_bundles(self.root, [], warn=lambda name, text: heard.append(text))
+        self.assertEqual(heard, [])
 
 
 class NeutralPackageTest(unittest.TestCase):
