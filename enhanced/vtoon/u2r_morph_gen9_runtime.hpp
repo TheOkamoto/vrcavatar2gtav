@@ -235,8 +235,10 @@ private:
             if (!AvatarVisible(avatar, frameStamp)) continue;
             for (size_t mesh = 0; mesh < avatar.sidecar.meshes.size(); ++mesh) {
                 Slot& slot = slots_[avatar.firstMesh + mesh];
+                // the request is taken FIRST and the generation read after it: OnDraw raises the generation before it posts the request, so whoever sees the request sees the generation
+                const bool bound = slot.usable && slot.generation.load(std::memory_order_acquire) != 0u;  // a request is only taken once the mesh is bound
+                const uint8_t resyncMode = bound ? slot.resync.exchange(0u, std::memory_order_acq_rel) : 0u;
                 avatar.evalGenerations[mesh] = slot.generation.load(std::memory_order_acquire);
-                const uint8_t resyncMode = slot.usable && avatar.evalGenerations[mesh] ? slot.resync.exchange(0u, std::memory_order_acq_rel) : 0u;  // a request is only taken once the mesh is bound
                 if (resyncMode == 2u) avatar.host->ForceRewrite(mesh);
                 else if (resyncMode == 1u) avatar.host->Invalidate(mesh);
             }
@@ -258,7 +260,7 @@ private:
                 const size_t localMesh = update.mesh;
                 const Slot& slot = slots_[avatar.firstMesh + localMesh];
                 const uint64_t meshGen = avatar.evalGenerations[localMesh];
-                if (!slot.usable || !meshGen || !SlotVisible(slot, frameStamp)) continue;
+                if (!slot.usable || !meshGen || !SlotWritable(slot, frameStamp)) continue;
                 update.mesh += avatar.firstMesh;  // from here on a flat mesh index
                 made.push_back({std::move(update), meshGen});
             }
@@ -339,7 +341,7 @@ public:
         const uint64_t nowTick = GetTickCount64();
         const uint64_t previousSeen = slot.seen.exchange(frameStamp, std::memory_order_relaxed);
         const uint64_t previousTick = slot.seenTick.exchange(nowTick, std::memory_order_relaxed);
-        const bool cameBack = !(IsSlotVisible(previousSeen, frameStamp) || (previousSeen != 0u && nowTick - previousTick <= kGoneMillis));
+        const bool cameBack = !(IsSlotVisible(previousSeen, frameStamp) || (previousSeen != 0u && Within(nowTick, previousTick, kGoneMillis)));
         if (!cameBack && slot.address.load(std::memory_order_acquire) == address) return;
         uint64_t foundPoolAddress = 0;
         uint64_t foundOffset = 0;
@@ -368,8 +370,9 @@ public:
                 slot.address.store(0u, std::memory_order_release);
                 slot.generation.fetch_add(1u, std::memory_order_acq_rel);
             }
-            announce = slot.saidAddress != address;
+            announce = slot.saidAddress != address || slot.saidBound != bound;
             slot.saidAddress = address;
+            slot.saidBound = bound;
         }
         if (!bound && announce) {
             Say("m2: %s mesh %u/%u/%u is at 0x%llX, in no buffer the plugin knows: it is not written", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes,
@@ -495,7 +498,7 @@ public:
         {
             std::lock_guard<std::mutex> hold(poolMutex_);
             for (size_t index = 0; index < slots_.size(); ++index) {
-                const bool visible = slots_[index].usable && SlotVisible(slots_[index], frameStamp);
+                const bool visible = slots_[index].usable && SlotWritable(slots_[index], frameStamp);
                 generations[index] = slots_[index].generation.load(std::memory_order_acquire);
                 if (visible && slots_[index].target.pool) targets[index] = slots_[index].target;
             }
@@ -572,6 +575,7 @@ private:
         std::atomic<uint64_t> address{0};
         std::atomic<uint64_t> seen{0};
         std::atomic<uint64_t> seenTick{0};  // GetTickCount64() of the last draw: with frame generation a drawn frame is followed by several presents
+        bool saidBound = false;             // ... and whether it was said as bound or as unknown
         uint64_t saidAddress = 0;           // the address the log last said for this mesh (under poolMutex_): one line per address, not one per return
         std::atomic<uint64_t> generation{0};
         std::atomic<uint8_t> resync{0};
@@ -598,9 +602,19 @@ private:
         }
     }
 
+    // A tick that went back (two threads read the clock either side of a jump) counts as "just now": the subtraction must never wrap.
+    static bool Within(uint64_t now, uint64_t then, uint64_t window) { return now < then || now - then <= window; }
+    // Keeps the binding: drawn in the last three presents or the last kGoneMillis (audit 66 round 3: agy 2).
     bool SlotVisible(const Slot& slot, uint64_t frameStamp) const {
         const uint64_t lastSeen = slot.seen.load(std::memory_order_relaxed);
-        return IsSlotVisible(lastSeen, frameStamp) || (lastSeen != 0u && GetTickCount64() - slot.seenTick.load(std::memory_order_relaxed) <= kGoneMillis);
+        return IsSlotVisible(lastSeen, frameStamp) || (lastSeen != 0u && Within(GetTickCount64(), slot.seenTick.load(std::memory_order_relaxed), kGoneMillis));
+    }
+    // Is written to: bound to a buffer (the address is 0 for an unknown one) and drawn lately; the window is shorter than the one that keeps the binding, because
+    // a mesh the game stopped drawing may be reused by another one soon (Opus 2, agy 2, Opus 3, agy 3).
+    bool SlotWritable(const Slot& slot, uint64_t frameStamp) const {
+        if (slot.address.load(std::memory_order_acquire) == 0u) return false;
+        const uint64_t lastSeen = slot.seen.load(std::memory_order_relaxed);
+        return IsSlotVisible(lastSeen, frameStamp) || (lastSeen != 0u && Within(GetTickCount64(), slot.seenTick.load(std::memory_order_relaxed), kWriteMillis));
     }
     static bool IsSlotVisible(uint64_t lastSeen, uint64_t frameStamp) {
         return lastSeen != 0u && (frameStamp <= lastSeen || frameStamp - lastSeen <= kGoneFrames);
@@ -609,7 +623,7 @@ private:
         for (size_t mesh = 0; mesh < avatar.sidecar.meshes.size(); ++mesh) {
             const Slot& slot = slots_[avatar.firstMesh + mesh];
             if (slot.usable && slot.generation.load(std::memory_order_relaxed) != 0u &&
-                SlotVisible(slot, frameStamp))
+                SlotWritable(slot, frameStamp))
                 return true;
         }
         return false;
@@ -769,6 +783,7 @@ private:
     static constexpr size_t kMaxPools = 16;
     static constexpr size_t kHardMaxPools = 32;
     static constexpr uint64_t kGoneFrames = 3;     // presents without a draw before a mesh is gone ...
+    static constexpr uint64_t kWriteMillis = 50;   // the writing stops after this long without a draw; the binding is kept for kGoneMillis
     static constexpr uint64_t kGoneMillis = 100;   // ... and ALSO this long: frame generation presents a drawn frame several times (audit 66 round 2: Opus 4)
     static constexpr uint64_t kSlotBytes = 16ull << 20;
     static constexpr uint64_t kMaxPendingBytes = 64ull << 20;   // above this the avatars are not evaluated until the copies catch up

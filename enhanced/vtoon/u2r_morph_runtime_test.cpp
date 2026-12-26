@@ -216,9 +216,10 @@ int main() {
             rig.queue->ExecuteCommandLists(1, lists);
             runtime.Submitted(rig.queue.Get());
         }
+        std::vector<ComPtr<ID3D12Resource>> spares;  // held on the side of the "game": a buffer nobody but the list holds is released at once (OnlyOurs), so these keep the eviction exercised
         for (int extra = 0; extra < 20; ++extra) {
-            auto spare = CustomPool(rig.device.Get(), poolBytes);
-            runtime.OnResource(spare.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            spares.push_back(CustomPool(rig.device.Get(), poolBytes));
+            runtime.OnResource(spares.back().Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
         }
         // poolMain is still visible and in flight behind gate; another frame while gated must stay valid.
         runtime.OnDraw(mesh.indices, mesh.stride, mesh.bytes, mainAddr);
@@ -300,6 +301,23 @@ int main() {
                 if (line.find("is at pool") != std::string::npos) ++bindLogs;
         }
         Expect(bindLogs == 1u, "8 concurrent OnDraw calls log the new binding exactly once");
+
+        // 7. The same mesh key in two avatars (the same avatar installed in two peds): neither may write, or the bytes of one land in the mesh of the other.
+        {
+            const auto twinRoot = std::filesystem::temp_directory_path() / ("u2r_group_a_twins_" + std::to_string(GetCurrentProcessId()));
+            std::filesystem::remove_all(twinRoot);
+            const u2r_gen9::Mesh first = WriteSyntheticAvatar(twinRoot / "player_zero", 12345u, 64u);
+            WriteSyntheticAvatar(twinRoot / "player_one", 12345u, 64u);
+            u2r_morph_rt::Runtime twins;
+            Expect(twins.Load(twinRoot.string() + "\\", &CaptureLog) == 2u, "two avatars with the same mesh key both load");
+            twins.SetDevice(rig.device.Get());
+            twins.OnResource(poolMain.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            twins.OnDraw(first.indices, first.stride, first.bytes, mainAddr);
+            twins.OnPresent();
+            Expect(twins.Inject() == nullptr, "a mesh key shared by two avatars is written for neither");
+            Expect(twins.WrittenUpdates() == 0u && twins.CopiedBytes() == 0u, "nothing is counted as written for the shared key");
+            std::filesystem::remove_all(twinRoot);
+        }
         Expect(rig.Errors("group_a_final") == 0u, "zero debug layer errors overall");
 
         std::filesystem::remove_all(root);

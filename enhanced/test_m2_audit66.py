@@ -74,9 +74,10 @@ class PoolLifetimeTest(unittest.TestCase):
         self.assertIn("bool SlotVisible(const Slot& slot, uint64_t frameStamp) const {", text)
         bind = text[text.index("slot.address.store(address, std::memory_order_release);"):text.index("foundPoolAddress = pool.address;")]
         self.assertLess(bind.index("slot.generation.fetch_add(1u"), bind.index("RequestResync(slot, 2u);"))  # the generation first: who reads the request reads it too (agy 1)
-        self.assertIn("slot.usable && avatar.evalGenerations[mesh] ? slot.resync.exchange(0u", text)  # no request is taken before the mesh is bound
+        self.assertIn("const bool bound = slot.usable && slot.generation.load(std::memory_order_acquire) != 0u;", text)  # no request is taken before the mesh is bound
+        self.assertLess(text.index("slot.resync.exchange(0u, std::memory_order_acq_rel) : 0u;"), text.index("avatar.evalGenerations[mesh] = slot.generation.load("))  # the request first, the generation after (agy 6)
         self.assertIn("slot.address.store(0u, std::memory_order_release);", text)  # an address no buffer contains is looked up again on the next draw (agy 2)
-        self.assertIn("announce = slot.saidAddress != address;", text)  # one log line per address, not one per return (Opus 2)
+        self.assertIn("announce = slot.saidAddress != address || slot.saidBound != bound;", text)  # one log line per address, not one per return (Opus 2)
 
     def test_round_two_only_buffers_nobody_else_holds_are_evicted(self):
         text = squeeze(RUNTIME)
@@ -101,6 +102,21 @@ class PoolLifetimeTest(unittest.TestCase):
         self.assertIn("attached = present || present1;", live)
         host = squeeze((VTOON / "u2r_host_gen9.hpp").read_text(encoding="utf-8"))
         self.assertIn("if (frameHook) {", host)  # also with no avatar of ours loaded
+
+    def test_round_three_writing_has_its_own_shorter_window_and_needs_bound_mesh(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("kWriteMillis = 50;", text)
+        self.assertIn("bool SlotWritable(const Slot& slot, uint64_t frameStamp) const { if (slot.address.load(std::memory_order_acquire) == 0u) return false;", text)
+        self.assertIn("static bool Within(uint64_t now, uint64_t then, uint64_t window) { return now < then || now - then <= window; }", text)  # the clock subtraction never wraps
+        self.assertNotIn("GetTickCount64() - slot.seenTick", text)
+        for writing in ("!SlotWritable(slot, frameStamp)) continue;", "slots_[index].usable && SlotWritable(slots_[index], frameStamp);"):
+            self.assertIn(writing, text)  # what is written and what is evaluated use the writing window, the binding keeps the long one
+        self.assertIn("announce = slot.saidAddress != address || slot.saidBound != bound;", text)  # said again when an unknown address becomes a bound one
+
+    def test_round_three_early_mark_claims_only_names_that_are_not_in_the_folder_yet(self):
+        sync = squeeze((Path(__file__).resolve().parent / "runtime_sync.py").read_text(encoding="utf-8"))
+        self.assertIn("fresh = {name for name in files if name not in old and not (target / name).exists()}", sync)
+        self.assertIn("write_mark(set(old) | fresh)", sync)
 
     def test_the_cpp_programs_exist_and_have_batch_each(self):
         for name in ("u2r_morph_runtime_test.cpp", "u2r_pool_writer_safety_test.cpp"):
