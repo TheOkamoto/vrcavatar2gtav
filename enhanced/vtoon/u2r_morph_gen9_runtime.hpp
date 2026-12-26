@@ -1,5 +1,5 @@
 #pragma once
-// M2 inside the plugin: the morph host of the Enhanced (u2r_morph_gen9.hpp) wired to the game. Off unless VToonTrace.ini says `m2_morph = 1`.
+// M2 inside the plugin: the morph host of the Enhanced (u2r_morph_gen9.hpp) wired to the game. On unless VToonTrace.ini says `m2_morph = 0` (on by default since 26/12/2026).
 //   load     once, off the game's threads: animator_profiles/<ped>/u2r_morph.bin and u2r_gen9_vertices.bin of every avatar that has both
 //   script   thread (u2r_host_gen9.hpp): Frame() evaluates the hosts and queues what the pool must be given (nothing when nothing changed)
 //   render   thread: OnDraw() learns where each avatar mesh lives in the game's vertex pool (the address the draw binds), OnResource() notes the big
@@ -100,6 +100,8 @@ public:
                 if (source.bytes > kSlotBytes) {  // one mesh is written as one update: it has to fit the upload slot
                     Say("m2: the mesh %u/%u/%u of %s is larger than the %llu MB upload slot: not written", key.indices, key.stride, key.bytes, ped.c_str(),
                         static_cast<unsigned long long>(kSlotBytes >> 20));
+                    byKey_[key] = slots_.size();  // still known by its key: when the game draws it, whoever was bound to those bytes lets go of them
+                    wanted_[key.indices & 0xFFFFu] = 1;
                     slots_.emplace_back();
                     continue;
                 }
@@ -157,6 +159,7 @@ public:
     void NoteSwapChain(bool game, ID3D12CommandQueue* queue) {
         Say("m2: swap chain %s the game's window%s", game ? "of" : "is NOT of", queue ? ", its queue is the main queue" : "");
     }
+    void NoteQueueNote(const char* text) { Say("m2: %s", text); }  // one line about the choice of the queue
     // The queue the injection will run on. Refused (false, and said) when it belongs to another device than the one the copies are recorded on: a list of one device
     // executed on a queue of another one is invalid.
     bool NoteMainQueue(ID3D12CommandQueue* queue, const char* how) {
@@ -259,6 +262,7 @@ private:
                 clothOffsets = &avatar.restCloth;
                 clothMoved = true;
                 avatar.clothApplied = false;
+                avatar.cloth.Advance(avatar.set.cloths, std::vector<char>(), avatar.model, gtav_vtoon::U2RClothPose{}, 0, 1.0, avatar.set.vertexCount);  // a pose of no model: the solver is stopped and starts clean when the avatar is the active one again (audit 66: agy 4)
             }
             for (auto& update : avatar.host->Evaluate(local_.values, clothOffsets, {seconds, clothMoved, active})) {
                 const size_t localMesh = update.mesh;
@@ -344,7 +348,12 @@ public:
         const auto found = byKey_.find({indices, stride, bytes});
         if (found == byKey_.end()) return;
         Slot& slot = slots_[found->second];
-        if (!slot.usable) return;
+        if (!slot.usable) {
+            // a mesh we do not write (an ambiguous key, one too large) is drawn here: whoever was bound to these bytes must stop writing there (audit 66 final: Codex 4); the
+            // address is remembered so a mesh that stays where it is costs one comparison per draw
+            if (slot.address.exchange(address, std::memory_order_relaxed) != address) ReleaseRange(address, bytes);
+            return;
+        }
         const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
         const uint64_t nowTick = GetTickCount64();
         const uint64_t previousSeen = slot.seen.exchange(frameStamp, std::memory_order_relaxed);
@@ -371,16 +380,7 @@ public:
                 foundPoolAddress = pool.address;
                 foundOffset = address - pool.address;
                 bound = true;
-                for (Slot& other : slots_) {  // the game reuses the range of a mesh it stopped drawing: whoever was bound to those bytes must stop writing there
-                    if (&other == &slot || other.target.pool.Get() != pool.resource.Get()) continue;
-                    const uint64_t otherStart = other.target.offset, otherEnd = other.target.offset + other.rangeBytes;
-                    if (otherStart < foundOffset + bytes && foundOffset < otherEnd) {
-                        overlapped.push_back(std::move(other.target.pool));
-                        other.target = {};
-                        other.address.store(0u, std::memory_order_release);
-                        other.generation.fetch_add(1u, std::memory_order_acq_rel);
-                    }
-                }
+                UnbindOverlappingLocked(pool.resource.Get(), foundOffset, bytes, found->second, overlapped);  // the game reuses the range of a mesh it stopped drawing
                 break;
             }
             if (!bound) {  // an address no buffer we know contains: the old target must not go on being written; the address stays 0 so the next draw looks again (the buffer may arrive later)
@@ -400,6 +400,30 @@ public:
         if (bound && announce) {
             Say("m2: %s mesh %u/%u/%u is at pool 0x%llX + %llu", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes,
                 static_cast<unsigned long long>(foundPoolAddress), static_cast<unsigned long long>(foundOffset));
+        }
+    }
+
+    // Whoever is bound inside [offset, offset + bytes) of this buffer (but `except`) stops writing there: its target goes, its generation goes up, its address is 0.
+    void UnbindOverlappingLocked(ID3D12Resource* resource, uint64_t offset, uint64_t bytes, size_t except, std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>& released) {
+        for (size_t index = 0; index < slots_.size(); ++index) {
+            Slot& other = slots_[index];
+            if (index == except || other.target.pool.Get() != resource) continue;
+            const uint64_t otherStart = other.target.offset, otherEnd = other.target.offset + other.rangeBytes;
+            if (otherStart < offset + bytes && offset < otherEnd) {
+                released.push_back(std::move(other.target.pool));
+                other.target = {};
+                other.address.store(0u, std::memory_order_release);
+                other.generation.fetch_add(1u, std::memory_order_acq_rel);
+            }
+        }
+    }
+    void ReleaseRange(uint64_t address, uint64_t bytes) {
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> released;  // let go outside the mutex
+        std::lock_guard<std::mutex> hold(poolMutex_);
+        for (Pool& pool : pools_) {
+            if (address < pool.address || bytes > pool.size || address - pool.address > pool.size - bytes) continue;
+            UnbindOverlappingLocked(pool.resource.Get(), address - pool.address, bytes, SIZE_MAX, released);
+            break;
         }
     }
 
@@ -553,6 +577,25 @@ public:
         }
         for (size_t index = 0; index < take; ++index) batch.push_back(carry_[index].update);
         ID3D12CommandList* list = writer_.Record(batch, targets);
+        if (list) {
+            // a mesh may have been bound somewhere else (or its bytes taken by another mesh) while the copies were recorded: the list is not executed and the whole image
+            // is asked for again (audit 66 final: Codex 5)
+            bool stale = false;
+            {
+                std::lock_guard<std::mutex> hold(poolMutex_);
+                for (size_t index = 0; index < take; ++index) {
+                    const size_t mesh = carry_[index].update.mesh;
+                    if (mesh < slots_.size() && slots_[mesh].generation.load(std::memory_order_acquire) != generations[mesh]) {
+                        stale = true;
+                        RequestResync(slots_[mesh], 2u);
+                    }
+                }
+            }
+            if (stale) {
+                writer_.Abandon();
+                return nullptr;  // the batch stays in carry_: the next call drops what no longer matches and asks for the rewrite
+            }
+        }
         if (!list) {
             if (writer_.Failed()) {
                 carry_.clear();

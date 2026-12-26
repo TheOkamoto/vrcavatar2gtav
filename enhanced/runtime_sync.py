@@ -136,10 +136,11 @@ def char_sections(profile):
     return ini, [name for name in ini.sections() if name.startswith("Char_")]
 
 
-def package_inputs(folder):
+def package_inputs(folder, with_animator=True):
     """[(label, path)] of everything the generator and the sync read from a package, in a fixed order: the profile folder it picks (the
     newest ini of the two candidates), the ini, the masks, the manifest, the normal, second bump and emission images those name (found
-    with the generator's own resolvers), the draw filter, the chains and the point of view."""
+    with the generator's own resolvers), the draw filter, the chains, the point of view and the files of the Animator bundle (`with_animator`:
+    the fingerprints recorded before 26/12/2026 were made without them, see `same_package`)."""
     folder = Path(folder)
     package = folder / "5_rpf_package"
     profiles = profile_module()
@@ -160,13 +161,19 @@ def package_inputs(folder):
             found = resolve(profile, ini, section)
             if found is not None:
                 parts.append((f"{label}:{section}:{found.name}", found))
+    source = bundle_source(folder) if with_animator else None
+    if source is not None:  # a package whose only change is the Animator (a toggle, a loop, the start pose) is another package (audit 66, Opus 5, agy 11, Codex 12)
+        try:
+            parts += [("animator:" + path.relative_to(source).as_posix(), path) for path in sorted(source.rglob("*")) if path.is_file()]
+        except OSError:
+            pass
     return profile, parts
 
 
-def package_fingerprint(folder):
+def package_fingerprint(folder, with_animator=True):
     """What an avatar is made of for the run-time data (see `package_inputs`). Recorded when the avatar is installed; a package that no
     longer matches is not the one that is installed."""
-    profile, parts = package_inputs(folder)
+    profile, parts = package_inputs(folder, with_animator)
     hasher = hashlib.sha256()
     hasher.update(b"profile-folder\0" + profile.name.encode("utf-8") + b"\0")
     for label, path in parts:
@@ -229,8 +236,8 @@ def middle_fingerprint(folder):
 def same_package(folder, recorded):
     """The package in `folder` is the one the registry recorded: a current fingerprint, or one of the two earlier kinds (written by commits
     137c076 and 47aece5, which a registry of an earlier install may still hold). Anything else is not the same package."""
-    if recorded.startswith(FINGERPRINT_VERSION):
-        return package_fingerprint(folder) == recorded
+    if recorded.startswith(FINGERPRINT_VERSION):  # one made before 26/12/2026 has no Animator files in it: it still names the same package until the next install records the new one
+        return recorded in (package_fingerprint(folder), package_fingerprint(folder, with_animator=False))
     return recorded in (legacy_fingerprint(folder), middle_fingerprint(folder))
 
 

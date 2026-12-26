@@ -4,8 +4,8 @@
 // compiled headless for the conversion already (vtoon_animator.cpp), and here it runs in the game, as a ScriptHookV script that ticks it once
 // per frame. This first slice is "headless": it evaluates the layers of the avatar bundle in animator_profiles/<ped>/ and logs what they do;
 // nothing is applied to the ped yet (the vertices are M2, the pose and the menu come after).
-// Off unless VToonTrace.ini says `u2r_host = 1`: a script thread that calls natives can end the game on a hash the Enhanced build lacks, so the
-// natives of the runtime are checked one slice at a time.
+// On unless VToonTrace.ini says `u2r_host = 0` (on by default since 26/12/2026, with the M2): a script thread that calls natives can end the game on a hash the
+// Enhanced build lacks, so the natives of the runtime were checked one slice at a time and game_fingerprint.ps1 tells when the game changed.
 #include <windows.h>
 
 #include <atomic>
@@ -69,7 +69,7 @@ inline std::string DescribeShapes(const gtav_vtoon::U2RShapeValues& values) {
 
 inline void ScriptMain() {
     auto& runtime = gtav_vtoon::VToonAnimatorRuntime::Instance();
-    runtime.Initialize(g_self);
+    runtime.Initialize(g_self, false);  // the M2 of the Enhanced reads the morph files itself
     Log("u2r host: animator runtime started (registered with %s), profiles scanned", g_registeredWith);
     ULONGLONG last = GetTickCount64(), lastLog = 0, startedAt = last;
     bool sceneChecked = false;

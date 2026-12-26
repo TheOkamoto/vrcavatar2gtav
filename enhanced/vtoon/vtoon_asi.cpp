@@ -294,13 +294,13 @@ DWORD WINAPI RunBody(void* module) {
     }
     // M1 of the parity plan: the Legacy's animator runtime as a ScriptHookV script (headless: it evaluates the layers and logs, nothing is applied yet)
     bool hostRegistered = false;  // the M2 below needs the host's script to be there, not only the ini line
-    if (GetPrivateProfileIntW(L"Global", L"u2r_host", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
+    if (GetPrivateProfileIntW(L"Global", L"u2r_host", 1, (folder + L"VToonTrace.ini").c_str()) != 0) {
         hostRegistered = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
         std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hostRegistered ? "registered" : "NOT registered: ScriptHookV has no script API");
     }
     // M2: the vertices of the avatars (blendshapes, toggles, loops) written into the game's vertex pool. Needs the M1 host for the shape values.
     static u2r_morph_rt::Runtime m2Runtime;
-    if (GetPrivateProfileIntW(L"Global", L"m2_morph", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
+    if (GetPrivateProfileIntW(L"Global", L"m2_morph", 1, (folder + L"VToonTrace.ini").c_str()) != 0) {
         if (!hostRegistered) {
             std::fprintf(log, "m2_morph=1 needs the animator host (u2r_host=1 and its script registered: it supplies the shape values): the vertices are not written\n");
         } else {

@@ -388,6 +388,7 @@ int main() {
             smile["body.smile"] = {250.0f, 1.0f};
             gtav_vtoon::VToonNativeInvoker overlapNatives;
             overlap.Publish("player_zero", smile, overlapNatives);
+            overlap.Publish("player_one", smile, overlapNatives);  // the second avatar is evaluated too: it gets its image when it is drawn
             overlap.OnDraw(meshA.indices, meshA.stride, meshA.bytes, addrA);
             overlap.OnPresent();  // an update of A is waiting
             overlap.OnDraw(meshB.indices, meshB.stride, meshB.bytes, addrB);  // B takes over the bytes
@@ -399,8 +400,121 @@ int main() {
                 overlap.Submitted(rig.queue.Get());
                 WaitIdle(rig);
             }
-            Expect(overlap.WrittenUpdates() - writtenBefore <= 1u, "the waiting update of the mesh that lost its bytes is not written over the new mesh");
+            Expect(overlap.WrittenUpdates() - writtenBefore == 1u, "exactly one update is written: the one of the mesh that holds the bytes now");  // audit 66 final: Codex 8
+            const auto after = readSlice(poolOverlap.Get());
+            Expect(std::memcmp(after.data(), mesh.original.data(), size_t(16) * 72u) == 0, "the bytes only the first mesh held keep what they had: its waiting update was dropped");
+            float lastX = 0.0f;  // vertex 30 of the second mesh = vertex 46 of the first: the first would put x = 0.46 there, the second puts 0.30, nothing written leaves the sentinel
+            std::memcpy(&lastX, &after[(size_t(16) + 30u) * 72u], sizeof(lastX));
+            Expect(std::fabs(lastX - 0.30f) < 1e-4f, "the second mesh got its own image in the bytes it holds");
             std::filesystem::remove_all(overlapRoot);
+        }
+        // 10. Audit 66 final (Codex 4): a mesh that is NOT written (its key belongs to two avatars) is drawn over the bytes of a mesh that is written. The written one must let go
+        //     of them: its waiting update does not land on the new mesh.
+        {
+            const auto twinRoot = std::filesystem::temp_directory_path() / ("u2r_group_a_twin_" + std::to_string(GetCurrentProcessId()));
+            std::filesystem::remove_all(twinRoot);
+            const u2r_gen9::Mesh meshA = WriteSyntheticAvatar(twinRoot / "player_zero", 12345u, 64u);
+            const u2r_gen9::Mesh twinOne = WriteSyntheticAvatar(twinRoot / "player_one", 31337u, 48u);
+            WriteSyntheticAvatar(twinRoot / "player_two", 31337u, 48u);  // the same key as player_one: neither is written
+            auto poolTwin = CustomPool(rig.device.Get(), poolBytes);
+            refillPool(poolTwin.Get());
+            u2r_morph_rt::Runtime twin;
+            Expect(twin.Load(twinRoot.string() + "\\", &CaptureLog) == 3u, "three avatars load for the twin key test");
+            twin.SetDevice(rig.device.Get());
+            twin.OnResource(poolTwin.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            const uint64_t addrA = poolTwin->GetGPUVirtualAddress() + sliceOffset;
+            const uint64_t addrTwin = addrA + uint64_t(16) * meshA.stride;  // inside the bytes of A
+            gtav_vtoon::U2RShapeValues smile;
+            smile["body.smile"] = {250.0f, 1.0f};
+            gtav_vtoon::VToonNativeInvoker twinNatives;
+            twin.Publish("player_zero", smile, twinNatives);
+            twin.OnDraw(meshA.indices, meshA.stride, meshA.bytes, addrA);
+            twin.OnPresent();  // an update of A is waiting
+            twin.OnDraw(twinOne.indices, twinOne.stride, twinOne.bytes, addrTwin);  // the mesh nobody writes takes over those bytes
+            twin.OnPresent();
+            const size_t writtenBefore = twin.WrittenUpdates();
+            if (ID3D12CommandList* list = twin.Inject()) {
+                ID3D12CommandList* lists[] = {list};
+                rig.queue->ExecuteCommandLists(1, lists);
+                twin.Submitted(rig.queue.Get());
+                WaitIdle(rig);
+            }
+            Expect(twin.WrittenUpdates() == writtenBefore, "nothing is written over the bytes a mesh that is not written has taken");
+            std::filesystem::remove_all(twinRoot);
+        }
+        // 11. Audit 66 round 5 (Opus): two meshes in one evaluation. One of them stops being drawn: ITS update is dropped (and a whole rewrite is asked for), the update of the
+        //     mesh that is still drawn is written in the same call, and the one that was dropped comes back whole when it is drawn again.
+        {
+            const auto pairRoot = std::filesystem::temp_directory_path() / ("u2r_group_a_pair_" + std::to_string(GetCurrentProcessId()));
+            std::filesystem::remove_all(pairRoot);
+            const u2r_gen9::Mesh meshA = WriteSyntheticAvatar(pairRoot / "player_zero", 12345u, 64u);
+            const u2r_gen9::Mesh meshB = WriteSyntheticAvatar(pairRoot / "player_one", 22222u, 48u);
+            auto poolPair = CustomPool(rig.device.Get(), poolBytes);
+            refillPool(poolPair.Get());
+            u2r_morph_rt::Runtime pair;
+            Expect(pair.Load(pairRoot.string() + "\\", &CaptureLog) == 2u, "two avatars load for the two mesh test");
+            pair.SetDevice(rig.device.Get());
+            pair.OnResource(poolPair.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            const uint64_t offsetB = sliceOffset + 8192u;
+            const uint64_t addrA = poolPair->GetGPUVirtualAddress() + sliceOffset;
+            const uint64_t addrB = poolPair->GetGPUVirtualAddress() + offsetB;
+            gtav_vtoon::VToonNativeInvoker pairNatives;
+            auto publishBoth = [&](float smile) {
+                gtav_vtoon::U2RShapeValues values;
+                values["body.smile"] = {smile, 1.0f};
+                pair.Publish("player_zero", values, pairNatives);
+                pair.Publish("player_one", values, pairNatives);
+            };
+            auto injectAndWait = [&]() {
+                ID3D12CommandList* list = pair.Inject();
+                if (list) {
+                    ID3D12CommandList* lists[] = {list};
+                    rig.queue->ExecuteCommandLists(1, lists);
+                    pair.Submitted(rig.queue.Get());
+                    WaitIdle(rig);
+                }
+                return list != nullptr;
+            };
+            auto smileAt = [&](uint64_t offset, uint64_t bytes) {  // x of vertex 8 of the mesh that starts at `offset`
+                rig.Begin();
+                rig.list->CopyBufferRegion(readback.Get(), 0, poolPair.Get(), offset, bytes);
+                rig.Run();
+                void* mapped = nullptr;
+                D3D12_RANGE range{0, bytes};
+                DX(readback->Map(0, &range, &mapped));
+                float value = 0.0f;
+                std::memcpy(&value, static_cast<const uint8_t*>(mapped) + size_t(8u) * 72u, sizeof(value));
+                readback->Unmap(0, nullptr);
+                return value;
+            };
+            auto drawBoth = [&]() {
+                pair.OnDraw(meshA.indices, meshA.stride, meshA.bytes, addrA);
+                pair.OnDraw(meshB.indices, meshB.stride, meshB.bytes, addrB);
+                pair.OnPresent();
+            };
+            for (int round = 0; round < 2; ++round) {
+                publishBoth(200.0f);
+                drawBoth();
+                injectAndWait();
+            }
+            Expect(std::fabs(smileAt(sliceOffset, meshA.bytes) - (8.0f * 0.01f + 0.5f)) < 1e-4f, "the first mesh is posed before the test starts");
+            Expect(std::fabs(smileAt(offsetB, meshB.bytes) - (8.0f * 0.01f + 0.5f)) < 1e-4f, "the second mesh is posed before the test starts");
+            publishBoth(250.0f);  // the new pose of both is evaluated while both are drawn
+            drawBoth();
+            Sleep(70);
+            for (int quiet = 0; quiet < 4; ++quiet) pair.OnPresent();
+            pair.OnDraw(meshA.indices, meshA.stride, meshA.bytes, addrA);  // only the first one is drawn again
+            pair.OnPresent();
+            Expect(injectAndWait(), "the mesh that is drawn is written even though its neighbour is not");
+            Expect(std::fabs(smileAt(sliceOffset, meshA.bytes) - (8.0f * 0.01f + 0.75f)) < 1e-4f, "the mesh that is drawn has the new pose");
+            Expect(std::fabs(smileAt(offsetB, meshB.bytes) - (8.0f * 0.01f + 0.5f)) < 1e-4f, "the mesh that is not drawn is not written");
+            for (int round = 0; round < 2; ++round) {
+                publishBoth(250.0f);
+                drawBoth();
+                injectAndWait();
+            }
+            Expect(std::fabs(smileAt(offsetB, meshB.bytes) - (8.0f * 0.01f + 0.75f)) < 1e-4f, "the update dropped for the second mesh comes back whole when it is drawn again");
+            std::filesystem::remove_all(pairRoot);
         }
         Expect(rig.Errors("group_a_final") == 0u, "zero debug layer errors overall");
 

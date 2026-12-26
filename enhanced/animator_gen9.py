@@ -29,10 +29,10 @@ SIDECAR_NAME = "u2r_gen9_vertices.bin"
 
 
 def runtime_pose_enabled():
-    """With U2R_RUNTIME_POSE=1 the mesh keeps every vertex and triangle as converted and the plugin (m2_morph) applies the pose, the toggles and the cloth at run time,
-    as the Legacy does; the sidecar with the original vertices is written. Without it the startup pose is baked into the HIGH mesh and the triangles of the switched
-    off parts are removed (what avatars get when the plugin does not run the M2)."""
-    return os.environ.get(RUNTIME_POSE_ENV, "") not in ("", "0")
+    """By default (the M2 is on in the plugin) the mesh keeps every vertex and triangle as converted and the plugin (m2_morph) applies the pose, the toggles and the cloth
+    at run time, as the Legacy does; the sidecar with the original vertices is written. With U2R_RUNTIME_POSE=0 the startup pose is baked into the HIGH mesh and the
+    triangles of the switched off parts are removed (what avatars need when the plugin does not run the M2: `m2_morph = 0` in VToonTrace.ini)."""
+    return os.environ.get(RUNTIME_POSE_ENV, "").strip() != "0"
 
 
 def all_geometries(dictionary):

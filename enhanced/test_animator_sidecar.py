@@ -1,4 +1,4 @@
-"""The conversion writes the sidecar of original vertices when the plugin poses the avatar (U2R_RUNTIME_POSE=1) and keeps the old baked behaviour otherwise."""
+"""The conversion writes the sidecar of original vertices when the plugin poses the avatar (the default: the M2 is on) and keeps the old baked behaviour with U2R_RUNTIME_POSE=0."""
 
 import copy
 from pathlib import Path
@@ -157,8 +157,8 @@ class RuntimeSidecarTest(unittest.TestCase):
         self.assertLess(rebind_loop, refresh)
         self.assertLess(text.index("apply_startup_pose(gen9, out / rel, sources[rel], ped)"), rebind_loop)
 
-    def test_switch_is_off_unless_the_variable_is_set(self):
-        for value, expected in (("", False), ("0", False), ("1", True), ("yes", True)):
+    def test_switch_is_on_unless_the_variable_says_zero(self):
+        for value, expected in (("", True), (" ", True), ("0", False), (" 0 ", False), ("1", True), ("yes", True)):
             with mock.patch.dict(os.environ, {animator_gen9.RUNTIME_POSE_ENV: value}):
                 self.assertEqual(animator_gen9.runtime_pose_enabled(), expected, value)
 
@@ -249,7 +249,7 @@ class RuntimeSidecarTest(unittest.TestCase):
             source, runtime, exe = self.prepare(folder)
             (runtime / "u2r_gen9_vertices.bin").write_bytes(b"left by an earlier conversion")
             fake_root = Path(folder) / "repo" / "enhanced"  # a tree without staging/enhanced_vtoon/vtoon_animator.exe: the conversion stops after the clean-up
-            with mock.patch.dict(os.environ, {animator_gen9.RUNTIME_POSE_ENV: ""}), mock.patch.object(animator_gen9, "__file__", str(fake_root / "animator_gen9.py")):
+            with mock.patch.dict(os.environ, {animator_gen9.RUNTIME_POSE_ENV: "0"}), mock.patch.object(animator_gen9, "__file__", str(fake_root / "animator_gen9.py")):
                 self.assertFalse(animator_gen9.apply_startup_pose(gen9, source, source, "player_one"))
             self.assertFalse((runtime / "u2r_gen9_vertices.bin").exists())
 

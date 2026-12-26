@@ -25,7 +25,7 @@ class HostWiringTest(unittest.TestCase):
     def test_the_host_ticks_the_legacy_runtime_from_one_scripthookv_script(self):
         self.assertIn('#include "../../scripts/vtoon_asi/u2r/u2r_animator_runtime.hpp"', HOST)
         self.assertIn("runtime.Tick(g_natives, seconds);", HOST)
-        self.assertIn("runtime.Initialize(g_self);", HOST)
+        self.assertIn("runtime.Initialize(g_self, false);", HOST)  # the Enhanced reads the morph files in its own runtime (M2)
         for export in ("?scriptRegisterAdditionalThread@@YAXPEAUHINSTANCE__@@P6AXXZ@Z", "?scriptWait@@YAXK@Z"):
             self.assertIn(export, HOST)
         self.assertIn("additional(self, ScriptMain);", HOST)
@@ -45,9 +45,9 @@ class HostWiringTest(unittest.TestCase):
     def test_long_frames_do_not_advance_the_layers_by_that_much(self):
         self.assertIn("if (seconds > 0.25f) seconds = 1.0f / 60.0f;", HOST)
 
-    def test_host_is_off_unless_the_ini_asks(self):
-        self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_host", 0,', PLUGIN)
-        self.assertRegex(INI, r"(?m)^u2r_host = 0\s*$")
+    def test_host_is_on_unless_the_ini_says_zero(self):
+        self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_host", 1,', PLUGIN)
+        self.assertRegex(INI, r"(?m)^u2r_host = 1\s*$")
 
     def test_host_registers_after_scripthookv_is_there_and_after_the_scene_script(self):
         self.assertLess(PLUGIN.index("vtoon_gen9::Subscribe(shv,self)"), PLUGIN.index("vtoon_u2r_host::Register(shv, self"))

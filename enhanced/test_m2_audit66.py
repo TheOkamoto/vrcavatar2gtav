@@ -65,7 +65,7 @@ class PoolLifetimeTest(unittest.TestCase):
         asi = (VTOON / "vtoon_asi.cpp").read_text(encoding="utf-8")
         self.assertIn('L"m2_perf", 0,', asi)
         ini = (Path(__file__).resolve().parent / "asi" / "VToonTrace.ini").read_text(encoding="utf-8")
-        for key in ("m2_morph = 0", "m2_cloth = 1", "m2_perf = 0", "crash_report = 1"):
+        for key in ("m2_morph = 1", "m2_cloth = 1", "m2_perf = 0", "crash_report = 1"):
             self.assertIn(key, ini)
 
     def test_round_two_mesh_is_gone_by_time_too_and_binds_in_the_right_order(self):
@@ -127,14 +127,47 @@ class PoolLifetimeTest(unittest.TestCase):
     def test_final_round_overlapping_bindings_and_coming_back_after_the_writing_window(self):
         text = squeeze(RUNTIME)
         self.assertIn("slots_.back().rangeBytes = key.bytes;", text)
-        self.assertIn("if (otherStart < foundOffset + bytes && foundOffset < otherEnd) {", text)  # a mesh whose bytes another mesh now holds stops writing there (Codex 4)
-        self.assertIn("overlapped.push_back(std::move(other.target.pool));", text)
+        self.assertIn("if (otherStart < offset + bytes && offset < otherEnd) {", text)  # a mesh whose bytes another mesh now holds stops writing there (Codex 4)
+        self.assertIn("released.push_back(std::move(other.target.pool));", text)
         self.assertIn("Within(nowTick, previousTick, kWriteMillis)));", text)  # back after the WRITING window: the whole image even with no update dropped
 
-    def test_final_round_queue_candidate_is_only_used_when_it_is_executing_now(self):
+    def test_final_round_queue_candidate_is_only_used_while_executing_now(self):
         live = squeeze((VTOON / "vtoon_live_m2.hpp").read_text(encoding="utf-8"))
         self.assertIn("if (gameQueue && queue == gameQueue) {", live)  # the queue the swap chain gave may be gone: it is trusted when it runs a list now (Codex 5)
         self.assertIn('if (m2Seen[best] == queue) settle(m2Seen[best], "the count of executed lists");', live)
+
+    def test_confirmation_mesh_that_is_not_written_still_frees_the_bytes_where_the_mesh_is_drawn(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("if (slot.address.exchange(address, std::memory_order_relaxed) != address) ReleaseRange(address, bytes);", text)  # Codex 4: an ambiguous mesh over a bound one
+        self.assertIn("UnbindOverlappingLocked(pool.resource.Get(), foundOffset, bytes, found->second, overlapped);", text)
+        self.assertIn("byKey_[key] = slots_.size(); // still known by its key", text)  # a mesh too large for the upload slot is known too
+
+    def test_confirmation_list_recorded_before_the_rebind_is_not_executed(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("slots_[mesh].generation.load(std::memory_order_acquire) != generations[mesh]", text)  # Codex 5: the copy chosen before the rebind
+        self.assertIn("writer_.Abandon();", text)
+        self.assertIn("void Abandon() {", squeeze(WRITER))
+
+    def test_confirmation_swap_chain_queue_gets_time_before_another_direct_queue_may_win(self):
+        live = squeeze((VTOON / "vtoon_live_m2.hpp").read_text(encoding="utf-8"))
+        self.assertIn("} else if (gameQueue && m2SwapWaits++ < 600u) {", live)  # Codex 6, Opus 3
+        self.assertIn("++m2LeaderWaits == 3000u", live)  # a count leader that never executes again is said once in the log
+        self.assertIn("the leader of the count of executed lists never executed again", squeeze(RUNTIME) + live)
+
+    def test_confirmation_cloth_of_the_avatar_that_stops_being_active_is_restarted(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("avatar.cloth.Advance(avatar.set.cloths, std::vector<char>(), avatar.model, gtav_vtoon::U2RClothPose{}, 0, 1.0, avatar.set.vertexCount);", text)  # agy 4
+
+    def test_confirmation_shared_code_changes_do_not_change_the_legacy(self):
+        root = Path(__file__).resolve().parents[1]
+        animator = (root / "scripts" / "vtoon_asi" / "u2r" / "u2r_animator_runtime.hpp").read_text(encoding="utf-8")
+        self.assertIn("void Initialize(HMODULE ownModule, bool loadLegacyMorphs = true) {", animator)  # the default keeps what the Legacy does
+        self.assertIn("if (loadLegacyMorphs) U2RMorphRuntime::Instance().StartLoading(gameRootDir_);", animator)
+        host = (VTOON / "u2r_host_gen9.hpp").read_text(encoding="utf-8")
+        self.assertIn("runtime.Initialize(g_self, false);", host)  # the Enhanced reads the morph files in its own runtime (agy 7)
+        physbones = (root / "scripts" / "physbones_asi" / "gtav_physbones.cpp").read_text(encoding="utf-8")
+        self.assertIn("g_skeletonShare.Clear(GetTickCount64());", physbones)  # agy 13, Codex 16: nothing stale stays published
+        self.assertEqual(physbones.count("ClearSkeletonShare();"), 2)  # the two calls: no ped at all, and the matrix of the player is gone
 
     def test_the_cpp_programs_exist_and_have_batch_each(self):
         for name in ("u2r_morph_runtime_test.cpp", "u2r_pool_writer_safety_test.cpp"):

@@ -695,6 +695,27 @@ class FingerprintMigrationTest(unittest.TestCase):
         self.assertNotEqual(sync.package_fingerprint(self.avatar), second)
 
 
+    def test_the_files_of_the_animator_bundle_are_part_of_the_package(self):
+        self.package()
+        before = sync.package_fingerprint(self.avatar)
+        self.write("5_rpf_package/animator_runtime/animator_manifest.json", "{}")
+        self.write("5_rpf_package/animator_runtime/u2r_morph.bin", "MORPH ONE")
+        with_bundle = sync.package_fingerprint(self.avatar)
+        self.assertNotEqual(with_bundle, before)  # a package that only got an Animator is another package (audit 66: Opus 5, agy 11, Codex 12)
+        self.write("5_rpf_package/animator_runtime/u2r_morph.bin", "MORPH TWO")
+        self.assertNotEqual(sync.package_fingerprint(self.avatar), with_bundle)  # nor a change of one of its files goes unnoticed
+
+    def test_fingerprint_recorded_before_the_animator_was_counted_still_names_its_package(self):
+        self.package()
+        self.write("5_rpf_package/animator_runtime/animator_manifest.json", "{}")
+        old = sync.package_fingerprint(self.avatar, with_animator=False)
+        self.assertTrue(old.startswith(sync.FINGERPRINT_VERSION))
+        self.assertNotEqual(old, sync.package_fingerprint(self.avatar))
+        self.assertTrue(sync.same_package(self.avatar, old))  # not "the package changed" for every avatar of the registries written before
+        self.write("5_rpf_package/VToonTrace.txt", GOOD.replace("7116", "7117"))
+        self.assertFalse(sync.same_package(self.avatar, old))  # and a package that did change is still noticed
+
+
 class NeutralPackageTest(unittest.TestCase):
     """The diagnostic shader is compiled against a neutral package, so the committed plugin carries the numbers of no avatar."""
 

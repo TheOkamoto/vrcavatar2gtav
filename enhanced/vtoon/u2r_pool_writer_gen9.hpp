@@ -111,6 +111,13 @@ public:
         return slot.list.Get();
     }
     bool TooBig() const { return tooBig_; }
+    // The list Record returned will not be executed: its slot is free again (the fence value it had is complete) and nothing it held is kept.
+    void Abandon() {
+        if (pending_ >= kSlots) return;
+        slots_[pending_].keepAlive.clear();
+        next_ = pending_;
+        pending_ = kSlots;
+    }
     bool Failed() const { return failed_; }
 
     // right after the list returned by Record was executed on `queue`

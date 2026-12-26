@@ -148,6 +148,8 @@ inline std::mutex m2ChooseMutex;                          // one thread at a tim
 inline ID3D12CommandQueue* m2Seen[4]{};
 inline unsigned m2Counts[4]{};
 inline unsigned m2Calls{};
+inline unsigned m2LeaderWaits{};  // lists executed after the count, while the leader of it had not executed one
+inline unsigned m2SwapWaits{};  // lists executed while the queue the swap chain gave had not executed one yet
 // Who executes lists on which queue, said once per pair (thread, queue), the first sixteen: the log that shows which queue is the game's and which is the overlay's.
 // The pairs below `known` never change again, so they are read without the mutex.
 inline void NoteExecuteSeen(ID3D12CommandQueue* queue, DWORD thread) {
@@ -181,6 +183,8 @@ inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
     // one the thread of the game window runs on, or the leader of the count (audit 66 final: Codex 5).
     if (gameQueue && queue == gameQueue) {
         settle(gameQueue, "the swap chain of the game window");
+    } else if (gameQueue && m2SwapWaits++ < 600u) {
+        // the swap chain told which queue is the game's: it gets time to execute a list before the thread rule may elect another direct queue (audit 66 final: Codex 6, Opus 3)
     } else if (gameThread && thread == gameThread && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
         settle(queue, "the queue that executes lists on the thread that presents the game window");
     } else if (m2PresentHooked.load(std::memory_order_acquire) || !m2PresentAttachDone.load(std::memory_order_acquire)) {
@@ -194,6 +198,7 @@ inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
         unsigned best = 0;
         for (unsigned slot = 1; slot < 4; ++slot) if (m2Counts[slot] > m2Counts[best]) best = slot;
         if (m2Seen[best] == queue) settle(m2Seen[best], "the count of executed lists");  // else it waits for the leader to execute a list (and so be alive)
+        else if (++m2LeaderWaits == 3000u) g_m2->NoteQueueNote("the leader of the count of executed lists never executed again: no main queue, nothing is injected");
     }
 }
 inline void STDMETHODCALLTYPE M2Execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
