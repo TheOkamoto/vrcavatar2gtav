@@ -117,6 +117,16 @@ static const float kXferReachNoneM = 0.22;
 static const float kXferReachFullPx = 48.0;
 static const float kXferReachFadePx = 220.0;
 static const float kXferChromaMax = 0.18;
+// A sheer garment keeps its own light where the transfer would take light from it: there the transfer reaches only this far from the opaque seam (metres; the
+// pixel values are for a view without a world position). The Legacy keeps a large translucent part on its own forward lighting beyond 4 .. 12 cm; the reach above is
+// twice that, which is right where the transfer brightens (at 18h it lifts the translucent bangs by up to 3x) but not where it darkens: the Miltina's sheer dress at
+// the airport at 13h has opaque patches in the shade of the cleavage 2 cm from the cups, and the transfer took 17% of the light the translucent pass had computed
+// (linear, median; 38% of the pixels lost 20%), a flat grey patch where the Legacy and the Unity show soft white. With this reach the median is 0.98 of the own light.
+// Only cloth: the bangs, the face and the skin keep the reach above (measured at 13h, 18h and 23h: the bangs do not change).
+static const float kXferDarkFullM = 0.006;
+static const float kXferDarkNoneM = 0.025;
+static const float kXferDarkFullPx = 6.0;
+static const float kXferDarkFadePx = 27.0;
 float3 LoadLitScenePx(int2 px, uint rowPitch) {
     uint2 raw = litScene.Load2(uint(px.y) * rowPitch + uint(px.x) * 8u);
     return float3(f16tof32(raw.x & 0xFFFFu), f16tof32(raw.x >> 16), f16tof32(raw.y & 0xFFFFu));
@@ -179,7 +189,7 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
                                  float3 ownAlbedo, float3 ownGbufLit,
                                  uint charBank, uint slotIdx,
                                  uint scrW, uint scrH, uint rowPitch, uint frameTag,
-                                 bool xferDebug) {
+                                 bool xferDebug, bool sheerCloth) {
     const float3 kLum = float3(0.2126, 0.7152, 0.0722);
     const float pixelScale = float(scrH) / 1080.0;
     float3 irradianceSum = float3(0.0, 0.0, 0.0);
@@ -289,7 +299,13 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
         ? (1.0 - smoothstep(kXferReachFullM, kXferReachNoneM, nearestDist * worldPerPx))
         : saturate(1.0 - max(nearestDist - kXferReachFullPx * pixelScale, 0.0) /
                          max(kXferReachFadePx * pixelScale, 1.0));
-    float conf = saturate(confidence) * reachFade;
+    // darkening reaches less far than brightening on a garment (see kXferDarkFullM); both agree where the transfer changes nothing, so the switch leaves no step
+    const float reachDark = hasWorldPos
+        ? (1.0 - smoothstep(kXferDarkFullM, kXferDarkNoneM, nearestDist * worldPerPx))
+        : saturate(1.0 - max(nearestDist - kXferDarkFullPx * pixelScale, 0.0) /
+                         max(kXferDarkFadePx * pixelScale, 1.0));
+    const bool darkens = dot(matched, kLum) < dot(ownGbufLit, kLum);
+    float conf = saturate(confidence) * ((sheerCloth && darkens) ? min(reachFade, reachDark) : reachFade);
     return float4(matched, conf);
 }
 #endif
@@ -555,7 +571,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         float4 xfer = TransferDeferredLightGen9(pxPos, pos.z, worldPerPx, hasWorldPos,
                                                 max(base * base, 0.0), lit,
                                                 charBank, slotIdx,
-                                                xferW, xferH, xferPitch, xferTag, xferDebug);
+                                                xferW, xferH, xferPitch, xferTag, xferDebug, m.flagsMisc.x < 0.5);
         if (xferDebug) {
             result.albedo = float4(xfer.rgb, 1.0);
             return result;
