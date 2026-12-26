@@ -177,7 +177,9 @@ inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
     };
     ID3D12CommandQueue* const gameQueue = m2GameQueue.load(std::memory_order_acquire);
     const DWORD gameThread = m2GameThread.load(std::memory_order_relaxed);
-    if (gameQueue) {
+    // A candidate is only ever dereferenced when it is the queue that is executing a list RIGHT NOW (a queue the game destroyed cannot be): the one the swap chain gave, or the
+    // one the thread of the game window runs on, or the leader of the count (audit 66 final: Codex 5).
+    if (gameQueue && queue == gameQueue) {
         settle(gameQueue, "the swap chain of the game window");
     } else if (gameThread && thread == gameThread && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
         settle(queue, "the queue that executes lists on the thread that presents the game window");
@@ -191,7 +193,7 @@ inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
     } else {
         unsigned best = 0;
         for (unsigned slot = 1; slot < 4; ++slot) if (m2Counts[slot] > m2Counts[best]) best = slot;
-        settle(m2Seen[best], "the count of executed lists");
+        if (m2Seen[best] == queue) settle(m2Seen[best], "the count of executed lists");  // else it waits for the leader to execute a list (and so be alive)
     }
 }
 inline void STDMETHODCALLTYPE M2Execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {

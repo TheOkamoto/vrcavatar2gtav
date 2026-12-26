@@ -368,6 +368,40 @@ int main() {
             std::memcpy(&lateSmile, &lateBytes[size_t(8u) * 72u], sizeof(lateSmile));
             Expect(std::fabs(lateSmile - (8.0f * 0.01f + 0.75f)) < 1e-4f, "the update dropped inside the window between writing and binding comes back whole");
         }
+
+        // 9. Audit 66 final (Codex 4): the game reuses the range of a mesh it stopped drawing for another mesh. The first one is still inside its writing window with an
+        //    update waiting: the update must not land on the second.
+        {
+            const auto overlapRoot = std::filesystem::temp_directory_path() / ("u2r_group_a_overlap_" + std::to_string(GetCurrentProcessId()));
+            std::filesystem::remove_all(overlapRoot);
+            const u2r_gen9::Mesh meshA = WriteSyntheticAvatar(overlapRoot / "player_zero", 12345u, 64u);
+            const u2r_gen9::Mesh meshB = WriteSyntheticAvatar(overlapRoot / "player_one", 22222u, 48u);
+            auto poolOverlap = CustomPool(rig.device.Get(), poolBytes);
+            refillPool(poolOverlap.Get());
+            u2r_morph_rt::Runtime overlap;
+            Expect(overlap.Load(overlapRoot.string() + "\\", &CaptureLog) == 2u, "two avatars of different keys load for the overlap test");
+            overlap.SetDevice(rig.device.Get());
+            overlap.OnResource(poolOverlap.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            const uint64_t addrA = poolOverlap->GetGPUVirtualAddress() + sliceOffset;
+            const uint64_t addrB = addrA + uint64_t(16) * meshA.stride;  // inside the bytes of A
+            gtav_vtoon::U2RShapeValues smile;
+            smile["body.smile"] = {250.0f, 1.0f};
+            gtav_vtoon::VToonNativeInvoker overlapNatives;
+            overlap.Publish("player_zero", smile, overlapNatives);
+            overlap.OnDraw(meshA.indices, meshA.stride, meshA.bytes, addrA);
+            overlap.OnPresent();  // an update of A is waiting
+            overlap.OnDraw(meshB.indices, meshB.stride, meshB.bytes, addrB);  // B takes over the bytes
+            overlap.OnPresent();
+            const size_t writtenBefore = overlap.WrittenUpdates();
+            if (ID3D12CommandList* list = overlap.Inject()) {
+                ID3D12CommandList* lists[] = {list};
+                rig.queue->ExecuteCommandLists(1, lists);
+                overlap.Submitted(rig.queue.Get());
+                WaitIdle(rig);
+            }
+            Expect(overlap.WrittenUpdates() - writtenBefore <= 1u, "the waiting update of the mesh that lost its bytes is not written over the new mesh");
+            std::filesystem::remove_all(overlapRoot);
+        }
         Expect(rig.Errors("group_a_final") == 0u, "zero debug layer errors overall");
 
         std::filesystem::remove_all(root);

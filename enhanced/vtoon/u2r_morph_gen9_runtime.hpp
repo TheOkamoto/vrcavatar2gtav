@@ -106,6 +106,7 @@ public:
                 byKey_[key] = slots_.size();
                 wanted_[key.indices & 0xFFFFu] = 1;
                 slots_.emplace_back();
+                slots_.back().rangeBytes = key.bytes;
                 slots_.back().avatar = avatars_.size();
                 slots_.back().mesh = mesh;
                 slots_.back().usable = true;
@@ -348,13 +349,14 @@ public:
         const uint64_t nowTick = GetTickCount64();
         const uint64_t previousSeen = slot.seen.exchange(frameStamp, std::memory_order_relaxed);
         const uint64_t previousTick = slot.seenTick.exchange(nowTick, std::memory_order_relaxed);
-        const bool cameBack = !(IsSlotVisible(previousSeen, frameStamp) || (previousSeen != 0u && Within(nowTick, previousTick, kGoneMillis)));
+        const bool cameBack = !(IsSlotVisible(previousSeen, frameStamp) || (previousSeen != 0u && Within(nowTick, previousTick, kWriteMillis)));  // back after the WRITING window: the whole image, even if no update was dropped
         if (!cameBack && slot.address.load(std::memory_order_acquire) == address) return;
         uint64_t foundPoolAddress = 0;
         uint64_t foundOffset = 0;
         bool bound = false;
         bool announce = false;
         Microsoft::WRL::ComPtr<ID3D12Resource> oldPool;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> overlapped;  // released outside the mutex
         {
             std::lock_guard<std::mutex> hold(poolMutex_);
             if (!cameBack && slot.address.load(std::memory_order_relaxed) == address) return;
@@ -369,6 +371,16 @@ public:
                 foundPoolAddress = pool.address;
                 foundOffset = address - pool.address;
                 bound = true;
+                for (Slot& other : slots_) {  // the game reuses the range of a mesh it stopped drawing: whoever was bound to those bytes must stop writing there
+                    if (&other == &slot || other.target.pool.Get() != pool.resource.Get()) continue;
+                    const uint64_t otherStart = other.target.offset, otherEnd = other.target.offset + other.rangeBytes;
+                    if (otherStart < foundOffset + bytes && foundOffset < otherEnd) {
+                        overlapped.push_back(std::move(other.target.pool));
+                        other.target = {};
+                        other.address.store(0u, std::memory_order_release);
+                        other.generation.fetch_add(1u, std::memory_order_acq_rel);
+                    }
+                }
                 break;
             }
             if (!bound) {  // an address no buffer we know contains: the old target must not go on being written; the address stays 0 so the next draw looks again (the buffer may arrive later)
@@ -588,6 +600,7 @@ private:
         std::atomic<uint64_t> address{0};
         std::atomic<uint64_t> seen{0};
         std::atomic<uint64_t> seenTick{0};  // GetTickCount64() of the last draw: with frame generation a drawn frame is followed by several presents
+        uint32_t rangeBytes = 0;            // the bytes the mesh occupies in the pool (the key's third number)
         bool saidBound = false;             // ... and whether it was said as bound or as unknown
         uint64_t saidAddress = 0;           // the address the log last said for this mesh (under poolMutex_): one line per address, not one per return
         std::atomic<uint64_t> generation{0};

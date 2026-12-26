@@ -124,6 +124,18 @@ class PoolLifetimeTest(unittest.TestCase):
         self.assertIn("if (slot.address.load(std::memory_order_acquire) != 0u) RequestResync(slot, 2u);", text)  # EvaluateFrame
         self.assertIn("if (bound[mesh]) RequestResync(slots_[mesh], 2u);", text)  # Inject: the window between writing (50 ms) and binding (100 ms) lost updates for good (Opus 1, agy 1)
 
+    def test_final_round_overlapping_bindings_and_coming_back_after_the_writing_window(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("slots_.back().rangeBytes = key.bytes;", text)
+        self.assertIn("if (otherStart < foundOffset + bytes && foundOffset < otherEnd) {", text)  # a mesh whose bytes another mesh now holds stops writing there (Codex 4)
+        self.assertIn("overlapped.push_back(std::move(other.target.pool));", text)
+        self.assertIn("Within(nowTick, previousTick, kWriteMillis)));", text)  # back after the WRITING window: the whole image even with no update dropped
+
+    def test_final_round_queue_candidate_is_only_used_when_it_is_executing_now(self):
+        live = squeeze((VTOON / "vtoon_live_m2.hpp").read_text(encoding="utf-8"))
+        self.assertIn("if (gameQueue && queue == gameQueue) {", live)  # the queue the swap chain gave may be gone: it is trusted when it runs a list now (Codex 5)
+        self.assertIn('if (m2Seen[best] == queue) settle(m2Seen[best], "the count of executed lists");', live)
+
     def test_the_cpp_programs_exist_and_have_batch_each(self):
         for name in ("u2r_morph_runtime_test.cpp", "u2r_pool_writer_safety_test.cpp"):
             self.assertTrue((VTOON / name).is_file(), name)
