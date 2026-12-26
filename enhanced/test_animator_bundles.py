@@ -197,6 +197,66 @@ class PublishTest(unittest.TestCase):
         runtime_sync.publish_bundles(self.root, [("player_one", bare)])
         self.assertEqual(mine.read_bytes(), b"the user's own file")
 
+    def test_names_are_compared_as_the_file_system_of_the_game_does(self):
+        # audit 66 final (Codex 2): Animator_State.json and animator_state.json are ONE file on Windows
+        for name in ("Animator_State.json", "ANIMATOR_STATE.JSON", "audio/Animator_State.json", "x.NEW", "hit.wav.", "audio /hit.wav", ".VRC2GTAV-BUNDLE.JSON"):
+            self.assertFalse(runtime_sync.safe_bundle_name(name), name)
+        self.assertFalse(runtime_sync.is_simple_name("ANIMATOR_STATE.JSON"))
+        (self.package / "5_rpf_package" / "animator_runtime" / "Animator_State.json").write_text("{}")
+        runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        self.assertEqual(sorted(path.name.lower() for path in self.target.iterdir() if path.name.lower().startswith("animator_state")), [])
+        mark = self.target / runtime_sync.BUNDLE_MARK
+        mark.write_text(json.dumps({"files": ["ANIMATOR_STATE.JSON", "animator_manifest.json"]}))
+        self.assertEqual(runtime_sync.read_bundle_mark(self.target), ["animator_manifest.json"])
+
+    def test_two_names_that_differ_only_by_case_are_one_file_in_the_bundle(self):
+        source = self.package / "5_rpf_package" / "animator_runtime" / "audio"
+        (source / "Hit.wav").write_bytes(b"one")
+        try:
+            (source / "hit.wav").write_bytes(b"two")
+        except OSError:
+            self.skipTest("this file system does not hold both names")
+        if len({path.name for path in source.iterdir()}) < 2:
+            self.skipTest("this file system does not tell the two names apart")
+        names = [name for name in runtime_sync.bundle_names(self.package / "5_rpf_package" / "animator_runtime") if name.lower() == "audio/hit.wav"]
+        self.assertEqual(len(names), 1)
+
+    def test_folder_of_the_ped_that_is_link_to_another_profile_is_refused(self):
+        # audit 66 final (Codex 1): the trusted base is the game folder, not wherever the folder of the ped leads
+        other_package = make_package(self.scratch.name, "player_two", {"animator_manifest.json": b"another avatar", "u2r_morph.bin": b"other morph"})
+        runtime_sync.publish_bundles(self.root, [("player_two", other_package)])
+        victim = self.root / "animator_profiles" / "player_two"
+        before = {path.name: path.read_bytes() for path in victim.iterdir() if path.is_file()}
+        if not make_link(self.root / "animator_profiles" / "player_one", victim):
+            self.skipTest("a directory link could not be made here")
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        self.assertEqual((changed, len(problems)), ([], 1))
+        warnings = []
+        runtime_sync.remove_bundles(self.root, ["player_one"], warn=lambda name, error: warnings.append(name))
+        self.assertEqual(warnings, ["animator_profiles/player_one"])
+        self.assertEqual({path.name: path.read_bytes() for path in victim.iterdir() if path.is_file()}, before)  # the other avatar is untouched, mark and all
+
+    def test_publication_that_fails_and_is_undone_gives_back_the_mark_that_was_there(self):
+        # audit 66 final (Codex 3): a name that was only an intention must not stay claimed, or a file the user puts there later is removed by a restore
+        def fail_on_audio(old, new):
+            if Path(new).name == "hit.wav":
+                raise OSError("antivirus")
+            os.replace(old, new)
+
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], fail_on_audio)
+        self.assertEqual((changed, len(problems)), ([], 1))
+        claimed = runtime_sync.read_bundle_mark(self.target)
+        self.assertNotIn("audio/hit.wav", claimed)  # not published, so not claimed
+        self.assertIn("animator_manifest.json", claimed)  # the folder that did finish stays ours
+        (self.target / "audio").mkdir(parents=True, exist_ok=True)
+        mine = self.target / "audio" / "hit.wav"
+        mine.write_bytes(b"the user's own sound")
+        bare = Path(self.scratch.name) / "npcs" / "bare_player_one"
+        bare.mkdir(parents=True)
+        runtime_sync.publish_bundles(self.root, [("player_one", bare)])
+        self.assertEqual(mine.read_bytes(), b"the user's own sound")
+        self.assertFalse((self.target / "animator_manifest.json").exists())
+
 
 class RemoveTest(unittest.TestCase):
     def setUp(self):

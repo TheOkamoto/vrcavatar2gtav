@@ -740,8 +740,8 @@ def write_journal(path, phase, files, replace=os.replace):
 
 def is_simple_name(name):
     """A file name of ONE folder: no separator, drive or stream, no dot parts, and none of the builder's own bookkeeping names."""
-    return (isinstance(name, str) and bool(name) and name not in (".", "..", JOURNAL_NAME, BUNDLE_MARK, *BUNDLE_KEEP) and not any(char in name for char in '/\\:*?"<>|')
-            and not name.endswith((".new", ".old", STALE_SUFFIX)))
+    return (isinstance(name, str) and bool(name) and name == name.rstrip(". ") and name.lower() not in {JOURNAL_NAME.lower(), BUNDLE_MARK.lower(), *(keep.lower() for keep in BUNDLE_KEEP)}
+            and not any(char in name for char in '/\\:*?"<>|') and not name.lower().endswith((".new", ".old", STALE_SUFFIX)))
 
 
 def read_journal(path, simple_names=False):
@@ -1313,8 +1313,9 @@ def safe_bundle_name(name):
     if not isinstance(name, str) or not name or "\\" in name or ":" in name or name.startswith("/"):
         return False
     parts = name.split("/")
-    return all(part not in ("", ".", "..") for part in parts) and parts[-1] not in (JOURNAL_NAME, BUNDLE_MARK, *BUNDLE_KEEP) and not parts[-1].endswith(
-        (".new", ".old", STALE_SUFFIX))
+    last = parts[-1].lower()  # the file system of the game folder does not tell Animator_State.json from animator_state.json
+    return (all(part not in ("", ".", "..") and part == part.rstrip(". ") for part in parts) and last not in {JOURNAL_NAME.lower(), BUNDLE_MARK.lower(), *(keep.lower() for keep in BUNDLE_KEEP)}
+            and not last.endswith((".new", ".old", STALE_SUFFIX)))
 
 
 def inside_folder(folder, name):
@@ -1327,10 +1328,25 @@ def inside_folder(folder, name):
     return True
 
 
+def ped_folder(root, ped):
+    """<root>/animator_profiles/<ped>, refused (ValueError) when `animator_profiles` or the folder of the ped is a link or junction that leads anywhere else: the trusted
+    base is the game folder, so the profile of another avatar is never read, replaced or removed through it."""
+    base = Path(root).resolve()
+    for folder, expected in ((Path(root) / BUNDLE_DIR, base / BUNDLE_DIR), (Path(root) / BUNDLE_DIR / ped, base / BUNDLE_DIR / ped)):
+        if folder.exists() and folder.resolve() != expected:
+            raise ValueError(f"{folder} leads to {folder.resolve()}: not the folder of this avatar under the game folder")
+    return Path(root) / BUNDLE_DIR / ped
+
+
 def bundle_names(source):
     """{name relative to the bundle: file} of everything the bundle holds (the audio folder too), without the names `safe_bundle_name` refuses."""
-    return {path.relative_to(source).as_posix(): path for path in sorted(Path(source).rglob("*"))
-            if path.is_file() and safe_bundle_name(path.relative_to(source).as_posix())}
+    names, seen = {}, set()
+    for path in sorted(Path(source).rglob("*")):
+        name = path.relative_to(source).as_posix()
+        if path.is_file() and safe_bundle_name(name) and name.lower() not in seen:
+            seen.add(name.lower())
+            names[name] = path
+    return names
 
 
 def read_bundle_mark(target):
@@ -1363,7 +1379,7 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
     """Puts the bundle of `ped` in <root>/animator_profiles/<ped>/: every folder all or nothing, the files of an older bundle that this one no longer has
     taken away, and the names written down last in BUNDLE_MARK (what a later run or a restore may remove). The mark is also written BEFORE the swaps with the names of
     both bundles, so a publication that dies half way leaves files that the next avatar of the ped can still remove. Returns whether anything changed."""
-    target = Path(root) / BUNDLE_DIR / ped
+    target = ped_folder(root, ped)
     files = bundle_names(source)
     outside = [name for name in files if not inside_folder(target, name)]
     if outside:  # a junction in the folder of the ped would make the swap replace a file somewhere else
@@ -1380,8 +1396,21 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
     fresh = {name for name in files if name not in old and not (target / name).exists()}  # a file that is already there may be the user's: only what we are about to create is claimed
     if fresh:
         write_mark(set(old) | fresh)
-    changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name not in files],
-                              replace, warn)
+    try:
+        changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name not in files],
+                                  replace, warn)
+    except RuntimeRefused:
+        raise  # something could not be put back: what stayed is ours to remove, the early mark keeps it claimed
+    except BaseException:
+        # undone: the mark goes back to what it was plus what really got published (a folder finished before the next one failed); a name that was only an intention
+        # must not stay claimed, or a file the user puts there later would be removed by a restore (audit 66, Codex 3)
+        published = {name for name, path in files.items() if (target / name).is_file() and same_bytes(path, target / name)}
+        keep = set(old) | (published & fresh)
+        if keep:
+            write_mark(keep)
+        else:
+            mark.unlink(missing_ok=True)
+        raise
     if sorted(files) != sorted(old):
         write_mark(files)
         changed = True
@@ -1411,7 +1440,12 @@ def remove_bundles(root, peds, replace=os.replace, warn=None):
     Returns the peds whose folder had something of the builder's."""
     removed = []
     for ped in sorted(set(peds)):
-        target = Path(root) / BUNDLE_DIR / ped
+        try:
+            target = ped_folder(root, ped)
+        except ValueError as problem:  # a restore never touches the profile of another avatar, and does not stop for it
+            if warn:
+                warn(f"{BUNDLE_DIR}/{ped}", str(problem))
+            continue
         names = read_bundle_mark(target)
         if not names:
             continue
