@@ -12,8 +12,10 @@
 
 namespace gtav_vtoon {
 struct U2RStartupPose {
+    // `idsPath`: also write, per input point, the int32 id of the vertex in u2r_morph.bin (-1: no shape has it). In that mode the 98% match rule does not apply
+    // (the lower LODs of an avatar are matched too, only to be told apart from the vertices no shape moves).
     static int Run(std::string dir, const std::string& ped, const char* vertices,
-                   const char* output, const char* overrides) {
+                   const char* output, const char* overrides, const char* idsPath = nullptr) {
         if (dir.empty()) return 1;
         if (dir.back() != '\\' && dir.back() != '/') dir.push_back('\\');
         JsonValue manifest;
@@ -52,14 +54,17 @@ struct U2RStartupPose {
                 std::cout << "factor " << factors[i] << " " << set.shapes[i].name << '\n';
         std::ifstream src(vertices,std::ios::binary);
         std::ofstream dst(output,std::ios::binary);
-        if (!src || !dst) return 8;
+        std::ofstream idStream;
+        if (idsPath) idStream.open(idsPath,std::ios::binary);
+        if (!src || !dst || (idsPath && !idStream)) return 8;
         unsigned total=0,matched=0,off=0,changed=0;
         float xyz[3];
         while (src.read(reinterpret_cast<char*>(xyz),sizeof(xyz))) {
             ++total;
             uint32_t id{};
             float result[4]{};
-            if (U2RFindVertex(set,xyz,id)) {
+            const bool found = U2RFindVertex(set,xyz,id);
+            if (found) {
                 ++matched;
                 if (hidden[id]) { ++off; result[3]=1; }
                 else {
@@ -68,15 +73,25 @@ struct U2RStartupPose {
                 }
             }
             dst.write(reinterpret_cast<const char*>(result),sizeof(result));
+            if (idsPath) {
+                const int32_t shown = found ? static_cast<int32_t>(id) : -1;
+                idStream.write(reinterpret_cast<const char*>(&shown),sizeof(shown));
+            }
         }
         dst.close();
+        if (idsPath) idStream.close();
         std::cout << "matched=" << matched << "/" << total << " hidden=" << off << " moved=" << changed << '\n';
-        if (!dst || !src.eof() || src.gcount() || !total || matched*100ull < total*98ull) return 9;
+        if (!dst || !src.eof() || src.gcount() || !total || (!idsPath && matched*100ull < total*98ull)) return 9;
+        if (idsPath && !idStream) return 9;
         return 0;
     }
 };
 }
 int main(int argc,char** argv) {
-    if (argc!=5 && argc!=6) return 1;
-    return gtav_vtoon::U2RStartupPose::Run(argv[1],argv[2],argv[3],argv[4],argc==6?argv[5]:nullptr);
+    // vtoon_animator <animator_runtime dir> <ped> <positions.bin> <pose.bin> [startup_parameters.txt] [--ids <ids.bin>]
+    const char* idsPath = nullptr;
+    int count = argc;
+    if (count >= 7 && std::string(argv[count-2]) == "--ids") { idsPath = argv[count-1]; count -= 2; }
+    if (count!=5 && count!=6) return 1;
+    return gtav_vtoon::U2RStartupPose::Run(argv[1],argv[2],argv[3],argv[4],count==6?argv[5]:nullptr,idsPath);
 }

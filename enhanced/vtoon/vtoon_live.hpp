@@ -8,6 +8,8 @@
 #include <wrl/client.h>
 #include <d3d12.h>
 #include <d3dcompiler.h>
+#include <dxgi1_4.h>
+#include "u2r_morph_gen9_runtime.hpp"
 #include "vtoon_stream.hpp"
 #include "vtoon_preview.inc"
 #include "vtoon_atlas.inc"
@@ -62,6 +64,7 @@ struct Stats {
     UINT viewport{};
     SIZE_T rt0Handle{};
     vtoon_gen9::PedRt pedRt{};
+    UINT64 vertexAddress{};  // last on purpose: the tests build a Stats positionally. GPU address of the first vertex buffer of the draw (the M2 substitutes it)
 };
 #include "vtoon_recorder.hpp"
 struct Sample {
@@ -71,6 +74,8 @@ struct Sample {
 };
 inline Sample samples[512]{};
 inline std::atomic<bool> anyDraw{};
+// M2: set by the plugin before Start when VToonTrace.ini says `m2_morph = 1`; null otherwise (every hook below is then inert)
+inline u2r_morph_rt::Runtime* g_m2{};
 // These callbacks run on the game's loader threads. No CRT formatting,
 // allocations, semantic strings or input layout pointer walks here.
 inline std::atomic<UINT> invalidHeaders{}, invalidStreams{};
@@ -638,6 +643,7 @@ inline void STDMETHODCALLTYPE Vertex(List* list, UINT first, UINT count, const D
         if (auto* info = Current(list)) {
             info->stride = views->StrideInBytes;
             info->bytes = views->SizeInBytes;
+            info->vertexAddress = views->BufferLocation;
         }
     }
     originalVertex(list, first, count, views);
@@ -664,6 +670,9 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
     State* source{};
     if (enabled.load(std::memory_order_relaxed)) {
         if (!anyDraw.load(std::memory_order_relaxed)) anyDraw.store(true);
+        if (g_m2 && g_m2->WantsIndices(indices)) {  // every LOD of the avatars the M2 poses, not only the meshes of the geometry table
+            if (const auto* meshDraw = Current(list)) g_m2->OnDraw(indices, meshDraw->stride, meshDraw->bytes, meshDraw->vertexAddress);
+        }
         if (vtoon_gen9::g_defProbeEnabled && indices <= 6u) {
             if (const auto* curD = Current(list))
                 vtoon_gen9::ObserveDeferredCandidate(curD->state, indices, instances, curD->targets, curD->depth, curD->viewport, true);
@@ -787,7 +796,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                 // of layer (bits 0..7: the hair layer); the half packer drops negatives, NaN and what does not fit
                 const float underwater = vtoon_gen9::cameraDepth.load(std::memory_order_relaxed);
                 lighting.layer |= (vtoon_gen9::HalfBitsFromFloat(underwater) & 0x7FFFu) << 8;
-                lighting.layer |= (cfg.alphaProbe & 15u) << 24;  // bits 24..27: the translucent pass probe (alpha_probe in the ini)
+                lighting.layer |= (cfg.alphaProbe & 15u) << 24;  // bits 24..27: the translucent pass probe (alpha_probe in the ini)  // bits 24..27: the translucent pass probe (alpha_probe in the ini)
             }
             list->SetGraphicsRootShaderResourceView(3, vtoon_gen9::masks->GetGPUVirtualAddress());
             list->SetGraphicsRoot32BitConstants(4,UINT(sizeof(lighting)/4),&lighting,0);
@@ -860,7 +869,8 @@ struct Method {
     }
 };
 #include "vtoon_deferred_draw.hpp"
-inline Method methods[16];
+#include "vtoon_live_m2.hpp"
+inline Method methods[22];
 inline void Stop() {
     enabled.store(false);
     for (auto& method : methods) method.Detach();
@@ -899,6 +909,17 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
         return false;
     }
     methods[15].Attach(device, 12, HookCreateCmdList, originalCreateCmdList);
+    if (g_m2) {
+        g_m2->SetDevice(device);
+        methods[18].Attach(device, 27, M2Committed, originalM2Committed);
+        ComPtr<ID3D12CommandQueue> dummyQueue;
+        D3D12_COMMAND_QUEUE_DESC queueDesc{};
+        queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        if (SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&dummyQueue)))) {
+            methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
+            m2PresentHooked = AttachM2Present(dummyQueue.Get(), methods[20], methods[21]);
+        }
+    }
     if (materialEnabled && vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire)) {
         methods[13].Attach(device, 20, vtoon_gen9::HookCreateRtv, vtoon_gen9::originalCreateRtv);
     }

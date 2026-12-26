@@ -1,0 +1,242 @@
+"""The conversion writes the sidecar of original vertices when the plugin poses the avatar (U2R_RUNTIME_POSE=1) and keeps the old baked behaviour otherwise."""
+
+import copy
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+import numpy
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import animator_gen9  # noqa: E402
+import u2r_gen9_sidecar as sidecar  # noqa: E402
+
+
+def vertex_buffer(count, seed):
+    layout = numpy.dtype([("POSITION0", "<f4", (4,)), ("rest", "u1", (72 - 16,))])
+    buffer = numpy.zeros(count, dtype=layout)
+    for vertex in range(count):
+        buffer["POSITION0"][vertex] = (vertex * 0.01 + seed, vertex * 0.02, vertex * 0.03, 1.0)
+        buffer["rest"][vertex] = (vertex + seed) % 251
+    return buffer
+
+
+def geometry(count, index_count, seed):
+    return types.SimpleNamespace(vb=types.SimpleNamespace(buffer=vertex_buffer(count, seed)), ib=types.SimpleNamespace(indices=numpy.arange(index_count, dtype=numpy.uint32)))
+
+
+def fake_gen9(dictionary):
+    exported = []
+
+    class Dictionary:
+        @staticmethod
+        def import_rsc(path):
+            return types.SimpleNamespace(result=dictionary)
+
+        @staticmethod
+        def export_rsc(target, path):
+            exported.append(path)
+
+    return types.SimpleNamespace(DrawableDictionary=Dictionary), exported
+
+
+class Lod:
+    def __init__(self, name):
+        self.name = name
+
+
+def fake_dictionary(*groups):
+    lods = {}
+    for name, geometries in groups:
+        lods[Lod(name)] = types.SimpleNamespace(models=[types.SimpleNamespace(geometries=geometries)])
+    return types.SimpleNamespace(drawables={"body": types.SimpleNamespace(lods=lods)})
+
+
+def fake_exe(calls):
+    """Stands for vtoon_animator.exe: every point with an even index gets id index // 2, the others are not in any shape."""
+    def run(command, check=True):
+        calls.append(list(command))
+        points = numpy.fromfile(command[3], dtype="<f4").reshape(-1, 3)
+        pose = numpy.zeros((len(points), 4), dtype="<f4")
+        pose.tofile(command[4])
+        if "--ids" in command:
+            ids = numpy.array([index // 2 if index % 2 == 0 else -1 for index in range(len(points))], dtype="<i4")
+            ids.tofile(command[command.index("--ids") + 1])
+        return subprocess.CompletedProcess(command, 0)
+    return run
+
+
+class RuntimeSidecarTest(unittest.TestCase):
+    def prepare(self, folder):
+        source = Path(folder) / "package" / "uppr_000_u.ydd"
+        runtime = source.parent / "animator_runtime"
+        runtime.mkdir(parents=True)
+        (runtime / "u2r_morph.bin").write_bytes(b"morph")
+        (runtime / "animator_manifest.json").write_text("{}", encoding="utf-8")
+        exe = Path(folder) / "vtoon_animator.exe"
+        exe.write_bytes(b"")
+        return source, runtime, exe
+
+    def run_pose(self, folder, dictionary):
+        source, runtime, exe = self.prepare(folder)
+        calls = []
+        with mock.patch.object(animator_gen9.subprocess, "run", fake_exe(calls)):
+            animator_gen9.write_runtime_sidecar(dictionary, runtime, exe, "player_one", folder)
+        return runtime, calls
+
+    def test_sidecar_holds_every_lod_with_original_bytes_and_ids(self):
+        dictionary = fake_dictionary(("HIGH", [geometry(40, 90, 1), geometry(30, 60, 2)]), ("MEDIUM", [geometry(20, 30, 3)]))
+        with tempfile.TemporaryDirectory() as folder:
+            runtime, calls = self.run_pose(folder, dictionary)
+            meshes = sidecar.unpack((runtime / "u2r_gen9_vertices.bin").read_bytes())
+        self.assertEqual(sorted(mesh.key for mesh in meshes), sorted([(90, 72, 40 * 72), (60, 72, 30 * 72), (30, 72, 20 * 72)]))
+        first = next(mesh for mesh in meshes if mesh.indices == 90)
+        self.assertEqual(first.original, vertex_buffer(40, 1).tobytes())  # the bytes as converted
+        self.assertEqual(list(first.vertex_ids[:4]), [0, -1, 1, -1])  # what the tool answered for the first points
+        self.assertIn("--ids", calls[0])
+
+    def test_second_drawable_adds_its_meshes_to_the_same_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, runtime, exe = self.prepare(folder)
+            calls = []
+            with mock.patch.object(animator_gen9.subprocess, "run", fake_exe(calls)):
+                animator_gen9.write_runtime_sidecar(fake_dictionary(("HIGH", [geometry(40, 90, 1)])), runtime, exe, "player_one", folder)
+                animator_gen9.write_runtime_sidecar(fake_dictionary(("HIGH", [geometry(25, 33, 2)])), runtime, exe, "player_one", folder)
+            keys = sorted(mesh.key for mesh in sidecar.unpack((runtime / "u2r_gen9_vertices.bin").read_bytes()))
+        self.assertEqual(keys, sorted([(90, 72, 40 * 72), (33, 72, 25 * 72)]))
+
+    def test_meshes_sharing_key_are_left_out_not_guessed(self):
+        dictionary = fake_dictionary(("HIGH", [geometry(40, 90, 1), geometry(40, 90, 2), geometry(10, 12, 3)]))
+        with tempfile.TemporaryDirectory() as folder:
+            source, runtime, exe = self.prepare(folder)
+            with mock.patch.object(animator_gen9.subprocess, "run", fake_exe([])):
+                animator_gen9.write_runtime_sidecar(dictionary, runtime, exe, "player_one", folder)
+            keys = [mesh.key for mesh in sidecar.unpack((runtime / "u2r_gen9_vertices.bin").read_bytes())]
+        self.assertEqual(keys, [(12, 72, 10 * 72)])
+
+    def test_sidecar_is_refreshed_with_the_bytes_the_worker_leaves_after_rebinding_the_bones(self):
+        # the worker rewrites the bone indices of every drawable after the body was converted: the sidecar must carry the final bytes, never the first ones
+        dictionary = fake_dictionary(("HIGH", [geometry(40, 90, 1), geometry(30, 60, 2)]), ("MEDIUM", [geometry(20, 30, 3)]))
+        with tempfile.TemporaryDirectory() as folder:
+            runtime, calls = self.run_pose(folder, dictionary)
+            written = sidecar.unpack((runtime / "u2r_gen9_vertices.bin").read_bytes())
+            high = dictionary.drawables["body"]
+            for lod, group in high.lods.items():
+                if lod.name == "HIGH":
+                    group.models[0].geometries[0].vb.buffer["rest"][:, 8] = 200  # what rebind does to BLEND_INDICES0
+            final_dictionary = types.SimpleNamespace(drawables={"body": types.SimpleNamespace(lods={lod: types.SimpleNamespace(models=[types.SimpleNamespace(
+                geometries=[geometry_ for geometry_ in group.models[0].geometries if geometry_.ib.indices.size != 30])]) for lod, group in high.lods.items()})})
+            gen9, exported = fake_gen9(final_dictionary)
+            with mock.patch.object(sidecar, "unpack", wraps=sidecar.unpack):
+                refreshed, dropped = animator_gen9.refresh_runtime_sidecar(gen9, [Path(folder) / "uppr_000_u.ydd"], runtime, "player_one")
+            after = sidecar.unpack((runtime / "u2r_gen9_vertices.bin").read_bytes())
+        self.assertEqual((refreshed, dropped), (1, 1))  # the one mesh whose bytes changed; the one no final mesh has
+        self.assertEqual(sorted(mesh.key for mesh in after), sorted([(90, 72, 40 * 72), (60, 72, 30 * 72)]))
+        moved = next(mesh for mesh in after if mesh.indices == 90)
+        self.assertEqual(moved.original, final_dictionary.drawables["body"].lods[next(lod for lod in final_dictionary.drawables["body"].lods if lod.name == "HIGH")].models[0].geometries[0].vb.buffer.tobytes())
+        self.assertNotEqual(moved.original, next(mesh for mesh in written if mesh.indices == 90).original)
+        self.assertEqual(list(moved.vertex_ids), list(next(mesh for mesh in written if mesh.indices == 90).vertex_ids))  # the ids belong to the vertex order, which never changes
+        self.assertEqual(exported, [])  # nothing is exported: only the sidecar is rewritten
+
+    def test_refresh_without_sidecar_does_nothing(self):
+        gen9, exported = fake_gen9(fake_dictionary(("HIGH", [geometry(10, 12, 1)])))
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(animator_gen9.refresh_runtime_sidecar(gen9, [Path(folder) / "a.ydd"], Path(folder), "player_one"), (0, 0))
+            self.assertFalse((Path(folder) / animator_gen9.SIDECAR_NAME).exists())
+
+    def test_worker_refreshes_the_sidecar_after_the_bones_are_rebound_and_not_before(self):
+        text = (HERE / "gen9_worker.py").read_text(encoding="utf-8")
+        rebind_loop = text.index("moved = rebind(path, position, total, old_names)")
+        refresh = text.index("refresh_runtime_sidecar(gen9, sorted(out.rglob(\"*.ydd\")), runtime_folder, ped)")
+        self.assertLess(rebind_loop, refresh)
+        self.assertLess(text.index("apply_startup_pose(gen9, out / rel, sources[rel], ped)"), rebind_loop)
+
+    def test_switch_is_off_unless_the_variable_is_set(self):
+        for value, expected in (("", False), ("0", False), ("1", True), ("yes", True)):
+            with mock.patch.dict(os.environ, {animator_gen9.RUNTIME_POSE_ENV: value}):
+                self.assertEqual(animator_gen9.runtime_pose_enabled(), expected, value)
+
+    def test_runtime_pose_returns_before_the_baking_and_never_exports_the_drawable(self):
+        dictionary = fake_dictionary(("HIGH", [geometry(40, 90, 1)]))
+        gen9, exported = fake_gen9(dictionary)
+        with tempfile.TemporaryDirectory() as folder:
+            source, runtime, exe = self.prepare(folder)
+            fake_root = Path(folder) / "repo" / "enhanced"
+            exe_target = Path(folder) / "staging" / "enhanced_vtoon"
+            exe_target.mkdir(parents=True)
+            (exe_target / "vtoon_animator.exe").write_bytes(b"")
+            calls = []
+            with mock.patch.dict(os.environ, {animator_gen9.RUNTIME_POSE_ENV: "1"}), mock.patch.object(animator_gen9.subprocess, "run", fake_exe(calls)), \
+                    mock.patch.object(animator_gen9, "__file__", str(fake_root / "animator_gen9.py")):
+                animator_gen9.apply_startup_pose(gen9, source, source, "player_one")
+            self.assertEqual(exported, [])  # no bake: the drawable is not written back
+            self.assertTrue((runtime / "u2r_gen9_vertices.bin").is_file())
+
+
+    def test_twin_meshes_get_degenerate_triangles_until_every_key_is_unique(self):
+        twins = [geometry(40, 90, 1), geometry(40, 90, 2), geometry(40, 90, 3), geometry(10, 12, 4), geometry(40, 93, 5)]
+        before = [geometry_.vb.buffer.tobytes() for geometry_ in twins]
+        changed = animator_gen9.separate_twin_meshes(twins)
+        keys = [animator_gen9.geometry_key(geometry_) for geometry_ in twins]
+        self.assertEqual(len(set(keys)), len(keys))  # the new count of one mesh never lands on another's
+        self.assertEqual(len(twins[0].ib.indices), 90)  # the first of a group is left alone
+        self.assertEqual(len(twins[3].ib.indices), 12)  # a mesh with a key of its own too
+        self.assertGreaterEqual(changed, 2)
+        for geometry_, old_bytes in zip(twins, before):
+            self.assertEqual(geometry_.vb.buffer.tobytes(), old_bytes)  # only the index buffer changes
+        self.assertTrue(all(int(value) == 0 for value in twins[1].ib.indices[90:]))  # the appended triangles repeat vertex 0: no area
+
+    def test_twin_meshes_stay_twins_when_the_index_type_cannot_hold_more(self):
+        full = geometry(40, 90, 1)
+        full.ib.indices = numpy.zeros(65535, dtype=numpy.uint16)
+        other = geometry(40, 90, 2)
+        other.ib.indices = numpy.zeros(65535, dtype=numpy.uint16)
+        self.assertEqual(animator_gen9.separate_twin_meshes([full, other]), 0)
+
+    def test_runtime_pose_writes_the_drawable_again_only_to_tell_twin_meshes_apart(self):
+        dictionary = fake_dictionary(("HIGH", [geometry(40, 90, 1), geometry(40, 90, 2), geometry(10, 12, 3)]))
+        exported = []
+
+        class Dictionary:
+            @staticmethod
+            def import_rsc(path):  # what the file holds: a fresh dictionary (the real library gives new buffers, the old ones are stale after the export)
+                return types.SimpleNamespace(result=copy.deepcopy(snapshot[0]))
+
+            @staticmethod
+            def export_rsc(target, path):
+                exported.append(path)
+                snapshot[0] = copy.deepcopy(target)
+                for drawable in target.drawables.values():
+                    for group in drawable.lods.values():
+                        for geometry_ in group.models[0].geometries:
+                            geometry_.vb.buffer = None  # stale from now on
+                Path(path).write_bytes(b"drawable")
+
+        snapshot = [dictionary]
+
+        gen9 = types.SimpleNamespace(DrawableDictionary=Dictionary)
+        with tempfile.TemporaryDirectory() as folder:
+            source, runtime, exe = self.prepare(folder)
+            source.write_bytes(b"old")
+            fake_root = Path(folder) / "repo" / "enhanced"
+            exe_target = Path(folder) / "staging" / "enhanced_vtoon"
+            exe_target.mkdir(parents=True)
+            (exe_target / "vtoon_animator.exe").write_bytes(b"")
+            with mock.patch.dict(os.environ, {animator_gen9.RUNTIME_POSE_ENV: "1"}), mock.patch.object(animator_gen9.subprocess, "run", fake_exe([])), \
+                    mock.patch.object(animator_gen9, "__file__", str(fake_root / "animator_gen9.py")):
+                animator_gen9.apply_startup_pose(gen9, source, source, "player_one")
+            self.assertEqual(len(exported), 1)
+            self.assertEqual(source.read_bytes(), b"drawable")  # the file the game gets is the one with the distinct index counts
+            keys = [mesh.key for mesh in sidecar.unpack((runtime / "u2r_gen9_vertices.bin").read_bytes())]
+        self.assertEqual(len(keys), 3)  # every mesh is in the sidecar, none left out as a twin
+        self.assertEqual(len(set(keys)), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

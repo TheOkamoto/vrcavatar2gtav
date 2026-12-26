@@ -19,6 +19,7 @@
 #include "gtav_physbones_viewpoint.hpp"
 #include "u2r_constraints.hpp"
 #include "u2r_idle_mouth.hpp"
+#include "u2r_skeleton_share.hpp"
 
 #include <atomic>
 #include <sstream>
@@ -602,7 +603,19 @@ void ScriptMain() {
                 continue;
             }
 
-            if (slot.pedHandle == playerPedHandle) viewCamOnScreen = UpdateFirstPersonView(slot, entMtx);
+            if (slot.pedHandle == playerPedHandle) {
+                viewCamOnScreen = UpdateFirstPersonView(slot, entMtx);
+                // The cloth of VToonTrace.asi (Enhanced) reads the skeleton of the player ped from here: one small block of named shared memory, written once per
+                // frame. It reads nothing back and changes nothing in this plugin; a build with no reader just writes 48 bytes.
+                static u2r_share::Share skeletonShare;
+                static bool skeletonShareTried = false;
+                if (!skeletonShareTried) {
+                    skeletonShareTried = true;
+                    skeletonShare.Open(true);
+                }
+                skeletonShare.Publish(slot.modelHash, slot.skel.numBones, reinterpret_cast<uint64_t>(slot.skel.objectMatrices),
+                                      reinterpret_cast<uint64_t>(slot.skel.parentEntityMtx), GetTickCount64());
+            }
 
             if (nextSyncList.slotCount < kMaxTrackedPeds) {
                 SyncSnapshot& outSnap = nextSyncList.slots[nextSyncList.slotCount];

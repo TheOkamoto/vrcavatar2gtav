@@ -1,0 +1,566 @@
+#pragma once
+// M2 inside the plugin: the morph host of the Enhanced (u2r_morph_gen9.hpp) wired to the game. Off unless VToonTrace.ini says `m2_morph = 1`.
+//   load     once, off the game's threads: animator_profiles/<ped>/u2r_morph.bin and u2r_gen9_vertices.bin of every avatar that has both
+//   script   thread (u2r_host_gen9.hpp): Frame() evaluates the hosts and queues what the pool must be given (nothing when nothing changed)
+//   render   thread: OnDraw() learns where each avatar mesh lives in the game's vertex pool (the address the draw binds), OnResource() notes the big
+//            custom-heap buffers the game creates, Inject() (from the hook of ExecuteCommandLists) records the GPU copies of the queued runs
+// The pool is video memory without CPU access: it is only ever written by copies from our upload ring, and never read.
+#include <windows.h>
+#include <d3d12.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "u2r_pool_writer_gen9.hpp"
+#include "../../scripts/physbones_asi/u2r_skeleton_share.hpp"
+#include "../../scripts/vtoon_asi/u2r/u2r_animator_skeleton.hpp"
+#include "../../scripts/vtoon_asi/u2r/u2r_cloth_runtime.hpp"
+
+namespace u2r_morph_rt {
+
+struct MeshKey {
+    uint32_t indices{}, stride{}, bytes{};
+    bool operator==(const MeshKey& other) const { return indices == other.indices && stride == other.stride && bytes == other.bytes; }
+};
+struct KeyHash {
+    size_t operator()(const MeshKey& key) const { return size_t((uint64_t(key.indices) * 0x9E3779B1ull) ^ (uint64_t(key.stride) << 40) ^ (uint64_t(key.bytes) * 0x85EBCA77ull)); }
+};
+
+struct Avatar {
+    std::string ped;
+    gtav_vtoon::U2RMorphSet set;
+    u2r_gen9::Sidecar sidecar;
+    std::unique_ptr<u2r_morph_gen9::Host> host;
+    size_t firstMesh{};  // index of its first mesh in the flat arrays of the runtime
+    uint32_t model{};    // joaat of the folder name, as the Legacy does
+    gtav_vtoon::U2RClothPlayer cloth;                            // the Legacy's solver thread for this avatar
+    std::unordered_map<uint32_t, int> boneByTag;                 // GET_PED_BONE_INDEX of the sheet bones, for the ped it was asked about
+    int clothPed = 0;
+    long long lastClothTicks = 0;
+    uint32_t reportedWeights = 0;  // the host's weights version the log last described
+};
+
+class Runtime {
+public:
+    using LogFn = void (*)(const char* format, ...);
+
+    // `profiles`: the animator_profiles folder with a trailing backslash. Returns how many avatars were loaded.
+    size_t Load(const std::string& profiles, LogFn log) {
+        log_ = log;
+        WIN32_FIND_DATAA found{};
+        HANDLE handle = FindFirstFileA((profiles + "*").c_str(), &found);
+        if (handle == INVALID_HANDLE_VALUE) return 0;
+        do {
+            const std::string ped(found.cFileName);
+            if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || ped == "." || ped == "..") continue;
+            const std::string morph = ReadFile(profiles + ped + "\\u2r_morph.bin"), vertices = ReadFile(profiles + ped + "\\u2r_gen9_vertices.bin");
+            if (morph.empty() || vertices.empty()) {
+                if (!morph.empty()) Say("m2: %s has a morph file but no u2r_gen9_vertices.bin: its mesh stays as converted", ped.c_str());
+                continue;
+            }
+            auto avatar = std::make_unique<Avatar>();
+            avatar->ped = ped;
+            std::string why;
+            if (!ParseU2RMorphFile(morph, avatar->set)) {
+                Say("m2: %s: u2r_morph.bin does not parse", ped.c_str());
+                continue;
+            }
+            if (!u2r_gen9::Parse(reinterpret_cast<const uint8_t*>(vertices.data()), vertices.size(), avatar->sidecar, why, avatar->set.vertexCount)) {
+                Say("m2: %s: u2r_gen9_vertices.bin refused: %s", ped.c_str(), why.c_str());
+                continue;
+            }
+            avatar->model = gtav_vtoon::U2RJoaat(ped);
+            avatar->host = std::make_unique<u2r_morph_gen9::Host>(avatar->set, avatar->sidecar);
+            avatar->firstMesh = slots_.size();
+            for (size_t mesh = 0; mesh < avatar->sidecar.meshes.size(); ++mesh) {
+                const u2r_gen9::Mesh& source = avatar->sidecar.meshes[mesh];
+                const MeshKey key{source.indices, source.stride, source.bytes};
+                if (byKey_.count(key)) {  // two avatars with the same key could not be told apart in the pool: neither is written
+                    Say("m2: the mesh key %u/%u/%u of %s is also in another avatar: skipped", key.indices, key.stride, key.bytes, ped.c_str());
+                    slots_.emplace_back();
+                    continue;
+                }
+                byKey_[key] = slots_.size();
+                wanted_[key.indices & 0xFFFFu] = 1;
+                slots_.emplace_back();
+                slots_.back().avatar = avatars_.size();
+                slots_.back().mesh = mesh;
+                slots_.back().usable = true;
+            }
+            Say("m2: %s loaded: %zu meshes, %u avatar vertices, %zu shapes, %zu loop tracks", ped.c_str(), avatar->sidecar.meshes.size(), avatar->set.vertexCount,
+                avatar->set.shapes.size(), avatar->set.loops.size());
+            avatars_.push_back(std::move(avatar));
+        } while (FindNextFileA(handle, &found));
+        FindClose(handle);
+        return avatars_.size();
+    }
+
+    // ---- script thread -------------------------------------------------------------------------------------------------------------------------
+    // Publishes what only the script thread can know: the shape values of the avatar the animator drives and, for its cloth, which ped it is, its model and the bone
+    // indices of the sheets (natives). Nothing is evaluated here: OnPresent does that once per PRESENTED frame, as the Legacy steps its solver in Present. A script
+    // frame is not aligned with a presented frame, which made the step of the cloth jump between 3.6 and 20 ms at 144 frames per second.
+    void Publish(const std::string& activePed, const gtav_vtoon::U2RShapeValues& values, gtav_vtoon::VToonNativeInvoker& natives) {
+        ClothContext context;
+        if (cloth_) {
+            for (auto& item : avatars_) {
+                if (item->ped == activePed && !item->set.cloths.empty()) context = BuildClothContext(*item, natives);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> hold(shotMutex_);
+            shot_.activePed = activePed;
+            shot_.values = values;
+            shot_.cloth = std::move(context);
+            ++shot_.version;
+        }
+        // A present callback that is registered but never called leaves the meshes unposed (they come without the baked pose): so the runtime watches it. When the
+        // script has published a couple of seconds' worth of frames and OnPresent has not run once, the script thread takes over, as the first version did.
+        if (presentDriven_.load()) {
+            ++published_;
+            if (presentCalls_.load() == 0 && published_ >= 240) {
+                presentDriven_.store(false);
+                Say("m2: the present callback never fired in %llu script frames: the script thread evaluates and steps the cloth instead", static_cast<unsigned long long>(published_));
+            }
+        }
+        if (!presentDriven_.load()) OnPresent();
+    }
+    void SetPresentDriven(bool driven) { presentDriven_.store(driven); }
+    // From the hook of ExecuteCommandLists, once per pair (thread, queue): who submits work where.
+    void NoteExecute(ID3D12CommandQueue* queue, unsigned long thread, bool presentThread, D3D12_COMMAND_LIST_TYPE type) {
+        Say("m2: lists are executed by thread %lu on queue %p (type %d)%s", thread, static_cast<void*>(queue), static_cast<int>(type), presentThread ? ", the thread that presents the game window" : "");
+    }
+    // From IsGameSwapChain (vtoon_live_m2.hpp): the verdict on a swap chain the first time it presents (the log says which one is the game's).
+    void NoteSwapChain(bool game, ID3D12CommandQueue* queue) {
+        Say("m2: swap chain %s the game's window%s", game ? "of" : "is NOT of", queue ? ", its queue is the main queue" : "");
+    }
+    // The queue the injection will run on. Refused (false, and said) when it belongs to another device than the one the copies are recorded on: a list of one device
+    // executed on a queue of another one is invalid.
+    bool NoteMainQueue(ID3D12CommandQueue* queue, const char* how) {
+        Microsoft::WRL::ComPtr<ID3D12Device> owner;
+        const bool same = queue && device_ && SUCCEEDED(queue->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == device_;
+        Say("m2: main queue %p chosen by %s, %s", static_cast<void*>(queue), how, same ? "same device as the copies" : "ANOTHER device than the copies: nothing is injected");
+        return same;
+    }
+    // From the hook of Present when the game's present fails (the first twenty go to the log): the result and the reason the device was removed, if it was.
+    void OnPresentFailed(HRESULT result, HRESULT removedReason) {
+        if (presentFailures_.fetch_add(1, std::memory_order_relaxed) < 20u) Say("m2: Present returned 0x%08X, the device removed reason is 0x%08X", static_cast<unsigned>(result), static_cast<unsigned>(removedReason));
+    }
+
+    // From the hook of IDXGISwapChain::Present / Present1 (vtoon_live.hpp): once per presented frame. Two presents less than 2 ms apart are one frame (Present
+    // calling Present1 inside, or a frame generator's extra present); the counter is in the log so the real rate is known.
+    void OnPresentHook() {
+        presentHookCalls_.fetch_add(1, std::memory_order_relaxed);
+        if (!presentDriven_.load()) return;  // the watchdog gave the work back to the script thread
+        // One thread at a time: the loading screen of the game may present from another thread than the main render thread, and two threads inside the evaluation
+        // would write the same vectors (the crash at the start of the game, heap corruption 0xC0000374, 3 times in about 35 starts on 26/12/2026). The one that
+        // finds it busy leaves; the log counts them, so the suspicion is proven or dropped.
+        std::unique_lock<std::mutex> turn(presentMutex_, std::try_to_lock);
+        if (!turn.owns_lock()) {
+            presentContended_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        LARGE_INTEGER counter{}, frequency{};
+        QueryPerformanceCounter(&counter);
+        QueryPerformanceFrequency(&frequency);
+        if (lastHookQpc_ && (counter.QuadPart - lastHookQpc_) * 1000 < frequency.QuadPart * 2) {
+            presentHookSkipped_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        lastHookQpc_ = counter.QuadPart;
+        EvaluateFrame();
+    }
+
+    // ---- once per presented frame (the ScriptHookV present callback) ------------------------------------------------------------------------------
+    // Evaluates every avatar: the active one with its weights, the others at their defaults (the first call hides what is switched off by default, as in the
+    // Legacy), steps the cloth of the active one with the high resolution clock and queues what the pool must be given.
+    void OnPresent() {
+        std::unique_lock<std::mutex> turn(presentMutex_, std::try_to_lock);  // see OnPresentHook
+        if (!turn.owns_lock()) {
+            presentContended_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        EvaluateFrame();
+    }
+
+private:
+    // The body of one presented frame; the caller holds presentMutex_.
+    void EvaluateFrame() {
+        presentCalls_.fetch_add(1);
+        if (avatars_.empty()) return;
+        {
+            std::lock_guard<std::mutex> hold(shotMutex_);
+            if (shot_.version != seenVersion_) {
+                local_ = shot_;
+                seenVersion_ = shot_.version;
+            }
+        }
+        const auto started = std::chrono::steady_clock::now();
+        LARGE_INTEGER counter{}, frequency{};
+        QueryPerformanceCounter(&counter);
+        QueryPerformanceFrequency(&frequency);
+        const double seconds = static_cast<double>(counter.QuadPart) / static_cast<double>(frequency.QuadPart);
+        std::vector<Pending> made;
+        for (size_t index = 0; index < avatars_.size(); ++index) {
+            Avatar& avatar = *avatars_[index];
+            for (size_t mesh = 0; mesh < avatar.sidecar.meshes.size(); ++mesh) {
+                Slot& slot = slots_[avatar.firstMesh + mesh];
+                if (slot.usable && slot.resync.exchange(0)) avatar.host->Invalidate(mesh);
+            }
+            const bool active = avatar.ped == local_.activePed;
+            const std::vector<float>* clothOffsets = nullptr;
+            bool clothMoved = false;
+            if (active && cloth_ && !avatar.set.cloths.empty()) clothMoved = FeedCloth(avatar, local_.cloth, clothOffsets, counter.QuadPart, static_cast<double>(frequency.QuadPart));
+            for (auto& update : avatar.host->Evaluate(local_.values, clothOffsets, {seconds, clothMoved, active})) {
+                if (!slots_[avatar.firstMesh + update.mesh].usable) continue;
+                update.mesh += avatar.firstMesh;  // from here on a flat mesh index
+                made.push_back({std::move(update)});
+            }
+            if (avatar.host->Version() != avatar.reportedWeights) ReportWeights(avatar);
+        }
+        frameMicros_ += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
+        ++frames_;
+        if (!made.empty()) {
+            std::lock_guard<std::mutex> hold(pendingMutex_);
+            for (auto& item : made) pending_.push_back(std::move(item));
+        }
+        if (frames_ == 600) {
+            Say("m2 perf: %.1f us per presented frame on average (600 frames, %s), %zu updates written, %.1f MB copied, cloth: %zu frames, solver %.2f ms, step avg %.2f min %.2f max %.2f ms, present hook calls %llu (%llu skipped as duplicates), render thread Inject avg %.1f us over %llu calls",
+                frameMicros_ / 600.0, presentDriven_.load() ? "present hook" : "script thread", written_.load(), double(copiedBytes_.load()) / 1048576.0, clothFrames_, clothSolveMillis_,
+                stepCount_ ? stepSum_ / double(stepCount_) : 0.0, stepCount_ ? stepMin_ : 0.0, stepMax_,
+                static_cast<unsigned long long>(presentHookCalls_.load()), static_cast<unsigned long long>(presentHookSkipped_.load()),
+                injectCalls_.load() ? double(injectNanos_.load()) / 1000.0 / double(injectCalls_.load()) : 0.0, static_cast<unsigned long long>(injectCalls_.load()));
+            injectNanos_ = 0;
+            injectCalls_ = 0;
+            stepMin_ = 1e9;
+            stepMax_ = stepSum_ = 0;
+            stepCount_ = 0;
+            frames_ = 0;
+            frameMicros_ = 0;
+            if (presentContended_.load()) Say("m2: %llu presents found another thread inside the evaluation and left", static_cast<unsigned long long>(presentContended_.load()));
+        }
+    }
+
+public:
+
+    void EnableCloth(bool on) { cloth_ = on; }
+
+    // What the avatar's pose switches off, for the plugin log (every change of the weights, at most 60 lines in all: the log must not grow with the play time)
+    void ReportWeights(Avatar& avatar) {
+        avatar.reportedWeights = avatar.host->Version();
+        if (weightReports_ >= 60u) return;
+        ++weightReports_;
+        size_t hiddenCount = 0;
+        for (const char flag : avatar.host->Hidden()) hiddenCount += flag != 0;
+        std::string off;
+        size_t offCount = 0;
+        const auto& factors = avatar.host->Factors();
+        for (size_t shape = 0; shape < avatar.set.shapes.size() && shape < factors.size(); ++shape) {
+            if (factors[shape] == 0.0f || !U2RIsToggle(avatar.set.shapes[shape].name)) continue;
+            if (offCount++ < 12u) off += (off.empty() ? "" : ", ") + avatar.set.shapes[shape].name;
+        }
+        Say("m2: %s weights #%u (%s): %zu of %u vertices switched off by %zu toggles: %s", avatar.ped.c_str(), avatar.host->Version(), avatar.ped == local_.activePed ? "active" : "waiting",
+            hiddenCount, avatar.set.vertexCount, offCount, off.c_str());
+        // the shapes that move the most (|factor|, toggles excluded): what the pose does to the vertices, to compare with the offline evaluation of the Animator
+        std::vector<std::pair<float, size_t>> moving;
+        for (size_t shape = 0; shape < avatar.set.shapes.size() && shape < factors.size(); ++shape)
+            if (factors[shape] != 0.0f && !U2RIsToggle(avatar.set.shapes[shape].name)) moving.push_back({std::fabs(factors[shape]), shape});
+        std::sort(moving.begin(), moving.end(), [](const auto& left, const auto& right) { return left.first > right.first; });
+        std::string top;
+        for (size_t at = 0; at < moving.size() && at < 8u; ++at)
+            top += (top.empty() ? "" : ", ") + avatar.set.shapes[moving[at].second].name + "=" + std::to_string(factors[moving[at].second]).substr(0, 6);
+        Say("m2: %s weights #%u: %zu shapes move vertices; the biggest: %s", avatar.ped.c_str(), avatar.host->Version(), moving.size(), top.c_str());
+    }
+
+    // ---- render thread -------------------------------------------------------------------------------------------------------------------------
+    // A one-byte table lookup the draw hook does for EVERY draw: only an index count that some avatar mesh has (all LODs, not only the ones of the geometry table
+    // the plugin draws with) goes on to the full key lookup.
+    bool WantsIndices(uint32_t indices) const { return wanted_[indices & 0xFFFFu] != 0; }
+
+    // The draw hook calls this for every draw that matches the geometry table; the first time a mesh shows its address, and whenever it changes, the host is told
+    // to compare the whole mesh again (the game streamed it in again).
+    void OnDraw(uint32_t indices, uint32_t stride, uint32_t bytes, uint64_t address) {
+        if (slots_.empty()) return;
+        const auto found = byKey_.find({indices, stride, bytes});
+        if (found == byKey_.end()) return;
+        Slot& slot = slots_[found->second];
+        if (!slot.usable || slot.address.load(std::memory_order_relaxed) == address) return;
+        std::lock_guard<std::mutex> hold(poolMutex_);
+        for (const Pool& pool : pools_) {
+            if (address < pool.address || address + bytes > pool.address + pool.size) continue;
+            slot.target = {pool.resource, address - pool.address, stride};
+            slot.address.store(address);
+            slot.resync.store(1);
+            Say("m2: %s mesh %u/%u/%u is at pool 0x%llX + %llu", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes, static_cast<unsigned long long>(pool.address),
+                static_cast<unsigned long long>(address - pool.address));
+            return;
+        }
+    }
+
+    // A buffer the game created: kept (one reference, at most kMaxPools) when it can be the avatar vertex pool: custom heap, no CPU access, several MB.
+    void OnResource(ID3D12Resource* resource, uint64_t size, UINT heapType) {
+        if (!resource || heapType != D3D12_HEAP_TYPE_CUSTOM || size < (4ull << 20) || size > (512ull << 20)) return;
+        const uint64_t address = resource->GetGPUVirtualAddress();
+        if (!address) return;
+        resource->AddRef();
+        std::lock_guard<std::mutex> hold(poolMutex_);
+        if (pools_.size() >= kMaxPools) {
+            pools_.front().resource->Release();
+            pools_.erase(pools_.begin());
+        }
+        pools_.push_back({resource, address, size});
+    }
+
+    void SetDevice(ID3D12Device* device) { device_ = device; }
+
+    // From the hook of ExecuteCommandLists of the main direct queue, before the game's own lists are forwarded. Returns the list to execute first (or nullptr).
+    ID3D12CommandList* Inject() {
+        if (!device_) return nullptr;
+        // One thread at a time from the record to Submitted: the vectors of the carry and the slots of the writer are not shared. Busy: the updates wait for the next call.
+        std::unique_lock<std::mutex> turn(injectMutex_, std::try_to_lock);
+        if (!turn.owns_lock()) return nullptr;
+        const auto injectStart = std::chrono::steady_clock::now();
+        struct Timer {  // what this call costs on the render thread, for the log
+            Runtime& self;
+            std::chrono::steady_clock::time_point start;
+            ~Timer() {
+                self.injectNanos_.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()));
+                self.injectCalls_.fetch_add(1);
+            }
+        } timer{*this, injectStart};
+        if (!writerReady_) {
+            writerReady_ = writer_.Init(device_, kSlotBytes);
+            if (!writerReady_) {
+                device_ = nullptr;
+                Say("m2: the upload ring could not be created: nothing is written");
+                return nullptr;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> hold(pendingMutex_);
+            for (auto& item : pending_) carry_.push_back(std::move(item));
+            pending_.clear();
+        }
+        if (carry_.empty()) return nullptr;
+        std::vector<u2r_morph_gen9::Update> batch;
+        size_t take = 0;
+        uint64_t total = 0;
+        for (; take < carry_.size(); ++take) {  // as many updates as fit one slot, in order
+            const uint64_t size = carry_[take].update.bytes.size();
+            if (total && total + size > kSlotBytes) break;
+            total += size;
+        }
+        std::vector<u2r_pool_writer::Target> targets(slots_.size());
+        {
+            std::lock_guard<std::mutex> hold(poolMutex_);
+            for (size_t index = 0; index < slots_.size(); ++index) targets[index] = slots_[index].target;
+        }
+        for (size_t index = 0; index < take; ++index) batch.push_back(carry_[index].update);
+        ID3D12CommandList* list = writer_.Record(batch, targets);
+        if (!list) {
+            if (writer_.TooBig()) {  // a single update larger than a slot cannot ever be written: drop it and say so
+                Say("m2: an update of %llu bytes does not fit the upload slot: dropped", static_cast<unsigned long long>(total));
+                carry_.erase(carry_.begin(), carry_.begin() + take);
+            }
+            return nullptr;  // a slot is still busy: the same updates are tried again on the next call
+        }
+        carry_.erase(carry_.begin(), carry_.begin() + take);
+        written_ += batch.size();
+        copiedBytes_ += total;
+        turn.release();  // stays locked until Submitted: the caller executes the list and signals the fence in between
+        return list;
+    }
+    void Submitted(ID3D12CommandQueue* queue) {
+        writer_.Submitted(queue);
+        injectMutex_.unlock();
+    }
+
+private:
+    struct Pool {
+        ID3D12Resource* resource{};
+        uint64_t address{}, size{};
+    };
+    struct Slot {
+        size_t avatar{}, mesh{};
+        bool usable = false;
+        std::atomic<uint64_t> address{0};
+        std::atomic<char> resync{0};
+        u2r_pool_writer::Target target{};
+    };
+    struct Pending {
+        u2r_morph_gen9::Update update;
+    };
+
+    // What the script thread learned about the cloth of the avatar the player ped wears (natives): the ped, its model, the bone index of every sheet bone and, when
+    // GTAVPhysBones.asi publishes no skeleton, the Legacy locator's answer.
+    struct ClothContext {
+        int ped = 0;
+        uint32_t model = 0;
+        std::unordered_map<uint32_t, int> boneByTag;
+        bool fallbackValid = false;
+        uint64_t fallbackObjectMats = 0, fallbackPedMatrix = 0;
+        uint32_t fallbackBones = 0;
+    };
+    struct Shot {
+        std::string activePed;
+        gtav_vtoon::U2RShapeValues values;
+        ClothContext cloth;
+        uint64_t version = 0;
+    };
+
+    ClothContext BuildClothContext(Avatar& avatar, gtav_vtoon::VToonNativeInvoker& natives) {
+        static constexpr uint64_t kPlayerPedId = 0xD80958FC74E988A6ull, kGetEntityModel = 0x9F47B058362C84B5ull, kGetPedBoneIndex = 0x3F428D08BE5AAE31ull;
+        ClothContext context;
+        context.ped = natives.CallInt(kPlayerPedId);
+        context.model = context.ped ? static_cast<uint32_t>(natives.CallInt(kGetEntityModel, context.ped)) : 0u;
+        if (!context.ped || context.model != avatar.model) return context;
+        if (avatar.clothPed != context.ped || avatar.boneByTag.empty()) {
+            avatar.boneByTag.clear();
+            avatar.clothPed = context.ped;
+            for (const auto& sheet : avatar.set.cloths)
+                for (const auto& bone : sheet.bones) avatar.boneByTag[bone.tag] = natives.CallInt(kGetPedBoneIndex, context.ped, static_cast<int>(bone.tag));
+        }
+        context.boneByTag = avatar.boneByTag;
+        if (!shareReady_.load()) {  // PhysBones publishes nothing (yet): the locator of the Legacy build is the fallback
+            context.fallbackValid = skeleton_.LocatePedSkeleton(natives, context.ped, context.fallbackObjectMats, context.fallbackPedMatrix, context.fallbackBones);
+        }
+        return context;
+    }
+
+    // The cloth of the avatar the player ped wears: the Legacy's solver and its thread (u2r_cloth_runtime.hpp), stepped once per presented frame with the high
+    // resolution clock. The skeleton comes from GTAVPhysBones.asi (it finds the crSkeleton on the Enhanced by structural fingerprint and publishes it once per
+    // frame, scripts/physbones_asi/u2r_skeleton_share.hpp). Returns true when the solver gave a new result; `offsets` then points at it. The log says why not.
+    bool FeedCloth(Avatar& avatar, const ClothContext& context, const std::vector<float>*& offsets, long long ticks, double ticksPerSecond) {
+        const char* why = nullptr;
+        gtav_vtoon::U2RClothPose pose;
+        if (!shareOpen_ && GetTickCount64() - shareTried_ > 1000) {
+            shareTried_ = GetTickCount64();
+            shareOpen_ = share_.Open(false);
+        }
+        u2r_share::Snapshot published;
+        const bool fromPhysBones = shareOpen_ && share_.Read(published, GetTickCount64());
+        shareReady_.store(fromPhysBones);
+        if (!context.ped || context.model != avatar.model) {
+            why = "the player ped does not wear this avatar";
+        } else if (fromPhysBones && published.model == context.model) {
+            pose.objectMats = published.objectMatrices;
+            pose.pedMatrix = published.pedMatrix;
+            pose.boneCount = published.boneCount;
+        } else if (context.fallbackValid) {
+            pose.objectMats = context.fallbackObjectMats;
+            pose.pedMatrix = context.fallbackPedMatrix;
+            pose.boneCount = context.fallbackBones;
+        } else {
+            why = shareOpen_ ? "GTAVPhysBones.asi publishes no skeleton for this ped yet, and the locator of the Legacy build finds none"
+                             : "no skeleton: GTAVPhysBones.asi has not created the shared block, and the locator of the Legacy build finds none";
+        }
+        if (!why) {
+            pose.model = context.model;
+            pose.boneByTag = context.boneByTag;
+            std::vector<char> hidden(avatar.set.cloths.size(), 0);
+            const std::vector<char>& vertices = avatar.host->Hidden();
+            if (!vertices.empty())
+                for (size_t sheet = 0; sheet < hidden.size(); ++sheet) hidden[sheet] = u2r_cloth::SheetHidden(avatar.set.cloths[sheet], vertices) ? 1 : 0;
+            if (lastQpc_) {  // the step the solver is given, for the log: it must follow the frame time of the game
+                const double step = static_cast<double>(ticks - lastQpc_) * 1000.0 / ticksPerSecond;
+                stepMin_ = (std::min)(stepMin_, step);
+                stepMax_ = (std::max)(stepMax_, step);
+                stepSum_ += step;
+                ++stepCount_;
+            }
+            lastQpc_ = ticks;
+            if (avatar.cloth.Advance(avatar.set.cloths, hidden, context.model, pose, ticks, ticksPerSecond, avatar.set.vertexCount)) {
+                offsets = &avatar.cloth.Offsets();
+                const bool fresh = ticks != avatar.lastClothTicks;
+                avatar.lastClothTicks = ticks;
+                clothSolveMillis_ = avatar.cloth.SolveMillis();
+                ++clothFrames_;
+                return fresh;
+            }
+            why = "the solver has no result yet";
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (why != clothWhy_ || now - clothSaid_ > 5000) {
+            clothWhy_ = why;
+            clothSaid_ = now;
+            Say("m2 cloth: %s: %s", avatar.ped.c_str(), why);
+        }
+        return false;
+    }
+
+    static std::string ReadFile(const std::string& path) {
+        FILE* file = nullptr;
+        if (fopen_s(&file, path.c_str(), "rb") != 0 || !file) return {};
+        std::string data;
+        char chunk[65536];
+        for (size_t got; (got = std::fread(chunk, 1, sizeof(chunk), file)) > 0;) data.append(chunk, got);
+        std::fclose(file);
+        return data;
+    }
+    void Say(const char* format, ...) const {
+        if (!log_) return;
+        char text[512];
+        va_list args;
+        va_start(args, format);
+        std::vsnprintf(text, sizeof(text), format, args);
+        va_end(args);
+        log_("%s", text);
+    }
+
+    static constexpr size_t kMaxPools = 16;
+    static constexpr uint64_t kSlotBytes = 16ull << 20;
+    LogFn log_ = nullptr;
+    std::vector<std::unique_ptr<Avatar>> avatars_;
+    std::deque<Slot> slots_;  // by flat mesh index; a deque because the atomics inside cannot be moved
+    std::unordered_map<MeshKey, size_t, KeyHash> byKey_;
+    std::vector<uint8_t> wanted_ = std::vector<uint8_t>(65536, 0);
+    std::vector<Pool> pools_;
+    std::mutex poolMutex_, pendingMutex_;
+    std::vector<Pending> pending_, carry_;
+    u2r_pool_writer::Writer writer_;
+    ID3D12Device* device_ = nullptr;
+    bool writerReady_ = false;
+    gtav_vtoon::VToonAnimatorSkeleton skeleton_;
+    u2r_share::Share share_;
+    bool shareOpen_ = false;
+    std::atomic<bool> shareReady_{false};
+    ULONGLONG shareTried_ = 0;
+    std::mutex shotMutex_;
+    Shot shot_, local_;
+    uint64_t seenVersion_ = 0;
+    std::atomic<bool> presentDriven_{false};
+    std::atomic<uint64_t> presentHookCalls_{0}, presentHookSkipped_{0};
+    long long lastHookQpc_ = 0;
+    uint64_t published_ = 0;
+    std::atomic<uint64_t> presentCalls_{0};
+    std::mutex injectMutex_;                                   // Inject .. Submitted: see Inject
+    std::mutex presentMutex_;                                  // one thread inside the evaluation of a frame at a time (OnPresent, OnPresentHook)
+    std::atomic<uint64_t> presentContended_{0};
+    std::atomic<uint32_t> presentFailures_{0};                // presents that found it busy
+    std::atomic<uint64_t> injectNanos_{0}, injectCalls_{0};
+    uint32_t weightReports_ = 0;
+    bool cloth_ = false;
+    const char* clothWhy_ = nullptr;
+    ULONGLONG clothSaid_ = 0;
+    double clothSolveMillis_ = 0;
+    long long lastQpc_ = 0;
+    double stepMin_ = 1e9, stepMax_ = 0, stepSum_ = 0;
+    size_t stepCount_ = 0;
+    size_t clothFrames_ = 0;
+    double frameMicros_ = 0;
+    size_t frames_ = 0;
+    std::atomic<size_t> written_{0};
+    std::atomic<uint64_t> copiedBytes_{0};
+};
+}  // namespace u2r_morph_rt

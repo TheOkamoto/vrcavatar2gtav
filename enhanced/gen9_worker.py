@@ -230,6 +230,7 @@ def main(job_path: str) -> None:
         else:
             first_with[key] = rel
     print(f"{len(sources)} files, {len(first_with)} distinct to convert", flush=True)
+    runtime_folders = set()  # the animator_runtime folders whose sidecar of vertices is written during the conversion
     yft_rel = f"{ped}.yft"
     with sources[yft_rel].open("rb") as stream:
         native_fragment = stream.read(8) == struct.pack("<4sI", b"RSC7", 171)
@@ -242,6 +243,7 @@ def main(job_path: str) -> None:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from animator_gen9 import apply_startup_pose
             apply_startup_pose(gen9, out / rel, sources[rel], ped)
+            runtime_folders.add(sources[rel].parent / "animator_runtime")
         if job.get("shrink") and rel.lower().endswith(".ytd"):
             shrink_oversized(out / rel, job["shrink"])
         print(f"[WORKER {number}/{len(first_with)}] {rel}", flush=True)
@@ -256,6 +258,11 @@ def main(job_path: str) -> None:
     for path in sorted(out.rglob("*.ydd")):
         moved = rebind(path, position, total, old_names)
         print(f"rebound {path.name}: {moved} indices", flush=True)
+
+    if runtime_folders:
+        from animator_gen9 import refresh_runtime_sidecar  # the bone indices moved just above: the sidecar must hold the bytes the game has
+        for runtime_folder in sorted(runtime_folders):
+            refresh_runtime_sidecar(gen9, sorted(out.rglob("*.ydd")), runtime_folder, ped)
 
     keys = {rel: drawable_key(out / rel) for rel in first_with.values() if rel.lower().endswith(".ydd")}
     for rel, original in alias.items():

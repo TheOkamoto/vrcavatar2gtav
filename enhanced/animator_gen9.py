@@ -24,6 +24,121 @@ def pose_mesh(vertices, indices, pose):
     return int(removed.sum())
 
 
+RUNTIME_POSE_ENV = "U2R_RUNTIME_POSE"
+SIDECAR_NAME = "u2r_gen9_vertices.bin"
+
+
+def runtime_pose_enabled():
+    """With U2R_RUNTIME_POSE=1 the mesh keeps every vertex and triangle as converted and the plugin (m2_morph) applies the pose, the toggles and the cloth at run time,
+    as the Legacy does; the sidecar with the original vertices is written. Without it the startup pose is baked into the HIGH mesh and the triangles of the switched
+    off parts are removed (what avatars get when the plugin does not run the M2)."""
+    return os.environ.get(RUNTIME_POSE_ENV, "") not in ("", "0")
+
+
+def all_geometries(dictionary):
+    return [geom for drawable in dictionary.drawables.values() for lod, group in drawable.lods.items() for model in group.models for geom in model.geometries]
+
+
+def geometry_key(geometry):
+    buffer = geometry.vb.buffer
+    return (len(geometry.ib.indices), buffer.dtype.itemsize, len(buffer) * buffer.dtype.itemsize)
+
+
+def separate_twin_meshes(geometries):
+    """The plugin finds a mesh in the game's vertex pool by (index count, stride, bytes), so two meshes with the same three numbers cannot be told apart and would be
+    left out of the sidecar: every toggle and shape on them would never be applied (a hidden staff drawn all the same). The k-th mesh of such a group gets k degenerate
+    triangles appended (three indices that repeat vertex 0: no area, never drawn), which changes its index count and nothing else. Returns how many meshes were
+    changed; meshes whose index type cannot hold more indices stay twins (write_runtime_sidecar then leaves them out)."""
+    changed = 0
+    for _ in range(64):
+        groups = {}
+        for geometry in geometries:
+            groups.setdefault(geometry_key(geometry), []).append(geometry)
+        moved = False
+        for group in groups.values():
+            for rank, geometry in enumerate(group[1:], 1):
+                indices = geometry.ib.indices
+                if len(indices) + 3 * rank > numpy.iinfo(indices.dtype).max:
+                    continue
+                geometry.ib.indices = numpy.concatenate([indices, numpy.zeros(3 * rank, dtype=indices.dtype)])
+                changed += 1
+                moved = True
+        if not moved:
+            break
+    return changed
+
+
+def write_runtime_sidecar(dictionary, runtime, exe, ped, work):
+    """u2r_gen9_vertices.bin: the ORIGINAL vertex bytes of every mesh of every LOD and the id each vertex has in u2r_morph.bin (see u2r_gen9_sidecar.py)."""
+    import u2r_gen9_sidecar as sidecar
+    geos = all_geometries(dictionary)
+    if not geos:
+        raise ValueError("Missing avatar geometry")
+    raw, ids_path, pose_path = Path(work) / "all.bin", Path(work) / "ids.bin", Path(work) / "pose.bin"
+    points = numpy.concatenate([geometry.vb.buffer["POSITION0"][:, :3] for geometry in geos])
+    points.astype("<f4").tofile(raw)
+    subprocess.run([str(exe), str(runtime), ped, str(raw), str(pose_path), "--ids", str(ids_path)], check=True)
+    ids = numpy.fromfile(ids_path, dtype="<i4")
+    if len(ids) != len(points):
+        raise ValueError("Animator vertex id count mismatch")
+    fresh, cursor = [], 0
+    for geometry in geos:
+        buffer = geometry.vb.buffer
+        count = len(buffer)
+        fresh.append(sidecar.SidecarMesh(len(geometry.ib.indices), buffer.dtype.itemsize, [int(value) for value in ids[cursor:cursor + count]], buffer.tobytes()))
+        cursor += count
+    target = Path(runtime) / SIDECAR_NAME
+    known = []
+    if target.is_file():  # an avatar has several drawable files: each adds its meshes to the one sidecar
+        try:
+            known = [mesh for mesh in sidecar.unpack(target.read_bytes()) if mesh.key not in {new.key for new in fresh}]
+        except ValueError:
+            known = []
+    everything = known + fresh
+    counts = {}
+    for mesh in everything:
+        counts[mesh.key] = counts.get(mesh.key, 0) + 1
+    twins = {key for key, number in counts.items() if number > 1}
+    if twins:
+        print(f"[Animator] {ped} {len(twins)} mesh keys are shared by several meshes: they cannot be told apart in the game's pool and are left as converted", flush=True)
+    kept = [mesh for mesh in everything if mesh.key not in twins]
+    target.write_bytes(sidecar.pack(kept))
+    print(f"[Animator] {ped} sidecar {SIDECAR_NAME}: {len(kept)} meshes ({sum(1 for mesh in kept for value in mesh.vertex_ids if value >= 0)} vertices of the avatar)", flush=True)
+
+
+def refresh_runtime_sidecar(gen9, paths, runtime, ped):
+    """The sidecar is written when the body is converted, but the worker still rewrites the bone indices of every drawable afterwards (rebind: a skeleton of up to
+    256 bones gets its indices moved to the fragment's). The plugin writes the sidecar's bytes into the game's vertex pool, so they must be the FINAL ones: with the
+    old bone indices every vertex the pose touches would be drawn weighted to the wrong bones. Returns (meshes refreshed, meshes dropped because no final mesh has their
+    key: they are left as converted)."""
+    import u2r_gen9_sidecar as sidecar
+    target = Path(runtime) / SIDECAR_NAME
+    if not target.is_file():
+        return 0, 0
+    final = {}
+    for path in paths:
+        dictionary = gen9.DrawableDictionary.import_rsc(str(path)).result
+        for drawable in dictionary.drawables.values():
+            for group in drawable.lods.values():
+                for model in group.models:
+                    for geometry in model.geometries:
+                        buffer = geometry.vb.buffer
+                        final[(len(geometry.ib.indices), buffer.dtype.itemsize, len(buffer) * buffer.dtype.itemsize)] = buffer.tobytes()
+    kept, refreshed, dropped = [], 0, 0
+    for mesh in sidecar.unpack(target.read_bytes()):
+        bytes_now = final.get(mesh.key)
+        if bytes_now is None:
+            dropped += 1
+            continue
+        if bytes_now != mesh.original:
+            refreshed += 1
+            mesh = sidecar.SidecarMesh(mesh.indices, mesh.stride, mesh.vertex_ids, bytes_now)
+        kept.append(mesh)
+    target.write_bytes(sidecar.pack(kept))
+    print(f"[Animator] {ped} sidecar refreshed from the final drawables: {refreshed} meshes changed after the conversion, {dropped} dropped, {len(kept)} kept", flush=True)
+    return refreshed, dropped
+
+
 def apply_startup_pose(gen9, path, source, ped):
     runtime = source.parent / "animator_runtime"
     if not (runtime / "u2r_morph.bin").is_file():
@@ -38,6 +153,22 @@ def apply_startup_pose(gen9, path, source, ped):
     baked = metadata.get("modular_avatar_summary", {}).get("ndmf_baked", False)
     print(f"[Animator] {ped} NDMF={baked} playable={metadata.get('summary', {}).get('playable_layer_count', 0)} layers", flush=True)
     dictionary = gen9.DrawableDictionary.import_rsc(str(path)).result
+    if runtime_pose_enabled():
+        with tempfile.TemporaryDirectory(dir=path.parent) as work:
+            padded = separate_twin_meshes(all_geometries(dictionary))
+            if padded:  # the drawable changes (and only then is it written again): the sidecar and the game must see the same index counts
+                tmp = Path(work) / path.name
+                gen9.DrawableDictionary.export_rsc(dictionary, str(tmp))
+                loaded = gen9.DrawableDictionary.import_rsc(str(tmp)).result
+                keys = [geometry_key(geometry) for geometry in all_geometries(loaded)]
+                if len(set(keys)) != len(keys):
+                    raise ValueError("Animator output still has meshes that share a key")
+                os.replace(tmp, path)
+                dictionary = loaded  # the buffers of the dictionary that was exported are stale: the sidecar is made from what the file really holds
+                print(f"[Animator] {ped} {padded} meshes were told apart from identical twins by a degenerate triangle", flush=True)
+            write_runtime_sidecar(dictionary, runtime, exe, ped, work)
+        print(f"[Animator] {ped} runtime pose: the mesh keeps every vertex and triangle (the plugin poses it)", flush=True)
+        return
     geos = [geom for drawable in dictionary.drawables.values() for lod, group in drawable.lods.items()
             if lod.name == "HIGH" for model in group.models for geom in model.geometries]
     if not geos:

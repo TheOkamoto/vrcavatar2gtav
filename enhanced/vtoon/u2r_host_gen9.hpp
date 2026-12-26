@@ -25,6 +25,9 @@ inline const char* g_registeredWith = "";
 inline ScriptWaitFn g_wait{};
 inline std::wstring g_logPath;
 inline gtav_vtoon::VToonNativeInvoker g_natives;
+// M2: called once per frame from the script thread with the shape values of the avatar the animator drives (null: not used)
+using FrameHook = void (*)(const std::string& activePed, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives);
+inline FrameHook g_frameHook{};
 
 inline void Log(const char* format, ...) {
     FILE* file = nullptr;
@@ -73,6 +76,12 @@ inline void ScriptMain() {
         last = now;
         if (seconds > 0.25f) seconds = 1.0f / 60.0f;
         runtime.Tick(g_natives, seconds);
+        if (g_frameHook && runtime.IsLoaded()) {
+            std::string drivenPed;
+            gtav_vtoon::U2RShapeValues driven;
+            runtime.CopyShapeValues(drivenPed, driven);
+            g_frameHook(drivenPed, driven, static_cast<double>(now) * 0.001, g_natives);
+        }
         if (!sceneChecked && now - startedAt >= 15000) {  // the plugin's own script (camera, water, hour) must still be running next to this one
             sceneChecked = true;
             Log("u2r host: the scene script of the plugin %s (frame=%llu)", vtoon_gen9::frame.load() ? "is alive" : "has NOT written anything",

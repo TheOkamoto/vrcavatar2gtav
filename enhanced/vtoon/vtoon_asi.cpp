@@ -13,6 +13,7 @@
 #include "vtoon_scene.hpp"
 #include "vtoon_pipeline.hpp"
 #include "u2r_host_gen9.hpp"
+#include "vtoon_crash_recorder.hpp"
 
 namespace vtoon_live {
 void ReportRoot(FILE* log, uintptr_t id) {
@@ -256,6 +257,8 @@ DWORD WINAPI RunBody(void* module) {
     if (!log) return 0;
     setvbuf(log, nullptr, _IONBF, 0);
     std::fprintf(log, "VToon DX12 native trace, %u candidate counts\n", countSize);
+    if (GetPrivateProfileIntW(L"Global", L"crash_report", 1, (folder + L"VToonTrace.ini").c_str()) != 0)
+        std::fprintf(log, "crash_report=1: a heap corruption writes VToonTrace_crash_<time>.txt and .dmp beside the plugin (%s)\n", vtoon_crash::Install(folder.c_str()) ? "handler installed" : "NOT installed");
     vtoon_gen9::Opacity startup{};
     if (forwardEnabled) {
         startup = vtoon_gen9::Opacity::Load(folder + L"VToonTrace.ini");
@@ -293,6 +296,29 @@ DWORD WINAPI RunBody(void* module) {
     if (GetPrivateProfileIntW(L"Global", L"u2r_host", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
         const bool hosted = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
         std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hosted ? "registered" : "NOT registered: ScriptHookV has no script API");
+    }
+    // M2: the vertices of the avatars (blendshapes, toggles, loops) written into the game's vertex pool. Needs the M1 host for the shape values.
+    static u2r_morph_rt::Runtime m2Runtime;
+    if (GetPrivateProfileIntW(L"Global", L"m2_morph", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
+        if (GetPrivateProfileIntW(L"Global", L"u2r_host", 0, (folder + L"VToonTrace.ini").c_str()) == 0) {
+            std::fprintf(log, "m2_morph=1 needs u2r_host=1 (the animator supplies the shape values): the vertices are not written\n");
+        } else {
+            char narrow[MAX_PATH]{};
+            WideCharToMultiByte(CP_ACP, 0, folder.c_str(), -1, narrow, MAX_PATH, nullptr, nullptr);
+            const size_t loaded = m2Runtime.Load(std::string(narrow) + "animator_profiles\\", &vtoon_u2r_host::Log);
+            std::fprintf(log, "m2_morph=1: %zu avatars with a morph file and a u2r_gen9_vertices.bin (log VToonTrace_u2r.log)\n", loaded);
+            if (loaded) {
+                vtoon_live::g_m2 = &m2Runtime;
+                // The evaluation and the cloth step run once per PRESENTED frame, as the Legacy does it in Present; the script thread only publishes.
+                using PresentRegister = void (*)(void (*)(void*));
+                const auto registerPresent = reinterpret_cast<PresentRegister>(GetProcAddress(shv, "?presentCallbackRegister@@YAXP6AXPEAX@Z@Z"));
+                if (registerPresent) registerPresent([](void*) { m2Runtime.OnPresent(); });
+                m2Runtime.SetPresentDriven(true);  // the hook of IDXGISwapChain::Present (vtoon_live.hpp) drives it; the runtime hands the work back to the script thread if nothing fires
+                std::fprintf(log, "m2_morph: present callback %s\n", registerPresent ? "registered (the cloth steps once per presented frame)" : "NOT available: the script thread steps it");
+                m2Runtime.EnableCloth(GetPrivateProfileIntW(L"Global", L"m2_cloth", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
+                vtoon_u2r_host::g_frameHook = [](const std::string& ped, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives) { (void)seconds; m2Runtime.Publish(ped, values, natives); };
+            }
+        }
     }
     Sleep(1500);
     for (int tick = 0; tick < 1200; ++tick) {
@@ -380,6 +406,7 @@ DWORD WINAPI RunBody(void* module) {
         ComPtr<ID3D12RootSignature> signature;
         HRESULT rootStatus = vtoon_dx12::CreateRoot(device.Get(), &signature);
         std::fprintf(log, "trace started, VToon root HRESULT=%08lX\n", rootStatus);
+        if (vtoon_live::g_m2) std::fprintf(log, "m2_morph: hook of IDXGISwapChain::Present %s\n", vtoon_live::m2PresentHooked ? "attached (the cloth steps once per presented frame)" : "NOT attached: the ScriptHookV callback or the script thread drives it");
         if (forwardEnabled) {
             // Started only now that the hooks are in, and pinned so FreeLibrary can never unmap the code under the polling thread.
             HMODULE pinned{};
