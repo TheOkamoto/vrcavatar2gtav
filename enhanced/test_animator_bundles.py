@@ -164,6 +164,27 @@ class PublishTest(unittest.TestCase):
     def test_journal_naming_the_state_file_is_refused(self):
         self.assertFalse(runtime_sync.is_simple_name("animator_state.json"))
 
+    def test_files_already_in_the_folder_are_not_claimed_by_publication_that_fails(self):
+        # audit 66 round 3 (agy 1, Opus 6): the mark written before the swaps must not name a file the user put there; if the swap fails and goes back, the next avatar
+        # without bundle must not delete it
+        self.target.mkdir(parents=True)
+        mine = self.target / "animator_clips.bin"
+        mine.write_bytes(b"the user's own file")
+
+        def failing_replace(old, new):
+            if Path(new).name == "animator_manifest.json":
+                raise OSError("antivirus")
+            os.replace(old, new)
+
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], failing_replace)
+        self.assertEqual((changed, len(problems)), ([], 1))
+        claimed = runtime_sync.read_bundle_mark(self.target)
+        self.assertNotIn("animator_clips.bin", claimed)  # the file that was already there is not ours
+        bare = Path(self.scratch.name) / "npcs" / "bare_player_one"
+        bare.mkdir(parents=True)
+        runtime_sync.publish_bundles(self.root, [("player_one", bare)])
+        self.assertEqual(mine.read_bytes(), b"the user's own file")
+
 
 class RemoveTest(unittest.TestCase):
     def setUp(self):

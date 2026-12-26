@@ -1377,8 +1377,9 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
         scratch.write_text(json.dumps({"files": sorted(names)}, indent=1), "utf-8")
         replace(scratch, mark)
 
-    if set(files) - set(old):
-        write_mark(set(old) | set(files))
+    fresh = {name for name in files if name not in old and not (target / name).exists()}  # a file that is already there may be the user's: only what we are about to create is claimed
+    if fresh:
+        write_mark(set(old) | fresh)
     changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name not in files],
                               replace, warn)
     if sorted(files) != sorted(old):
