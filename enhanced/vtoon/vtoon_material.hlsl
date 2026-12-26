@@ -117,16 +117,15 @@ static const float kXferReachNoneM = 0.22;
 static const float kXferReachFullPx = 48.0;
 static const float kXferReachFadePx = 220.0;
 static const float kXferChromaMax = 0.18;
-// A sheer garment keeps its own light where the transfer would take light from it: there the transfer reaches only this far from the opaque seam (metres; the
-// pixel values are for a view without a world position). The Legacy keeps a large translucent part on its own forward lighting beyond 4 .. 12 cm; the reach above is
-// twice that, which is right where the transfer brightens (at 18h it lifts the translucent bangs by up to 3x) but not where it darkens: the Miltina's sheer dress at
-// the airport at 13h has opaque patches in the shade of the cleavage 2 cm from the cups, and the transfer took 17% of the light the translucent pass had computed
-// (linear, median; 38% of the pixels lost 20%), a flat grey patch where the Legacy and the Unity show soft white. With this reach the median is 0.98 of the own light.
-// Only cloth: the bangs, the face and the skin keep the reach above (measured at 13h, 18h and 23h: the bangs do not change).
-static const float kXferDarkFullM = 0.006;
-static const float kXferDarkNoneM = 0.025;
-static const float kXferDarkFullPx = 6.0;
-static const float kXferDarkFadePx = 27.0;
+// The sun of the translucent pass of the Legacy is 2.077 times the colour in its forward lighting buffer (vtoon_shaders_hlsl.hpp: sunCol = gDirectionalColour * (2.077 * sunGate)):
+// that buffer carries about half of what the deferred pass lights with. The Enhanced took the sun at 1.0, so a sheer garment came out darker, greyer and cooler than the opaque
+// cloth next to it (the Miltina's dress at 13h: the cups 0.82 of the skirt in linear light, 0.89 now, which is what their albedo says). Only cloth takes it, see SheerCloth.
+static const float kFwdSunScale = 2.077;
+// A sheer garment (slot kind 0) is lit here like the opaque cloth beside it (the sun above, the ambient of the deferred overlay below) and takes no light from its neighbours:
+// with the Legacy's sun the own light of the Miltina's cups is the light the opaque cloth would have there, and the transfer, which copies the light of the opaque pieces
+// around (darker, in the shade of the cleavage), left grey patches with a jagged edge where the Legacy and the Unity show soft white (26/12/2026, F10 A/B at the airport at 13h).
+// The bangs, the face and the skin keep the transfer: they do not change (measured at 13h, 18h and 23h).
+static bool SheerCloth(float slotKind) { return slotKind < 0.5; }
 float3 LoadLitScenePx(int2 px, uint rowPitch) {
     uint2 raw = litScene.Load2(uint(px.y) * rowPitch + uint(px.x) * 8u);
     return float3(f16tof32(raw.x & 0xFFFFu), f16tof32(raw.x >> 16), f16tof32(raw.y & 0xFFFFu));
@@ -189,7 +188,7 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
                                  float3 ownAlbedo, float3 ownGbufLit,
                                  uint charBank, uint slotIdx,
                                  uint scrW, uint scrH, uint rowPitch, uint frameTag,
-                                 bool xferDebug, bool sheerCloth) {
+                                 bool xferDebug) {
     const float3 kLum = float3(0.2126, 0.7152, 0.0722);
     const float pixelScale = float(scrH) / 1080.0;
     float3 irradianceSum = float3(0.0, 0.0, 0.0);
@@ -299,13 +298,7 @@ float4 TransferDeferredLightGen9(int2 pxPos, float pxDepth, float worldPerPx, bo
         ? (1.0 - smoothstep(kXferReachFullM, kXferReachNoneM, nearestDist * worldPerPx))
         : saturate(1.0 - max(nearestDist - kXferReachFullPx * pixelScale, 0.0) /
                          max(kXferReachFadePx * pixelScale, 1.0));
-    // darkening reaches less far than brightening on a garment (see kXferDarkFullM); both agree where the transfer changes nothing, so the switch leaves no step
-    const float reachDark = hasWorldPos
-        ? (1.0 - smoothstep(kXferDarkFullM, kXferDarkNoneM, nearestDist * worldPerPx))
-        : saturate(1.0 - max(nearestDist - kXferDarkFullPx * pixelScale, 0.0) /
-                         max(kXferDarkFadePx * pixelScale, 1.0));
-    const bool darkens = dot(matched, kLum) < dot(ownGbufLit, kLum);
-    float conf = saturate(confidence) * ((sheerCloth && darkens) ? min(reachFade, reachDark) : reachFade);
+    float conf = saturate(confidence) * reachFade;
     return float4(matched, conf);
 }
 #endif
@@ -467,10 +460,14 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         direct = 1.0 - intWeight;
         naturalAoFwd = natRaw * natRaw;
         ambRgb = max(lerp(extAmb, intAmb, intWeight) * (artRaw * artRaw * occlusionMod) + skyAmb * (naturalAoFwd * occlusionMod), 0.001);
+        if (SheerCloth(m.flagsMisc.x)) {  // the ambient of the opaque overlay: natScale outdoors (its square indoors), no squared occlusion, no occlusion factor
+            naturalAoFwd = 1.0;
+            ambRgb = max(lerp(extAmb, intAmb, intWeight) * (artRaw * artRaw) + skyAmb * lerp(natScale, natScale * natScale, isIndoors), 0.001);
+        }
         rawAmbLum = dot(ambRgb, lumaWeights);
         float sunGate = direct * saturate(natRaw * 3.0);
         float fwdGain = (bumpiness > 0.01 && bumpiness <= 4.0) ? bumpiness : 1.0;
-        sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain);
+        sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain * (SheerCloth(m.flagsMisc.x) ? kFwdSunScale : 1.0));
 #else
         // Match Legacy combinedAmbient indoors using native outdoor flag (0 indoors, 1 outdoors/patio).
         // Remove natScale^2 crush and match VToonDeferredOverlay outdoor sun-to-sky bounce.
@@ -564,14 +561,14 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     // Pass raw EvaluateLilToonSurface HDR `lit` (NOT ApplyParityGbufScale 0.50^2) so
     // TransferDeferredLightGen9 matches MainDeferredOverlay luminance 1:1 without crushing bangs.
     // like the Legacy MainForwardAlpha, glass (slot type 8) takes no light from the opaque neighbours: its own emission would be wiped out
-    if (xferValid && m.flagsMisc.x <= 7.5) {
+    if (xferValid && m.flagsMisc.x <= 7.5 && !SheerCloth(m.flagsMisc.x)) {
         // read only here: without the buffers nothing is bound to opaqueMask
         const uint xferTag = MaskTagOf(opaqueMask.Load(kMaskLitFrame));
         int2 pxPos = clamp(int2(pos.xy), int2(0, 0), int2(int(xferW) - 1, int(xferH) - 1));
         float4 xfer = TransferDeferredLightGen9(pxPos, pos.z, worldPerPx, hasWorldPos,
                                                 max(base * base, 0.0), lit,
                                                 charBank, slotIdx,
-                                                xferW, xferH, xferPitch, xferTag, xferDebug, m.flagsMisc.x < 0.5);
+                                                xferW, xferH, xferPitch, xferTag, xferDebug);
         if (xferDebug) {
             result.albedo = float4(xfer.rgb, 1.0);
             return result;
