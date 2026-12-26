@@ -3,6 +3,7 @@
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -69,7 +70,7 @@ class FormatTest(unittest.TestCase):
         self.assertEqual(len(sidecar.unpack(data)), 1)  # no limit given: none applied
 
 
-@unittest.skipUnless(READER.is_file(), "the C++ reader test is built by tools/handoff/enhanced/sidecar_test.bat")
+@unittest.skipUnless(READER.is_file() and sys.platform.startswith("win"), "the C++ reader test is a Windows program built by tools/handoff/enhanced/sidecar_test.bat")
 class CrossLanguageTest(unittest.TestCase):
     def test_cpp_reader_sees_what_the_python_writer_wrote(self):
         meshes = [make_mesh(57999, 72, 40, 1), make_mesh(6870, 64, 11, 2), make_mesh(12000, 72, 300, 5)]

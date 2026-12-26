@@ -5,6 +5,7 @@ from unittest.mock import patch
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -18,6 +19,18 @@ def make_package(base, ped, files):
         (bundle / name).parent.mkdir(parents=True, exist_ok=True)
         (bundle / name).write_bytes(content)
     return folder
+
+
+def make_link(link, target):
+    """A directory link (junction on Windows, symlink elsewhere) from `link` to `target`; False when this machine cannot make one."""
+    if sys.platform.startswith("win"):
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+        return result.returncode == 0
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except OSError:
+        return False
 
 
 BUNDLE = {"animator_manifest.json": b'{"a": 1}', "animator_clips.bin": b"clips", "u2r_morph.bin": b"morph", "audio/hit.wav": b"sound"}
@@ -153,9 +166,8 @@ class PublishTest(unittest.TestCase):
         for child in list(audio.iterdir()):
             child.unlink()
         audio.rmdir()
-        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(audio), str(elsewhere)], capture_output=True)
-        if result.returncode != 0:
-            self.skipTest("a junction could not be made here")
+        if not make_link(audio, elsewhere):
+            self.skipTest("a directory link could not be made here")
         (self.package / "5_rpf_package" / "animator_runtime" / "audio" / "hit.wav").write_bytes(b"new sound")
         changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
         self.assertEqual(len(problems), 1)
@@ -226,7 +238,7 @@ class RemoveTest(unittest.TestCase):
         outside = self.root / "fora.txt"
         outside.write_text("keep")
         mark = self.target / runtime_sync.BUNDLE_MARK
-        mark.write_text(json.dumps({"files": [f"{self.root.drive}/{outside.relative_to(self.root.anchor).as_posix()}", f"{self.root.drive}fora.txt", "a:b", "audio\\hit.wav"]}))
+        mark.write_text(json.dumps({"files": ["C:/fora.txt", "C:fora.txt", "a:b", "audio\\hit.wav"]}))  # a drive letter, a drive-relative path, a stream, a backslash: written as on Windows on every machine
         self.assertEqual(runtime_sync.read_bundle_mark(self.target), [])
         mark.write_text(json.dumps({"files": {"animator_manifest.json": 1}}))
         self.assertEqual(runtime_sync.read_bundle_mark(self.target), [])
@@ -241,9 +253,8 @@ class RemoveTest(unittest.TestCase):
         for child in list(shutil_audio.iterdir()):
             child.unlink()
         shutil_audio.rmdir()
-        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(shutil_audio), str(elsewhere)], capture_output=True)
-        if result.returncode != 0:
-            self.skipTest("a junction could not be made here")
+        if not make_link(shutil_audio, elsewhere):
+            self.skipTest("a directory link could not be made here")
         self.assertEqual(runtime_sync.read_bundle_mark(self.target).count("audio/hit.wav"), 0)
         runtime_sync.remove_bundles(self.root, ["player_one"])
         self.assertTrue((elsewhere / "hit.wav").is_file())
