@@ -21,6 +21,17 @@
 #include "u2r_idle_mouth.hpp"
 #include "u2r_skeleton_share.hpp"
 
+// The block the cloth of VToonTrace.asi (Enhanced) reads the skeleton of the player ped from (see where it is published): at file scope so a frame without the player can
+// clear it. It reads nothing back and changes nothing in this plugin; a build with no reader just writes 48 bytes.
+static u2r_share::Share g_skeletonShare;
+static bool g_skeletonShareTried = false;
+static bool g_skeletonPublished = false;  // something is published and has to be cleared when the player ped is gone
+static void ClearSkeletonShare() {
+    if (!g_skeletonPublished) return;
+    g_skeletonShare.Clear(GetTickCount64());
+    g_skeletonPublished = false;
+}
+
 #include <atomic>
 #include <sstream>
 #include <string>
@@ -435,6 +446,7 @@ void ScriptMain() {
         uint32_t candModels[kMaxTrackedPeds]{};
         int candCount = CollectCandidatePeds(candHandles, candAddrs, candModels, kMaxTrackedPeds);
         if (candCount == 0) {
+            ClearSkeletonShare();  // no ped at all: a reader must not go on trusting the last matrices
             ReleaseViewCamera();
             ClearSyncSnapshot();
             for (auto& slot : slots) {
@@ -507,6 +519,7 @@ void ScriptMain() {
 
         const int playerPedHandle = CallPlayerPedId();
         bool viewCamOnScreen = false;
+        bool playerPublished = false;  // the skeleton of the player went to the shared block in THIS frame
         static SyncSnapshotList nextSyncList{};
         nextSyncList.slotCount = 0;
         for (int slot_idx = 0; slot_idx < kMaxTrackedPeds; ++slot_idx) {
@@ -607,14 +620,14 @@ void ScriptMain() {
                 viewCamOnScreen = UpdateFirstPersonView(slot, entMtx);
                 // The cloth of VToonTrace.asi (Enhanced) reads the skeleton of the player ped from here: one small block of named shared memory, written once per
                 // frame. It reads nothing back and changes nothing in this plugin; a build with no reader just writes 48 bytes.
-                static u2r_share::Share skeletonShare;
-                static bool skeletonShareTried = false;
-                if (!skeletonShareTried) {
-                    skeletonShareTried = true;
-                    skeletonShare.Open(true);
+                if (!g_skeletonShareTried) {
+                    g_skeletonShareTried = true;
+                    g_skeletonShare.Open(true);
                 }
-                skeletonShare.Publish(slot.modelHash, slot.skel.numBones, reinterpret_cast<uint64_t>(slot.skel.objectMatrices),
-                                      reinterpret_cast<uint64_t>(slot.skel.parentEntityMtx), GetTickCount64());
+                g_skeletonShare.Publish(slot.modelHash, slot.skel.numBones, reinterpret_cast<uint64_t>(slot.skel.objectMatrices),
+                                        reinterpret_cast<uint64_t>(slot.skel.parentEntityMtx), GetTickCount64());
+                g_skeletonPublished = true;
+                playerPublished = true;
             }
 
             if (nextSyncList.slotCount < kMaxTrackedPeds) {
@@ -659,6 +672,7 @@ void ScriptMain() {
             }
         }
 
+        if (!playerPublished) ClearSkeletonShare();  // the player is not a candidate, or its skeleton could not be resolved or read: the block must not go on pointing to the last one (audit 66 final: Opus 7, Codex 6)
         if (!viewCamOnScreen) ReleaseViewCamera();
         if (farSimEnabled && frameNumber % 1800u == 0u) {
             WriteLog("[PERF] far peds: " + std::to_string(farSimSolved) + " simulations, " + std::to_string(farSimReused) + " reused results in the last 1800 frames");

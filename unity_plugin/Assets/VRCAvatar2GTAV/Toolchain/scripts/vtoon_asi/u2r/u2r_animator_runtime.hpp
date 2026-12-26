@@ -40,7 +40,8 @@ public:
         return runtimeInst;
     }
 
-    void Initialize(HMODULE ownModule) {
+    // `loadLegacyMorphs`: the Legacy loads its D3D11 morph runtime here; the Enhanced plugin has its own (M2) and passes false, or every u2r_morph.bin would be read twice.
+    void Initialize(HMODULE ownModule, bool loadLegacyMorphs = true) {
         if (!ownModule) return;
         char modPath[MAX_PATH] = {};
         if (!GetModuleFileNameA(ownModule, modPath, MAX_PATH)) return;
@@ -48,7 +49,7 @@ public:
         const size_t slashPos = fullStr.find_last_of("\\/");
         gameRootDir_ = (slashPos != std::string::npos) ? fullStr.substr(0, slashPos + 1) : "";
         ScanAvailableProfiles();
-        U2RMorphRuntime::Instance().StartLoading(gameRootDir_);
+        if (loadLegacyMorphs) U2RMorphRuntime::Instance().StartLoading(gameRootDir_);
     }
 
     void ScanAvailableProfiles() {
