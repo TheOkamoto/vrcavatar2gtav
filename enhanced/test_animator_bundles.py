@@ -257,6 +257,27 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(mine.read_bytes(), b"the user's own sound")
         self.assertFalse((self.target / "animator_manifest.json").exists())
 
+    def test_publication_refused_before_any_write_leaves_no_name_claimed(self):
+        # audit 66 confirmation (Opus 2): RuntimeRefused is also raised before anything is written (a `.new` nobody's journal claims)
+        self.target.mkdir(parents=True)
+        (self.target / "animator_manifest.json.new").write_bytes(b"left by somebody")
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        self.assertEqual((changed, len(problems)), ([], 1))
+        self.assertEqual(runtime_sync.read_bundle_mark(self.target), [])
+        (self.target / "audio").mkdir(parents=True, exist_ok=True)
+        mine = self.target / "audio" / "hit.wav"
+        mine.write_bytes(b"the user's own sound")
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(mine.read_bytes(), b"the user's own sound")
+
+    def test_name_that_only_changes_case_is_not_removed_after_publication(self):
+        runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        audio = self.package / "5_rpf_package" / "animator_runtime" / "audio"
+        (audio / "hit.wav").rename(audio / "HIT.WAV")
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        self.assertEqual(problems, [])
+        self.assertTrue(any(path.name.lower() == "hit.wav" for path in (self.target / "audio").iterdir()))  # the sound is still there under whichever case
+
 
 class RemoveTest(unittest.TestCase):
     def setUp(self):

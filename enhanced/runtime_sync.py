@@ -1396,14 +1396,13 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
     fresh = {name for name in files if name not in old and not (target / name).exists()}  # a file that is already there may be the user's: only what we are about to create is claimed
     if fresh:
         write_mark(set(old) | fresh)
+    wanted = {name.lower() for name in files}  # a name that only changes case is the same file on Windows: it is not one to remove (audit 66 confirmation, Opus 1)
     try:
-        changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name not in files],
+        changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name.lower() not in wanted],
                                   replace, warn)
-    except RuntimeRefused:
-        raise  # something could not be put back: what stayed is ours to remove, the early mark keeps it claimed
-    except BaseException:
-        # undone: the mark goes back to what it was plus what really got published (a folder finished before the next one failed); a name that was only an intention
-        # must not stay claimed, or a file the user puts there later would be removed by a restore (audit 66, Codex 3)
+    except BaseException:  # also RuntimeRefused: it is raised before any write too, and what stayed behind (same bytes as ours) is claimed by the reconciliation below
+        # the mark goes back to what it was plus what really got published (a folder finished before the next one failed, a file that stayed because the undo could not
+        # put it back); a name that was only an intention must not stay claimed, or a file the user puts there later would be removed by a restore (audit 66, Codex 3)
         published = {name for name, path in files.items() if (target / name).is_file() and same_bytes(path, target / name)}
         keep = set(old) | (published & fresh)
         if keep:
