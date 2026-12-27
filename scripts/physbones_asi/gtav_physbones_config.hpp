@@ -8,6 +8,7 @@
  */
 
 #include "gtav_physbones_math.hpp"
+#include "gtav_physbones_parent_guard.hpp"
 
 #include <cstdlib>
 #include <fstream>
@@ -208,6 +209,14 @@ struct PluginConfig {
     uint32_t targetModelHash = 0;
     float velocityScale = 1.0f;
     float maxDeltaTime = 0.05f;
+    // Cosine below which the live parent bone of a chain counts as 'reset by the game' (a half-done pose, ~180 degrees off) and the chain is
+    // written against the parent it was simulated from. The look-at IK of the head can turn it 45 degrees and more on its own (a camera low on the
+    // ground). `parent_reset_dot` in [General] changes it; the default only rejects a real flip (the Legacy used 0.7, which that IK passes: see
+    // gtav_physbones_parent_guard.hpp).
+    float parentResetDot = kParentResetDotDefault;
+    // Same idea for the step check of the solver: the parent bone of a chain is held for up to 3 ticks when it turned by more than this (absolute
+    // dot product of the two rotation quaternions) between two ticks. `parent_reject_rot_dot` in [General] changes it (the Legacy used 0.8, about 74 degrees).
+    float parentRejectRotDot = kParentRejectRotDotDefault;
     bool debugGizmos = false;  // draws colliders and colliding chains in the world (F9 or `debug_gizmos = 1`)
     bool collisionsEnabled = true;  // `collisions = 0` in [General] switches the VRCPhysBoneCollider push-out off
     bool debugTrace = false;  // `debug_trace = 1` writes GTAVPhysBonesTrace.csv: one row per chain and tick
@@ -272,6 +281,7 @@ struct SyncSnapshot {
     uint32_t numBones = 0;
     int refIdxA = -1;
     Vec3 refPosA{};
+    float parentResetDot = kParentResetDotDefault;  // the limit of ParentLooksReset, copied by the script thread: the threads that apply never read g_cfg (the ini reload swaps it)
     int count = 0;
     int boneIdx[kMaxSyncNodes]{};
     int parentBoneIdx[kMaxSyncNodes]{};
@@ -496,6 +506,10 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 outCfg.velocityScale = static_cast<float>(std::atof(val.c_str()));
             } else if (key == "max_delta_time") {
                 outCfg.maxDeltaTime = static_cast<float>(std::atof(val.c_str()));
+            } else if (key == "parent_reset_dot") {
+                ParseUnitLimit(val.c_str(), -1.0f, 1.0f, outCfg.parentResetDot);  // a bad value keeps the default
+            } else if (key == "parent_reject_rot_dot") {
+                ParseUnitLimit(val.c_str(), 0.0f, 1.0f, outCfg.parentRejectRotDot);
             } else if (key == "debug_gizmos") {
                 outCfg.debugGizmos = (std::atoi(val.c_str()) != 0);
             } else if (key == "collisions") {

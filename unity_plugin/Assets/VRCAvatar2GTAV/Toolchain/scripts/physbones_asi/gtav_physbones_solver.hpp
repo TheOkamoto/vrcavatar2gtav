@@ -546,6 +546,7 @@ inline void UpdatePedChainsAndBuildSync(
     outSnap.numBones = slot.skel.numBones;
     outSnap.refIdxA = slot.refA.skelIndex;
     outSnap.refPosA = slot.refA.expectedLocalPos;
+    outSnap.parentResetDot = g_cfg.parentResetDot;
 
     for (auto& chain_ref : slot.chains) {
         if (chain_ref.bones.size() < 2 ||
@@ -591,7 +592,8 @@ inline void UpdatePedChainsAndBuildSync(
                 const float rotDot = std::fabs(
                     parentRotNow.quat_x * chain_ref.goodParentRot.quat_x + parentRotNow.quat_y * chain_ref.goodParentRot.quat_y +
                     parentRotNow.quat_z * chain_ref.goodParentRot.quat_z + parentRotNow.quat_w * chain_ref.goodParentRot.quat_w);
-                if ((VecLen(shift) > 0.55f || rotDot < 0.8f) && chain_ref.parentRejectStreak < 3) {
+                if (ParentStepRejected(VecLen(shift), rotDot, g_cfg.parentRejectRotDot) && chain_ref.parentRejectStreak < 3) {
+                    InterlockedIncrement(&g_parentRejectCount);
                     ++chain_ref.parentRejectStreak;
                     parentObjMtx = QuatTransToMat34(chain_ref.goodParentRot, chain_ref.goodParentPos);
                 } else {

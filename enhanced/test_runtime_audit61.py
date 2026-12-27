@@ -522,7 +522,8 @@ class MutationGuardCountsOnlyTheTestsTest(unittest.TestCase):
         self.assertEqual({control.path for control in controls}, files | {mutation_cases.CONTROL.path})
         for control in controls[1:]:
             self.assertIsNone(control.old)
-            self.assertTrue(re.fullmatch(r"\n# [^\n]+\n", control.new))
+            comment = "//" if control.path.endswith((".hpp", ".cpp", ".h", ".hlsl", ".hlsli")) else "#"  # a "#" line in C++ is a (bad) preprocessor directive
+            self.assertTrue(re.fullmatch(r"\n" + re.escape(comment) + r" [^\n]+\n", control.new))
         self.assertGreaterEqual(len(controls), 3)
 
 

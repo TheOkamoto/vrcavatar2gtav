@@ -226,21 +226,22 @@ inline bool SafeWriteSkeletonBatch(
     }
 }
 
+/** How many times ParentLooksReset / the step check of the solver said yes since the last [PERF] line (a diagnostic of the log, see gtav_physbones.cpp). Approximate on purpose:
+ * a snapshot copied just before an ini reload can still count with the limit of the old one. */
+inline volatile LONG g_parentResetCount = 0;
+inline volatile LONG g_parentRejectCount = 0;
+
 /**
- * True when the parent bone read from the skeleton is turned away from the one the chain was simulated from. The
- * game hands over a half-reset parent now and then (bind pose, ~180 degrees off in yaw but only a few cm away), and
- * a chain written against it is thrown to the wrong side for a frame while the head the game draws stays right.
- * Pure vertical/lateral pelvis IK shifts (curbs, steps, car roofs) keep matching orientation (axisDot >= 0.7),
- * so do not reject aligned poses solely on small translation deltas.
+ * True when the parent bone read from the skeleton is turned away from the one the chain was simulated from by more than `resetDot` (the snapshot
+ * carries `parent_reset_dot`; default: more than 120 degrees). The game hands over a half-reset parent now and then (bind pose, ~180 degrees off in yaw but only
+ * a few cm away), and a chain written against it is thrown to the wrong side for a frame while the head the game draws stays right. A head
+ * turned by the look-at IK, a ragdoll or a pelvis step are real poses and must be followed: see gtav_physbones_parent_guard.hpp. A live parent that
+ * cannot be used (a nan, a zero axis) counts as reset too.
  */
-inline bool ParentLooksReset(const Mat34V& live, const Mat34V& simulated) {
-    const auto axisDot = [](const float* axisA, const float* axisB) {
-        const float lenA = VecLen({axisA[0], axisA[1], axisA[2]});
-        const float lenB = VecLen({axisB[0], axisB[1], axisB[2]});
-        if (lenA < 1e-6f || lenB < 1e-6f) return 1.0f;
-        return (axisA[0] * axisB[0] + axisA[1] * axisB[1] + axisA[2] * axisB[2]) / (lenA * lenB);
-    };
-    return axisDot(live.col0, simulated.col0) < 0.7f || axisDot(live.col1, simulated.col1) < 0.7f;
+inline bool ParentLooksReset(const Mat34V& live, const Mat34V& simulated, float resetDot) {
+    const bool reset = ParentIsReset(live.col0, live.col1, live.col2, live.col3, simulated.col0, simulated.col1, simulated.col2, resetDot);
+    if (reset) InterlockedIncrement(&g_parentResetCount);
+    return reset;
 }
 
 /**
@@ -322,7 +323,8 @@ inline bool SafeApplySyncSnapshot(const SyncSnapshot& snap) {
                 }
             }
             const Mat34V& parentForObj = viaBridge ? parentObjMtx : objMats[parentIdx];
-            if (snap.simParentValid[idx] && ParentLooksReset(parentForObj, snap.simParentObj[idx])) {
+            if (!snap.simParentValid[idx] && !ParentMatrixUsable(parentForObj.col0, parentForObj.col1, parentForObj.col2, parentForObj.col3)) continue;  // nothing to write against: only the object matrix is left alone (the local one was written above)
+            if (snap.simParentValid[idx] && ParentLooksReset(parentForObj, snap.simParentObj[idx], snap.parentResetDot)) {
                 objMats[boneIdx] = MulMat34(snap.simParentObj[idx], snap.localMat[idx]);
             } else {
                 objMats[boneIdx] = MulMat34(parentForObj, snap.localMat[idx]);

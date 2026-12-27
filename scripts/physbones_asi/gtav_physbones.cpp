@@ -409,6 +409,8 @@ void ScriptMain() {
             if (LoadIniConfig(iniPath, nextCfg) && nextCfg.enabled) {
                 ClearSyncSnapshot();
                 g_cfg = std::move(nextCfg);
+                InterlockedExchange(&g_parentResetCount, 0);  // the counters of the log belong to the limits that were in force
+                InterlockedExchange(&g_parentRejectCount, 0);
                 g_blinkLoggedModels.clear();
                 g_mouthLoggedModels.clear();
                 g_mouthDiagModels.clear();
@@ -674,6 +676,12 @@ void ScriptMain() {
 
         if (!playerPublished) ClearSkeletonShare();  // the player is not a candidate, or its skeleton could not be resolved or read: the block must not go on pointing to the last one (audit 66 final: Opus 7, Codex 6)
         if (!viewCamOnScreen) ReleaseViewCamera();
+        if (frameNumber % 1800u == 0u) {  // the parent bone refused as "reset" (see parent_reset_dot): only written when it happened, the log stays lean
+            const LONG refused = InterlockedExchange(&g_parentResetCount, 0);
+            if (refused > 0) WriteLog("[PERF] parent bone refused as reset in " + std::to_string(refused) + " bone writes in the last 1800 frames (parent_reset_dot " + std::to_string(g_cfg.parentResetDot) + ")");
+            const LONG held = InterlockedExchange(&g_parentRejectCount, 0);
+            if (held > 0) WriteLog("[PERF] parent bone held for " + std::to_string(held) + " chain ticks in the last 1800 frames (parent_reject_rot_dot " + std::to_string(g_cfg.parentRejectRotDot) + ")");
+        }
         if (farSimEnabled && frameNumber % 1800u == 0u) {
             WriteLog("[PERF] far peds: " + std::to_string(farSimSolved) + " simulations, " + std::to_string(farSimReused) + " reused results in the last 1800 frames");
             farSimSolved = farSimReused = 0u;
