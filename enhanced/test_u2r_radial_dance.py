@@ -23,6 +23,11 @@ def squeeze(text):
     return re.sub(r"\s+", " ", text)
 
 
+def strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
 DRAW = read(VTOON / "u2r_radial_draw_gen9.hpp")
 OVERLAY = read(VTOON / "u2r_radial_overlay_gen9.hpp")
 SHADER = read(VTOON / "vtoon_radial_overlay.hlsl")
@@ -147,7 +152,7 @@ class DancePoseTest(unittest.TestCase):
         self.assertLess(detour.index("g_original(one"), detour.index("HoldsPlayerMatrices(one)"))  # the float arguments reach the pass untouched
         self.assertIn("RunAfterPass(dancing)", detour)  # chains of PhysBones follow the body pose only while a dance plays; otherwise as validated
         self.assertIn("const bool dancing = g_chainsAfterPose.load(std::memory_order_relaxed);", detour)
-        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_relaxed);", squeeze(HOST))
+        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_release);", squeeze(HOST))
         self.assertIn("const bool dancingNow = dance.PlayingPose();", squeeze(HOST))
         self.assertIn("if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();", squeeze(HOST))  # the script thread hands the chains back too, even if no job of the player comes
         self.assertIn("words[index] >= low && words[index] < low + size", JOB)
@@ -157,12 +162,11 @@ class DancePoseTest(unittest.TestCase):
         self.assertIn("SuspendThread(handles[index])", text)
         self.assertIn("context.Rip >= reinterpret_cast<DWORD64>(target) && context.Rip < reinterpret_cast<DWORD64>(target) + length", text)
         self.assertLess(text.index("SuspendThread(handles[index])"), text.index("if (clear) { std::memcpy(target + 2, patch + 2, length - 2u);"))
-        self.assertLess(text.index("if (clear) { std::memcpy(target + 2, patch + 2, length - 2u);"), text.index("ResumeThread(handles[index]);"))
+        self.assertLess(text.index("if (clear) { std::memcpy(target + 2, patch + 2, length - 2u);"), text.index("ResumeThread(handles[index])"))
         self.assertIn("const bool written = WriteWhileOthersAreStopped(target, patch, kMoved, why);", text)
-        self.assertIn("if (!Thread32First(snapshot, &entry)) { complete = false; }", text)  # a list that could not be taken is not a list of everything
+        self.assertIn("if (!more) complete = false;", text)  # a list that could not be taken is not a list of everything
         self.assertIn("if (count >= kMaxThreads) { complete = false; break; }", text)
-        self.assertIn("bool clear = complete;", text)
-        self.assertIn("if (stopped[index]) ResumeThread(handles[index]);", text)
+        self.assertIn("if (!stopped[index]) continue;", text)  # only what this attempt stopped is resumed
         self.assertIn("InsideImage(base, kPassOffset, sizeof(kPrologue))", text)  # the executable has to be long enough
         self.assertIn("if (!VirtualProtect(trampoline, 64u, PAGE_EXECUTE_READ, &trampolineProtect))", text)  # the trampoline is only run, and the call is checked
         self.assertIn("GET_MODULE_HANDLE_EX_FLAG_PIN", text)  # the patched pass jumps into this module
@@ -197,6 +201,65 @@ class DancePoseTest(unittest.TestCase):
         self.assertIn("if (applied && selfInst->bridgeFromLive_) selfInst->PublishLiveBridge();", skeleton)  # every time the body pose is written in the hook, and only when it was applied
         self.assertIn("sharedPoseWriter_.Publish(sharedSync_.crSkeleton, limBones, sharedSync_.skipBone, liveBridge_);", skeleton)  # from the snapshot under the lock: the hook runs on a job thread
         self.assertIn("skeleton_.SetBridgeFromLiveMatrices(true);", squeeze(DANCE))
+
+    def test_the_script_thread_writes_the_pose_in_the_enhanced_too_and_nothing_can_skip_it(self):
+        # 27/12/2026: taking this write out made the avatar tremble in all three, the PhysBones chains glitch and the Airi's face deform. The check is of the STRUCTURE of the method (comments
+        # stripped), so a commented line, an early return or a condition before the call fail it, not only the loss of the text.
+        raw = read(LEGACY / "u2r_animator_skeleton.hpp")
+        self.assertIn("Do NOT take this write out for the Enhanced", raw)  # the warning, with the evidence, stays in the code
+        self.assertIn("NEITHER may leave the thread of the script", raw)  # the write AND the publication of the live bridge
+        code = strip_comments(raw)
+        start = code.index("bool PushPoseToSkeleton(")
+        body = code[start: code.index("return true;", start)]
+        self.assertEqual(body.count("SafeApplyAnimSyncState("), 1)
+        call = body.index("const bool applied = SafeApplyAnimSyncState(sharedSync_, gameCache_);")
+        self.assertIn(body[:call].rstrip()[-1], ";}")  # a statement of its own: not the body of an `if`
+        locked = body[:call][body[:call].rindex("EnterCriticalSection(&syncLock_);"):]
+        for word in ("return", "UsesExternalHook", "Active()", "goto"):
+            self.assertNotIn(word, locked)  # nothing between the lock and the write can skip it
+        self.assertIsNone(re.search(r"if\s*\(\s*!?\s*bridgeFromLive_", locked))  # (the field is copied into the sync state there, that is not a condition)
+        after = squeeze(body[call:])
+        self.assertLess(after.index("if (applied) PublishLiveBridge();"), after.index("LeaveCriticalSection(&syncLock_);"))
+        self.assertGreaterEqual(code[:start].count("PushPoseToSkeleton("), 2)  # ApplyPoseFrame and TickFadeOut both go through it
+
+    def test_the_installer_stops_nothing_on_an_incomplete_list_and_resumes_before_it_closes(self):
+        text = squeeze(JOB)
+        self.assertIn("if (!more && GetLastError() != ERROR_NO_MORE_FILES) complete = false;", text)  # a failure is not the end of the list
+        self.assertIn("if (!complete) { // nothing is stopped for an attempt that cannot be clear", text)
+        self.assertIn("if (++incompleteInARow >= 20) return false;", text)
+        self.assertIn("for (int tries = 0; tries < 3 && ResumeThread(handles[index]) == static_cast<DWORD>(-1); ++tries) {", text)
+        self.assertIn("if (!stuck[index]) CloseHandle(handles[index]);", text)  # a thread that could not be resumed keeps its handle
+        self.assertLess(text.index("for (int tries = 0; tries < 3 && ResumeThread"), text.index("if (!stuck[index]) CloseHandle"))
+        self.assertIn("flushed = FlushInstructionCache(GetCurrentProcess(), target, length) != FALSE;", text)
+        self.assertIn("const bool restored = VirtualProtect(target, kMoved, oldProtect, &ignored) != FALSE;", text)
+
+    def test_the_end_of_an_animation_is_published_before_the_chains_are_handed_back(self):
+        host = squeeze(HOST)
+        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_release);", host)
+        self.assertLess(host.index("g_chainsAfterPose.store(dancingNow"), host.index("if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();"))
+
+    def test_the_renderer_and_the_wheel_protections_of_the_audit_rounds_are_pinned_one_by_one(self):
+        overlay = squeeze(OVERLAY)
+        self.assertIn('std::snprintf(error_, sizeof(error_), "the queue changed");', overlay)  # a new queue stops the wheel: releasing would wait for the GPU on the thread that presents
+        self.assertIn("if (completed == UINT64_MAX) {", overlay)  # the fence of a removed device
+        self.assertIn("else if (iconTexture_) {", overlay)  # an avatar without icons drops the atlas of the last one
+        self.assertIn("slot.hold.push_back(iconTexture_);", overlay)
+        self.assertIn("size_t textCount = (std::min)(batches.text.size(), kMaxVertices - geometryCount - iconCount);", overlay)  # cut from the end, not dropped
+        self.assertIn("targetDevice.Get() != device_.Get()", overlay)  # the back buffer of another device
+        self.assertIn('Check(E_FAIL, "the back buffer belongs to another device");', overlay)
+        self.assertIn("std::atomic<bool> broken_{false};", overlay)
+        self.assertIn('failed_.load(std::memory_order_acquire) ? error_ : ""', overlay)
+        skeleton = squeeze(read(LEGACY / "u2r_animator_skeleton.hpp"))
+        self.assertIn("if (!U2RPoseHook::Instance().Active() && !U2RPoseHook::Instance().UsesExternalHook()) {", skeleton)  # the 1 ms thread never writes when the host hooks the pass
+        host = squeeze(HOST)
+        self.assertIn("} else { u2r_pose_job::SetPlayerMatrices(0u, 0u); // nothing of ours is loaded", host)  # the last address is not the player's any more
+        self.assertIn("const bool wheelUsable = !usableNow || usableNow();", host)
+        self.assertIn("if (!wheelUsable && !menuScript.Active()) radial.ForceShutdownCleanup(g_natives);", host)
+        plugin = squeeze(PLUGIN)
+        for condition in ("vtoon_live::g_m2Ready.load(std::memory_order_acquire)", "vtoon_live::g_overlayPresent.load(std::memory_order_acquire)", "vtoon_live::m2PresentHooked.load(std::memory_order_acquire)",
+                          "vtoon_live::m2Main.load(std::memory_order_acquire)", "!vtoon_live::m2MainRefused.load(std::memory_order_acquire)", "u2r_radial12::Usable()"):
+            self.assertIn(condition, plugin)  # the wheel is usable only with all of these (the plain pointer of the M2 is never read from the script thread)
+        self.assertIn("vtoon_live::g_m2Ready.store(true, std::memory_order_release);", plugin)
 
     def test_the_bones_nothing_animates_follow_the_head_in_the_enhanced(self):
         # the eyelid bones of an avatar whose blink is off are in the skip mask (PhysBones writes them) and PhysBones writes nothing for them: the eyes of the Shinano and of the

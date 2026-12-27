@@ -56,11 +56,17 @@ public:
         if (!(targetDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) || targetDesc.SampleDesc.Count != 1u) return false;
         const DXGI_FORMAT format = RenderFormat(targetDesc.Format);
         if (!EnsureDevice(queue) || !EnsurePipeline(format)) return false;
+        ComPtr<ID3D12Device> targetDevice;  // the swap chain may have been made again on another device: the objects of this renderer belong to the old one
+        if (SUCCEEDED(target->GetDevice(IID_PPV_ARGS(&targetDevice))) && targetDevice.Get() != device_.Get()) {
+            Check(E_FAIL, "the back buffer belongs to another device");
+            return false;
+        }
         Slot& slot = slots_[frame_ % kSlots];
         const UINT64 completed = fence_->GetCompletedValue();
         if (completed == UINT64_MAX) {  // what a fence answers once its device was removed: nothing will complete again
             broken_ = true;
             std::snprintf(error_, sizeof(error_), "the device was removed");
+            failed_.store(true, std::memory_order_release);
             return false;
         }
         if (completed < slot.fenceValue) { ++skipped_; return false; }  // the GPU still uses this slot: this frame is skipped, the thread that presents never waits
@@ -167,7 +173,7 @@ public:
         return SUCCEEDED(fence_->SetEventOnCompletion(fenceCounter_, event_)) && WaitForSingleObject(event_, 5000) == WAIT_OBJECT_0;
     }
 
-    const char* Error() const { return error_; }
+    const char* Error() const { return failed_.load(std::memory_order_acquire) ? error_ : ""; }  // the text is written once, before failed_ is set
     unsigned Drawn() const { return drawn_; }
     unsigned Skipped() const { return skipped_; }  // frames not drawn because the GPU still used the slot
 
@@ -209,6 +215,7 @@ private:
         if (SUCCEEDED(result)) return true;
         broken_ = true;
         std::snprintf(error_, sizeof(error_), "%s failed: 0x%08lX", what, static_cast<unsigned long>(result));
+        failed_.store(true, std::memory_order_release);
         return false;
     }
 
@@ -217,6 +224,7 @@ private:
         if (device_) {  // another queue: releasing the old objects waits for the GPU, which the thread that presents must not do: the wheel stops until the game is restarted
             broken_ = true;
             std::snprintf(error_, sizeof(error_), "the queue changed");
+            failed_.store(true, std::memory_order_release);
             return false;
         }
         ComPtr<ID3D12Device> device;
@@ -419,7 +427,8 @@ private:
     D3D12_RESOURCE_STATES iconState_ = D3D12_RESOURCE_STATE_COPY_DEST, textState_ = D3D12_RESOURCE_STATE_COPY_DEST;
     std::shared_ptr<const Image> iconHeld_, textHeld_;
     bool whiteReady_ = false;
-    bool broken_ = false;
+    std::atomic<bool> broken_{false};
+    std::atomic<bool> failed_{false};
     std::atomic<bool> busy_{false};
     unsigned skipped_ = 0;
     unsigned frame_ = 0, drawn_ = 0;

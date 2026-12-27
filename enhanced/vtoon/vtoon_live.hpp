@@ -76,6 +76,7 @@ inline Sample samples[512]{};
 inline std::atomic<bool> anyDraw{};
 // M2: set by the plugin before Start when VToonTrace.ini says `m2_morph = 1`; null otherwise (every hook below is then inert)
 inline u2r_morph_rt::Runtime* g_m2{};
+inline std::atomic<bool> g_m2Ready{false};  // set once the M2 is loaded and wired: the script thread reads this, never the plain pointer above
 // These callbacks run on the game's loader threads. No CRT formatting,
 // allocations, semantic strings or input layout pointer walks here.
 inline std::atomic<UINT> invalidHeaders{}, invalidStreams{};

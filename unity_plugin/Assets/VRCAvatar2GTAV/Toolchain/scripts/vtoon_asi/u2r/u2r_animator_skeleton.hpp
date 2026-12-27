@@ -428,6 +428,8 @@ private:
         // Airi), the PhysBones chains glitched and the Airi's face deformed in the dances (no eyes, a twisted mouth, a stretched body). With the write back, the same frame of the same dance is normal.
         // Why it must stay: GTAVPhysBones.asi ticks on a thread of the script and READS THE SKELETON MEMORY there. Without the pose in that memory at that moment it computes the chains and
         // the face parts (eyelids, mouth, constraints) against the game's own idle pose; the hook writes the real pose afterwards, but the chains were already computed against the wrong one.
+        // TWO things came off together in that attempt: this write into the memory AND the publication of the live bridge from this thread (PublishLiveBridge, below). It was never isolated which
+        // of the two weighed more (the solver of PhysBones reads the bridge first and the memory when the bridge does not serve): NEITHER may leave the thread of the script.
         // The hook's write is the one that reaches the screen; this one is the one PhysBones sees. If the race must be closed for real, the replacement has to keep the posed matrices in the
         // skeleton memory when PhysBones ticks, and has to be proven in game with the three avatars (tools\handoff\enhanced\roda_todos*.bat, medir_tremida.py, and the face of the Airi in
         // Bling-Bang-Bang-Born) BEFORE it is committed: no test of the code and no audit can see this failure. Note: the [PERF] "parent bone refused as reset" counter of GTAVPhysBones.log

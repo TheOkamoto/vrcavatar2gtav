@@ -165,13 +165,16 @@ inline bool InsideImage(const unsigned char* base, uint64_t offset, size_t lengt
 
 // The jobs run on worker threads, so the prologue is rewritten with every other thread of the process stopped, and only when none of them stopped inside the bytes that change (a thread
 // that had already run the first push would go on through half a jump). The handles are taken before anything is suspended and nothing is allocated, logged or locked while they are stopped.
-// An attempt is clear only when the list of threads is complete (the snapshot worked, no thread was left out for lack of room or of access, every one of them stopped) and none sits
-// in the bytes. Returns false, with nothing written, when no attempt was clear after many tries; `why` says which.
+// An attempt is clear only when the list of threads is complete (the snapshot worked and ended with ERROR_NO_MORE_FILES, no thread was left out for lack of room or of access, every one of
+// them stopped) and none sits in the bytes. An attempt with an incomplete list stops nothing at all. Returns false, with nothing written, when no attempt was clear after many tries (or
+// twenty incomplete ones in a row); `why` says which. A thread seen after the snapshot is not covered: it would have to start inside these 19 bytes in the microseconds between the two.
 constexpr size_t kMaxThreads = 1024;
 inline bool WriteWhileOthersAreStopped(unsigned char* target, const unsigned char* patch, size_t length, const char*& why) {
     static HANDLE handles[kMaxThreads];
     static bool stopped[kMaxThreads];
+    static bool stuck[kMaxThreads];
     why = "a thread of the game was always inside the first bytes of the pass";
+    int incompleteInARow = 0;
     for (int attempt = 0; attempt < 400; ++attempt) {
         size_t count = 0u;
         bool complete = true;
@@ -183,27 +186,38 @@ inline bool WriteWhileOthersAreStopped(unsigned char* target, const unsigned cha
         }
         THREADENTRY32 entry;
         entry.dwSize = sizeof(entry);
-        if (!Thread32First(snapshot, &entry)) {
-            complete = false;
-        } else {
-            do {
-                if (entry.th32OwnerProcessID != pid || entry.th32ThreadID == self) continue;
+        bool more = Thread32First(snapshot, &entry) != FALSE;
+        if (!more) complete = false;
+        while (more) {
+            if (entry.th32OwnerProcessID == pid && entry.th32ThreadID != self) {
                 if (count >= kMaxThreads) {
                     complete = false;
                     break;
                 }
                 HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, entry.th32ThreadID);
-                if (!thread) {  // it cannot be stopped (or it just ended): this attempt is not clear, the next one lists again
+                if (thread) {
+                    handles[count] = thread;
+                    stopped[count] = false;
+                    stuck[count] = false;
+                    ++count;
+                } else {  // it cannot be stopped (or it just ended): this attempt is not clear, the next one lists again
                     complete = false;
-                    continue;
                 }
-                handles[count] = thread;
-                stopped[count] = false;
-                ++count;
-            } while (Thread32Next(snapshot, &entry));
+            }
+            SetLastError(0);
+            more = Thread32Next(snapshot, &entry) != FALSE;
+            if (!more && GetLastError() != ERROR_NO_MORE_FILES) complete = false;  // a failure, not the end of the list
         }
         CloseHandle(snapshot);
-        bool clear = complete;
+        if (!complete) {  // nothing is stopped for an attempt that cannot be clear
+            for (size_t index = 0u; index < count; ++index) CloseHandle(handles[index]);
+            why = "the list of the threads of the game was incomplete";
+            if (++incompleteInARow >= 20) return false;
+            Sleep(1);
+            continue;
+        }
+        incompleteInARow = 0;
+        bool clear = true;
         for (size_t index = 0u; index < count; ++index) {
             if (SuspendThread(handles[index]) == static_cast<DWORD>(-1)) {
                 clear = false;
@@ -214,18 +228,28 @@ inline bool WriteWhileOthersAreStopped(unsigned char* target, const unsigned cha
             context.ContextFlags = CONTEXT_CONTROL;
             if (!GetThreadContext(handles[index], &context) || (context.Rip >= reinterpret_cast<DWORD64>(target) && context.Rip < reinterpret_cast<DWORD64>(target) + length)) clear = false;
         }
+        bool flushed = true;
         if (clear) {
             std::memcpy(target + 2, patch + 2, length - 2u);
             MemoryBarrier();
             *reinterpret_cast<volatile uint16_t*>(target) = static_cast<uint16_t>(patch[0] | (patch[1] << 8));
-            FlushInstructionCache(GetCurrentProcess(), target, length);  // before they run again
+            flushed = FlushInstructionCache(GetCurrentProcess(), target, length) != FALSE;  // before they run again
         }
+        bool anyStuck = false;  // every thread that was stopped is resumed first; the handles are closed after, and one that could not be resumed is kept
         for (size_t index = 0u; index < count; ++index) {
-            if (stopped[index]) ResumeThread(handles[index]);
-            CloseHandle(handles[index]);
+            if (!stopped[index]) continue;
+            for (int tries = 0; tries < 3 && ResumeThread(handles[index]) == static_cast<DWORD>(-1); ++tries) {
+                if (tries == 2) stuck[index] = true;
+            }
+            anyStuck = anyStuck || stuck[index];
         }
-        if (clear) return true;
-        if (!complete) why = "the list of the threads of the game was never complete";
+        for (size_t index = 0u; index < count; ++index)
+            if (!stuck[index]) CloseHandle(handles[index]);
+        if (clear) {
+            why = anyStuck ? "installed, but a thread could not be resumed" : (flushed ? "" : "installed, but the instruction cache could not be flushed");
+            return true;
+        }
+        why = "a thread of the game was inside the first bytes of the pass";
         Sleep(1);
     }
     return false;
@@ -270,11 +294,14 @@ inline std::string Install() {
     const char* why = "";
     const bool written = WriteWhileOthersAreStopped(target, patch, kMoved, why);
     DWORD ignored = 0;
-    VirtualProtect(target, kMoved, oldProtect, &ignored);
+    const bool restored = VirtualProtect(target, kMoved, oldProtect, &ignored) != FALSE;
     if (!written) return refuse((std::string("refused: ") + why + " (nothing was written): the dance is not applied").c_str());
     gtav_vtoon::U2RPoseHook::Instance().UseExternalHook();
     g_installed.store(true, std::memory_order_release);
-    return "installed at exe+22D6C00";
+    std::string answer = "installed at exe+22D6C00";
+    if (why[0]) answer += std::string(" (") + why + ")";
+    if (!restored) answer += " (the page could not be put back to its protection)";
+    return answer;
 }
 
 }  // namespace u2r_pose_job

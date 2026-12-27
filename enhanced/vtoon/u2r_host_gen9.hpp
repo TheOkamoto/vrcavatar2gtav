@@ -180,9 +180,9 @@ inline void ScriptMain() {
             }
             dance.Tick(g_natives, seconds, menuOn ? radial.CurrentTimeScale() : 1.0f);
             const bool dancingNow = dance.PlayingPose();
-            if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();  // the chains go back to the PhysBones thread now, whether or not a job of the player comes
+            u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_release);  // the chains of PhysBones follow the body pose in the same hook while a dance plays
+            if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();  // after the line above: the chains go back to the PhysBones thread now, whether or not a job of the player comes
             wasDancing = dancingNow;
-            u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_relaxed);  // the chains of PhysBones follow the body pose in the same hook while a dance plays
             const std::string danceState = dance.State();
             if (danceState != lastDance && logged < kMaxLayerLines) {
                 Log("dance: %s (pass runs for the player %u of %u calls)", danceState.c_str(), u2r_pose_job::g_playerRuns.load(), u2r_pose_job::g_calls.load());

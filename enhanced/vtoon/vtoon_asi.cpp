@@ -308,7 +308,7 @@ DWORD WINAPI RunBody(void* module) {
             vtoon_u2r_host::g_overlayStatus = &u2r_radial12::Status;
             vtoon_live::g_overlayPresent.store(&u2r_radial12::OnGamePresent, std::memory_order_release);
             vtoon_u2r_host::g_overlayUsable.store(+[]() -> bool {
-                return vtoon_live::g_m2 && vtoon_live::g_overlayPresent.load(std::memory_order_acquire) && vtoon_live::m2PresentHooked.load(std::memory_order_acquire) &&
+                return vtoon_live::g_m2Ready.load(std::memory_order_acquire) && vtoon_live::g_overlayPresent.load(std::memory_order_acquire) && vtoon_live::m2PresentHooked.load(std::memory_order_acquire) &&
                        vtoon_live::m2Main.load(std::memory_order_acquire) && !vtoon_live::m2MainRefused.load(std::memory_order_acquire) && u2r_radial12::Usable();
             }, std::memory_order_release);
             std::fprintf(log, "u2r_menu=1: the wheel is drawn over the game in the hook of Present (needs m2_morph=1)\n");
@@ -337,6 +337,7 @@ DWORD WINAPI RunBody(void* module) {
                 m2Runtime.EnableCloth(GetPrivateProfileIntW(L"Global", L"m2_cloth", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
                 m2Runtime.EnablePerfLog(GetPrivateProfileIntW(L"Global", L"m2_perf", 0, (folder + L"VToonTrace.ini").c_str()) != 0);
                 vtoon_u2r_host::g_frameHook = [](const std::string& ped, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives) { (void)seconds; m2Runtime.Publish(ped, values, natives); };
+                vtoon_live::g_m2Ready.store(true, std::memory_order_release);  // the whole M2 is wired: the wheel may be drawn
             }
         }
     }

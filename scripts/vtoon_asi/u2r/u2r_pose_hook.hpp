@@ -56,7 +56,8 @@ public:
 
     bool Installed() const { return original_ != nullptr || externalHook_.load(std::memory_order_acquire); }
 
-    // True when the host hooks the pass itself (the Enhanced): then the pose is written by that hook only, and the periodic fallback of the sync thread never writes (it would race the jobs).
+    // True when the host hooks the pass itself (the Enhanced): then the periodic fallback of the sync thread (1 ms) never writes (it would race the jobs). The pose is still written by the hook
+    // AND by the thread of the script (see PushPoseToSkeleton: PhysBones reads the skeleton memory on that thread, that write must stay).
     bool UsesExternalHook() const { return externalHook_.load(std::memory_order_acquire); }
 
     // A game build that is not the Legacy's (the Enhanced) has its own place for the hook: it calls RunAfterPass() when its pass is done, from any thread.
