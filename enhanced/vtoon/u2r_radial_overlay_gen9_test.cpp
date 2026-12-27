@@ -203,9 +203,10 @@ bool SavePng(const std::vector<uint8_t>& bgra, const wchar_t* path) {
     return saved;
 }
 
-unsigned ErrorCount(Rig& rig) {
-    if (!rig.infoQueue) return 0;
-    unsigned errors = 0;
+// -1 when the machine has no debug layer: the check is then skipped and says so, it must not pass for nothing
+int ErrorCount(Rig& rig) {
+    if (!rig.infoQueue) return -1;
+    int errors = 0;
     const UINT64 stored = rig.infoQueue->GetNumStoredMessages();
     for (UINT64 index = 0; index < stored; ++index) {
         SIZE_T length = 0;
@@ -400,7 +401,9 @@ int main(int argc, char** argv) {
         Expect(g_testAssets.Text() != first, "a new text makes a new picture");
     }
 
-    Expect(ErrorCount(rig) == 0, "the debug layer found no error in any frame");
+    const int debugErrors = ErrorCount(rig);
+    if (debugErrors < 0) std::printf("NOTE the debug layer of D3D12 is not installed on this machine: the check of its messages was skipped\n");
+    else Expect(debugErrors == 0, "the debug layer found no error in any frame");
     // the frame to look at: the wheel, the label picture, the icon, over a mid-grey
     {
         ClearBackBuffer(rig, 0.5f);

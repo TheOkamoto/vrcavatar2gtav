@@ -56,6 +56,9 @@ public:
 
     bool Installed() const { return original_ != nullptr || externalHook_.load(std::memory_order_acquire); }
 
+    // True when the host hooks the pass itself (the Enhanced): then the pose is written by that hook only, and the periodic fallback of the sync thread never writes (it would race the jobs).
+    bool UsesExternalHook() const { return externalHook_.load(std::memory_order_acquire); }
+
     // A game build that is not the Legacy's (the Enhanced) has its own place for the hook: it calls RunAfterPass() when its pass is done, from any thread.
     // Declaring it keeps EnsureInstalled from scanning the executable for the Legacy's prologue and tells Active() the game is being followed.
     void UseExternalHook() {
@@ -64,17 +67,19 @@ public:
     }
 
     // What follows the game's last pose pass of a frame: the avatar's body pose, and (the Legacy) the chains of GTAVPhysBones.asi right after it.
-    // The Enhanced passes false: its PhysBones threads keep writing the chains as they always did, against the matrices the body pose published.
+    // The Enhanced passes false outside a dance: its PhysBones threads keep writing the chains as they always did, against the matrices the body pose published.
     void RunAfterPass(bool alsoPhysBones) {
         lastCallMs_.store(GetTickCount64(), std::memory_order_release);
         const ApplyBodyFn applyBody = applyBody_.load();
         if (applyBody) applyBody(owner_.load());
         if (!alsoPhysBones) return;
-        if (!applyPhys_) {
+        void (*applyPhys)() = applyPhys_.load(std::memory_order_acquire);
+        if (!applyPhys) {
             HMODULE physModule = GetModuleHandleA("GTAVPhysBones.asi");
-            if (physModule) applyPhys_ = reinterpret_cast<void (*)()>(GetProcAddress(physModule, "U2RApplyPhysBonesNow"));
+            if (physModule) applyPhys = reinterpret_cast<void (*)()>(GetProcAddress(physModule, "U2RApplyPhysBonesNow"));
+            applyPhys_.store(applyPhys, std::memory_order_release);
         }
-        if (applyPhys_) applyPhys_();
+        if (applyPhys) applyPhys();
     }
 
 private:
@@ -157,7 +162,7 @@ private:
     std::atomic<void*> owner_{nullptr};
     std::atomic<ULONGLONG> lastCallMs_{0u};
     std::atomic<bool> externalHook_{false};
-    void (*applyPhys_)() = nullptr;
+    std::atomic<void (*)()> applyPhys_{nullptr};  // read by every job thread in the Enhanced
 };
 
 }  // namespace gtav_vtoon

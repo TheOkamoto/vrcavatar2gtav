@@ -38,6 +38,7 @@ inline gtav_vtoon::VToonNativeInvoker g_natives;
 using FrameHook = void (*)(const std::string& activePed, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives);
 inline std::atomic<FrameHook> g_frameHook{nullptr};  // set by the plugin thread, read by the script thread
 inline std::atomic<bool> g_menuOn{false};  // M3: the radial menu of the Legacy (VToonTrace.ini `u2r_menu`)
+inline std::atomic<bool> g_vanillaEmotes{false};  // VToonTrace.ini `u2r_emote_fallback`: the animations of the game for the proxy emotes (natives never run in the Enhanced)
 inline std::atomic<bool> g_poseOn{false};  // M3: the body pose of the dances (VToonTrace.ini `u2r_pose`)
 inline std::string (*g_overlayStatus)() = nullptr;  // what the wheel overlay (u2r_radial_overlay_gen9.hpp, drawn in the hook of Present) is doing, for the log: set by the plugin before Register
 inline std::wstring g_menuTestPath;       // the script that drives it without a screen (`u2r_menu_test`), empty when there is none
@@ -122,11 +123,14 @@ inline void ScriptMain() {
     vtoon_u2r_menu::Bridge menuBridge;
     std::string lastWheel, lastOverlay, lastDance;
     const bool poseOn = g_poseOn.load();
-    u2r_dance12::Driver dance;
+    static u2r_dance12::Driver dance;  // ~80 KB with the live bridge: not on the stack of the fiber of ScriptHookV, and it lives as long as the hook that points to it
+    dance.SetVanillaFallback(g_vanillaEmotes.load());
     u2r_share::Share skeletonReader;
     bool skeletonOpen = false;
     ULONGLONG lastSkeletonPoll = 0;
-    if (poseOn) Log("u2r host: dance pose hook: %s", u2r_pose_job::Install().c_str());
+    // the dances start from the wheel: with the menu off nothing asks for one, and the pass of the game is not touched (an old VToonTrace.ini that gains `u2r_pose = 1` from a sync keeps its menu off)
+    if (poseOn && menuOn) Log("u2r host: dance pose hook: %s", u2r_pose_job::Install().c_str());
+    else if (poseOn) Log("u2r host: dance pose hook not installed: the menu is off");
     if (menuOn) {
         radial.Initialize(g_self);  // the controls file (GTAVAnimatorControls.json) is read, or made, next to the plugin
         Log("u2r host: radial menu on (controls in GTAVAnimatorControls.json)");
@@ -165,6 +169,7 @@ inline void ScriptMain() {
                     uint64_t found = 0u;
                     uint32_t foundBones = 0u;
                     if (dance.LocatePlayerMatrices(g_natives, found, foundBones)) u2r_pose_job::SetPlayerMatrices(found, foundBones);
+                    else u2r_pose_job::SetPlayerMatrices(0u, 0u);  // no ped: an old address must not make another ped pass for the player
                 }
             }
             dance.Tick(g_natives, seconds, menuOn ? radial.CurrentTimeScale() : 1.0f);

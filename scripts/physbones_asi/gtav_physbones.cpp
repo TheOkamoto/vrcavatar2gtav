@@ -699,6 +699,12 @@ extern "C" __declspec(dllexport) void U2RApplyPhysBonesNow() {
     gtav_physbones::ApplySyncFromHook();
 }
 
+// The sync thread sleeps for two seconds after every apply from the hook. A host that applies from its hook only for a while (the Enhanced, while a dance plays) calls this
+// when it stops, so the thread takes the chains back at once instead of leaving them without a writer.
+extern "C" __declspec(dllexport) void U2RReleasePhysBonesHook() {
+    InterlockedExchange64(&gtav_physbones::g_lastHookApplyMs, 0);
+}
+
 BOOL APIENTRY DllMain(HMODULE hInstance, DWORD reason, LPVOID /*reserved*/) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hInstance);

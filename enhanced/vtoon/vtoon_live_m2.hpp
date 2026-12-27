@@ -52,10 +52,18 @@ inline std::atomic<ID3D12CommandQueue*> m2Main{nullptr};  // published once (rel
 // The wheel of the expression menu (M3, u2r_radial_overlay_gen9.hpp) draws on the back buffer of the game right before the present: the plugin sets this when the ini asks for the menu.
 // It gets the swap chain of the game window and the main direct queue, and only runs once that queue is known.
 inline std::atomic<void (*)(IDXGISwapChain*, ID3D12CommandQueue*)> g_overlayPresent{nullptr};
+// An access violation inside the drawing of the wheel (a queue or a device that went away) turns the wheel off for good; the game goes on.
+inline void DrawOverlayGuarded(void (*draw)(IDXGISwapChain*, ID3D12CommandQueue*), IDXGISwapChain* chain, ID3D12CommandQueue* queue) {
+    __try {
+        draw(chain, queue);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_overlayPresent.store(nullptr, std::memory_order_release);
+    }
+}
 inline void DrawOverlayBeforePresent(IDXGISwapChain* chain) {
     const auto draw = g_overlayPresent.load(std::memory_order_acquire);
     ID3D12CommandQueue* const queue = m2Main.load(std::memory_order_acquire);
-    if (draw && queue) draw(chain, queue);
+    if (draw && queue) DrawOverlayGuarded(draw, chain, queue);
 }
 inline bool IsGameWindow(HWND window) {
     wchar_t text[96]{};
@@ -108,22 +116,34 @@ inline void NotePresentResult(IDXGISwapChain* chain, HRESULT result) {
     if (device) removed = device->GetDeviceRemovedReason();
     g_m2->OnPresentFailed(result, removed);
     // a removed or reset device is gone for good: nothing more is written to it (the copies would go to a dead queue)
-    if (removed != S_OK || result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) g_m2->DisableInjection("m2: the device was removed or reset: injection stopped");
+    if (removed != S_OK || result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
+        g_m2->DisableInjection("m2: the device was removed or reset: injection stopped");
+        g_overlayPresent.store(nullptr, std::memory_order_release);  // the wheel is drawn on the same queue: it stops too
+    }
 }
+// A Present that calls another Present (Present into Present1, frame generation): the wheel is drawn by the outermost one only, or the back buffer would get it twice.
+inline thread_local int m2PresentDepth = 0;
+struct M2PresentLevel {
+    bool outermost;
+    M2PresentLevel() : outermost(m2PresentDepth++ == 0) {}
+    ~M2PresentLevel() { --m2PresentDepth; }
+};
 inline HRESULT STDMETHODCALLTYPE M2Present(IDXGISwapChain* chain, UINT sync, UINT flags) {
+    const M2PresentLevel level;
     const bool counted = g_m2 && !(flags & DXGI_PRESENT_TEST) && IsGameSwapChain(chain);
     if (counted) m2GameThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (counted) g_m2->OnPresentHook();
-    if (counted) DrawOverlayBeforePresent(chain);
+    if (counted && level.outermost) DrawOverlayBeforePresent(chain);
     const HRESULT result = originalM2Present(chain, sync, flags);
     if (counted) NotePresentResult(chain, result);
     return result;
 }
 inline HRESULT STDMETHODCALLTYPE M2Present1(IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* parameters) {
+    const M2PresentLevel level;
     const bool counted = g_m2 && !(flags & DXGI_PRESENT_TEST) && IsGameSwapChain(chain);
     if (counted) m2GameThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (counted) g_m2->OnPresentHook();
-    if (counted) DrawOverlayBeforePresent(chain);
+    if (counted && level.outermost) DrawOverlayBeforePresent(chain);
     const HRESULT result = originalM2Present1(chain, sync, flags, parameters);
     if (counted) NotePresentResult(chain, result);
     return result;
@@ -184,7 +204,10 @@ inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
     std::lock_guard<std::mutex> hold(m2ChooseMutex);
     if (m2Main.load(std::memory_order_acquire) || m2MainRefused.load(std::memory_order_acquire)) return;  // another thread chose while this one waited
     const auto settle = [](ID3D12CommandQueue* candidate, const char* how) {
-        if (g_m2->NoteMainQueue(candidate, how)) m2Main.store(candidate, std::memory_order_release);
+        if (g_m2->NoteMainQueue(candidate, how)) {
+            candidate->AddRef();  // the wheel draws on this queue for the whole session (it is executing a list right now, so it is alive): one reference is kept
+            m2Main.store(candidate, std::memory_order_release);
+        }
         else m2MainRefused.store(true, std::memory_order_release);
     };
     ID3D12CommandQueue* const gameQueue = m2GameQueue.load(std::memory_order_acquire);

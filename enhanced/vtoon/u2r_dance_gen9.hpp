@@ -66,7 +66,7 @@ public:
                 playingVanilla_ = false;
             }
             // without the hook of the pass the pose would be overwritten by the game's jobs a moment after it is written: no pose is better than a flicker
-            if (u2r_pose_job::g_installed.load(std::memory_order_acquire) && skeleton_.ApplyPoseFrame(natives, ped, clipId, clipName, sampleSec, weight, deltaSec, transitionSec)) {
+            if (u2r_pose_job::g_installed.load(std::memory_order_acquire) && gtav_vtoon::U2RPoseHook::Instance().Active() && skeleton_.ApplyPoseFrame(natives, ped, clipId, clipName, sampleSec, weight, deltaSec, transitionSec)) {
                 playingPose_ = true;
                 poseName_ = clipName;
                 poseSec_ = sampleSec;
@@ -83,7 +83,7 @@ public:
 
         // 2. a vanilla Story Mode animation for the proxy VRCEmote (1..8)
         VanillaEmote wanted{};
-        if (!gameOwnsBody) wanted = ResolveVanillaEmote(runtime);
+        if (!gameOwnsBody && vanillaFallback_.load(std::memory_order_relaxed)) wanted = ResolveVanillaEmote(runtime);
         if (wanted.animDict[0] == '\0' || wanted.animClip[0] == '\0') {
             if (playingVanilla_ && !activeDict_.empty()) {
                 natives.Call(kStopAnimTask, ped, activeDict_.c_str(), activeClip_.c_str(), -4.0f);
@@ -123,6 +123,8 @@ public:
         return "vanilla=" + activeDict_ + ":" + activeClip_;
     }
     float PoseSeconds() const { return poseSec_; }
+    // The animations of the game for the proxy emotes (VRCEmote 1..8) use natives that were never run in the Enhanced (an unknown hash closes the game): off until an in-game test proves them.
+    void SetVanillaFallback(bool enabled) { vanillaFallback_.store(enabled, std::memory_order_relaxed); }
     bool PlayingPose() const { return playingPose_; }
 
 private:
@@ -172,6 +174,7 @@ private:
 
     VToonAnimatorSkeleton skeleton_;
     std::string activeDict_, activeClip_, poseName_;
+    std::atomic<bool> vanillaFallback_{false};
     bool playingVanilla_ = false;
     bool playingPose_ = false;
     float poseSec_ = 0.0f;

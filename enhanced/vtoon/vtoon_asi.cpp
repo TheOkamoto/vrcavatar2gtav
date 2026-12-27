@@ -299,6 +299,7 @@ DWORD WINAPI RunBody(void* module) {
         vtoon_u2r_host::g_menuOn.store(GetPrivateProfileIntW(L"Global", L"u2r_menu", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
         if (vtoon_u2r_host::g_menuOn.load() && GetPrivateProfileIntW(L"Global", L"u2r_menu_test", 0, (folder + L"VToonTrace.ini").c_str()) != 0) vtoon_u2r_host::g_menuTestPath = folder + L"VToonTrace_menu_test.txt";
         vtoon_u2r_host::g_poseOn.store(GetPrivateProfileIntW(L"Global", L"u2r_pose", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
+        vtoon_u2r_host::g_vanillaEmotes.store(GetPrivateProfileIntW(L"Global", L"u2r_emote_fallback", 0, (folder + L"VToonTrace.ini").c_str()) != 0);
         if (vtoon_u2r_host::g_poseOn.load()) u2r_morph_rt::g_clothPoseSnapshot.store(&u2r_pose_job::ClothPoseSnapshot, std::memory_order_release);  // the cloth reads the finished pose of a dance frame
         if (vtoon_u2r_host::g_poseOn.load()) std::fprintf(log, "u2r_pose=1: the body pose of the dances is written after the game's pose job (exe+22D6C00, VToonAnimatorSkeleton of the Legacy)\n");
         if (vtoon_u2r_host::g_menuOn.load()) {
@@ -334,6 +335,12 @@ DWORD WINAPI RunBody(void* module) {
                 vtoon_u2r_host::g_frameHook = [](const std::string& ped, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives) { (void)seconds; m2Runtime.Publish(ped, values, natives); };
             }
         }
+    }
+    if (vtoon_u2r_host::g_menuOn.load() && !vtoon_live::g_m2) {
+        // the wheel is drawn in the hook of Present that the M2 attaches: without it F7 would open an invisible wheel (slow motion, controls taken)
+        vtoon_u2r_host::g_menuOn.store(false);
+        vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);
+        std::fprintf(log, "u2r_menu: switched off, there is no M2 to draw the wheel (m2_morph=0, or no avatar with a morph file)\n");
     }
     Sleep(1500);
     for (int tick = 0; tick < 1200; ++tick) {

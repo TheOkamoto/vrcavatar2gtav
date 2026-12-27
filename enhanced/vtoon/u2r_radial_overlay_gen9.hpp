@@ -38,7 +38,7 @@ inline DXGI_FORMAT RenderFormat(DXGI_FORMAT format) {
 
 class Renderer {
 public:
-    static constexpr UINT kSlots = 3;  // frames that may be in flight
+    static constexpr UINT kSlots = 5;  // frames that may be in flight (a slow GPU or frame generation keeps several: a slot still in use skips the frame, five make that rare)
 
     ~Renderer() { Release(); }
 
@@ -46,20 +46,41 @@ public:
     // frame tries again; or something failed: Error() says what and the renderer stays off).
     bool Draw(ID3D12CommandQueue* queue, ID3D12Resource* target, D3D12_RESOURCE_STATES state, const Batches& batches, const std::shared_ptr<const Image>& icon,
               const std::shared_ptr<const Image>& text) {
-        if (broken_ || !queue || !target || batches.geometry.empty() || batches.Total() > kMaxVertices) return false;
+        if (broken_ || !queue || !target || batches.geometry.empty()) return false;
+        if (busy_.exchange(true, std::memory_order_acquire)) return false;  // another thread, or a Present nested in this one, is drawing: the wheel is drawn once per back buffer
+        struct Idle {
+            std::atomic<bool>& flag;
+            ~Idle() { flag.store(false, std::memory_order_release); }
+        } idle{busy_};
         const D3D12_RESOURCE_DESC targetDesc = target->GetDesc();
         if (!(targetDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) || targetDesc.SampleDesc.Count != 1u) return false;
         const DXGI_FORMAT format = RenderFormat(targetDesc.Format);
         if (!EnsureDevice(queue) || !EnsurePipeline(format)) return false;
         Slot& slot = slots_[frame_ % kSlots];
-        if (fence_->GetCompletedValue() < slot.fenceValue) return false;  // the GPU still uses this slot: this frame is skipped, the thread that presents never waits
+        const UINT64 completed = fence_->GetCompletedValue();
+        if (completed == UINT64_MAX) {  // what a fence answers once its device was removed: nothing will complete again
+            broken_ = true;
+            std::snprintf(error_, sizeof(error_), "the device was removed");
+            return false;
+        }
+        if (completed < slot.fenceValue) { ++skipped_; return false; }  // the GPU still uses this slot: this frame is skipped, the thread that presents never waits
         slot.hold.clear();
         if (!Check(slot.allocator->Reset(), "allocator reset") || !Check(list_->Reset(slot.allocator.Get(), nullptr), "list reset")) return false;
         if (!whiteReady_ && !UploadWhite(slot)) return false;
         if (icon && icon.get() != iconHeld_.get() && !UploadImage(slot, *icon, iconTexture_, iconState_)) return false;
         if (icon) iconHeld_ = icon;
+        else if (iconTexture_) {  // an avatar without icons: the atlas of the last one must not stay on the wheel (the frames in flight still read it: it waits in this slot)
+            slot.hold.push_back(iconTexture_);
+            iconTexture_.Reset();
+            iconHeld_.reset();
+        }
         if (text && text.get() != textHeld_.get() && !UploadImage(slot, *text, textTexture_, textState_)) return false;
         if (text) textHeld_ = text;
+        else if (textTexture_) {
+            slot.hold.push_back(textTexture_);
+            textTexture_.Reset();
+            textHeld_.reset();
+        }
 
         // the descriptors of this slot: white, icon, text (an absent picture shows the white pixel: the shader only samples them in the passes that have one)
         const UINT increment = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -83,13 +104,17 @@ public:
         // the three passes go one after the other into this slot's part of the vertex ring
         uint8_t* ring = ringMapped_ + static_cast<size_t>(frame_ % kSlots) * kMaxVertices * sizeof(Vertex);
         size_t used = 0;
-        const auto place = [&](const std::vector<Vertex>& vertices) {
+        // what does not fit in the ring is cut from the end (text first, then the icons): the wheel is drawn smaller instead of not at all
+        size_t geometryCount = (std::min)(batches.geometry.size(), kMaxVertices);
+        size_t iconCount = (std::min)(batches.icons.size(), kMaxVertices - geometryCount);
+        size_t textCount = (std::min)(batches.text.size(), kMaxVertices - geometryCount - iconCount);
+        const auto place = [&](const std::vector<Vertex>& vertices, size_t count) {
             const size_t first = used;
-            if (!vertices.empty()) std::memcpy(ring + used * sizeof(Vertex), vertices.data(), vertices.size() * sizeof(Vertex));
-            used += vertices.size();
+            if (count) std::memcpy(ring + used * sizeof(Vertex), vertices.data(), count * sizeof(Vertex));
+            used += count;
             return first;
         };
-        const size_t geometryFirst = place(batches.geometry), iconFirst = place(batches.icons), textFirst = place(batches.text);
+        const size_t geometryFirst = place(batches.geometry, geometryCount), iconFirst = place(batches.icons, iconCount), textFirst = place(batches.text, textCount);
 
         D3D12_RESOURCE_BARRIER toTarget{};
         toTarget.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -116,9 +141,9 @@ public:
             list_->SetGraphicsRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{gpu.ptr + static_cast<UINT64>(table) * increment});
             list_->DrawInstanced(static_cast<UINT>(count), 1, 0, 0);
         };
-        pass(geometryFirst, batches.geometry.size(), 0, 0.0f);
-        if (iconTexture_) pass(iconFirst, batches.icons.size(), 1, 1.0f);
-        if (textTexture_) pass(textFirst, batches.text.size(), 2, 1.0f);
+        pass(geometryFirst, geometryCount, 0, 0.0f);
+        if (iconTexture_) pass(iconFirst, iconCount, 1, 1.0f);
+        if (textTexture_) pass(textFirst, textCount, 2, 1.0f);
 
         D3D12_RESOURCE_BARRIER back = toTarget;
         back.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -137,12 +162,14 @@ public:
     // Waits until the GPU is done with everything this renderer submitted (the offline test reads the target afterwards).
     bool WaitIdle() {
         if (!fence_ || !event_) return true;
-        if (fence_->GetCompletedValue() >= fenceCounter_) return true;
+        const UINT64 completed = fence_->GetCompletedValue();
+        if (completed >= fenceCounter_ || completed == UINT64_MAX) return true;  // UINT64_MAX: the device is gone, nothing is left to wait for
         return SUCCEEDED(fence_->SetEventOnCompletion(fenceCounter_, event_)) && WaitForSingleObject(event_, 5000) == WAIT_OBJECT_0;
     }
 
     const char* Error() const { return error_; }
     unsigned Drawn() const { return drawn_; }
+    unsigned Skipped() const { return skipped_; }  // frames not drawn because the GPU still used the slot
 
     void Release() {
         if (fence_ && event_) WaitIdle();
@@ -187,7 +214,11 @@ private:
 
     bool EnsureDevice(ID3D12CommandQueue* queue) {
         if (device_ && queue_ == queue) return true;
-        if (device_) Release();  // another queue (the device was recreated): everything is made again
+        if (device_) {  // another queue: releasing the old objects waits for the GPU, which the thread that presents must not do: the wheel stops until the game is restarted
+            broken_ = true;
+            std::snprintf(error_, sizeof(error_), "the queue changed");
+            return false;
+        }
         ComPtr<ID3D12Device> device;
         if (!Check(queue->GetDevice(IID_PPV_ARGS(&device)), "queue device")) return false;
         device_ = device;
@@ -389,6 +420,8 @@ private:
     std::shared_ptr<const Image> iconHeld_, textHeld_;
     bool whiteReady_ = false;
     bool broken_ = false;
+    std::atomic<bool> busy_{false};
+    unsigned skipped_ = 0;
     unsigned frame_ = 0, drawn_ = 0;
     char error_[160] = {};
 };
@@ -466,8 +499,9 @@ private:
 
 // ---- the entry of the plugin: the hook of Present calls OnGamePresent once per presented frame of the game window ----
 inline std::atomic<bool> g_enabled{false};  // the menu is on (VToonTrace.ini u2r_menu): nothing is created before
-inline Renderer g_renderer;
-inline Assets g_assets;
+// never destroyed: when the process ends the loader lock is held and the drivers and the other threads are gone
+inline Renderer& g_renderer = *new Renderer;
+inline Assets& g_assets = *new Assets;
 inline std::atomic<int> g_state{0};  // 0 off, 1 drawing, 2 wheel closed, 3 failed (Renderer::Error says why): the host says it in its log when it changes
 
 inline std::string Status() {

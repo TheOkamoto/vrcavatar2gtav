@@ -140,8 +140,8 @@ public:
         EnterCriticalSection(&syncLock_);
         sharedSync_.active = false;
         gameCache_.Reset();
+        sharedPoseWriter_.Clear();  // under the lock: the hook publishes under it too (two writers of the seqLock would tear a read)
         LeaveCriticalSection(&syncLock_);
-        sharedPoseWriter_.Clear();
         activeClipName_.clear();
         lastClipId_.clear();
         hasLastPose_ = false;
@@ -427,27 +427,30 @@ private:
         // Build RAGE-free smooth object matrices so GTAVPhysBones.asi never sees idle-vs-dance jitter
         if (hasParentIndices_ && outCoreCount > 0) {
             const uint32_t limBones = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
-            AnimMat34 smoothLoc[kAnimMaxSkelBones];
-            AnimMat34 smoothObj[kAnimMaxSkelBones];
-            smoothLoc[0] = gameCache_.rootHeld ? gameCache_.rootWritten : rootObjMat;
-            for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
-                smoothLoc[boneIdx] = restAllLocal_[boneIdx];
-            }
-            for (int idx = 0; idx < outCoreCount; ++idx) {
-                const int boneIdx = outCoreIndices[idx];
-                if (boneIdx >= 0 && static_cast<uint32_t>(boneIdx) < limBones) {
-                    smoothLoc[boneIdx] = gameCache_.boneIdx[idx] == boneIdx ? gameCache_.written[idx] : outCoreLocals[idx];
+            if (bridgeFromLive_) {
+                PublishLiveBridge();  // the live matrices go out as they are: the smooth copy below is the Legacy's, and here it would only be thrown away
+            } else {
+                AnimMat34 smoothLoc[kAnimMaxSkelBones];
+                AnimMat34 smoothObj[kAnimMaxSkelBones];
+                smoothLoc[0] = gameCache_.rootHeld ? gameCache_.rootWritten : rootObjMat;
+                for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
+                    smoothLoc[boneIdx] = restAllLocal_[boneIdx];
                 }
+                for (int idx = 0; idx < outCoreCount; ++idx) {
+                    const int boneIdx = outCoreIndices[idx];
+                    if (boneIdx >= 0 && static_cast<uint32_t>(boneIdx) < limBones) {
+                        smoothLoc[boneIdx] = gameCache_.boneIdx[idx] == boneIdx ? gameCache_.written[idx] : outCoreLocals[idx];
+                    }
+                }
+                smoothObj[0] = smoothLoc[0];
+                for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
+                    const int16_t parIdx = parentIndices_[boneIdx];
+                    smoothObj[boneIdx] = (parIdx >= 0 && static_cast<uint32_t>(parIdx) < boneIdx)
+                        ? AnimMulMat34(smoothObj[parIdx], smoothLoc[boneIdx])
+                        : smoothLoc[boneIdx];
+                }
+                sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);
             }
-            smoothObj[0] = smoothLoc[0];
-            for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
-                const int16_t parIdx = parentIndices_[boneIdx];
-                smoothObj[boneIdx] = (parIdx >= 0 && static_cast<uint32_t>(parIdx) < boneIdx)
-                    ? AnimMulMat34(smoothObj[parIdx], smoothLoc[boneIdx])
-                    : smoothLoc[boneIdx];
-            }
-            if (bridgeFromLive_) PublishLiveBridge();
-            else sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);
         }
         LeaveCriticalSection(&syncLock_);
 
@@ -496,22 +499,23 @@ private:
         VToonAnimatorSkeleton* selfInst = reinterpret_cast<VToonAnimatorSkeleton*>(paramPtr);
         EnterCriticalSection(&selfInst->syncLock_);
         if (selfInst->sharedSync_.active) {
-            SafeApplyAnimSyncState(selfInst->sharedSync_, selfInst->gameCache_);
-            if (selfInst->bridgeFromLive_) selfInst->PublishLiveBridge();
+            const bool applied = SafeApplyAnimSyncState(selfInst->sharedSync_, selfInst->gameCache_);
+            if (applied && selfInst->bridgeFromLive_) selfInst->PublishLiveBridge();  // a refused apply (the skeleton went away) publishes nothing
         }
         LeaveCriticalSection(&selfInst->syncLock_);
     }
 
     // The live object matrices as the bridge for PhysBones (syncLock_ is held)
+    // Everything comes from sharedSync_: the hook runs on a job thread and the script thread rewrites resolvedXxx_ and skipBone_ without the lock when the ped changes
     void PublishLiveBridge() {
-        if (!hasParentIndices_ || resolvedObjectPtr_ == 0u || resolvedCrSkel_ == 0u) return;
-        const uint32_t limBones = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
+        if (!sharedSync_.hasParentIndices || sharedSync_.objectMatPtr == 0u || sharedSync_.crSkeleton == 0u) return;
+        const uint32_t limBones = (std::min)(sharedSync_.numBones, static_cast<uint32_t>(kAnimMaxSkelBones));
         __try {
-            std::memcpy(liveBridge_, reinterpret_cast<const void*>(resolvedObjectPtr_), static_cast<size_t>(limBones) * sizeof(AnimMat34));
+            std::memcpy(liveBridge_, reinterpret_cast<const void*>(sharedSync_.objectMatPtr), static_cast<size_t>(limBones) * sizeof(AnimMat34));
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return;
         }
-        sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, liveBridge_);
+        sharedPoseWriter_.Publish(sharedSync_.crSkeleton, limBones, sharedSync_.skipBone, liveBridge_);
     }
 
     void EnsureWorkerStarted() {
@@ -525,7 +529,7 @@ private:
         VToonAnimatorSkeleton* selfInst = reinterpret_cast<VToonAnimatorSkeleton*>(paramPtr);
         while (InterlockedCompareExchange(&selfInst->stopWorker_, 0, 0) == 0) {
             // fallback for game builds without the hook: racing the game makes the avatar tremble
-            if (!U2RPoseHook::Instance().Active()) {
+            if (!U2RPoseHook::Instance().Active() && !U2RPoseHook::Instance().UsesExternalHook()) {
                 EnterCriticalSection(&selfInst->syncLock_);
                 if (selfInst->sharedSync_.active) {
                     SafeApplyAnimSyncState(selfInst->sharedSync_, selfInst->gameCache_);

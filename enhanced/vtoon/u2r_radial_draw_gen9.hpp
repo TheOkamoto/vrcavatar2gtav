@@ -258,6 +258,7 @@ inline Image RasterizeLabels(const RadialRenderSnapshot& snapshot) {
     }
     drawLabel(hintFont, "F7/M4: Wheel  |  Click/R2: OK  |  RMB/B: Back", half, kTextureSize - 84, kTextureSize - 16, 54, tone(0.75f), false);
     drawLabel(hintFont, snapshot.slowMotionHint, half, kTextureSize - 32, kTextureSize - 16, 54, tone(0.75f), false);
+    GdiFlush();  // the bitmap was written by GDI: its pixels are read only after the batch is done
     // GDI draws on black: the brightest channel is the alpha, as the Legacy does it
     image.width = image.height = kTextureSize;
     image.rgba.assign(static_cast<size_t>(kTextureSize) * kTextureSize * 4u, 0u);
@@ -272,6 +273,7 @@ inline Image RasterizeLabels(const RadialRenderSnapshot& snapshot) {
             image.rgba[pixel * 4u + 3u] = strongest < 48u ? static_cast<uint8_t>(strongest * 4u) : 255u;
         }
     }
+    SelectObject(memoryDc, GetStockObject(DEFAULT_GUI_FONT));  // a font that is still selected cannot be deleted
     for (HFONT font : {titleFont, subtitleFont, sectorFont, hintFont})
         if (font) DeleteObject(font);
     SelectObject(memoryDc, oldBitmap);
