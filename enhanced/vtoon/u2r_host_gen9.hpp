@@ -8,14 +8,18 @@
 // Enhanced build lacks, so the natives of the runtime were checked one slice at a time and game_fingerprint.ps1 tells when the game changed.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "../../scripts/vtoon_asi/u2r/u2r_animator_runtime.hpp"
+#include "../../scripts/vtoon_asi/u2r/u2r_radial_menu.hpp"
+#include "u2r_menu_test_gen9.hpp"
 
 namespace vtoon_u2r_host {
 
@@ -30,6 +34,8 @@ inline gtav_vtoon::VToonNativeInvoker g_natives;
 // M2: called once per frame from the script thread with the shape values of the avatar the animator drives (null: not used)
 using FrameHook = void (*)(const std::string& activePed, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives);
 inline std::atomic<FrameHook> g_frameHook{nullptr};  // set by the plugin thread, read by the script thread
+inline std::atomic<bool> g_menuOn{false};  // M3: the radial menu of the Legacy (VToonTrace.ini `u2r_menu`)
+inline std::wstring g_menuTestPath;       // the script that drives it without a screen (`u2r_menu_test`), empty when there is none
 inline std::mutex g_logMutex;  // the script thread, the present hook and the loader all write lines: two opens of the file at once drop one of them
 
 inline void Log(const char* format, ...) {
@@ -67,10 +73,57 @@ inline std::string DescribeShapes(const gtav_vtoon::U2RShapeValues& values) {
     return text;
 }
 
+// Every page from the root, one text per control: "<page> > <label> [<type>]". A sub menu is followed once.
+inline std::vector<std::string> MenuTree(const gtav_vtoon::VToonAnimatorRuntime& runtime) {
+    std::vector<std::string> rows;
+    std::vector<std::string> pending{runtime.GetRootMenuId()}, seen;
+    while (!pending.empty() && rows.size() < 400u) {
+        const std::string pageId = pending.back();
+        pending.pop_back();
+        if (pageId.empty() || std::find(seen.begin(), seen.end(), pageId) != seen.end()) continue;
+        seen.push_back(pageId);
+        gtav_vtoon::AnimMenuPage page;
+        if (!runtime.CopyMenuPage(pageId, page)) continue;
+        for (const gtav_vtoon::AnimMenuControl& control : page.controls) {
+            rows.push_back(page.pageTitle + " > " + control.ctrlName + " [" + control.ctrlType + "]");
+            if (control.ctrlType == "sub_menu" && !control.subMenuId.empty()) pending.push_back(control.subMenuId);
+        }
+    }
+    return rows;
+}
+
+inline vtoon_u2r_menu::Bridge MenuBridge(gtav_vtoon::VToonAnimatorRuntime& runtime, gtav_vtoon::VToonRadialMenu& radial) {
+    vtoon_u2r_menu::Bridge bridge;
+    bridge.parameter = [&runtime](const std::string& name, float fallback) { return runtime.GetParamFloat(name, fallback); };
+    bridge.open = [&radial]() { radial.AutotestOpenWheel(g_natives); };
+    bridge.sector = [&radial](int index) { radial.AutotestSelectSector(g_natives, index); };
+    bridge.puppet = [&radial](float value) { radial.AutotestSetPuppetValue(value); };
+    bridge.close = [&radial]() { radial.AutotestCloseWheel(g_natives); };
+    bridge.wheelState = [&radial]() { return radial.DescribeWheelState(); };
+    bridge.sectorCount = [&radial]() { return radial.GetRenderSnapshot().sectorCount; };
+    bridge.label = [&radial](int index) { const auto snapshot = radial.GetRenderSnapshot(); return index >= 0 && index < 8 ? snapshot.sectors[index].labelText : std::string(); };
+    bridge.tree = [&runtime]() { return MenuTree(runtime); };
+    bridge.log = [](const std::string& text) { Log("%s", text.c_str()); };
+    return bridge;
+}
+
 inline void ScriptMain() {
     auto& runtime = gtav_vtoon::VToonAnimatorRuntime::Instance();
     runtime.Initialize(g_self, false);  // the M2 of the Enhanced reads the morph files itself
     Log("u2r host: animator runtime started (registered with %s), profiles scanned", g_registeredWith);
+    auto& radial = gtav_vtoon::VToonRadialMenu::Instance();
+    const bool menuOn = g_menuOn.load();
+    vtoon_u2r_menu::MenuScript menuScript;
+    vtoon_u2r_menu::Bridge menuBridge;
+    std::string lastWheel;
+    if (menuOn) {
+        radial.Initialize(g_self);  // the controls file (GTAVAnimatorControls.json) is read, or made, next to the plugin
+        Log("u2r host: radial menu on (controls in GTAVAnimatorControls.json)");
+        if (!g_menuTestPath.empty() && menuScript.LoadFile(g_menuTestPath)) {
+            menuBridge = MenuBridge(runtime, radial);
+            Log("u2r host: menu test script loaded, %zu steps", menuScript.StepCount());
+        }
+    }
     ULONGLONG last = GetTickCount64(), lastLog = 0, startedAt = last;
     bool sceneChecked = false;
     std::string lastSummary, lastShapes;
@@ -83,6 +136,13 @@ inline void ScriptMain() {
         last = now;
         if (seconds > 0.25f) seconds = 1.0f / 60.0f;
         runtime.Tick(g_natives, seconds);
+        if (menuOn) {
+            runtime.SetPersistenceEnabled(!menuScript.Active());  // a script that toggles the outfit never rewrites the saved state (animator_state.json) of the player, as the Legacy autotest does
+            if (menuScript.Active()) menuScript.Tick(now, menuBridge);
+            radial.Tick(g_natives, !menuScript.Active());  // the keys are ignored while a script drives the wheel
+            const std::string wheel = radial.DescribeWheelState();
+            if (wheel != lastWheel && logged < kMaxLayerLines) { Log("wheel: %s", wheel.c_str()); lastWheel = wheel; ++logged; }
+        }
         const FrameHook frameHook = g_frameHook.load(std::memory_order_acquire);
         if (frameHook) {  // also with no avatar of ours loaded: the active ped is then empty and the avatars that had cloth get their mesh without it
             std::string drivenPed;

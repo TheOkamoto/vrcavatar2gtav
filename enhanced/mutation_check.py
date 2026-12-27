@@ -33,7 +33,7 @@ except ImportError:
 TOOLCHAIN = "unity_plugin/Assets/VRCAvatar2GTAV/Toolchain"
 DIRECTORIES = ("enhanced", "scripts", "_deploy_tools", TOOLCHAIN + "/_deploy_tools", TOOLCHAIN + "/scripts/common_tools")  # what the tests read, the mirrors included
 MENTIONS = ("replace_avatar", "runtime_sync", "clean_runtime", "plugin_manifest", "animator_gen9", "u2r_morph_gen9_runtime",
-            "u2r_pool_writer_gen9")  # the code the cases change: only the tests that talk about it can notice
+            "u2r_pool_writer_gen9", "u2r_host_gen9", "u2r_menu_test_gen9")  # the code the cases change: only the tests that talk about it can notice
 SKIPPED_TESTS = ("test_mutation_cases", "test_progress_bars", "test_runtime_death")  # they test this tooling: the first reads the text of the cases from the mutated copy, it would "notice" every mutation by itself; the last starts dozens of processes per run (it is for the suite)
 TEXT = {
     "en": {"ok": "[OK]       ", "problem": "[PROBLEM]  ", "script": "[SCRIPT]   ", "infra": "[INFRA]    ", "problem_why": "NO test noticed it",

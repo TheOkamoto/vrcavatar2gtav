@@ -295,6 +295,8 @@ DWORD WINAPI RunBody(void* module) {
     // M1 of the parity plan: the Legacy's animator runtime as a ScriptHookV script (headless: it evaluates the layers and logs, nothing is applied yet)
     bool hostRegistered = false;  // the M2 below needs the host's script to be there, not only the ini line
     if (GetPrivateProfileIntW(L"Global", L"u2r_host", 1, (folder + L"VToonTrace.ini").c_str()) != 0) {
+        vtoon_u2r_host::g_menuOn.store(GetPrivateProfileIntW(L"Global", L"u2r_menu", 0, (folder + L"VToonTrace.ini").c_str()) != 0);
+        if (vtoon_u2r_host::g_menuOn.load() && GetPrivateProfileIntW(L"Global", L"u2r_menu_test", 0, (folder + L"VToonTrace.ini").c_str()) != 0) vtoon_u2r_host::g_menuTestPath = folder + L"VToonTrace_menu_test.txt";
         hostRegistered = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
         std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hostRegistered ? "registered" : "NOT registered: ScriptHookV has no script API");
     }

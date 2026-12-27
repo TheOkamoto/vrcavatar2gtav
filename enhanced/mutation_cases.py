@@ -1210,4 +1210,28 @@ CASES = [
         '        if not read_bundle_mark(target):\n            continue\n        state = read_bundle_state(target)\n        if not state.names:',
         True,
     ),
+    Case(
+        'the script that drives the wheel rewrites the saved state of the player',
+        'o roteiro que conduz a roda reescreve o estado salvo do jogador',
+        'enhanced/vtoon/u2r_host_gen9.hpp',
+        '            runtime.SetPersistenceEnabled(!menuScript.Active());',
+        '            runtime.SetPersistenceEnabled(true);',
+        True,
+    ),
+    Case(
+        'the real keys drive the wheel while a test script runs',
+        'as teclas de verdade conduzem a roda enquanto um roteiro de teste roda',
+        'enhanced/vtoon/u2r_host_gen9.hpp',
+        '            radial.Tick(g_natives, !menuScript.Active());',
+        '            radial.Tick(g_natives, true);',
+        True,
+    ),
+    Case(
+        'the radial menu is on by default while the wheel is not drawn',
+        'o menu radial vem ligado por padrão enquanto a roda não é desenhada',
+        'enhanced/vtoon/vtoon_asi.cpp',
+        'GetPrivateProfileIntW(L"Global", L"u2r_menu", 0,',
+        'GetPrivateProfileIntW(L"Global", L"u2r_menu", 1,',
+        False,
+    ),
 ]

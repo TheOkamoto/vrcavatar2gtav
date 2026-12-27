@@ -89,5 +89,45 @@ class HostRaceTest(unittest.TestCase):
         self.assertIn("if (!hostRegistered) { std::fprintf(log, \"m2_morph=1 needs the animator host", text)
 
 
+class MenuWiringTest(unittest.TestCase):
+    """M3: the radial menu of the Legacy in the Enhanced host, driven without a screen by a script (u2r_menu_test_gen9.hpp)."""
+
+    def test_menu_is_off_unless_the_ini_asks_and_the_test_script_needs_the_second_key(self):
+        self.assertIn('L"u2r_menu", 0,', PLUGIN)
+        self.assertIn('L"u2r_menu_test", 0,', PLUGIN)
+        self.assertIn('folder + L"VToonTrace_menu_test.txt"', PLUGIN)
+        self.assertRegex(INI, r"(?m)^u2r_menu = 0\s*$")
+        self.assertRegex(INI, r"(?m)^u2r_menu_test = 0\s*$")
+
+    def test_wheel_ignores_the_real_keys_while_the_script_drives_the_wheel(self):
+        text = re.sub(r"\s+", " ", HOST)
+        self.assertIn('#include "../../scripts/vtoon_asi/u2r/u2r_radial_menu.hpp"', HOST)
+        self.assertIn("radial.Initialize(g_self);", text)
+        self.assertLess(text.index("menuScript.Tick(now, menuBridge)"), text.index("radial.Tick(g_natives, !menuScript.Active());"))
+
+    def test_script_that_drives_the_wheel_never_rewrites_the_saved_state(self):
+        text = re.sub(r"\s+", " ", HOST)
+        self.assertIn("runtime.SetPersistenceEnabled(!menuScript.Active());", text)
+        self.assertLess(text.index("runtime.SetPersistenceEnabled(!menuScript.Active());"), text.index("menuScript.Tick(now, menuBridge)"))
+
+    def test_script_verbs_of_the_header_are_the_ones_the_runner_knows(self):
+        header = (REPO / "enhanced" / "vtoon" / "u2r_menu_test_gen9.hpp").read_text(encoding="utf-8")
+        documented = set(re.findall(r"(?m)^//   ([a-z]+)\b", header))
+        known = set(re.findall(r'verb == "([a-z]+)"', header))
+        self.assertEqual(documented, known)
+        self.assertGreaterEqual(len(known), 10)
+
+    def test_the_bridge_of_the_host_gives_the_runner_every_function_the_runner_calls(self):
+        text = re.sub(r"\s+", " ", HOST)
+        for name in ("parameter", "open", "sector", "puppet", "close", "wheelState", "sectorCount", "label", "tree", "log"):
+            self.assertIn(f"bridge.{name} =", text)
+
+    def test_the_menu_script_program_and_its_batch_exist(self):
+        self.assertTrue((REPO / "enhanced" / "vtoon" / "u2r_menu_test_gen9_test.cpp").is_file())
+        handoff = REPO.parent / "tools" / "handoff" / "enhanced"
+        if handoff.is_dir():  # the batches live outside the repository
+            self.assertTrue((handoff / "menu_script_test.bat").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
