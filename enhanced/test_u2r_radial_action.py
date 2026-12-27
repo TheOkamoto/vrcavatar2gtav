@@ -217,6 +217,12 @@ class ActionPoseTest(unittest.TestCase):
         # no condition on the Enhanced switches anywhere in the method before the write, not only between the lock and it (an `if (bridgeFromLive_) return false;` before the lock)
         self.assertIsNone(re.search(r"if\s*\([^)]*(bridgeFromLive_|UsesExternalHook|Active\(\))", body[:call]))
         self.assertNotIn("bridgeFromLive_ ?", body[:call])
+        self.assertNotIn("UsesExternalHook", body[:call])  # (the regex above stops at the first `)`: `Instance().Active()` would slip through it)
+        self.assertNotIn("Active()", body[:call])
+        self.assertEqual(body[:call].count("bridgeFromLive_"), 1)  # only the copy into the sync state (`recomputeSkippedBones = bridgeFromLive_`), no variable made of it
+        self.assertIn("sharedSync_.recomputeSkippedBones = bridgeFromLive_;", body[:call])
+        callers = code[code.index("bool ApplyPoseFrame("): start]
+        self.assertNotIn("bridgeFromLive_", callers)  # ApplyPoseFrame and TickFadeOut never look at the Enhanced switch
         self.assertIn("if (!PushPoseToSkeleton(blendedRoot, blendedQuats, lastWeight_)) {", squeeze(code))  # ApplyPoseFrame calls it as it is, unconditionally
         self.assertIn("return PushPoseToSkeleton(lastRootDelta_, lastBoneQuats_, lastWeight_);", squeeze(code))  # and TickFadeOut
         self.assertIsNone(re.search(r"(bridgeFromLive_|UsesExternalHook|Active\(\))[^;{}]*PushPoseToSkeleton\(", code[:start]))
@@ -237,7 +243,7 @@ class ActionPoseTest(unittest.TestCase):
         self.assertIn("if (!stuck[index]) CloseHandle(handles[index]);", text)  # a thread that could not be resumed keeps its handle
         self.assertLess(text.index("for (int tries = 0; tries < 3 && ResumeThread"), text.index("if (!stuck[index]) CloseHandle"))
         self.assertIn("flushed = FlushInstructionCache(GetCurrentProcess(), target, length) != FALSE;", text)
-        self.assertIn("*reinterpret_cast<volatile uint16_t*>(target) = 0xFEEBu;", text)  # `jmp $` first: an unlisted thread that enters the pass waits
+        self.assertIn("if (clear) { *reinterpret_cast<volatile uint16_t*>(target) = 0xFEEBu;", text)  # `jmp $` first, and only when the attempt is clear: an unlisted thread that enters the pass waits
         self.assertLess(text.index("= 0xFEEBu;"), text.index("std::memcpy(target + 2, patch + 2, length - 2u);"))
         self.assertIn("if (!clear && anyStuck) {", text)  # a thread that would not resume ends the attempts: its handle is kept
         self.assertIn("const bool restored = VirtualProtect(target, kMoved, oldProtect, &ignored) != FALSE;", text)
@@ -258,7 +264,7 @@ class ActionPoseTest(unittest.TestCase):
         self.assertIn("targetDevice.Get() != device_.Get()", overlay)  # the back buffer of another device
         self.assertIn('Check(E_FAIL, "the back buffer belongs to another device (or its device could not be asked)");', overlay)
         self.assertIn("if (FAILED(target->GetDevice(IID_PPV_ARGS(&targetDevice))) || targetDevice.Get() != device_.Get()) {", overlay)  # a failed query stops the wheel too
-        self.assertIn("if (broken_.load(std::memory_order_acquire)) return false; // looked at again now that this thread is the only one drawing", overlay)
+        self.assertIn("if (broken_.load(std::memory_order_acquire)) return false;", squeeze(strip_comments(OVERLAY)))  # looked at again now that this thread is the only one drawing, not commented out
         self.assertIn("std::atomic<bool> broken_{false};", overlay)
         self.assertIn('failed_.load(std::memory_order_acquire) ? error_ : ""', overlay)
         skeleton = squeeze(read(LEGACY / "u2r_animator_skeleton.hpp"))

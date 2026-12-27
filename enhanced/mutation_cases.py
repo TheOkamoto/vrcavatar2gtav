@@ -1748,4 +1748,12 @@ CASES = [
         '// vtoon_live::g_m2Ready.store(true, std::memory_order_release);',
         True,
     ),
+    Case(
+        'the second look at broken_ (with busy_ taken) is commented out',
+        'a segunda olhada em broken_ (com busy_ tomado) é comentada',
+        'enhanced/vtoon/u2r_radial_overlay_gen9.hpp',
+        'if (broken_.load(std::memory_order_acquire)) return false;  // looked at again',
+        '// if (broken_.load(std::memory_order_acquire)) return false;  // looked at again',
+        True,
+    ),
 ]
