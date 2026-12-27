@@ -422,14 +422,17 @@ private:
             std::memcpy(sharedSync_.parentIndices, parentIndices_, static_cast<size_t>(copyCnt) * sizeof(int16_t));
             std::memcpy(sharedSync_.skipBone, skipBone_, static_cast<size_t>(copyCnt));
         }
-        // The Legacy writes the pose here too, on the thread of the script. The Enhanced (bridgeFromLive_) never does: its game poses the ped in jobs on other threads, and a write from this
-        // thread lands in the middle of them (a torn pose for a frame); there the pose is written, and the bridge published, only by the hook, after the last job.
-        if (!bridgeFromLive_) SafeApplyAnimSyncState(sharedSync_, gameCache_);
+        // The pose is written here, on the thread of the script, in the Enhanced too (and again by the hook after the last job of the game). Do NOT take this write out for the Enhanced:
+        // GTAVPhysBones.asi ticks on a thread of the script as well and reads the skeleton memory there; without the pose in it the chains and the face parts (eyelids, mouth) are computed
+        // against the game's own idle pose, the parent guard refuses 30% of the writes and the avatar and its face tremble (measured 27/12/2026: 540 refused in 1800 frames, the Airi's face deformed).
+        const bool applied = SafeApplyAnimSyncState(sharedSync_, gameCache_);
 
         // Build RAGE-free smooth object matrices so GTAVPhysBones.asi never sees idle-vs-dance jitter
         if (hasParentIndices_ && outCoreCount > 0) {
             const uint32_t limBones = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
-            if (!bridgeFromLive_) {  // the Enhanced publishes the live matrices from the hook (ApplyFromHook), after the pose is written
+            if (bridgeFromLive_) {
+                if (applied) PublishLiveBridge();  // the live matrices go out as they are: the smooth copy below is the Legacy's, and here it would only be thrown away
+            } else {
                 AnimMat34 smoothLoc[kAnimMaxSkelBones];
                 AnimMat34 smoothObj[kAnimMaxSkelBones];
                 smoothLoc[0] = gameCache_.rootHeld ? gameCache_.rootWritten : rootObjMat;

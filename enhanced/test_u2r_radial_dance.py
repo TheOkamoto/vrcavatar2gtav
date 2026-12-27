@@ -189,9 +189,11 @@ class DancePoseTest(unittest.TestCase):
     def test_physbones_writes_against_the_live_matrices_in_the_enhanced_and_the_legacy_keeps_its_smooth_copy(self):
         skeleton = squeeze(read(LEGACY / "u2r_animator_skeleton.hpp"))
         self.assertIn("bool bridgeFromLive_ = false;", skeleton)  # the Legacy never turns it on
-        publish = skeleton[skeleton.index("if (!bridgeFromLive_) { // the Enhanced publishes the live matrices from the hook"):]
-        self.assertLess(publish.index("AnimMat34 smoothLoc[kAnimMaxSkelBones];"), publish.index("sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);"))  # the smooth copy is the Legacy's only
-        self.assertIn("if (!bridgeFromLive_) SafeApplyAnimSyncState(sharedSync_, gameCache_);", skeleton)  # the script thread never writes the pose in the Enhanced: it would land in the middle of the jobs
+        publish = skeleton[skeleton.index("if (bridgeFromLive_) { if (applied) PublishLiveBridge();"):]
+        self.assertLess(publish.index("} else { AnimMat34 smoothLoc[kAnimMaxSkelBones];"), publish.index("sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);"))  # the smooth copy is the Legacy's only
+        # the script thread writes the pose in the Enhanced too: PhysBones ticks on a thread of the script and reads the skeleton memory there (without it the chains and the face tremble)
+        self.assertIn("const bool applied = SafeApplyAnimSyncState(sharedSync_, gameCache_);", skeleton)
+        self.assertIn("Do NOT take this write out for the Enhanced", skeleton)
         self.assertIn("if (applied && selfInst->bridgeFromLive_) selfInst->PublishLiveBridge();", skeleton)  # every time the body pose is written in the hook, and only when it was applied
         self.assertIn("sharedPoseWriter_.Publish(sharedSync_.crSkeleton, limBones, sharedSync_.skipBone, liveBridge_);", skeleton)  # from the snapshot under the lock: the hook runs on a job thread
         self.assertIn("skeleton_.SetBridgeFromLiveMatrices(true);", squeeze(DANCE))

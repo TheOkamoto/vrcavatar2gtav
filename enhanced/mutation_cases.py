@@ -1611,11 +1611,19 @@ CASES = [
         True,
     ),
     Case(
-        'the script thread writes the pose into the skeleton in the Enhanced (in the middle of the jobs of the game: a torn pose for a frame)',
-        'a thread do script escreve a pose no esqueleto no Enhanced (no meio dos jobs do jogo: pose rasgada por um quadro)',
+        'the script thread stops writing the pose into the skeleton in the Enhanced (PhysBones ticks there and reads the memory: chains and face tremble)',
+        'a thread do script deixa de escrever a pose no esqueleto no Enhanced (o PhysBones tica ali e lê a memória: correntes e rosto tremem)',
         'scripts/vtoon_asi/u2r/u2r_animator_skeleton.hpp',
-        'if (!bridgeFromLive_) SafeApplyAnimSyncState(sharedSync_, gameCache_);',
-        'SafeApplyAnimSyncState(sharedSync_, gameCache_);',
+        'const bool applied = SafeApplyAnimSyncState(sharedSync_, gameCache_);',
+        'const bool applied = bridgeFromLive_ ? true : SafeApplyAnimSyncState(sharedSync_, gameCache_);',
+        True,
+    ),
+    Case(
+        'the live bridge is published from the script thread even when its apply of the pose was refused',
+        'a ponte viva é publicada pela thread do script mesmo quando a aplicação da pose foi recusada',
+        'scripts/vtoon_asi/u2r/u2r_animator_skeleton.hpp',
+        'if (applied) PublishLiveBridge();',
+        'PublishLiveBridge();',
         True,
     ),
     Case(
