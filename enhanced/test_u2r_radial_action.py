@@ -202,7 +202,7 @@ class ActionPoseTest(unittest.TestCase):
         self.assertIn("sharedPoseWriter_.Publish(sharedSync_.crSkeleton, limBones, sharedSync_.skipBone, liveBridge_);", skeleton)  # from the snapshot under the lock: the hook runs on a job thread
         self.assertIn("skeleton_.SetBridgeFromLiveMatrices(true);", squeeze(ANIMATION))
 
-    def test_the_script_thread_writes_the_pose_in_the_enhanced_too_and_nothing_can_skip_it(self):
+    def test_the_script_thread_writes_the_pose_for_the_enhanced_too_and_nothing_can_skip_that(self):
         # 27/12/2026: taking this write out made the avatar tremble in all three, the PhysBones chains glitch and the Airi's face deform. The check is of the STRUCTURE of the method (comments
         # stripped), so a commented line, an early return or a condition before the call fail it, not only the loss of the text.
         raw = read(LEGACY / "u2r_animator_skeleton.hpp")
@@ -234,7 +234,7 @@ class ActionPoseTest(unittest.TestCase):
         self.assertLess(after.index("if (applied) PublishLiveBridge();"), after.index("LeaveCriticalSection(&syncLock_);"))
         self.assertGreaterEqual(code[:start].count("PushPoseToSkeleton("), 2)  # ApplyPoseFrame and TickFadeOut both go through it
 
-    def test_the_installer_stops_nothing_on_an_incomplete_list_and_resumes_before_it_closes(self):
+    def test_the_installer_stops_nothing_with_partial_lists_and_resumes_before_closing(self):
         text = squeeze(JOB)
         self.assertIn("if (!more && GetLastError() != ERROR_NO_MORE_FILES) complete = false;", text)  # a failure is not the end of the list
         self.assertIn("if (!complete) { // nothing is stopped for an attempt that cannot be clear", text)
@@ -248,7 +248,7 @@ class ActionPoseTest(unittest.TestCase):
         self.assertIn("if (!clear && anyStuck) {", text)  # a thread that would not resume ends the attempts: its handle is kept
         self.assertIn("const bool restored = VirtualProtect(target, kMoved, oldProtect, &ignored) != FALSE;", text)
 
-    def test_the_end_of_an_animation_is_published_before_the_chains_are_handed_back(self):
+    def test_the_animation_end_is_published_before_the_chains_are_handed_back(self):
         host = squeeze(HOST)
         self.assertIn("u2r_pose_job::g_chainsAfterPose.store(playingNow, std::memory_order_release);", host)
         self.assertLess(host.index("g_chainsAfterPose.store(playingNow"), host.index("if (wasPlaying && !playingNow) u2r_pose_job::NoteActionStopped();"))
@@ -302,7 +302,7 @@ class ActionPoseTest(unittest.TestCase):
         self.assertIn("QueryPerformanceCounter(&nowCounter);", host)
         self.assertNotIn("float seconds = static_cast<float>(now - last) * 0.001f;", host)  # GetTickCount64 moves in 15.6 ms steps: the runtime ran 2.35 times too fast at 144 fps
 
-    def test_the_chains_go_back_to_the_physbones_thread_when_an_animation_stops(self):
+    def test_chains_return_to_the_physbones_thread_when_the_animation_stops(self):
         physbones = squeeze(read(REPO / "scripts" / "physbones_asi" / "gtav_physbones.cpp"))
         self.assertIn('extern "C" __declspec(dllexport) void U2RReleasePhysBonesHook() { InterlockedExchange64(&gtav_physbones::g_lastHookApplyMs, 0); }', physbones)
         job = squeeze(JOB)
@@ -319,7 +319,7 @@ class ActionPoseTest(unittest.TestCase):
         self.assertIn('L"u2r_emote_fallback", 0,', squeeze(PLUGIN))
         self.assertIn("action.SetVanillaFallback(g_vanillaEmotes.load());", squeeze(HOST))
 
-    def test_the_wheel_is_never_drawn_twice_nor_without_the_m2_nor_on_a_queue_that_may_go(self):
+    def test_the_wheel_is_never_drawn_twice_nor_without_the_morph_nor_on_queues_that_may_leave(self):
         overlay = squeeze(OVERLAY)
         self.assertIn("if (busy_.exchange(true, std::memory_order_acquire)) return false;", overlay)
         self.assertIn("static constexpr UINT kSlots = 5;", overlay)
