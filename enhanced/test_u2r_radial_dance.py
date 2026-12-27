@@ -147,7 +147,9 @@ class DancePoseTest(unittest.TestCase):
         self.assertLess(detour.index("g_original(one"), detour.index("HoldsPlayerMatrices(one)"))  # the float arguments reach the pass untouched
         self.assertIn("RunAfterPass(dancing)", detour)  # chains of PhysBones follow the body pose only while a dance plays; otherwise as validated
         self.assertIn("const bool dancing = g_chainsAfterPose.load(std::memory_order_relaxed);", detour)
-        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(dance.PlayingPose(), std::memory_order_relaxed);", squeeze(HOST))
+        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_relaxed);", squeeze(HOST))
+        self.assertIn("const bool dancingNow = dance.PlayingPose();", squeeze(HOST))
+        self.assertIn("if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();", squeeze(HOST))  # the script thread hands the chains back too, even if no job of the player comes
         self.assertIn("words[index] >= low && words[index] < low + size", JOB)
 
     def test_the_patch_is_written_with_every_other_thread_stopped_and_none_inside_the_bytes(self):
@@ -156,9 +158,13 @@ class DancePoseTest(unittest.TestCase):
         self.assertIn("context.Rip >= reinterpret_cast<DWORD64>(target) && context.Rip < reinterpret_cast<DWORD64>(target) + length", text)
         self.assertLess(text.index("SuspendThread(handles[index])"), text.index("if (clear) { std::memcpy(target + 2, patch + 2, length - 2u);"))
         self.assertLess(text.index("if (clear) { std::memcpy(target + 2, patch + 2, length - 2u);"), text.index("ResumeThread(handles[index]);"))
-        self.assertIn("const bool written = WriteWhileOthersAreStopped(target, patch, kMoved);", text)
+        self.assertIn("const bool written = WriteWhileOthersAreStopped(target, patch, kMoved, why);", text)
+        self.assertIn("if (!Thread32First(snapshot, &entry)) { complete = false; }", text)  # a list that could not be taken is not a list of everything
+        self.assertIn("if (count >= kMaxThreads) { complete = false; break; }", text)
+        self.assertIn("bool clear = complete;", text)
+        self.assertIn("if (stopped[index]) ResumeThread(handles[index]);", text)
         self.assertIn("InsideImage(base, kPassOffset, sizeof(kPrologue))", text)  # the executable has to be long enough
-        self.assertIn("VirtualProtect(trampoline, 64u, PAGE_EXECUTE_READ, &trampolineProtect);", text)  # the trampoline is only run
+        self.assertIn("if (!VirtualProtect(trampoline, 64u, PAGE_EXECUTE_READ, &trampolineProtect))", text)  # the trampoline is only run, and the call is checked
         self.assertIn("GET_MODULE_HANDLE_EX_FLAG_PIN", text)  # the patched pass jumps into this module
 
     def test_the_matrices_of_the_player_are_read_as_one_pair_and_the_cloth_ring_reserves_its_slot(self):
@@ -183,8 +189,9 @@ class DancePoseTest(unittest.TestCase):
     def test_physbones_writes_against_the_live_matrices_in_the_enhanced_and_the_legacy_keeps_its_smooth_copy(self):
         skeleton = squeeze(read(LEGACY / "u2r_animator_skeleton.hpp"))
         self.assertIn("bool bridgeFromLive_ = false;", skeleton)  # the Legacy never turns it on
-        publish = skeleton[skeleton.index("if (bridgeFromLive_) { PublishLiveBridge();"):]
-        self.assertLess(publish.index("} else { AnimMat34 smoothLoc[kAnimMaxSkelBones];"), publish.index("sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);"))  # the smooth copy is the Legacy's only
+        publish = skeleton[skeleton.index("if (!bridgeFromLive_) { // the Enhanced publishes the live matrices from the hook"):]
+        self.assertLess(publish.index("AnimMat34 smoothLoc[kAnimMaxSkelBones];"), publish.index("sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);"))  # the smooth copy is the Legacy's only
+        self.assertIn("if (!bridgeFromLive_) SafeApplyAnimSyncState(sharedSync_, gameCache_);", skeleton)  # the script thread never writes the pose in the Enhanced: it would land in the middle of the jobs
         self.assertIn("if (applied && selfInst->bridgeFromLive_) selfInst->PublishLiveBridge();", skeleton)  # every time the body pose is written in the hook, and only when it was applied
         self.assertIn("sharedPoseWriter_.Publish(sharedSync_.crSkeleton, limBones, sharedSync_.skipBone, liveBridge_);", skeleton)  # from the snapshot under the lock: the hook runs on a job thread
         self.assertIn("skeleton_.SetBridgeFromLiveMatrices(true);", squeeze(DANCE))

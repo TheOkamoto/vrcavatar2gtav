@@ -38,6 +38,8 @@ inline gtav_vtoon::VToonNativeInvoker g_natives;
 using FrameHook = void (*)(const std::string& activePed, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives);
 inline std::atomic<FrameHook> g_frameHook{nullptr};  // set by the plugin thread, read by the script thread
 inline std::atomic<bool> g_menuOn{false};  // M3: the radial menu of the Legacy (VToonTrace.ini `u2r_menu`)
+// Says whether the wheel can be seen right now (the plugin sets it: M2 on, hook of Present attached, main queue known, renderer not failed). Null = no overlay to wait for.
+inline std::atomic<bool (*)()> g_overlayUsable{nullptr};
 inline std::atomic<bool> g_vanillaEmotes{false};  // VToonTrace.ini `u2r_emote_fallback`: the animations of the game for the proxy emotes (natives never run in the Enhanced)
 inline std::atomic<bool> g_poseOn{false};  // M3: the body pose of the dances (VToonTrace.ini `u2r_pose`)
 inline std::string (*g_overlayStatus)() = nullptr;  // what the wheel overlay (u2r_radial_overlay_gen9.hpp, drawn in the hook of Present) is doing, for the log: set by the plugin before Register
@@ -123,11 +125,13 @@ inline void ScriptMain() {
     vtoon_u2r_menu::Bridge menuBridge;
     std::string lastWheel, lastOverlay, lastDance;
     const bool poseOn = g_poseOn.load();
-    static u2r_dance12::Driver dance;  // ~80 KB with the live bridge: not on the stack of the fiber of ScriptHookV, and it lives as long as the hook that points to it
+    // ~80 KB with the live bridge: not on the stack of the fiber of ScriptHookV, and it lives as long as the hook that points to it (never destroyed: at the end of the process the loader lock is held)
+    static u2r_dance12::Driver& dance = *new u2r_dance12::Driver;
     dance.SetVanillaFallback(g_vanillaEmotes.load());
     u2r_share::Share skeletonReader;
     bool skeletonOpen = false;
     ULONGLONG lastSkeletonPoll = 0;
+    bool wasDancing = false, wheelGoneSaid = false;
     // the dances start from the wheel: with the menu off nothing asks for one, and the pass of the game is not touched (an old VToonTrace.ini that gains `u2r_pose = 1` from a sync keeps its menu off)
     if (poseOn && menuOn) Log("u2r host: dance pose hook: %s", u2r_pose_job::Install().c_str());
     else if (poseOn) Log("u2r host: dance pose hook not installed: the menu is off");
@@ -170,10 +174,15 @@ inline void ScriptMain() {
                     uint32_t foundBones = 0u;
                     if (dance.LocatePlayerMatrices(g_natives, found, foundBones)) u2r_pose_job::SetPlayerMatrices(found, foundBones);
                     else u2r_pose_job::SetPlayerMatrices(0u, 0u);  // no ped: an old address must not make another ped pass for the player
+                } else {
+                    u2r_pose_job::SetPlayerMatrices(0u, 0u);  // nothing of ours is loaded (the player is another ped now): the last address is no longer the player's
                 }
             }
             dance.Tick(g_natives, seconds, menuOn ? radial.CurrentTimeScale() : 1.0f);
-            u2r_pose_job::g_chainsAfterPose.store(dance.PlayingPose(), std::memory_order_relaxed);  // the chains of PhysBones follow the body pose in the same hook while a dance plays
+            const bool dancingNow = dance.PlayingPose();
+            if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();  // the chains go back to the PhysBones thread now, whether or not a job of the player comes
+            wasDancing = dancingNow;
+            u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_relaxed);  // the chains of PhysBones follow the body pose in the same hook while a dance plays
             const std::string danceState = dance.State();
             if (danceState != lastDance && logged < kMaxLayerLines) {
                 Log("dance: %s (pass runs for the player %u of %u calls)", danceState.c_str(), u2r_pose_job::g_playerRuns.load(), u2r_pose_job::g_calls.load());
@@ -184,7 +193,16 @@ inline void ScriptMain() {
         if (menuOn) {
             runtime.SetPersistenceEnabled(!menuScript.Active());  // a script that toggles the outfit never rewrites the saved state (animator_state.json) of the player, as the Legacy autotest does
             if (menuScript.Active()) menuScript.Tick(now, menuBridge);
-            radial.Tick(g_natives, !menuScript.Active());  // the keys are ignored while a script drives the wheel
+            const auto usableNow = g_overlayUsable.load(std::memory_order_acquire);
+            const bool wheelUsable = !usableNow || usableNow();
+            if (!wheelUsable && !wheelGoneSaid) {  // F7 would open a wheel nobody sees (slow motion, controls taken): it is closed and the keys are ignored until the overlay is back
+                wheelGoneSaid = true;
+                Log("wheel: the overlay cannot be drawn (M2 off, Present not hooked, no main queue or the renderer failed): the wheel is closed and the keys are ignored");
+            } else if (wheelUsable) {
+                wheelGoneSaid = false;
+            }
+            if (!wheelUsable && !menuScript.Active()) radial.ForceShutdownCleanup(g_natives);
+            radial.Tick(g_natives, !menuScript.Active() && wheelUsable);  // the keys are ignored while a script drives the wheel
             const std::string wheel = radial.DescribeWheelState();
             if (wheel != lastWheel && logged < kMaxLayerLines) { Log("wheel: %s", wheel.c_str()); lastWheel = wheel; ++logged; }
             if (g_overlayStatus) {

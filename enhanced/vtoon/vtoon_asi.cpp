@@ -307,6 +307,10 @@ DWORD WINAPI RunBody(void* module) {
             u2r_radial12::g_enabled.store(true);
             vtoon_u2r_host::g_overlayStatus = &u2r_radial12::Status;
             vtoon_live::g_overlayPresent.store(&u2r_radial12::OnGamePresent, std::memory_order_release);
+            vtoon_u2r_host::g_overlayUsable.store(+[]() -> bool {
+                return vtoon_live::g_m2 && vtoon_live::g_overlayPresent.load(std::memory_order_acquire) && vtoon_live::m2PresentHooked.load(std::memory_order_acquire) &&
+                       vtoon_live::m2Main.load(std::memory_order_acquire) && !vtoon_live::m2MainRefused.load(std::memory_order_acquire) && u2r_radial12::Usable();
+            }, std::memory_order_release);
             std::fprintf(log, "u2r_menu=1: the wheel is drawn over the game in the hook of Present (needs m2_morph=1)\n");
         }
         hostRegistered = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
@@ -337,10 +341,11 @@ DWORD WINAPI RunBody(void* module) {
         }
     }
     if (vtoon_u2r_host::g_menuOn.load() && !vtoon_live::g_m2) {
-        // the wheel is drawn in the hook of Present that the M2 attaches: without it F7 would open an invisible wheel (slow motion, controls taken)
-        vtoon_u2r_host::g_menuOn.store(false);
+        // the wheel is drawn in the hook of Present that the M2 attaches: without it F7 would open an invisible wheel (slow motion, controls taken). The script of the test
+        // (no screen needed) keeps the menu on: the host ignores the keys while the overlay cannot be drawn (g_overlayUsable), it checks that at every tick
+        std::fprintf(log, "u2r_menu: no M2 to draw the wheel (m2_morph=0, or no avatar with a morph file): the keys are ignored%s\n", vtoon_u2r_host::g_menuTestPath.empty() ? "" : ", the test script still runs");
+        if (vtoon_u2r_host::g_menuTestPath.empty()) vtoon_u2r_host::g_menuOn.store(false);
         vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);
-        std::fprintf(log, "u2r_menu: switched off, there is no M2 to draw the wheel (m2_morph=0, or no avatar with a morph file)\n");
     }
     Sleep(1500);
     for (int tick = 0; tick < 1200; ++tick) {

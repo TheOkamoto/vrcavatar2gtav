@@ -422,14 +422,14 @@ private:
             std::memcpy(sharedSync_.parentIndices, parentIndices_, static_cast<size_t>(copyCnt) * sizeof(int16_t));
             std::memcpy(sharedSync_.skipBone, skipBone_, static_cast<size_t>(copyCnt));
         }
-        SafeApplyAnimSyncState(sharedSync_, gameCache_);
+        // The Legacy writes the pose here too, on the thread of the script. The Enhanced (bridgeFromLive_) never does: its game poses the ped in jobs on other threads, and a write from this
+        // thread lands in the middle of them (a torn pose for a frame); there the pose is written, and the bridge published, only by the hook, after the last job.
+        if (!bridgeFromLive_) SafeApplyAnimSyncState(sharedSync_, gameCache_);
 
         // Build RAGE-free smooth object matrices so GTAVPhysBones.asi never sees idle-vs-dance jitter
         if (hasParentIndices_ && outCoreCount > 0) {
             const uint32_t limBones = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
-            if (bridgeFromLive_) {
-                PublishLiveBridge();  // the live matrices go out as they are: the smooth copy below is the Legacy's, and here it would only be thrown away
-            } else {
+            if (!bridgeFromLive_) {  // the Enhanced publishes the live matrices from the hook (ApplyFromHook), after the pose is written
                 AnimMat34 smoothLoc[kAnimMaxSkelBones];
                 AnimMat34 smoothObj[kAnimMaxSkelBones];
                 smoothLoc[0] = gameCache_.rootHeld ? gameCache_.rootWritten : rootObjMat;

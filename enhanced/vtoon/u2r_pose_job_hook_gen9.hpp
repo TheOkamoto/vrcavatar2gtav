@@ -36,15 +36,22 @@ inline std::atomic<bool> g_chainsAfterPose{false};
 // GTAVPhysBones.asi's thread sleeps for two seconds after every apply from the hook: when a dance stops the hook hands the writing back (U2RReleasePhysBonesHook) on every player job for
 // 2.5 s (a job that was already running can write the mark once more).
 inline std::atomic<ULONGLONG> g_releaseUntil{0};
+inline std::atomic<void (*)()> g_releaseFn{nullptr};  // read by every job thread: published once, with release
 inline void ReleasePhysBonesHook() {
-    static void (*release)() = nullptr;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        const HMODULE physModule = GetModuleHandleA("GTAVPhysBones.asi");
-        if (physModule) release = reinterpret_cast<void (*)()>(GetProcAddress(physModule, "U2RReleasePhysBonesHook"));
+    void (*release)() = g_releaseFn.load(std::memory_order_acquire);
+    if (!release) {  // not resolved yet (the plugin may load after this one): tried again on the next call
+        HMODULE physModule = nullptr;
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, "GTAVPhysBones.asi", &physModule) || !physModule) return;  // pinned: the address below stays valid
+        release = reinterpret_cast<void (*)()>(GetProcAddress(physModule, "U2RReleasePhysBonesHook"));
+        if (!release) return;  // an older plugin without the export: nothing to hand back
+        g_releaseFn.store(release, std::memory_order_release);
     }
-    if (release) release();
+    release();
+}
+// The script thread says the dance stopped (the jobs also hand the chains back for 2.5 s, but only the ones that match the player: a ped that vanished leaves none)
+inline void NoteDanceStopped() {
+    g_releaseUntil.store(GetTickCount64() + 2500u, std::memory_order_relaxed);
+    ReleasePhysBonesHook();
 }
 
 // The address and the size of the player's matrices as one pair (a ped swap rewrites both; a reader must not mix the old size with the new address).
@@ -155,32 +162,51 @@ inline bool InsideImage(const unsigned char* base, uint64_t offset, size_t lengt
 
 // The jobs run on worker threads, so the prologue is rewritten with every other thread of the process stopped, and only when none of them stopped inside the bytes that change (a thread
 // that had already run the first push would go on through half a jump). The handles are taken before anything is suspended and nothing is allocated, logged or locked while they are stopped.
-// Returns false when it could not find such a moment after many tries; nothing was written then.
+// An attempt is clear only when the list of threads is complete (the snapshot worked, no thread was left out for lack of room or of access, every one of them stopped) and none sits
+// in the bytes. Returns false, with nothing written, when no attempt was clear after many tries; `why` says which.
 constexpr size_t kMaxThreads = 1024;
-inline bool WriteWhileOthersAreStopped(unsigned char* target, const unsigned char* patch, size_t length) {
+inline bool WriteWhileOthersAreStopped(unsigned char* target, const unsigned char* patch, size_t length, const char*& why) {
     static HANDLE handles[kMaxThreads];
+    static bool stopped[kMaxThreads];
+    why = "a thread of the game was always inside the first bytes of the pass";
     for (int attempt = 0; attempt < 400; ++attempt) {
         size_t count = 0u;
+        bool complete = true;
         const DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
         HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0u);
-        if (snapshot == INVALID_HANDLE_VALUE) return false;
+        if (snapshot == INVALID_HANDLE_VALUE) {
+            why = "the threads of the game could not be listed";
+            return false;
+        }
         THREADENTRY32 entry;
         entry.dwSize = sizeof(entry);
-        for (BOOL more = Thread32First(snapshot, &entry); more && count < kMaxThreads; more = Thread32Next(snapshot, &entry)) {
-            if (entry.th32OwnerProcessID != pid || entry.th32ThreadID == self) continue;
-            HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, entry.th32ThreadID);
-            if (thread) handles[count++] = thread;
+        if (!Thread32First(snapshot, &entry)) {
+            complete = false;
+        } else {
+            do {
+                if (entry.th32OwnerProcessID != pid || entry.th32ThreadID == self) continue;
+                if (count >= kMaxThreads) {
+                    complete = false;
+                    break;
+                }
+                HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, entry.th32ThreadID);
+                if (!thread) {  // it cannot be stopped (or it just ended): this attempt is not clear, the next one lists again
+                    complete = false;
+                    continue;
+                }
+                handles[count] = thread;
+                stopped[count] = false;
+                ++count;
+            } while (Thread32Next(snapshot, &entry));
         }
         CloseHandle(snapshot);
-        size_t suspended = 0u;
-        bool clear = true;
+        bool clear = complete;
         for (size_t index = 0u; index < count; ++index) {
             if (SuspendThread(handles[index]) == static_cast<DWORD>(-1)) {
-                handles[index] = nullptr;  // not stopped: it is not looked at, and the write is not made (it could be anywhere)
                 clear = false;
                 continue;
             }
-            ++suspended;
+            stopped[index] = true;
             CONTEXT context;
             context.ContextFlags = CONTEXT_CONTROL;
             if (!GetThreadContext(handles[index], &context) || (context.Rip >= reinterpret_cast<DWORD64>(target) && context.Rip < reinterpret_cast<DWORD64>(target) + length)) clear = false;
@@ -189,14 +215,14 @@ inline bool WriteWhileOthersAreStopped(unsigned char* target, const unsigned cha
             std::memcpy(target + 2, patch + 2, length - 2u);
             MemoryBarrier();
             *reinterpret_cast<volatile uint16_t*>(target) = static_cast<uint16_t>(patch[0] | (patch[1] << 8));
+            FlushInstructionCache(GetCurrentProcess(), target, length);  // before they run again
         }
         for (size_t index = 0u; index < count; ++index) {
-            if (!handles[index]) continue;
-            ResumeThread(handles[index]);
+            if (stopped[index]) ResumeThread(handles[index]);
             CloseHandle(handles[index]);
         }
-        (void)suspended;
         if (clear) return true;
+        if (!complete) why = "the list of the threads of the game was never complete";
         Sleep(1);
     }
     return false;
@@ -210,37 +236,39 @@ inline std::string Install() {
     unsigned char* target = base + kPassOffset;
     if (!InsideImage(base, kPassOffset, sizeof(kPrologue)) || !PrologueMatches(target))
         return "refused: the bytes at exe+22D6C00 are not the pass of the game this was found in (another build, or unreadable): the dance is not applied";
+    HMODULE pinned = nullptr;  // the patched pass jumps into this module: it stays loaded (checked before anything is written)
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&Detour), &pinned) || !pinned)
+        return "refused: this plugin could not be pinned in memory: the dance is not applied";
     static const unsigned char kJump[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};  // jmp qword ptr [rip]
     constexpr size_t kMoved = sizeof(kPrologue);
     unsigned char* trampoline = static_cast<unsigned char*>(VirtualAlloc(nullptr, 64u, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!trampoline) return "no memory for the trampoline";
+    const auto refuse = [&](const char* message) {
+        VirtualFree(trampoline, 0u, MEM_RELEASE);
+        g_original = nullptr;
+        return std::string(message);
+    };
     const uint64_t resume = reinterpret_cast<uint64_t>(target + kMoved);
     std::memcpy(trampoline, target, kMoved);
     std::memcpy(trampoline + kMoved, kJump, sizeof(kJump));
     std::memcpy(trampoline + kMoved + sizeof(kJump), &resume, sizeof(resume));
     DWORD trampolineProtect = 0;
-    VirtualProtect(trampoline, 64u, PAGE_EXECUTE_READ, &trampolineProtect);  // written once, only run from now on
+    if (!VirtualProtect(trampoline, 64u, PAGE_EXECUTE_READ, &trampolineProtect))  // written once, only run from now on
+        return refuse("refused: the trampoline could not be made executable");
     FlushInstructionCache(GetCurrentProcess(), trampoline, 64u);
     DWORD oldProtect = 0;
-    if (!VirtualProtect(target, kMoved, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-        VirtualFree(trampoline, 0u, MEM_RELEASE);
-        return "VirtualProtect refused";
-    }
+    if (!VirtualProtect(target, kMoved, PAGE_EXECUTE_READWRITE, &oldProtect)) return refuse("VirtualProtect refused");
     g_original = reinterpret_cast<PassFn>(trampoline);
     unsigned char patch[kMoved];
     std::memset(patch, 0x90, sizeof(patch));
     std::memcpy(patch, kJump, sizeof(kJump));
     const uint64_t detour = reinterpret_cast<uint64_t>(&Detour);
     std::memcpy(patch + sizeof(kJump), &detour, sizeof(detour));
-    HMODULE pinned = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&Detour), &pinned);  // the patched pass jumps into this module: it stays loaded
-    const bool written = WriteWhileOthersAreStopped(target, patch, kMoved);
-    VirtualProtect(target, kMoved, oldProtect, &oldProtect);
-    if (!written) {
-        g_original = nullptr;
-        return "refused: a thread of the game was always inside the first bytes of the pass (nothing was written): the dance is not applied";
-    }
-    FlushInstructionCache(GetCurrentProcess(), target, kMoved);
+    const char* why = "";
+    const bool written = WriteWhileOthersAreStopped(target, patch, kMoved, why);
+    DWORD ignored = 0;
+    VirtualProtect(target, kMoved, oldProtect, &ignored);
+    if (!written) return refuse((std::string("refused: ") + why + " (nothing was written): the dance is not applied").c_str());
     gtav_vtoon::U2RPoseHook::Instance().UseExternalHook();
     g_installed.store(true, std::memory_order_release);
     return "installed at exe+22D6C00";

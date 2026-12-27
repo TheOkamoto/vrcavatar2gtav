@@ -103,7 +103,7 @@ class MenuWiringTest(unittest.TestCase):
         text = re.sub(r"\s+", " ", HOST)
         self.assertIn('#include "../../scripts/vtoon_asi/u2r/u2r_radial_menu.hpp"', HOST)
         self.assertIn("radial.Initialize(g_self);", text)
-        self.assertLess(text.index("menuScript.Tick(now, menuBridge)"), text.index("radial.Tick(g_natives, !menuScript.Active());"))
+        self.assertLess(text.index("menuScript.Tick(now, menuBridge)"), text.index("radial.Tick(g_natives, !menuScript.Active() && wheelUsable);"))
 
     def test_script_that_drives_the_wheel_never_rewrites_the_saved_state(self):
         text = re.sub(r"\s+", " ", HOST)

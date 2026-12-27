@@ -504,6 +504,9 @@ inline Renderer& g_renderer = *new Renderer;
 inline Assets& g_assets = *new Assets;
 inline std::atomic<int> g_state{0};  // 0 off, 1 drawing, 2 wheel closed, 3 failed (Renderer::Error says why): the host says it in its log when it changes
 
+// False once the renderer gave up for good (the wheel would be invisible then)
+inline bool Usable() { return g_state.load(std::memory_order_acquire) != 3; }
+
 inline std::string Status() {
     const int state = g_state.load(std::memory_order_acquire);
     if (state == 3) return std::string("failed: ") + g_renderer.Error();
