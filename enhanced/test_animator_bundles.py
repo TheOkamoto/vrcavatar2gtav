@@ -410,9 +410,13 @@ class RemoveTest(unittest.TestCase):
         (runtime / "u2r_morph.bin").unlink()
         (runtime / "audio" / "hit.wav").write_bytes(b"a new sound")
 
-        def fail_on_audio_and_mark(old, new):
-            if Path(new).name in ("hit.wav", runtime_sync.BUNDLE_MARK):
+        marks = []
+
+        def fail_on_audio_and_mark(old, new):  # the early mark goes in (it is written before the swaps); every later write of the mark fails
+            if Path(new).name == "hit.wav" or (Path(new).name == runtime_sync.BUNDLE_MARK and marks):
                 raise OSError("antivirus")
+            if Path(new).name == runtime_sync.BUNDLE_MARK:
+                marks.append(True)
             os.replace(old, new)
 
         changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], fail_on_audio_and_mark)
@@ -457,6 +461,82 @@ class RemoveTest(unittest.TestCase):
         mine.write_bytes(b"the user's own file")
         runtime_sync.remove_bundles(self.root, ["player_one"])
         self.assertEqual(mine.read_bytes(), b"the user's own file")  # ... and it takes nothing that is not the builder's
+
+    def test_second_reading_of_the_mark_cannot_turn_the_protection_off(self):
+        # audit 66 final (Codex 1, fourth round): the names and the digests come from ONE reading of the mark
+        mine = self.target / "u2r_morph.bin"
+        mine.write_bytes(b"the user's own file")
+        real = Path.read_text
+        reads = []
+
+        def second_reading_fails(path, *args, **kwargs):
+            if path.name == runtime_sync.BUNDLE_MARK:
+                reads.append(True)
+                if len(reads) > 1:
+                    raise OSError("locked")
+            return real(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", second_reading_fails):
+            runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(mine.read_bytes(), b"the user's own file")
+
+    def test_mark_with_digests_keeps_the_name_the_mark_has_no_digest_for(self):
+        mark = self.target / runtime_sync.BUNDLE_MARK
+        data = json.loads(mark.read_text("utf-8"))
+        del data["digests"]["u2r_morph.bin"]
+        mark.write_text(json.dumps(data))
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertTrue((self.target / "u2r_morph.bin").is_file())  # not known to be the builder's: kept
+        self.assertFalse((self.target / "animator_manifest.json").exists())
+
+    def test_journal_recovery_comes_before_the_judgement_of_who_owns_the_file(self):
+        # audit 66 final (Codex 2, fourth round): the user's file was moved to .old by an update that died; the path looked free, the recovery put it back, the removal took it
+        user_file = self.target / "audio" / "hit.wav"
+        user_file.write_bytes(b"the user's own sound")
+        old = user_file.with_name("hit.wav.old")
+        user_file.rename(old)
+        (user_file.parent / runtime_sync.JOURNAL_NAME).write_text(json.dumps({"version": runtime_sync.JOURNAL_VERSION, "phase": "swapping", "files": [
+            {"name": "hit.wav", "existed": True, "removal": False, "size": 3, "sha256": "0" * 64, "old_size": old.stat().st_size, "old_sha256": runtime_sync.digest(old)}]}))
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(user_file.read_bytes(), b"the user's own sound")
+
+    def test_file_that_fails_to_read_stays_claimed_and_the_restore_runs_again(self):
+        # audit 66 final (Opus 1, fourth round)
+        real = runtime_sync.digest
+
+        def refuse(path):
+            if Path(path).name == "u2r_morph.bin":
+                raise PermissionError("exclusive")
+            return real(path)
+
+        said = []
+        with patch.object(runtime_sync, "digest", refuse):
+            removed = runtime_sync.remove_bundles(self.root, ["player_one"], notes=said.append)
+        self.assertEqual(removed, [])
+        self.assertTrue((self.target / "u2r_morph.bin").is_file())
+        self.assertIn("u2r_morph.bin", runtime_sync.read_bundle_mark(self.target))  # still the builder's
+        self.assertEqual(len(said), 1)
+        self.assertEqual(runtime_sync.remove_bundles(self.root, ["player_one"]), ["player_one"])  # with the file readable again the restore finishes
+        self.assertFalse((self.target / "u2r_morph.bin").exists())
+
+    def test_process_that_dies_between_the_swaps_and_the_final_mark_leaves_files_the_restore_still_takes(self):
+        # audit 66 final (Opus 2, fourth round): the early mark holds the digest of the NEW bytes too
+        runtime = self.package / "5_rpf_package" / "animator_runtime"
+        (runtime / "u2r_morph.bin").write_bytes(b"morph two")
+        marks = []
+
+        def die_on_the_final_mark(old, new):
+            if Path(new).name == runtime_sync.BUNDLE_MARK:
+                if marks:
+                    raise SystemExit("the window was closed")
+                marks.append(True)
+            os.replace(old, new)
+
+        with self.assertRaises(SystemExit):
+            runtime_sync.publish_bundles(self.root, [("player_one", self.package)], die_on_the_final_mark)
+        self.assertEqual((self.target / "u2r_morph.bin").read_bytes(), b"morph two")  # the swap went through
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertFalse((self.target / "u2r_morph.bin").exists())  # and the restore takes it: it has the digest the mark was told to accept
 
     def test_with_nothing_of_the_users_the_folder_goes_too(self):
         runtime_sync.remove_bundles(self.root, ["player_one"])
@@ -512,7 +592,7 @@ class BuilderWiringTest(unittest.TestCase):
 
     def test_restore_takes_the_bundles_of_the_avatars_that_leave(self):
         source = Path(replace_avatar.__file__).read_text(encoding="utf-8")
-        self.assertIn("runtime_sync.remove_bundles(root, sorted(set(removed) | leaving), replace_with_retry, warn)", source)
+        self.assertIn("runtime_sync.remove_bundles(root, sorted(set(removed) | leaving), replace_with_retry, warn,", source)
 
 
 if __name__ == "__main__":

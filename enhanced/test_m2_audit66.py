@@ -116,7 +116,7 @@ class PoolLifetimeTest(unittest.TestCase):
     def test_round_three_early_mark_claims_only_names_that_are_not_in_the_folder_yet(self):
         sync = squeeze((Path(__file__).resolve().parent / "runtime_sync.py").read_text(encoding="utf-8"))
         self.assertIn("fresh = {name for name in files if name not in old and not (target / name).exists()}", sync)
-        self.assertIn("write_mark({**{name: old_digests.get(name) for name in old}, **{name: new_digests[name] for name in fresh}})", sync)
+        self.assertIn("write_mark({**{name: old_digests.get(name) for name in old}, **{name: new_digests[name] for name in fresh}}, changing)", sync)
 
     def test_round_four_update_dropped_because_the_mesh_is_not_written_to_asks_for_the_whole_image(self):
         text = squeeze(RUNTIME)

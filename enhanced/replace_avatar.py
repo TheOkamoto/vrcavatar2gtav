@@ -1253,11 +1253,19 @@ def publish_runtime(prepared, entries, batch, report=say):
         refuse("runtime_failed", reason=str(failure), path=root)
     # The Animator bundle of every installed avatar goes to animator_profiles/<ped>/ (what the runtime in the plugin reads): the build already
     # exported it next to the package. An avatar whose bundle cannot be put there still plays, so a problem is a warning, never a failed build.
+    def note(text):
+        print(f"[Animator] {text}", flush=True)
+
+    try:
+        installed = set(registry_entries())
+    except (OSError, ValueError):
+        installed = None
     bundles, bundle_problems = runtime_sync.publish_bundles(root, entries, replace_with_retry,
                                                             warn=lambda name, error: print(message("runtime_cleanup_warning", name=name, error=error), flush=True),
-                                                            notes=lambda text: print(f"[Animator] {text}", flush=True))
-    result = {**result, "changed": [*result["changed"], *(f"{runtime_sync.BUNDLE_DIR}/{ped}" for ped in bundles)],
-              "warnings": [*result.get("warnings", ()), *bundle_problems]}
+                                                            notes=note, installed=installed)
+    for name, error in bundle_problems:  # a bundle that could not be put there: its own words, NOT the cleanup warning (that one tells the user to delete files by hand; audit 66 final: Codex 4, fourth round)
+        note(f"{name}: the bundle could not be installed ({error}); the avatar plays as converted, the Animator is missing: build again")
+    result = {**result, "changed": [*result["changed"], *(f"{runtime_sync.BUNDLE_DIR}/{ped}" for ped in bundles)]}
     report_sync(result)
     if not confirm_or_tell(prepared.ids, prepared.leaving):
         return False
@@ -1297,9 +1305,9 @@ def runtime_after_restore(removed, report=None):
         print(message("runtime_cleanup_warning", name=name, error=error), flush=True)
 
     try:  # the Animator bundles of the avatars that leave go first: without their avatar they mean nothing, and a restore that stops later leaves them gone
-        runtime_sync.remove_bundles(root, sorted(set(removed) | leaving), replace_with_retry, warn)
+        runtime_sync.remove_bundles(root, sorted(set(removed) | leaving), replace_with_retry, warn, notes=lambda text: print(f"[Animator] {text}", flush=True))
     except (OSError, ValueError, runtime_sync.RuntimeRefused) as failure:
-        warn(runtime_sync.BUNDLE_DIR, str(failure))
+        print(f"[Animator] {runtime_sync.BUNDLE_DIR}: the bundles could not be taken away ({failure}); the restore can be run again", flush=True)  # not the cleanup warning: that one says to delete the folder by hand
     try:
         if not entries_all:
             reason = message("runtime_reason_unregistered")

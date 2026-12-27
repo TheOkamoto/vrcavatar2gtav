@@ -824,9 +824,34 @@ class SharedMeshKeysTest(unittest.TestCase):
         heard = []
         sync.publish_bundles(self.root, [("ig_molly", package)], notes=heard.append)
         self.assertEqual(len(heard), 1)
-        self.assertIn("ig_molly (no Animator sidecar)", heard[0])
+        self.assertIn("ig_molly (not in its Animator sidecar)", heard[0])
         self.assertIn("ig_patricia", heard[0])
         self.assertIn("57999/72/7200", heard[0])
+
+    def test_package_with_the_sidecar_whose_other_mesh_has_the_key_of_another_bundle_is_named(self):
+        # audit 66 final (Opus 6, fourth round): a mesh left out of its own sidecar is not covered by the comparison of the sidecars
+        self.install("ig_patricia", [(57999, 100)])
+        sidecar = sync.sidecar_module()
+        package = self.root / "package_molly"
+        runtime = package / "5_rpf_package" / "animator_runtime"
+        runtime.mkdir(parents=True)
+        (runtime / "animator_manifest.json").write_text("{}")
+        (runtime / "u2r_gen9_vertices.bin").write_bytes(sidecar.pack([sidecar.SidecarMesh(5, 72, [0] * 4, bytes(4 * 72))]))
+        (package / "5_rpf_package" / "mesh_keys.txt").write_text("5 72 288\n57999 72 7200\n")  # the second mesh is not in the sidecar
+        heard = []
+        sync.publish_bundles(self.root, [("ig_molly", package)], notes=heard.append)
+        self.assertEqual(len([text for text in heard if "57999/72/7200" in text]), 1)
+
+    def test_installed_package_converted_before_the_list_of_keys_existed_is_named(self):
+        self.install("ig_patricia", [(57999, 100)])
+        parent = self.root / "npcs"
+        package = parent / "ig_molly"
+        (package / "5_rpf_package").mkdir(parents=True)
+        old = parent / "ig_chef"
+        (old / "5_rpf_package").mkdir(parents=True)  # no sidecar, no list of keys: converted by an older version
+        heard = []
+        sync.publish_bundles(self.root, [("ig_molly", package)], notes=heard.append, installed={"ig_molly", "ig_chef"})
+        self.assertEqual(len([text for text in heard if text.startswith("ig_chef was converted before")]), 1)
 
     def test_package_whose_keys_are_only_in_its_draw_filter_is_named_too(self):
         self.install("ig_patricia", [(57999, 100)])
@@ -840,7 +865,9 @@ class SharedMeshKeysTest(unittest.TestCase):
 
     def test_the_installer_hands_the_notes_to_the_console_and_not_to_the_cleanup_warning(self):
         text = (Path(__file__).resolve().parent / "replace_avatar.py").read_text(encoding="utf-8")
-        self.assertIn('notes=lambda text: print(f"[Animator] {text}", flush=True))', text)
+        self.assertIn("notes=note, installed=installed)", text)  # the install
+        self.assertIn('notes=lambda text: print(f"[Animator] {text}", flush=True))', text)  # the restore
+        self.assertNotIn("*bundle_problems", text)  # the problems of a bundle are not handed to the warning that says to delete files by hand (Codex 4, fourth round)
 
     def test_reader_of_the_sidecar_is_found_when_nothing_imported_the_module_before(self):
         # the builder reaches publish_bundles with the reader not imported yet: its dataclass needs the module to be in sys.modules (found by the suite, not by the unit test)
