@@ -1512,7 +1512,7 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
     fresh = {name for name in files if name not in old and not (target / name).exists()}  # a file that is already there may be the user's: only what we are about to create is claimed
     changing = {name: new_digests[name] for name in files if name in old and old_digests.get(name) and old_digests[name] != new_digests[name]}
     if fresh or changing:  # before the swaps: a process that dies after them leaves files with the new bytes, which the restore still takes (audit 66 final: Opus 2, fourth round)
-        write_mark({**{name: old_digests.get(name) for name in old}, **{name: new_digests[name] for name in fresh}}, changing)
+        write_mark({**{name: old_digests.get(name) for name in old}, **{name: new_digests[name] for name in fresh}}, {**{name: value for name, value in state.pending.items() if name in old}, **changing})
     wanted = {name.lower() for name in files}  # a name that only changes case is the same file on Windows: it is not one to remove (audit 66 confirmation, Opus 1)
     unknown = {}  # old names whose file cannot be read now: not removed, and still claimed
     removals = []
@@ -1540,8 +1540,8 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
             except OSError:  # held by somebody: it is not claimed
                 return False
             if name in old:
-                known = old_digests.get(name)
-                return current if (known is None and not strict) or current in (known, new_digests.get(name)) else False
+                accepted = state.accepts(name)  # the digest the mark had AND the one of an earlier update that died before it could be written down
+                return current if (accepted is None and not strict) or (accepted and current in (*accepted, new_digests.get(name))) else False
             return current if name in fresh and current == new_digests.get(name) else False
 
         keep = {}
@@ -1667,7 +1667,7 @@ def publish_bundles(root, entries, replace=os.replace, warn=None, notes=None, in
         source = bundle_source(folder)
         try:
             if source is None:  # this avatar has none: what the builder published for an earlier one in the same ped must not stay (the Animator of another avatar)
-                if remove_bundles(root, [ped], replace, warn):
+                if remove_bundles(root, [ped], replace, warn, notes):
                     changed.append(ped)
                 continue
             if publish_bundle(root, ped, source, replace, warn):
@@ -1683,14 +1683,16 @@ def publish_bundles(root, entries, replace=os.replace, warn=None, notes=None, in
     return changed, problems
 
 
-def write_reduced_mark(target, entries, replace=os.replace):
-    """The mark of a restore that did not finish: `entries` ({name: digest or None}) are still the builder's; with none, the mark goes."""
+def write_reduced_mark(target, entries, replace=os.replace, pending=None):
+    """The mark of a restore that did not finish: `entries` ({name: digest or None}) are still the builder's (`pending`: the digests of the bytes an earlier update that died was about to
+    install); with none, the mark goes."""
     mark = Path(target) / BUNDLE_MARK
     if not entries:
         mark.unlink(missing_ok=True)
         return
     scratch = beside(mark, ".new")
-    write_fresh_text(scratch, json.dumps({"files": sorted(entries), "digests": {name: value for name, value in sorted(entries.items()) if value}, "pending": {}}, indent=1))
+    write_fresh_text(scratch, json.dumps({"files": sorted(entries), "digests": {name: value for name, value in sorted(entries.items()) if value},
+                                          "pending": {name: value for name, value in sorted((pending or {}).items()) if name in entries}}, indent=1))
     replace(scratch, mark)
 
 
@@ -1705,10 +1707,9 @@ def remove_bundles(root, peds, replace=os.replace, warn=None, notes=None):
             if warn:
                 warn(f"{BUNDLE_DIR}/{ped}", str(problem))
             continue
-        names = read_bundle_mark(target)
-        if not names:
+        state = read_bundle_state(target)  # ONE reading: names, digests and the kind of the mark come from the same one (audit 66 final: Codex 1 and agy 1, fourth round)
+        if not state.names:
             continue
-        state = read_bundle_state(target)
         names, digests, strict = state.names, state.digests, state.strict
         recover_bundle_folders(target, names, replace)
         verdicts = {name: ownership(target / name, state.accepts(name) if strict else None, strict) for name in names}  # what the user put there since is not the builder's: it stays
@@ -1720,7 +1721,7 @@ def remove_bundles(root, peds, replace=os.replace, warn=None, notes=None):
             # the folders that finished did remove their files: the mark names only what is still there, or a file the user puts in the place of a removed one would be taken by
             # the next restore (audit 66 final, Codex 1 A)
             try:
-                write_reduced_mark(target, {**unknown, **{name: digests.get(name) for name in names if (target / name).exists()}}, replace)
+                write_reduced_mark(target, {**unknown, **{name: digests.get(name) for name in names if (target / name).exists()}}, replace, state.pending)
             except OSError:  # the reduced mark cannot be written either: fail closed, nothing stays claimed (audit 66 final: Opus 3)
                 with contextlib.suppress(OSError):
                     (target / BUNDLE_MARK).unlink(missing_ok=True)
@@ -1728,7 +1729,7 @@ def remove_bundles(root, peds, replace=os.replace, warn=None, notes=None):
         if unknown:  # not all of it could be judged: the mark keeps what is not known, the ped is not "removed" and the restore can be repeated
             if notes:
                 notes(f"{BUNDLE_DIR}/{ped}: {', '.join(sorted(unknown))} could not be read, so it stays; run the restore again")
-            write_reduced_mark(target, unknown, replace)
+            write_reduced_mark(target, unknown, replace, state.pending)
             continue
         (target / BUNDLE_MARK).unlink(missing_ok=True)
         for folder in sorted({(target / name).parent for name in names}, key=lambda path: -len(path.parts)):

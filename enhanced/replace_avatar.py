@@ -1257,7 +1257,7 @@ def publish_runtime(prepared, entries, batch, report=say):
         print(f"[Animator] {text}", flush=True)
 
     try:
-        installed = set(registry_entries())
+        installed = set(installed_registry())  # the avatars that are installed now: not the ones that leave in this very build
     except (OSError, ValueError):
         installed = None
     bundles, bundle_problems = runtime_sync.publish_bundles(root, entries, replace_with_retry,

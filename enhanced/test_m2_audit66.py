@@ -116,7 +116,7 @@ class PoolLifetimeTest(unittest.TestCase):
     def test_round_three_early_mark_claims_only_names_that_are_not_in_the_folder_yet(self):
         sync = squeeze((Path(__file__).resolve().parent / "runtime_sync.py").read_text(encoding="utf-8"))
         self.assertIn("fresh = {name for name in files if name not in old and not (target / name).exists()}", sync)
-        self.assertIn("write_mark({**{name: old_digests.get(name) for name in old}, **{name: new_digests[name] for name in fresh}}, changing)", sync)
+        self.assertIn("write_mark({**{name: old_digests.get(name) for name in old}, **{name: new_digests[name] for name in fresh}}, {**{name: value for name, value in state.pending.items() if name in old}, **changing})", sync)
 
     def test_round_four_update_dropped_because_the_mesh_is_not_written_to_asks_for_the_whole_image(self):
         text = squeeze(RUNTIME)
@@ -156,7 +156,7 @@ class PoolLifetimeTest(unittest.TestCase):
 
     def test_confirmation_cloth_of_the_avatar_that_stops_being_active_is_restarted(self):
         text = squeeze(RUNTIME)
-        self.assertIn("avatar.cloth.Advance(avatar.set.cloths, std::vector<char>(), avatar.model, gtav_vtoon::U2RClothPose{}, 0, 1.0, avatar.set.vertexCount);", text)  # agy 4
+        self.assertEqual(text.count("avatar.cloth.Advance(avatar.set.cloths, std::vector<char>(), avatar.model, gtav_vtoon::U2RClothPose{}, 0, 1.0, avatar.set.vertexCount);"), 2)  # agy 4: the avatar that is drawn and the one that is not
 
     def test_confirmation_shared_code_changes_do_not_change_the_legacy(self):
         root = Path(__file__).resolve().parents[1]

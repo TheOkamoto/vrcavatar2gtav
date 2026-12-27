@@ -477,8 +477,11 @@ class RemoveTest(unittest.TestCase):
             return real(path, *args, **kwargs)
 
         with patch.object(Path, "read_text", second_reading_fails):
-            runtime_sync.remove_bundles(self.root, ["player_one"])
+            removed = runtime_sync.remove_bundles(self.root, ["player_one"])
         self.assertEqual(mine.read_bytes(), b"the user's own file")
+        self.assertEqual(removed, ["player_one"])
+        self.assertEqual(len(reads), 1)  # the mark was read ONCE
+        self.assertFalse((self.target / "animator_manifest.json").exists())  # and what is the builder's still went (agy 1, fourth round: a second reading that fails used to leave all of it and report the restore as done)
 
     def test_mark_with_digests_keeps_the_name_the_mark_has_no_digest_for(self):
         mark = self.target / runtime_sync.BUNDLE_MARK
@@ -537,6 +540,30 @@ class RemoveTest(unittest.TestCase):
         self.assertEqual((self.target / "u2r_morph.bin").read_bytes(), b"morph two")  # the swap went through
         runtime_sync.remove_bundles(self.root, ["player_one"])
         self.assertFalse((self.target / "u2r_morph.bin").exists())  # and the restore takes it: it has the digest the mark was told to accept
+
+    def test_reduced_mark_keeps_the_pending_digests_of_the_names_that_stay(self):
+        # audit 66 final (agy 2, fourth round)
+        runtime_sync.write_reduced_mark(self.target, {"u2r_morph.bin": "aa"}, os.replace, {"u2r_morph.bin": "bb", "gone.bin": "cc"})
+        state = runtime_sync.read_bundle_state(self.target)
+        self.assertEqual(state.names, ["u2r_morph.bin"])
+        self.assertEqual(state.accepts("u2r_morph.bin"), {"aa", "bb"})
+        self.assertIsNone(state.accepts("gone.bin"))
+
+    def test_avatar_without_animator_that_replaces_the_bundle_says_when_the_file_fails_to_read(self):
+        plain = Path(self.scratch.name) / "plain"
+        (plain / "5_rpf_package").mkdir(parents=True)  # no bundle at all
+        real = runtime_sync.digest
+
+        def refuse(path):
+            if Path(path).name == "u2r_morph.bin":
+                raise PermissionError("exclusive")
+            return real(path)
+
+        said = []
+        with patch.object(runtime_sync, "digest", refuse):
+            runtime_sync.publish_bundles(self.root, [("player_one", plain)], notes=said.append)
+        self.assertEqual(len(said), 1)
+        self.assertIn("u2r_morph.bin", said[0])
 
     def test_with_nothing_of_the_users_the_folder_goes_too(self):
         runtime_sync.remove_bundles(self.root, ["player_one"])

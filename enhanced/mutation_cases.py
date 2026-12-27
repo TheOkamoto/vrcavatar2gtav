@@ -1202,4 +1202,12 @@ CASES = [
         '        for key in sorted(set() if own else sidecar.package_keys(package) - own):',
         False,
     ),
+    Case(
+        'the restore reads the mark twice and the second reading may fail after the first one said there was work',
+        'o restore lê a marca duas vezes e a segunda leitura pode falhar depois de a primeira dizer que havia trabalho',
+        'enhanced/runtime_sync.py',
+        '        state = read_bundle_state(target)  # ONE reading: names, digests and the kind of the mark come from the same one (audit 66 final: Codex 1 and agy 1, fourth round)\n        if not state.names:',
+        '        if not read_bundle_mark(target):\n            continue\n        state = read_bundle_state(target)\n        if not state.names:',
+        True,
+    ),
 ]
