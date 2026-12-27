@@ -1,8 +1,8 @@
-"""M3 of the parity plan: the wheel of the Expression Menu drawn in D3D12 and the body pose of the dances written after the game's pose job.
+"""M3 of the parity plan: the wheel of the Expression Menu drawn in D3D12 and the body pose of the animations written after the game's pose job.
 
 The wheel (u2r_radial_draw_gen9.hpp + u2r_radial_overlay_gen9.hpp + vtoon_radial_overlay.hlsl) is the Legacy's wheel in D3D12: the geometry and the text are built on the CPU and the
 renderer draws them on the back buffer of the game window in the hook of Present. It is proved offline by u2r_radial_overlay_gen9_test.cpp (WARP, debug layer, pixels read back; the
-build of the plugin runs it) and here the wiring is pinned. The dances (u2r_dance_gen9.hpp, u2r_pose_job_hook_gen9.hpp) reuse the Legacy's VToonAnimatorSkeleton untouched: its calibration
+build of the plugin runs it) and here the wiring is pinned. The animations (u2r_action_gen9.hpp, u2r_pose_job_hook_gen9.hpp) reuse the Legacy's VToonAnimatorSkeleton untouched: its calibration
 to the Unity pose is what the user asked to keep, so nothing here may carry a copy of that maths.
 """
 
@@ -35,7 +35,7 @@ LIVE_M2 = read(VTOON / "vtoon_live_m2.hpp")
 PLUGIN = read(VTOON / "vtoon_asi.cpp")
 HOST = read(VTOON / "u2r_host_gen9.hpp")
 BUILD = read(VTOON / "build_trace.bat")
-DANCE = read(VTOON / "u2r_dance_gen9.hpp")
+ANIMATION = read(VTOON / "u2r_action_gen9.hpp")
 JOB = read(VTOON / "u2r_pose_job_hook_gen9.hpp")
 POSE_HOOK = read(LEGACY / "u2r_pose_hook.hpp")
 INI = read(REPO / "enhanced" / "asi" / "VToonTrace.ini")
@@ -116,18 +116,18 @@ class WheelWiringTest(unittest.TestCase):
             self.assertIn(check, OVERLAY_TEST)
 
 
-class DancePoseTest(unittest.TestCase):
+class ActionPoseTest(unittest.TestCase):
     def test_the_pose_is_the_legacys_skeleton_class_and_no_copy(self):
-        self.assertIn('#include "../../scripts/vtoon_asi/u2r/u2r_animator_skeleton.hpp"', DANCE)
-        self.assertIn("VToonAnimatorSkeleton skeleton_;", DANCE)
+        self.assertIn('#include "../../scripts/vtoon_asi/u2r/u2r_animator_skeleton.hpp"', ANIMATION)
+        self.assertIn("VToonAnimatorSkeleton skeleton_;", ANIMATION)
         for maths in ("AnimQuat", "UnityQuatToGtaObj", "tposeDeltaObj", "AnimMat34", "restLocalPos"):
-            self.assertNotIn(maths, DANCE)  # the calibration to the Unity pose lives in one place: the Legacy's class
-        self.assertIn("skeleton_.ApplyPoseFrame(natives, ped, clipId, clipName, sampleSec, weight, deltaSec, transitionSec)", DANCE)
-        self.assertIn("skeleton_.TickFadeOut(deltaSec, runtime.GetActionFadeOutDuration())", DANCE)
+            self.assertNotIn(maths, ANIMATION)  # the calibration to the Unity pose lives in one place: the Legacy's class
+        self.assertIn("skeleton_.ApplyPoseFrame(natives, ped, clipId, clipName, sampleSec, weight, deltaSec, transitionSec)", ANIMATION)
+        self.assertIn("skeleton_.TickFadeOut(deltaSec, runtime.GetActionFadeOutDuration())", ANIMATION)
 
     def test_the_driver_yields_to_the_game_as_the_legacys_does(self):
         legacy = squeeze(read(LEGACY / "u2r_animator_driver.hpp"))
-        text = squeeze(DANCE)
+        text = squeeze(ANIMATION)
         for native in ("kIsPedInVehicle", "kIsPedRagdoll", "kIsPlayerAiming", "kIsPedInCombat", "kIsPedSwimming", "kIsPedClimbing"):
             self.assertIn(native, text)
         legacy_table = re.findall(r'case \d: return \{"[^"]+", "[^"]+", \d+\};', legacy)
@@ -136,7 +136,7 @@ class DancePoseTest(unittest.TestCase):
             self.assertIn(entry, text)  # the vanilla fallback of VRCEmote 1..8 is the Legacy's table
 
     def test_no_pose_is_applied_without_the_hook_of_the_pass(self):
-        text = squeeze(DANCE)
+        text = squeeze(ANIMATION)
         self.assertIn("if (u2r_pose_job::g_installed.load(std::memory_order_acquire) && gtav_vtoon::U2RPoseHook::Instance().Active() && skeleton_.ApplyPoseFrame(", text)
 
     def test_the_hook_of_the_pass_is_only_installed_on_the_game_where_this_was_found(self):
@@ -150,11 +150,11 @@ class DancePoseTest(unittest.TestCase):
     def test_the_detour_runs_the_original_first_and_applies_only_for_the_player(self):
         detour = squeeze(JOB[JOB.index("inline uint64_t Detour("):JOB.index("inline bool PrologueMatches(")])
         self.assertLess(detour.index("g_original(one"), detour.index("HoldsPlayerMatrices(one)"))  # the float arguments reach the pass untouched
-        self.assertIn("RunAfterPass(dancing)", detour)  # chains of PhysBones follow the body pose only while a dance plays; otherwise as validated
-        self.assertIn("const bool dancing = g_chainsAfterPose.load(std::memory_order_relaxed);", detour)
-        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_release);", squeeze(HOST))
-        self.assertIn("const bool dancingNow = dance.PlayingPose();", squeeze(HOST))
-        self.assertIn("if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();", squeeze(HOST))  # the script thread hands the chains back too, even if no job of the player comes
+        self.assertIn("RunAfterPass(playing)", detour)  # chains of PhysBones follow the body pose only while an animation plays; otherwise as validated
+        self.assertIn("const bool playing = g_chainsAfterPose.load(std::memory_order_relaxed);", detour)
+        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(playingNow, std::memory_order_release);", squeeze(HOST))
+        self.assertIn("const bool playingNow = action.PlayingPose();", squeeze(HOST))
+        self.assertIn("if (wasPlaying && !playingNow) u2r_pose_job::NoteActionStopped();", squeeze(HOST))  # the script thread hands the chains back too, even if no job of the player comes
         self.assertIn("words[index] >= low && words[index] < low + size", JOB)
 
     def test_the_patch_is_written_with_every_other_thread_stopped_and_none_inside_the_bytes(self):
@@ -200,7 +200,7 @@ class DancePoseTest(unittest.TestCase):
         self.assertIn("Do NOT take this write out for the Enhanced", skeleton)
         self.assertIn("if (applied && selfInst->bridgeFromLive_) selfInst->PublishLiveBridge();", skeleton)  # every time the body pose is written in the hook, and only when it was applied
         self.assertIn("sharedPoseWriter_.Publish(sharedSync_.crSkeleton, limBones, sharedSync_.skipBone, liveBridge_);", skeleton)  # from the snapshot under the lock: the hook runs on a job thread
-        self.assertIn("skeleton_.SetBridgeFromLiveMatrices(true);", squeeze(DANCE))
+        self.assertIn("skeleton_.SetBridgeFromLiveMatrices(true);", squeeze(ANIMATION))
 
     def test_the_script_thread_writes_the_pose_in_the_enhanced_too_and_nothing_can_skip_it(self):
         # 27/12/2026: taking this write out made the avatar tremble in all three, the PhysBones chains glitch and the Airi's face deform. The check is of the STRUCTURE of the method (comments
@@ -235,8 +235,8 @@ class DancePoseTest(unittest.TestCase):
 
     def test_the_end_of_an_animation_is_published_before_the_chains_are_handed_back(self):
         host = squeeze(HOST)
-        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_release);", host)
-        self.assertLess(host.index("g_chainsAfterPose.store(dancingNow"), host.index("if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();"))
+        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(playingNow, std::memory_order_release);", host)
+        self.assertLess(host.index("g_chainsAfterPose.store(playingNow"), host.index("if (wasPlaying && !playingNow) u2r_pose_job::NoteActionStopped();"))
 
     def test_the_renderer_and_the_wheel_protections_of_the_audit_rounds_are_pinned_one_by_one(self):
         overlay = squeeze(OVERLAY)
@@ -263,20 +263,20 @@ class DancePoseTest(unittest.TestCase):
 
     def test_the_bones_nothing_animates_follow_the_head_in_the_enhanced(self):
         # the eyelid bones of an avatar whose blink is off are in the skip mask (PhysBones writes them) and PhysBones writes nothing for them: the eyes of the Shinano and of the
-        # Miltina stood still in the air while the head danced (27/12/2026, measured: bones 402 to 405 moved 0.000 m while the head travelled 3 to 5 cm). The Airi, whose blink is on, was fine.
+        # Miltina stood still in the air while the head animationd (27/12/2026, measured: bones 402 to 405 moved 0.000 m while the head travelled 3 to 5 cm). The Airi, whose blink is on, was fine.
         apply = squeeze(read(LEGACY / "u2r_animator_apply.hpp"))
         skeleton = squeeze(read(LEGACY / "u2r_animator_skeleton.hpp"))
         self.assertIn("bool recomputeSkippedBones = false;", apply)  # the Legacy never turns it on
         self.assertIn("if (syncRef.skipBone[boneIdx] != 0u && !syncRef.recomputeSkippedBones) continue;", apply)
         self.assertIn("sharedSync_.recomputeSkippedBones = bridgeFromLive_;", skeleton)  # the same switch as the live bridge: the Enhanced only
 
-    def test_the_cloth_reads_the_finished_pose_of_one_dance_frame(self):
+    def test_the_cloth_reads_the_finished_pose_of_one_animation_frame(self):
         runtime = squeeze(read(VTOON / "u2r_morph_gen9_runtime.hpp"))
         self.assertIn("inline std::atomic<bool (*)(uint64_t& address, uint32_t& bones)> g_clothPoseSnapshot{nullptr};", runtime)
         self.assertIn("if (snapshotOf && snapshotOf(copy, copyBones) && copyBones == published.boneCount) pose.objectMats = copy;", runtime)
         job = squeeze(JOB)
-        self.assertIn("if (!g_chainsAfterPose.load(std::memory_order_relaxed)) return false;", job)  # outside a dance the live matrices are read as before
-        self.assertIn("if (dancing) CopyPlayerMatrices();", job)
+        self.assertIn("if (!g_chainsAfterPose.load(std::memory_order_relaxed)) return false;", job)  # outside an animation the live matrices are read as before
+        self.assertIn("if (playing) CopyPlayerMatrices();", job)
         self.assertIn("u2r_morph_rt::g_clothPoseSnapshot.store(&u2r_pose_job::ClothPoseSnapshot, std::memory_order_release);", squeeze(PLUGIN))
 
     def test_the_animator_clock_is_the_performance_counter_not_the_tick_count(self):
@@ -284,22 +284,22 @@ class DancePoseTest(unittest.TestCase):
         self.assertIn("QueryPerformanceCounter(&nowCounter);", host)
         self.assertNotIn("float seconds = static_cast<float>(now - last) * 0.001f;", host)  # GetTickCount64 moves in 15.6 ms steps: the runtime ran 2.35 times too fast at 144 fps
 
-    def test_the_chains_go_back_to_the_physbones_thread_when_a_dance_stops(self):
+    def test_the_chains_go_back_to_the_physbones_thread_when_a_animation_stops(self):
         physbones = squeeze(read(REPO / "scripts" / "physbones_asi" / "gtav_physbones.cpp"))
         self.assertIn('extern "C" __declspec(dllexport) void U2RReleasePhysBonesHook() { InterlockedExchange64(&gtav_physbones::g_lastHookApplyMs, 0); }', physbones)
         job = squeeze(JOB)
         self.assertIn("else if (GetTickCount64() < g_releaseUntil.load(std::memory_order_relaxed)) ReleasePhysBonesHook();", job)
-        self.assertIn("if (dancing) g_releaseUntil.store(GetTickCount64() + 2500u, std::memory_order_relaxed);", job)
+        self.assertIn("if (playing) g_releaseUntil.store(GetTickCount64() + 2500u, std::memory_order_relaxed);", job)
         self.assertIn('GetProcAddress(physModule, "U2RReleasePhysBonesHook")', job)
 
-    def test_the_dance_needs_the_hook_to_follow_the_player_and_the_game_animations_are_off(self):
-        dance = squeeze(DANCE)
-        self.assertIn("u2r_pose_job::g_installed.load(std::memory_order_acquire) && gtav_vtoon::U2RPoseHook::Instance().Active() && skeleton_.ApplyPoseFrame(", dance)
-        self.assertIn("if (!gameOwnsBody && vanillaFallback_.load(std::memory_order_relaxed)) wanted = ResolveVanillaEmote(runtime);", dance)
-        self.assertIn("std::atomic<bool> vanillaFallback_{false};", dance)  # natives never run in the Enhanced: off by default
+    def test_the_animation_needs_the_hook_to_follow_the_player_and_the_game_animations_are_off(self):
+        animation = squeeze(ANIMATION)
+        self.assertIn("u2r_pose_job::g_installed.load(std::memory_order_acquire) && gtav_vtoon::U2RPoseHook::Instance().Active() && skeleton_.ApplyPoseFrame(", animation)
+        self.assertIn("if (!gameOwnsBody && vanillaFallback_.load(std::memory_order_relaxed)) wanted = ResolveVanillaEmote(runtime);", animation)
+        self.assertIn("std::atomic<bool> vanillaFallback_{false};", animation)  # natives never run in the Enhanced: off by default
         self.assertIn("u2r_emote_fallback = 0", INI)
         self.assertIn('L"u2r_emote_fallback", 0,', squeeze(PLUGIN))
-        self.assertIn("dance.SetVanillaFallback(g_vanillaEmotes.load());", squeeze(HOST))
+        self.assertIn("action.SetVanillaFallback(g_vanillaEmotes.load());", squeeze(HOST))
 
     def test_the_wheel_is_never_drawn_twice_nor_without_the_m2_nor_on_a_queue_that_may_go(self):
         overlay = squeeze(OVERLAY)
@@ -318,10 +318,10 @@ class DancePoseTest(unittest.TestCase):
         self.assertIn('L"u2r_pose", 1,', text)
         host = squeeze(HOST)
         self.assertIn("const bool poseOn = g_poseOn.load();", host)
-        self.assertIn("if (poseOn && menuOn) Log(\"u2r host: dance pose hook: %s\", u2r_pose_job::Install().c_str());", host)  # nothing starts a dance with the menu off: the pass is not touched
+        self.assertIn("if (poseOn && menuOn) Log(\"u2r host: animation pose hook: %s\", u2r_pose_job::Install().c_str());", host)  # nothing starts an animation with the menu off: the pass is not touched
         self.assertIn("u2r_pose_job::SetPlayerMatrices(shared.objectMatrices, shared.boneCount);", host)
-        self.assertLess(host.index("runtime.Tick(g_natives, seconds);"), host.index("dance.Tick(g_natives, seconds,"))  # the Legacy's order: runtime, driver, wheel
-        self.assertLess(host.index("dance.Tick(g_natives, seconds,"), host.index("radial.Tick(g_natives,"))
+        self.assertLess(host.index("runtime.Tick(g_natives, seconds);"), host.index("action.Tick(g_natives, seconds,"))  # the Legacy's order: runtime, driver, wheel
+        self.assertLess(host.index("action.Tick(g_natives, seconds,"), host.index("radial.Tick(g_natives,"))
         self.assertIn("menuOn ? radial.CurrentTimeScale() : 1.0f", host)  # the avatar does not follow the wheel's slow motion
 
 

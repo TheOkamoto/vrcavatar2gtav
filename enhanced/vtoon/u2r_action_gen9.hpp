@@ -1,5 +1,5 @@
 #pragma once
-// The dances and emotes of the Expression Menu in the Enhanced (M3). This is the pose half of the Legacy's VToonAnimatorDriver (u2r_animator_driver.hpp), without the parts that need
+// The animations and emotes of the Expression Menu in the Enhanced (M3). This is the pose half of the Legacy's VToonAnimatorDriver (u2r_animator_driver.hpp), without the parts that need
 // D3D11 (the burst capture, the Legacy's cloth pose): the runtime says which clip the Action layer plays, VToonAnimatorSkeleton (the Legacy's class, untouched, with its calibration of the
 // A-pose to the Unity humanoid pose and its cross-fades) turns the clip into the avatar's bones, and the job hook of the game (u2r_pose_job_hook_gen9.hpp) writes them after the game's own pose.
 // The driver yields to the game whenever the player drives, aims, fights, swims, climbs or ragdolls; clips with no pose payload (the proxy VRCEmote states) fall back to a vanilla animation.
@@ -13,7 +13,7 @@
 #include "../../scripts/vtoon_asi/u2r/u2r_animator_skeleton.hpp"
 #include "u2r_pose_job_hook_gen9.hpp"
 
-namespace u2r_dance12 {
+namespace u2r_action12 {
 
 
 using gtav_vtoon::VToonAnimatorRuntime;
@@ -116,7 +116,7 @@ public:
         return ped != 0 && natives.CallInt(kEntityExists, ped) != 0 && skeleton_.LocatePedSkeleton(natives, ped, objectMatrices, pedMatrix, boneCount);
     }
 
-    // What the dance is doing, without the time inside the clip (the log says it when it changes).
+    // What the animation is doing, without the time inside the clip (the log says it when it changes).
     std::string State() const {
         if (playingPose_ && !poseName_.empty()) return "vrc_pose=" + poseName_;
         if (!playingVanilla_ || activeDict_.empty()) return "idle";
@@ -180,4 +180,4 @@ private:
     float poseSec_ = 0.0f;
 };
 
-}  // namespace u2r_dance12
+}  // namespace u2r_action12

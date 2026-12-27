@@ -93,7 +93,7 @@ class MenuWiringTest(unittest.TestCase):
     """M3: the radial menu of the Legacy in the Enhanced host, driven without a screen by a script (u2r_menu_test_gen9.hpp)."""
 
     def test_menu_is_on_by_default_and_the_test_script_needs_the_second_key(self):
-        self.assertIn('L"u2r_menu", 1,', PLUGIN)  # on by default since M3 (27/12/2026): the wheel is drawn and the toggles and dances were tried in the game
+        self.assertIn('L"u2r_menu", 1,', PLUGIN)  # on by default since M3 (27/12/2026): the wheel is drawn and the toggles and animations were tried in the game
         self.assertIn('L"u2r_menu_test", 0,', PLUGIN)
         self.assertIn('folder + L"VToonTrace_menu_test.txt"', PLUGIN)
         self.assertRegex(INI, r"(?m)^u2r_menu = 1\s*$")

@@ -21,7 +21,7 @@
 #include "../../scripts/vtoon_asi/u2r/u2r_animator_runtime.hpp"
 #include "../../scripts/vtoon_asi/u2r/u2r_radial_menu.hpp"
 #include "../../scripts/physbones_asi/u2r_skeleton_share.hpp"
-#include "u2r_dance_gen9.hpp"
+#include "u2r_action_gen9.hpp"
 #include "u2r_menu_test_gen9.hpp"
 
 namespace vtoon_u2r_host {
@@ -41,7 +41,7 @@ inline std::atomic<bool> g_menuOn{false};  // M3: the radial menu of the Legacy 
 // Says whether the wheel can be seen right now (the plugin sets it: M2 on, hook of Present attached, main queue known, renderer not failed). Null = no overlay to wait for.
 inline std::atomic<bool (*)()> g_overlayUsable{nullptr};
 inline std::atomic<bool> g_vanillaEmotes{false};  // VToonTrace.ini `u2r_emote_fallback`: the animations of the game for the proxy emotes (natives never run in the Enhanced)
-inline std::atomic<bool> g_poseOn{false};  // M3: the body pose of the dances (VToonTrace.ini `u2r_pose`)
+inline std::atomic<bool> g_poseOn{false};  // M3: the body pose of the animations (VToonTrace.ini `u2r_pose`)
 inline std::string (*g_overlayStatus)() = nullptr;  // what the wheel overlay (u2r_radial_overlay_gen9.hpp, drawn in the hook of Present) is doing, for the log: set by the plugin before Register
 inline std::wstring g_menuTestPath;       // the script that drives it without a screen (`u2r_menu_test`), empty when there is none
 inline std::mutex g_logMutex;  // the script thread, the present hook and the loader all write lines: two opens of the file at once drop one of them
@@ -123,18 +123,18 @@ inline void ScriptMain() {
     const bool menuOn = g_menuOn.load();
     vtoon_u2r_menu::MenuScript menuScript;
     vtoon_u2r_menu::Bridge menuBridge;
-    std::string lastWheel, lastOverlay, lastDance;
+    std::string lastWheel, lastOverlay, lastAction;
     const bool poseOn = g_poseOn.load();
     // ~80 KB with the live bridge: not on the stack of the fiber of ScriptHookV, and it lives as long as the hook that points to it (never destroyed: at the end of the process the loader lock is held)
-    static u2r_dance12::Driver& dance = *new u2r_dance12::Driver;
-    dance.SetVanillaFallback(g_vanillaEmotes.load());
+    static u2r_action12::Driver& action = *new u2r_action12::Driver;
+    action.SetVanillaFallback(g_vanillaEmotes.load());
     u2r_share::Share skeletonReader;
     bool skeletonOpen = false;
     ULONGLONG lastSkeletonPoll = 0;
-    bool wasDancing = false, wheelGoneSaid = false;
-    // the dances start from the wheel: with the menu off nothing asks for one, and the pass of the game is not touched (an old VToonTrace.ini that gains `u2r_pose = 1` from a sync keeps its menu off)
-    if (poseOn && menuOn) Log("u2r host: dance pose hook: %s", u2r_pose_job::Install().c_str());
-    else if (poseOn) Log("u2r host: dance pose hook not installed: the menu is off");
+    bool wasPlaying = false, wheelGoneSaid = false;
+    // the animations start from the wheel: with the menu off nothing asks for one, and the pass of the game is not touched (an old VToonTrace.ini that gains `u2r_pose = 1` from a sync keeps its menu off)
+    if (poseOn && menuOn) Log("u2r host: animation pose hook: %s", u2r_pose_job::Install().c_str());
+    else if (poseOn) Log("u2r host: animation pose hook not installed: the menu is off");
     if (menuOn) {
         radial.Initialize(g_self);  // the controls file (GTAVAnimatorControls.json) is read, or made, next to the plugin
         Log("u2r host: radial menu on (controls in GTAVAnimatorControls.json)");
@@ -169,24 +169,24 @@ inline void ScriptMain() {
                 u2r_share::Snapshot shared;
                 if (skeletonOpen && skeletonReader.Read(shared, now, 1000) && shared.objectMatrices) {
                     u2r_pose_job::SetPlayerMatrices(shared.objectMatrices, shared.boneCount);
-                } else if (dance.PlayingPose() || runtime.IsLoaded()) {  // PhysBones publishes nothing for this ped: the skeleton class of the pose finds the player's matrices itself
+                } else if (action.PlayingPose() || runtime.IsLoaded()) {  // PhysBones publishes nothing for this ped: the skeleton class of the pose finds the player's matrices itself
                     uint64_t found = 0u;
                     uint32_t foundBones = 0u;
-                    if (dance.LocatePlayerMatrices(g_natives, found, foundBones)) u2r_pose_job::SetPlayerMatrices(found, foundBones);
+                    if (action.LocatePlayerMatrices(g_natives, found, foundBones)) u2r_pose_job::SetPlayerMatrices(found, foundBones);
                     else u2r_pose_job::SetPlayerMatrices(0u, 0u);  // no ped: an old address must not make another ped pass for the player
                 } else {
                     u2r_pose_job::SetPlayerMatrices(0u, 0u);  // nothing of ours is loaded (the player is another ped now): the last address is no longer the player's
                 }
             }
-            dance.Tick(g_natives, seconds, menuOn ? radial.CurrentTimeScale() : 1.0f);
-            const bool dancingNow = dance.PlayingPose();
-            u2r_pose_job::g_chainsAfterPose.store(dancingNow, std::memory_order_release);  // the chains of PhysBones follow the body pose in the same hook while a dance plays
-            if (wasDancing && !dancingNow) u2r_pose_job::NoteDanceStopped();  // after the line above: the chains go back to the PhysBones thread now, whether or not a job of the player comes
-            wasDancing = dancingNow;
-            const std::string danceState = dance.State();
-            if (danceState != lastDance && logged < kMaxLayerLines) {
-                Log("dance: %s (pass runs for the player %u of %u calls)", danceState.c_str(), u2r_pose_job::g_playerRuns.load(), u2r_pose_job::g_calls.load());
-                lastDance = danceState;
+            action.Tick(g_natives, seconds, menuOn ? radial.CurrentTimeScale() : 1.0f);
+            const bool playingNow = action.PlayingPose();
+            u2r_pose_job::g_chainsAfterPose.store(playingNow, std::memory_order_release);  // the chains of PhysBones follow the body pose in the same hook while an animation plays
+            if (wasPlaying && !playingNow) u2r_pose_job::NoteActionStopped();  // after the line above: the chains go back to the PhysBones thread now, whether or not a job of the player comes
+            wasPlaying = playingNow;
+            const std::string actionState = action.State();
+            if (actionState != lastAction && logged < kMaxLayerLines) {
+                Log("action: %s (pass runs for the player %u of %u calls)", actionState.c_str(), u2r_pose_job::g_playerRuns.load(), u2r_pose_job::g_calls.load());
+                lastAction = actionState;
                 ++logged;
             }
         }

@@ -1,14 +1,14 @@
 #pragma once
-// Where the avatar's body pose is written in the Enhanced (M3, the dances). The Legacy writes it right after one pass of the game on the main thread (u2r_pose_hook.hpp finds the
+// Where the avatar's body pose is written in the Enhanced (M3, the animations). The Legacy writes it right after one pass of the game on the main thread (u2r_pose_hook.hpp finds the
 // pass by its prologue). The Enhanced poses the ped in jobs on worker threads: the function at exe+22D6C00 is the last one that writes the matrices of the skeleton, once per frame
 // and per ped (found by the write watch of 27/12/2026; its argument holds a pointer to the matrices of the ped, 27233 of 27233 frames of a run were matched). The hook runs the
-// original, and when the ped is the player it calls U2RPoseHook::RunAfterPass(dancing): the body pose of VToonAnimatorSkeleton (the very class of the Legacy, with its calibration to
-// the Unity pose) is written on top of what the game just made, before anything draws it. PhysBones keep their own threads; they read the dance from the pose block the skeleton publishes.
+// original, and when the ped is the player it calls U2RPoseHook::RunAfterPass(playing): the body pose of VToonAnimatorSkeleton (the very class of the Legacy, with its calibration to
+// the Unity pose) is written on top of what the game just made, before anything draws it. PhysBones keep their own threads; they read the animation from the pose block the skeleton publishes.
 //
 // The hook is NOT the only place where the pose is written: VToonAnimatorSkeleton::PushPoseToSkeleton writes it on the thread of the script too, and that write must stay (GTAVPhysBones.asi
 // reads the skeleton memory on the thread of the script; without the pose there the chains and the face tremble and deform). See the comment in PushPoseToSkeleton before "fixing" the race.
 //
-// A game build that is not this one has other bytes at that address: nothing is patched, the hook says so and the dance is not applied (the Legacy's fallback of a thread that writes
+// A game build that is not this one has other bytes at that address: nothing is patched, the hook says so and the animation is not applied (the Legacy's fallback of a thread that writes
 // every millisecond is a race with these jobs and makes the avatar tremble).
 #include <windows.h>
 #include <tlhelp32.h>
@@ -32,11 +32,11 @@ inline std::atomic<uint32_t> g_matricesSeq{0};    // odd while the pair above is
 inline std::atomic<unsigned> g_calls{0};          // every call of the pass (all peds)
 inline std::atomic<unsigned> g_playerRuns{0};     // the calls whose argument holds the player's matrices: the body pose was applied after each
 inline std::atomic<bool> g_installed{false};
-// While a dance plays the chains of PhysBones are written right after the body pose, as the Legacy's hook does always: the job of the game leaves the bones of the chains where its own
+// While an animation plays the chains of PhysBones are written right after the body pose, as the Legacy's hook does always: the job of the game leaves the bones of the chains where its own
 // (idle) pose has them, and until the PhysBones thread overwrites them the ears, the hair and the face parts that hang from the moved head are stretched between the two poses.
-// Outside a dance nothing changes: the PhysBones threads keep writing the chains as they were validated.
+// Outside an animation nothing changes: the PhysBones threads keep writing the chains as they were validated.
 inline std::atomic<bool> g_chainsAfterPose{false};
-// GTAVPhysBones.asi's thread sleeps for two seconds after every apply from the hook: when a dance stops the hook hands the writing back (U2RReleasePhysBonesHook) on every player job for
+// GTAVPhysBones.asi's thread sleeps for two seconds after every apply from the hook: when an animation stops the hook hands the writing back (U2RReleasePhysBonesHook) on every player job for
 // 2.5 s (a job that was already running can write the mark once more).
 inline std::atomic<ULONGLONG> g_releaseUntil{0};
 inline std::atomic<void (*)()> g_releaseFn{nullptr};  // read by every job thread: published once, with release
@@ -51,8 +51,8 @@ inline void ReleasePhysBonesHook() {
     }
     release();
 }
-// The script thread says the dance stopped (the jobs also hand the chains back for 2.5 s, but only the ones that match the player: a ped that vanished leaves none)
-inline void NoteDanceStopped() {
+// The script thread says the animation stopped (the jobs also hand the chains back for 2.5 s, but only the ones that match the player: a ped that vanished leaves none)
+inline void NoteActionStopped() {
     g_releaseUntil.store(GetTickCount64() + 2500u, std::memory_order_relaxed);
     ReleasePhysBonesHook();
 }
@@ -69,7 +69,7 @@ inline bool ReadPlayerMatrices(uint64_t& low, uint64_t& size) {
     return false;
 }
 
-// The finished pose of a frame of dance, for the cloth (u2r_morph_gen9_runtime.hpp reads it instead of the live matrices): six copies in turn, each reserved before it is written, with
+// The finished pose of a frame of animation, for the cloth (u2r_morph_gen9_runtime.hpp reads it instead of the live matrices): six copies in turn, each reserved before it is written, with
 // its own bone count; the cloth solver keeps reading the copy it was given for about 7 ms, and a copy is written again only six frames later (40 ms at 144 fps).
 constexpr uint32_t kSnapshotBones = 1024;
 constexpr uint32_t kSnapshotSlots = 6;
@@ -93,7 +93,7 @@ inline void CopyPlayerMatrices() {
     g_snapshotTick.store(GetTickCount64(), std::memory_order_release);
 }
 
-// The reader (the cloth, on the thread that presents): the latest finished copy while a dance is being written, nothing otherwise.
+// The reader (the cloth, on the thread that presents): the latest finished copy while an animation is being written, nothing otherwise.
 inline bool ClothPoseSnapshot(uint64_t& address, uint32_t& bones) {
     if (!g_chainsAfterPose.load(std::memory_order_relaxed)) return false;
     const ULONGLONG tick = g_snapshotTick.load(std::memory_order_acquire);
@@ -134,11 +134,11 @@ inline uint64_t Detour(uint64_t one, uint64_t two, uint64_t three, uint64_t four
     g_calls.fetch_add(1, std::memory_order_relaxed);
     if (HoldsPlayerMatrices(one)) {
         g_playerRuns.fetch_add(1, std::memory_order_relaxed);
-        const bool dancing = g_chainsAfterPose.load(std::memory_order_relaxed);
-        if (dancing) g_releaseUntil.store(GetTickCount64() + 2500u, std::memory_order_relaxed);
+        const bool playing = g_chainsAfterPose.load(std::memory_order_relaxed);
+        if (playing) g_releaseUntil.store(GetTickCount64() + 2500u, std::memory_order_relaxed);
         else if (GetTickCount64() < g_releaseUntil.load(std::memory_order_relaxed)) ReleasePhysBonesHook();
-        gtav_vtoon::U2RPoseHook::Instance().RunAfterPass(dancing);
-        if (dancing) CopyPlayerMatrices();
+        gtav_vtoon::U2RPoseHook::Instance().RunAfterPass(playing);
+        if (playing) CopyPlayerMatrices();
     }
     return result;
 }
@@ -262,10 +262,10 @@ inline std::string Install() {
     if (!base) return "no module";
     unsigned char* target = base + kPassOffset;
     if (!InsideImage(base, kPassOffset, sizeof(kPrologue)) || !PrologueMatches(target))
-        return "refused: the bytes at exe+22D6C00 are not the pass of the game this was found in (another build, or unreadable): the dance is not applied";
+        return "refused: the bytes at exe+22D6C00 are not the pass of the game this was found in (another build, or unreadable): the animation is not applied";
     HMODULE pinned = nullptr;  // the patched pass jumps into this module: it stays loaded (checked before anything is written)
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&Detour), &pinned) || !pinned)
-        return "refused: this plugin could not be pinned in memory: the dance is not applied";
+        return "refused: this plugin could not be pinned in memory: the animation is not applied";
     static const unsigned char kJump[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};  // jmp qword ptr [rip]
     constexpr size_t kMoved = sizeof(kPrologue);
     unsigned char* trampoline = static_cast<unsigned char*>(VirtualAlloc(nullptr, 64u, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
@@ -295,7 +295,7 @@ inline std::string Install() {
     const bool written = WriteWhileOthersAreStopped(target, patch, kMoved, why);
     DWORD ignored = 0;
     const bool restored = VirtualProtect(target, kMoved, oldProtect, &ignored) != FALSE;
-    if (!written) return refuse((std::string("refused: ") + why + " (nothing was written): the dance is not applied").c_str());
+    if (!written) return refuse((std::string("refused: ") + why + " (nothing was written): the animation is not applied").c_str());
     gtav_vtoon::U2RPoseHook::Instance().UseExternalHook();
     g_installed.store(true, std::memory_order_release);
     std::string answer = "installed at exe+22D6C00";
