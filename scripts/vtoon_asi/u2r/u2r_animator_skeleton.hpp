@@ -422,9 +422,16 @@ private:
             std::memcpy(sharedSync_.parentIndices, parentIndices_, static_cast<size_t>(copyCnt) * sizeof(int16_t));
             std::memcpy(sharedSync_.skipBone, skipBone_, static_cast<size_t>(copyCnt));
         }
-        // The pose is written here, on the thread of the script, in the Enhanced too (and again by the hook after the last job of the game). Do NOT take this write out for the Enhanced:
-        // GTAVPhysBones.asi ticks on a thread of the script as well and reads the skeleton memory there; without the pose in it the chains and the face parts (eyelids, mouth) are computed
-        // against the game's own idle pose, the parent guard refuses 30% of the writes and the avatar and its face tremble (measured 27/12/2026: 540 refused in 1800 frames, the Airi's face deformed).
+        // THE POSE IS WRITTEN HERE, ON THE THREAD OF THE SCRIPT, IN THE ENHANCED TOO (and again by the hook, after the last job of the game). Do NOT take this write out for the Enhanced.
+        // Why it looks removable: the Enhanced poses the ped in jobs on other threads, so this write can land in the middle of a job and tear the pose for a frame. An audit (27/12/2026,
+        // round 2) asked for it to go, leaving the hook (ApplyFromHook) as the only writer. It was tried, and it broke the game: the avatar trembled in all three (Shinano, Miltina,
+        // Airi), the PhysBones chains glitched and the Airi's face deformed in the dances (no eyes, a twisted mouth, a stretched body). With the write back, the same frame of the same dance is normal.
+        // Why it must stay: GTAVPhysBones.asi ticks on a thread of the script and READS THE SKELETON MEMORY there. Without the pose in that memory at that moment it computes the chains and
+        // the face parts (eyelids, mouth, constraints) against the game's own idle pose; the hook writes the real pose afterwards, but the chains were already computed against the wrong one.
+        // The hook's write is the one that reaches the screen; this one is the one PhysBones sees. If the race must be closed for real, the replacement has to keep the posed matrices in the
+        // skeleton memory when PhysBones ticks, and has to be proven in game with the three avatars (tools\handoff\enhanced\roda_todos*.bat, medir_tremida.py, and the face of the Airi in
+        // Bling-Bang-Bang-Born) BEFORE it is committed: no test of the code and no audit can see this failure. Note: the [PERF] "parent bone refused as reset" counter of GTAVPhysBones.log
+        // does not tell a good build from a bad one (its first window is high in every session), look at the image.
         const bool applied = SafeApplyAnimSyncState(sharedSync_, gameCache_);
 
         // Build RAGE-free smooth object matrices so GTAVPhysBones.asi never sees idle-vs-dance jitter
@@ -498,6 +505,7 @@ private:
     }
 
     // Right after the game's last pose pass of the frame (u2r_pose_hook.hpp)
+    // (The hook is NOT the only writer of the pose in the Enhanced: PushPoseToSkeleton writes it on the thread of the script too, on purpose. Read the comment there before changing either.)
     static void ApplyFromHook(void* paramPtr) {
         VToonAnimatorSkeleton* selfInst = reinterpret_cast<VToonAnimatorSkeleton*>(paramPtr);
         EnterCriticalSection(&selfInst->syncLock_);

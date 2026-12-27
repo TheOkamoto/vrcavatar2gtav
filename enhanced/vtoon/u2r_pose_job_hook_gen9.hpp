@@ -5,6 +5,9 @@
 // original, and when the ped is the player it calls U2RPoseHook::RunAfterPass(dancing): the body pose of VToonAnimatorSkeleton (the very class of the Legacy, with its calibration to
 // the Unity pose) is written on top of what the game just made, before anything draws it. PhysBones keep their own threads; they read the dance from the pose block the skeleton publishes.
 //
+// The hook is NOT the only place where the pose is written: VToonAnimatorSkeleton::PushPoseToSkeleton writes it on the thread of the script too, and that write must stay (GTAVPhysBones.asi
+// reads the skeleton memory on the thread of the script; without the pose there the chains and the face tremble and deform). See the comment in PushPoseToSkeleton before "fixing" the race.
+//
 // A game build that is not this one has other bytes at that address: nothing is patched, the hook says so and the dance is not applied (the Legacy's fallback of a thread that writes
 // every millisecond is a race with these jobs and makes the avatar tremble).
 #include <windows.h>
