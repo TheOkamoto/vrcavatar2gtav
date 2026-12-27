@@ -1,0 +1,214 @@
+"""M3 of the parity plan: the wheel of the Expression Menu drawn in D3D12 and the body pose of the dances written after the game's pose job.
+
+The wheel (u2r_radial_draw_gen9.hpp + u2r_radial_overlay_gen9.hpp + vtoon_radial_overlay.hlsl) is the Legacy's wheel in D3D12: the geometry and the text are built on the CPU and the
+renderer draws them on the back buffer of the game window in the hook of Present. It is proved offline by u2r_radial_overlay_gen9_test.cpp (WARP, debug layer, pixels read back; the
+build of the plugin runs it) and here the wiring is pinned. The dances (u2r_dance_gen9.hpp, u2r_pose_job_hook_gen9.hpp) reuse the Legacy's VToonAnimatorSkeleton untouched: its calibration
+to the Unity pose is what the user asked to keep, so nothing here may carry a copy of that maths.
+"""
+
+from pathlib import Path
+import re
+import unittest
+
+REPO = Path(__file__).resolve().parent.parent
+VTOON = REPO / "enhanced" / "vtoon"
+LEGACY = REPO / "scripts" / "vtoon_asi" / "u2r"
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def squeeze(text):
+    return re.sub(r"\s+", " ", text)
+
+
+DRAW = read(VTOON / "u2r_radial_draw_gen9.hpp")
+OVERLAY = read(VTOON / "u2r_radial_overlay_gen9.hpp")
+SHADER = read(VTOON / "vtoon_radial_overlay.hlsl")
+LIVE_M2 = read(VTOON / "vtoon_live_m2.hpp")
+PLUGIN = read(VTOON / "vtoon_asi.cpp")
+HOST = read(VTOON / "u2r_host_gen9.hpp")
+BUILD = read(VTOON / "build_trace.bat")
+DANCE = read(VTOON / "u2r_dance_gen9.hpp")
+JOB = read(VTOON / "u2r_pose_job_hook_gen9.hpp")
+POSE_HOOK = read(LEGACY / "u2r_pose_hook.hpp")
+INI = read(REPO / "enhanced" / "asi" / "VToonTrace.ini")
+OVERLAY_TEST = read(VTOON / "u2r_radial_overlay_gen9_test.cpp")
+
+
+class WheelDrawingTest(unittest.TestCase):
+    def test_the_geometry_is_the_legacys_wheel_and_needs_no_gpu(self):
+        for number in ("-0.58f", "-0.34f", "0.155f", "0.46f", "0.312f", "0.044f"):  # the place and the radii of the Legacy's overlay
+            self.assertIn(number, DRAW)
+        self.assertIn("constexpr size_t kMaxVertices = 8192;", DRAW)
+        self.assertIn("static_assert(sizeof(Vertex) == 32", DRAW)
+        self.assertNotIn("d3d12", re.sub(r"//[^\n]*", "", DRAW).lower())  # the builder is pure: the offline test draws it without a device
+        self.assertIn("if (!snapshot.isVisible || aspect <= 0.0f) return;", DRAW)
+        self.assertIn("if (out.size() + 6u > kMaxVertices) return;", DRAW)  # a crowded wheel is cut, never written past the ring
+
+    def test_the_labels_are_made_off_the_thread_that_presents(self):
+        self.assertIn("std::thread([this] { Loop(); }).detach();", OVERLAY)
+        self.assertIn("CoInitializeEx(nullptr, COINIT_MULTITHREADED);", OVERLAY)
+        draw = OVERLAY[OVERLAY.index("bool Draw("):OVERLAY.index("bool WaitIdle()")]
+        self.assertNotIn("RasterizeLabels", draw)  # GDI never runs where the game presents
+        self.assertNotIn("LoadPng", draw)  # nor does a file open there
+        self.assertNotIn("WaitForSingleObject", draw)  # a busy GPU skips the frame; the present thread never waits
+        self.assertIn("the GPU still uses this slot: this frame is skipped", OVERLAY)
+
+    def test_the_renderer_returns_the_back_buffer_in_the_state_the_game_gave(self):
+        text = squeeze(OVERLAY)
+        self.assertIn("toTarget.Transition = {target, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, D3D12_RESOURCE_STATE_RENDER_TARGET};", text)
+        self.assertIn("back.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; back.Transition.StateAfter = state;", text)
+        self.assertIn("D3D12_RESOURCE_STATE_PRESENT, batches", text)  # a swap chain buffer is in PRESENT when the game calls Present
+        self.assertIn("targetDesc.SampleDesc.Count != 1u", text)
+        self.assertIn("if (broken_ || !queue || !target ||", text)  # a failure turns the overlay off for good instead of failing every frame
+
+    def test_alpha_blending_and_the_two_shader_entry_points_match_the_legacy(self):
+        text = squeeze(OVERLAY)
+        self.assertIn("SrcBlend = D3D12_BLEND_SRC_ALPHA;", text)
+        self.assertIn("DestBlend = D3D12_BLEND_INV_SRC_ALPHA;", text)
+        self.assertIn("CullMode = D3D12_CULL_MODE_NONE;", text)
+        self.assertIn("if (modeParams.x > 0.5) color *= overlayTex.Sample(overlaySampler, input.texUv);", SHADER)
+        self.assertIn("MainRadialVs", SHADER)
+        self.assertIn("MainRadialPs", SHADER)
+
+
+class WheelWiringTest(unittest.TestCase):
+    def test_the_overlay_is_drawn_in_the_hook_of_present_of_the_game_window_only(self):
+        text = squeeze(LIVE_M2)
+        self.assertIn("inline std::atomic<void (*)(IDXGISwapChain*, ID3D12CommandQueue*)> g_overlayPresent{nullptr};", text)
+        for name in ("M2Present", "M2Present1"):
+            body = text[text.index(f"HRESULT STDMETHODCALLTYPE {name}("):]
+            body = body[: body.index("return result;")]
+            self.assertIn("if (counted) DrawOverlayBeforePresent(chain);", body)  # `counted` is the game's swap chain, not the Social Club overlay's
+            self.assertLess(body.index("OnPresentHook()"), body.index("DrawOverlayBeforePresent(chain)"))
+            self.assertLess(body.index("DrawOverlayBeforePresent(chain)"), body.index("original" + name))
+        self.assertIn("if (draw && queue) draw(chain, queue);", text)  # nothing is drawn before the main queue is known
+        self.assertLess(text.index("inline std::atomic<ID3D12CommandQueue*> m2Main"), text.index("inline void DrawOverlayBeforePresent("))
+
+    def test_the_plugin_turns_the_overlay_on_only_with_the_menu_and_logs_the_state(self):
+        text = squeeze(PLUGIN)
+        self.assertIn('#include "u2r_radial_overlay_gen9.hpp"', PLUGIN)
+        self.assertIn("if (vtoon_u2r_host::g_menuOn.load()) {", text)
+        self.assertIn("u2r_radial12::g_enabled.store(true);", text)
+        self.assertIn("vtoon_live::g_overlayPresent.store(&u2r_radial12::OnGamePresent, std::memory_order_release);", text)
+        self.assertIn("vtoon_u2r_host::g_overlayStatus = &u2r_radial12::Status;", text)
+        self.assertIn('Log("wheel overlay: %s", overlay.c_str());', HOST)  # the state change of the overlay goes to the log
+
+    def test_the_build_makes_the_shaders_and_runs_the_warp_test_before_the_plugin(self):
+        self.assertIn("-E MainRadialVs", BUILD)
+        self.assertIn("-E MainRadialPs", BUILD)
+        self.assertIn("-Vn g_radialVs", BUILD)
+        self.assertIn("-Vn g_radialPs", BUILD)
+        self.assertLess(BUILD.index("u2r_radial_overlay_gen9_test.exe"), BUILD.index("/Fe:VToonTrace.asi"))
+        self.assertIn("gdi32.lib ole32.lib windowscodecs.lib", BUILD[BUILD.index("/Fe:VToonTrace.asi"):])  # the labels (GDI) and the icons (WIC) are linked into the plugin
+
+    def test_the_offline_test_checks_what_the_user_sees(self):
+        for check in ("the hovered sector is much greener", "the hub in the middle is dark", "the icon of sector 3 is drawn from the atlas", "a closed wheel leaves the picture as it was",
+                      "the debug layer found no error in any frame", "twelve frames in a row are all drawn"):
+            self.assertIn(check, OVERLAY_TEST)
+
+
+class DancePoseTest(unittest.TestCase):
+    def test_the_pose_is_the_legacys_skeleton_class_and_no_copy(self):
+        self.assertIn('#include "../../scripts/vtoon_asi/u2r/u2r_animator_skeleton.hpp"', DANCE)
+        self.assertIn("VToonAnimatorSkeleton skeleton_;", DANCE)
+        for maths in ("AnimQuat", "UnityQuatToGtaObj", "tposeDeltaObj", "AnimMat34", "restLocalPos"):
+            self.assertNotIn(maths, DANCE)  # the calibration to the Unity pose lives in one place: the Legacy's class
+        self.assertIn("skeleton_.ApplyPoseFrame(natives, ped, clipId, clipName, sampleSec, weight, deltaSec, transitionSec)", DANCE)
+        self.assertIn("skeleton_.TickFadeOut(deltaSec, runtime.GetActionFadeOutDuration())", DANCE)
+
+    def test_the_driver_yields_to_the_game_as_the_legacys_does(self):
+        legacy = squeeze(read(LEGACY / "u2r_animator_driver.hpp"))
+        text = squeeze(DANCE)
+        for native in ("kIsPedInVehicle", "kIsPedRagdoll", "kIsPlayerAiming", "kIsPedInCombat", "kIsPedSwimming", "kIsPedClimbing"):
+            self.assertIn(native, text)
+        legacy_table = re.findall(r'case \d: return \{"[^"]+", "[^"]+", \d+\};', legacy)
+        self.assertEqual(len(legacy_table), 8)
+        for entry in legacy_table:
+            self.assertIn(entry, text)  # the vanilla fallback of VRCEmote 1..8 is the Legacy's table
+
+    def test_no_pose_is_applied_without_the_hook_of_the_pass(self):
+        text = squeeze(DANCE)
+        self.assertIn("if (u2r_pose_job::g_installed.load(std::memory_order_acquire) && skeleton_.ApplyPoseFrame(", text)
+
+    def test_the_hook_of_the_pass_is_only_installed_on_the_game_where_this_was_found(self):
+        self.assertIn("constexpr uint64_t kPassOffset = 0x22D6C00ull;", JOB)
+        self.assertIn("0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xA8, 0x01, 0x00, 0x00", JOB)
+        install = JOB[JOB.index("inline std::string Install()"):]
+        self.assertLess(install.index("PrologueMatches(target)"), install.index("VirtualAlloc"))  # the bytes are checked before anything is allocated or written
+        self.assertIn("another build", install)
+        self.assertNotIn("std::string", JOB[JOB.index("inline bool PrologueMatches("):JOB.index("// Installs the hook once;")])  # SEH and objects with a destructor do not mix
+
+    def test_the_detour_runs_the_original_first_and_applies_only_for_the_player(self):
+        detour = squeeze(JOB[JOB.index("inline uint64_t Detour("):JOB.index("inline bool PrologueMatches(")])
+        self.assertLess(detour.index("g_original(one"), detour.index("HoldsPlayerMatrices(one)"))  # the float arguments reach the pass untouched
+        self.assertIn("RunAfterPass(dancing)", detour)  # chains of PhysBones follow the body pose only while a dance plays; otherwise as validated
+        self.assertIn("const bool dancing = g_chainsAfterPose.load(std::memory_order_relaxed);", detour)
+        self.assertIn("u2r_pose_job::g_chainsAfterPose.store(dance.PlayingPose(), std::memory_order_relaxed);", squeeze(HOST))
+        self.assertIn("words[index] >= low && words[index] < low + size", JOB)
+
+    def test_the_spin_guard_protects_the_patch_against_threads_entering_the_pass(self):
+        text = squeeze(JOB)
+        self.assertIn("*reinterpret_cast<volatile uint16_t*>(target) = 0xFEEBu;", text)
+        self.assertLess(text.index("= 0xFEEBu;"), text.index("std::memcpy(target + 2, patch + 2, kMoved - 2);"))
+
+    def test_the_shared_hook_of_the_legacy_behaves_as_before_and_gains_the_external_entry(self):
+        text = squeeze(POSE_HOOK)
+        detour = text[text.index("static uint64_t Detour("):]
+        detour = detour[: detour.index("// The first 18 bytes")]
+        self.assertIn("self.RunAfterPass(true);", detour)  # the Legacy still runs the body pose and then the chains of PhysBones
+        self.assertIn("void RunAfterPass(bool alsoPhysBones) {", text)
+        self.assertIn("if (!alsoPhysBones) return;", text)
+        self.assertIn("void UseExternalHook() { tried_ = true;", text)  # no scan of the Enhanced's executable for the Legacy's prologue
+        self.assertIn("bool Installed() const { return original_ != nullptr || externalHook_.load(std::memory_order_acquire); }", text)
+
+    def test_physbones_writes_against_the_live_matrices_in_the_enhanced_and_the_legacy_keeps_its_smooth_copy(self):
+        skeleton = squeeze(read(LEGACY / "u2r_animator_skeleton.hpp"))
+        self.assertIn("bool bridgeFromLive_ = false;", skeleton)  # the Legacy never turns it on
+        self.assertIn("if (bridgeFromLive_) PublishLiveBridge(); else sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);", skeleton)
+        self.assertIn("if (selfInst->bridgeFromLive_) selfInst->PublishLiveBridge();", skeleton)  # every time the body pose is written in the hook
+        publish = skeleton[skeleton.index("void PublishLiveBridge() {"):]
+        publish = publish[: publish.index("}\n") if "}\n" in publish else 900]
+        self.assertIn("sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, liveBridge_);", skeleton)
+        self.assertIn("skeleton_.SetBridgeFromLiveMatrices(true);", squeeze(DANCE))
+
+    def test_the_bones_nothing_animates_follow_the_head_in_the_enhanced(self):
+        # the eyelid bones of an avatar whose blink is off are in the skip mask (PhysBones writes them) and PhysBones writes nothing for them: the eyes of the Shinano and of the
+        # Miltina stood still in the air while the head danced (27/12/2026, measured: bones 402 to 405 moved 0.000 m while the head travelled 3 to 5 cm). The Airi, whose blink is on, was fine.
+        apply = squeeze(read(LEGACY / "u2r_animator_apply.hpp"))
+        skeleton = squeeze(read(LEGACY / "u2r_animator_skeleton.hpp"))
+        self.assertIn("bool recomputeSkippedBones = false;", apply)  # the Legacy never turns it on
+        self.assertIn("if (syncRef.skipBone[boneIdx] != 0u && !syncRef.recomputeSkippedBones) continue;", apply)
+        self.assertIn("sharedSync_.recomputeSkippedBones = bridgeFromLive_;", skeleton)  # the same switch as the live bridge: the Enhanced only
+
+    def test_the_cloth_reads_the_finished_pose_of_one_dance_frame(self):
+        runtime = squeeze(read(VTOON / "u2r_morph_gen9_runtime.hpp"))
+        self.assertIn("inline std::atomic<bool (*)(uint64_t& address, uint32_t& bones)> g_clothPoseSnapshot{nullptr};", runtime)
+        self.assertIn("if (snapshotOf && snapshotOf(copy, copyBones) && copyBones == published.boneCount) pose.objectMats = copy;", runtime)
+        job = squeeze(JOB)
+        self.assertIn("if (!g_chainsAfterPose.load(std::memory_order_relaxed)) return false;", job)  # outside a dance the live matrices are read as before
+        self.assertIn("if (dancing) CopyPlayerMatrices();", job)
+        self.assertIn("u2r_morph_rt::g_clothPoseSnapshot.store(&u2r_pose_job::ClothPoseSnapshot, std::memory_order_release);", squeeze(PLUGIN))
+
+    def test_the_animator_clock_is_the_performance_counter_not_the_tick_count(self):
+        host = squeeze(HOST)
+        self.assertIn("QueryPerformanceCounter(&nowCounter);", host)
+        self.assertNotIn("float seconds = static_cast<float>(now - last) * 0.001f;", host)  # GetTickCount64 moves in 15.6 ms steps: the runtime ran 2.35 times too fast at 144 fps
+
+    def test_the_host_applies_the_pose_only_when_the_ini_asks_and_primes_the_hook_with_the_player(self):
+        self.assertIn("u2r_pose = 1", INI)
+        text = squeeze(PLUGIN)
+        self.assertIn('L"u2r_pose", 1,', text)
+        host = squeeze(HOST)
+        self.assertIn("const bool poseOn = g_poseOn.load();", host)
+        self.assertIn("if (poseOn) Log(\"u2r host: dance pose hook: %s\", u2r_pose_job::Install().c_str());", host)
+        self.assertIn("u2r_pose_job::SetPlayerMatrices(shared.objectMatrices, shared.boneCount);", host)
+        self.assertLess(host.index("runtime.Tick(g_natives, seconds);"), host.index("dance.Tick(g_natives, seconds,"))  # the Legacy's order: runtime, driver, wheel
+        self.assertLess(host.index("dance.Tick(g_natives, seconds,"), host.index("radial.Tick(g_natives,"))
+        self.assertIn("menuOn ? radial.CurrentTimeScale() : 1.0f", host)  # the avatar does not follow the wheel's slow motion
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -77,7 +77,12 @@ dxc.exe -T vs_6_0 -E MainLinkAlphaVertex -WX "%src%vtoon_link_test_vs.hlsl" -Fh 
 dxc.exe -T cs_6_0 -E MainMaskLayoutTest -WX "%src%vtoon_mask_layout_test.hlsl" -Fh vtoon_mask_layout_test.inc -Vn g_maskLayoutTest || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe.inc -Vn g_cbProbeOpaque || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D PROBE_ALPHA=1 -E MainCbProbe -WX "%src%vtoon_cb_probe.hlsl" -Fh vtoon_cb_probe_alpha.inc -Vn g_cbProbeAlpha || goto failed
-cl.exe %flags% /LD "%src%vtoon_asi.cpp" /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib winmm.lib || goto failed
+rem The wheel of the expression menu (M3): its two shaders, and the test that draws it on WARP before the plugin that carries it is built.
+dxc.exe -T vs_6_0 -E MainRadialVs -WX "%src%vtoon_radial_overlay.hlsl" -Fh vtoon_radial_vs.inc -Vn g_radialVs || goto failed
+dxc.exe -T ps_6_0 -E MainRadialPs -WX "%src%vtoon_radial_overlay.hlsl" -Fh vtoon_radial_ps.inc -Vn g_radialPs || goto failed
+cl.exe %flags% "%src%u2r_radial_overlay_gen9_test.cpp" d3d12.lib dxgi.lib user32.lib gdi32.lib ole32.lib windowscodecs.lib || goto failed
+u2r_radial_overlay_gen9_test.exe "%out%\u2r_radial_overlay_gen9_test.png" || goto failed
+cl.exe %flags% /LD "%src%vtoon_asi.cpp" /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib winmm.lib gdi32.lib ole32.lib windowscodecs.lib || goto failed
 rem The ASI reads these four files from its own folder (see ReadSidecar), so they ship beside it and the ASI stays small.
 copy /y vtoon_panels.bin VToonTrace_panels.bin >nul || goto failed
 copy /y vtoon_normal.bin VToonTrace_normal.bin >nul || goto failed

@@ -31,6 +31,10 @@ struct AnimSkelSyncState {
     AnimMat34 coreLocalMat[kU2RMaxPoseEntries] = {};  // the avatar's pose at full weight
     float poseWeight = 0.0f;
     bool hasParentIndices = false;
+    // The Enhanced's game recomputes the object matrices of the bones it animates only: a bone that nothing animates (the eyelid bones of an avatar whose blink is off, which the skip mask
+    // leaves to PhysBones, that writes nothing for them) stays where it was while the head dances (the eyes stand still in the air). With this on the skipped bones are recomputed from their
+    // parent too; the chains that PhysBones does write are written over afterwards. The Legacy leaves it off.
+    bool recomputeSkippedBones = false;
     int16_t parentIndices[kAnimMaxSkelBones] = {};
     uint8_t skipBone[kAnimMaxSkelBones] = {};
     // hips and spine root hang off the game's root bone, which it rewrites: solved against the root found when applying
@@ -138,7 +142,7 @@ inline bool SafeApplyAnimSyncState(const AnimSkelSyncState& syncRef, U2RGamePose
                 ? syncRef.numBones : static_cast<uint32_t>(kAnimMaxSkelBones);
             objArr[0] = locArr[0];
             for (uint32_t boneIdx = 1u; boneIdx < limBones; ++boneIdx) {
-                if (syncRef.skipBone[boneIdx] != 0u) continue;
+                if (syncRef.skipBone[boneIdx] != 0u && !syncRef.recomputeSkippedBones) continue;
                 const int16_t parIdx = syncRef.parentIndices[boneIdx];
                 if (parIdx >= 0 && static_cast<uint32_t>(parIdx) < boneIdx) {
                     objArr[boneIdx] = AnimMulMat34(objArr[parIdx], locArr[boneIdx]);

@@ -48,6 +48,15 @@ inline unsigned m2ChainNext{};  // the entry that goes when the table is full (t
 inline unsigned m2ChainLogs{};  // lines said about swap chains: at most sixteen
 inline std::atomic<ID3D12CommandQueue*> m2GameQueue{nullptr};  // the queue the game's swap chain presents on: the main queue, WHEN the swap chain tells it (on the machines measured it does not: GetDevice answers no queue and the rule of the thread decides; known limit, audit 66 final: Opus 4)
 inline std::atomic<DWORD> m2GameThread{0};                     // the thread that presents the game's window: the queue that executes lists on it is the main queue when the swap chain does not tell
+inline std::atomic<ID3D12CommandQueue*> m2Main{nullptr};  // published once (release); the hot path of every executed list only reads it and compares
+// The wheel of the expression menu (M3, u2r_radial_overlay_gen9.hpp) draws on the back buffer of the game right before the present: the plugin sets this when the ini asks for the menu.
+// It gets the swap chain of the game window and the main direct queue, and only runs once that queue is known.
+inline std::atomic<void (*)(IDXGISwapChain*, ID3D12CommandQueue*)> g_overlayPresent{nullptr};
+inline void DrawOverlayBeforePresent(IDXGISwapChain* chain) {
+    const auto draw = g_overlayPresent.load(std::memory_order_acquire);
+    ID3D12CommandQueue* const queue = m2Main.load(std::memory_order_acquire);
+    if (draw && queue) draw(chain, queue);
+}
 inline bool IsGameWindow(HWND window) {
     wchar_t text[96]{};
     if (!window) return false;
@@ -105,6 +114,7 @@ inline HRESULT STDMETHODCALLTYPE M2Present(IDXGISwapChain* chain, UINT sync, UIN
     const bool counted = g_m2 && !(flags & DXGI_PRESENT_TEST) && IsGameSwapChain(chain);
     if (counted) m2GameThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (counted) g_m2->OnPresentHook();
+    if (counted) DrawOverlayBeforePresent(chain);
     const HRESULT result = originalM2Present(chain, sync, flags);
     if (counted) NotePresentResult(chain, result);
     return result;
@@ -113,6 +123,7 @@ inline HRESULT STDMETHODCALLTYPE M2Present1(IDXGISwapChain1* chain, UINT sync, U
     const bool counted = g_m2 && !(flags & DXGI_PRESENT_TEST) && IsGameSwapChain(chain);
     if (counted) m2GameThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (counted) g_m2->OnPresentHook();
+    if (counted) DrawOverlayBeforePresent(chain);
     const HRESULT result = originalM2Present1(chain, sync, flags, parameters);
     if (counted) NotePresentResult(chain, result);
     return result;
@@ -142,7 +153,6 @@ inline bool AttachM2Present(ID3D12CommandQueue* queue, Method& presentSlot, Meth
 }
 // The main direct queue is the queue of the game's own swap chain (IsGameSwapChain); until it is known nothing is injected. Only when the present hook could not be attached
 // is it the direct queue that executes the most lists in the first stretch of calls (the old rule, which could pick the queue of the Social Club overlay).
-inline std::atomic<ID3D12CommandQueue*> m2Main{nullptr};  // published once (release); the hot path of every executed list only reads it and compares
 inline std::atomic<bool> m2MainRefused{false};            // the queue found belongs to another device: said once, nothing is injected
 inline std::mutex m2ChooseMutex;                          // one thread at a time chooses the main queue; the counters below belong to it
 inline ID3D12CommandQueue* m2Seen[4]{};

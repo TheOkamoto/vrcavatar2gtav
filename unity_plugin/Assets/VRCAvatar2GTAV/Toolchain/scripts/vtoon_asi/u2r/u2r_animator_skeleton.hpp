@@ -129,6 +129,13 @@ public:
         sharedPoseWriter_.PublishTimeScale(timeScaleVal);
     }
 
+    // The Enhanced poses the ped in jobs on other threads and writes the body pose after the last of them. PhysBones writes its chains and eyelids against the matrices published here;
+    // the smooth copy built on the script thread differs from the live ones by centimetres (the bones between the core bones keep their rest pose there), and then the chains and the
+    // eyelids come away from the head. With this on, what is published is the live object matrices, copied every time the body pose is written. The Legacy leaves it off.
+    void SetBridgeFromLiveMatrices(bool enabled) {
+        bridgeFromLive_ = enabled;
+    }
+
     void ClearActivePose() {
         EnterCriticalSection(&syncLock_);
         sharedSync_.active = false;
@@ -409,6 +416,7 @@ private:
             sharedSync_.coreLocalMat[idx] = outCoreLocals[idx];
         }
         sharedSync_.hasParentIndices = hasParentIndices_;
+        sharedSync_.recomputeSkippedBones = bridgeFromLive_;  // the Enhanced (see SetBridgeFromLiveMatrices): the bones nothing animates follow their parent too
         if (hasParentIndices_) {
             const uint32_t copyCnt = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
             std::memcpy(sharedSync_.parentIndices, parentIndices_, static_cast<size_t>(copyCnt) * sizeof(int16_t));
@@ -438,7 +446,8 @@ private:
                     ? AnimMulMat34(smoothObj[parIdx], smoothLoc[boneIdx])
                     : smoothLoc[boneIdx];
             }
-            sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);
+            if (bridgeFromLive_) PublishLiveBridge();
+            else sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, smoothObj);
         }
         LeaveCriticalSection(&syncLock_);
 
@@ -488,8 +497,21 @@ private:
         EnterCriticalSection(&selfInst->syncLock_);
         if (selfInst->sharedSync_.active) {
             SafeApplyAnimSyncState(selfInst->sharedSync_, selfInst->gameCache_);
+            if (selfInst->bridgeFromLive_) selfInst->PublishLiveBridge();
         }
         LeaveCriticalSection(&selfInst->syncLock_);
+    }
+
+    // The live object matrices as the bridge for PhysBones (syncLock_ is held)
+    void PublishLiveBridge() {
+        if (!hasParentIndices_ || resolvedObjectPtr_ == 0u || resolvedCrSkel_ == 0u) return;
+        const uint32_t limBones = (std::min)(resolvedNumBones_, static_cast<uint32_t>(kAnimMaxSkelBones));
+        __try {
+            std::memcpy(liveBridge_, reinterpret_cast<const void*>(resolvedObjectPtr_), static_cast<size_t>(limBones) * sizeof(AnimMat34));
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return;
+        }
+        sharedPoseWriter_.Publish(resolvedCrSkel_, limBones, skipBone_, liveBridge_);
     }
 
     void EnsureWorkerStarted() {
@@ -850,6 +872,8 @@ private:
     U2RGamePoseCache gameCache_;
     HANDLE workerThread_ = nullptr;
     volatile LONG stopWorker_ = 0;
+    bool bridgeFromLive_ = false;
+    AnimMat34 liveBridge_[kAnimMaxSkelBones];
     bool workerLeaked_ = false;  // the worker did not stop in time: its lock must stay alive
 
     uint64_t resolvedPedAddr_ = 0u;

@@ -13,12 +13,15 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "../../scripts/vtoon_asi/u2r/u2r_animator_runtime.hpp"
 #include "../../scripts/vtoon_asi/u2r/u2r_radial_menu.hpp"
+#include "../../scripts/physbones_asi/u2r_skeleton_share.hpp"
+#include "u2r_dance_gen9.hpp"
 #include "u2r_menu_test_gen9.hpp"
 
 namespace vtoon_u2r_host {
@@ -35,6 +38,8 @@ inline gtav_vtoon::VToonNativeInvoker g_natives;
 using FrameHook = void (*)(const std::string& activePed, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives);
 inline std::atomic<FrameHook> g_frameHook{nullptr};  // set by the plugin thread, read by the script thread
 inline std::atomic<bool> g_menuOn{false};  // M3: the radial menu of the Legacy (VToonTrace.ini `u2r_menu`)
+inline std::atomic<bool> g_poseOn{false};  // M3: the body pose of the dances (VToonTrace.ini `u2r_pose`)
+inline std::string (*g_overlayStatus)() = nullptr;  // what the wheel overlay (u2r_radial_overlay_gen9.hpp, drawn in the hook of Present) is doing, for the log: set by the plugin before Register
 inline std::wstring g_menuTestPath;       // the script that drives it without a screen (`u2r_menu_test`), empty when there is none
 inline std::mutex g_logMutex;  // the script thread, the present hook and the loader all write lines: two opens of the file at once drop one of them
 
@@ -115,7 +120,13 @@ inline void ScriptMain() {
     const bool menuOn = g_menuOn.load();
     vtoon_u2r_menu::MenuScript menuScript;
     vtoon_u2r_menu::Bridge menuBridge;
-    std::string lastWheel;
+    std::string lastWheel, lastOverlay, lastDance;
+    const bool poseOn = g_poseOn.load();
+    u2r_dance12::Driver dance;
+    u2r_share::Share skeletonReader;
+    bool skeletonOpen = false;
+    ULONGLONG lastSkeletonPoll = 0;
+    if (poseOn) Log("u2r host: dance pose hook: %s", u2r_pose_job::Install().c_str());
     if (menuOn) {
         radial.Initialize(g_self);  // the controls file (GTAVAnimatorControls.json) is read, or made, next to the plugin
         Log("u2r host: radial menu on (controls in GTAVAnimatorControls.json)");
@@ -124,7 +135,12 @@ inline void ScriptMain() {
             Log("u2r host: menu test script loaded, %zu steps", menuScript.StepCount());
         }
     }
-    ULONGLONG last = GetTickCount64(), lastLog = 0, startedAt = last;
+    ULONGLONG lastLog = 0, startedAt = GetTickCount64();
+    // The clock of the animator is the performance counter, as the Legacy's (GetTickCount64 moves in steps of 15.6 ms: at 144 fps two ticks in three read zero, and the runtime
+    // takes a zero step for a missing one, which made every clip, transition and PhysBone run 2.35 times too fast in the Legacy until 07/12/2026).
+    LARGE_INTEGER counterFrequency{}, lastCounter{};
+    QueryPerformanceFrequency(&counterFrequency);
+    QueryPerformanceCounter(&lastCounter);
     bool sceneChecked = false;
     std::string lastSummary, lastShapes;
     constexpr int kMaxLayerLines = 240;  // the lines of the layers and shapes per game start (about the first minutes of play)
@@ -132,16 +148,44 @@ inline void ScriptMain() {
     bool ceilingSaid = false;
     for (;;) {
         const ULONGLONG now = GetTickCount64();
-        float seconds = static_cast<float>(now - last) * 0.001f;
-        last = now;
+        LARGE_INTEGER nowCounter{};
+        QueryPerformanceCounter(&nowCounter);
+        float seconds = static_cast<float>(static_cast<double>(nowCounter.QuadPart - lastCounter.QuadPart) / static_cast<double>(counterFrequency.QuadPart));
+        lastCounter = nowCounter;
         if (seconds > 0.25f) seconds = 1.0f / 60.0f;
         runtime.Tick(g_natives, seconds);
+        if (poseOn) {
+            if (now - lastSkeletonPoll >= 250) {  // the player's matrices, as GTAVPhysBones.asi publishes them: the hook of the pass recognises the player's job by them
+                lastSkeletonPoll = now;
+                if (!skeletonOpen) skeletonOpen = skeletonReader.Open(false);
+                u2r_share::Snapshot shared;
+                if (skeletonOpen && skeletonReader.Read(shared, now, 1000) && shared.objectMatrices) {
+                    u2r_pose_job::SetPlayerMatrices(shared.objectMatrices, shared.boneCount);
+                } else if (dance.PlayingPose() || runtime.IsLoaded()) {  // PhysBones publishes nothing for this ped: the skeleton class of the pose finds the player's matrices itself
+                    uint64_t found = 0u;
+                    uint32_t foundBones = 0u;
+                    if (dance.LocatePlayerMatrices(g_natives, found, foundBones)) u2r_pose_job::SetPlayerMatrices(found, foundBones);
+                }
+            }
+            dance.Tick(g_natives, seconds, menuOn ? radial.CurrentTimeScale() : 1.0f);
+            u2r_pose_job::g_chainsAfterPose.store(dance.PlayingPose(), std::memory_order_relaxed);  // the chains of PhysBones follow the body pose in the same hook while a dance plays
+            const std::string danceState = dance.State();
+            if (danceState != lastDance && logged < kMaxLayerLines) {
+                Log("dance: %s (pass runs for the player %u of %u calls)", danceState.c_str(), u2r_pose_job::g_playerRuns.load(), u2r_pose_job::g_calls.load());
+                lastDance = danceState;
+                ++logged;
+            }
+        }
         if (menuOn) {
             runtime.SetPersistenceEnabled(!menuScript.Active());  // a script that toggles the outfit never rewrites the saved state (animator_state.json) of the player, as the Legacy autotest does
             if (menuScript.Active()) menuScript.Tick(now, menuBridge);
             radial.Tick(g_natives, !menuScript.Active());  // the keys are ignored while a script drives the wheel
             const std::string wheel = radial.DescribeWheelState();
             if (wheel != lastWheel && logged < kMaxLayerLines) { Log("wheel: %s", wheel.c_str()); lastWheel = wheel; ++logged; }
+            if (g_overlayStatus) {
+                const std::string overlay = g_overlayStatus();
+                if (overlay != lastOverlay && logged < kMaxLayerLines) { Log("wheel overlay: %s", overlay.c_str()); lastOverlay = overlay; ++logged; }
+            }
         }
         const FrameHook frameHook = g_frameHook.load(std::memory_order_acquire);
         if (frameHook) {  // also with no avatar of ours loaded: the active ped is then empty and the avatars that had cloth get their mesh without it

@@ -13,6 +13,7 @@
 #include "vtoon_scene.hpp"
 #include "vtoon_pipeline.hpp"
 #include "u2r_host_gen9.hpp"
+#include "u2r_radial_overlay_gen9.hpp"
 #include "vtoon_crash_recorder.hpp"
 
 namespace vtoon_live {
@@ -295,8 +296,18 @@ DWORD WINAPI RunBody(void* module) {
     // M1 of the parity plan: the Legacy's animator runtime as a ScriptHookV script (headless: it evaluates the layers and logs, nothing is applied yet)
     bool hostRegistered = false;  // the M2 below needs the host's script to be there, not only the ini line
     if (GetPrivateProfileIntW(L"Global", L"u2r_host", 1, (folder + L"VToonTrace.ini").c_str()) != 0) {
-        vtoon_u2r_host::g_menuOn.store(GetPrivateProfileIntW(L"Global", L"u2r_menu", 0, (folder + L"VToonTrace.ini").c_str()) != 0);
+        vtoon_u2r_host::g_menuOn.store(GetPrivateProfileIntW(L"Global", L"u2r_menu", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
         if (vtoon_u2r_host::g_menuOn.load() && GetPrivateProfileIntW(L"Global", L"u2r_menu_test", 0, (folder + L"VToonTrace.ini").c_str()) != 0) vtoon_u2r_host::g_menuTestPath = folder + L"VToonTrace_menu_test.txt";
+        vtoon_u2r_host::g_poseOn.store(GetPrivateProfileIntW(L"Global", L"u2r_pose", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
+        if (vtoon_u2r_host::g_poseOn.load()) u2r_morph_rt::g_clothPoseSnapshot.store(&u2r_pose_job::ClothPoseSnapshot, std::memory_order_release);  // the cloth reads the finished pose of a dance frame
+        if (vtoon_u2r_host::g_poseOn.load()) std::fprintf(log, "u2r_pose=1: the body pose of the dances is written after the game's pose job (exe+22D6C00, VToonAnimatorSkeleton of the Legacy)\n");
+        if (vtoon_u2r_host::g_menuOn.load()) {
+            // the wheel is drawn by the hook of Present (the same one that drives the M2), so it needs the M2 to be on: m2_morph=1 and an avatar with a morph file
+            u2r_radial12::g_enabled.store(true);
+            vtoon_u2r_host::g_overlayStatus = &u2r_radial12::Status;
+            vtoon_live::g_overlayPresent.store(&u2r_radial12::OnGamePresent, std::memory_order_release);
+            std::fprintf(log, "u2r_menu=1: the wheel is drawn over the game in the hook of Present (needs m2_morph=1)\n");
+        }
         hostRegistered = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
         std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hostRegistered ? "registered" : "NOT registered: ScriptHookV has no script API");
     }

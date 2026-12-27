@@ -54,7 +54,28 @@ public:
         return lastCall != 0u && GetTickCount64() - lastCall < 2000u;
     }
 
-    bool Installed() const { return original_ != nullptr; }
+    bool Installed() const { return original_ != nullptr || externalHook_.load(std::memory_order_acquire); }
+
+    // A game build that is not the Legacy's (the Enhanced) has its own place for the hook: it calls RunAfterPass() when its pass is done, from any thread.
+    // Declaring it keeps EnsureInstalled from scanning the executable for the Legacy's prologue and tells Active() the game is being followed.
+    void UseExternalHook() {
+        tried_ = true;
+        externalHook_.store(true, std::memory_order_release);
+    }
+
+    // What follows the game's last pose pass of a frame: the avatar's body pose, and (the Legacy) the chains of GTAVPhysBones.asi right after it.
+    // The Enhanced passes false: its PhysBones threads keep writing the chains as they always did, against the matrices the body pose published.
+    void RunAfterPass(bool alsoPhysBones) {
+        lastCallMs_.store(GetTickCount64(), std::memory_order_release);
+        const ApplyBodyFn applyBody = applyBody_.load();
+        if (applyBody) applyBody(owner_.load());
+        if (!alsoPhysBones) return;
+        if (!applyPhys_) {
+            HMODULE physModule = GetModuleHandleA("GTAVPhysBones.asi");
+            if (physModule) applyPhys_ = reinterpret_cast<void (*)()>(GetProcAddress(physModule, "U2RApplyPhysBonesNow"));
+        }
+        if (applyPhys_) applyPhys_();
+    }
 
 private:
     // Register arguments pass straight through (the float ones are untouched before the call), plus four stack slots
@@ -64,14 +85,7 @@ private:
                            uint64_t argFive, uint64_t argSix, uint64_t argSeven, uint64_t argEight) {
         U2RPoseHook& self = Instance();
         const uint64_t result = self.original_(argOne, argTwo, argThree, argFour, argFive, argSix, argSeven, argEight);
-        self.lastCallMs_.store(GetTickCount64(), std::memory_order_release);
-        const ApplyBodyFn applyBody = self.applyBody_.load();
-        if (applyBody) applyBody(self.owner_.load());
-        if (!self.applyPhys_) {
-            HMODULE physModule = GetModuleHandleA("GTAVPhysBones.asi");
-            if (physModule) self.applyPhys_ = reinterpret_cast<void (*)()>(GetProcAddress(physModule, "U2RApplyPhysBonesNow"));
-        }
-        if (self.applyPhys_) self.applyPhys_();
+        self.RunAfterPass(true);
         return result;
     }
 
@@ -142,6 +156,7 @@ private:
     std::atomic<ApplyBodyFn> applyBody_{nullptr};
     std::atomic<void*> owner_{nullptr};
     std::atomic<ULONGLONG> lastCallMs_{0u};
+    std::atomic<bool> externalHook_{false};
     void (*applyPhys_)() = nullptr;
 };
 

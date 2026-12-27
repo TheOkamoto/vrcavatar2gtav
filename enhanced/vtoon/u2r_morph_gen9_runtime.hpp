@@ -30,6 +30,11 @@
 
 namespace u2r_morph_rt {
 
+// While a dance plays the live matrices of the player are rewritten twice per frame (the game's job, then the body pose after it): a cloth that reads them while the job runs sees
+// the idle pose on some frames and the dance on others, and its sheets are thrown (the cloth too fast, the face stretched). The plugin gives the pose it copied right after the
+// body pose was written: `address` is a copy of the object matrices, `bones` how many. False when no dance plays (the live matrices are then consistent and are read as before).
+inline std::atomic<bool (*)(uint64_t& address, uint32_t& bones)> g_clothPoseSnapshot{nullptr};
+
 struct MeshKey {
     uint32_t indices{}, stride{}, bytes{};
     bool operator==(const MeshKey& other) const { return indices == other.indices && stride == other.stride && bytes == other.bytes; }
@@ -871,6 +876,10 @@ private:
             pose.objectMats = published.objectMatrices;
             pose.pedMatrix = published.pedMatrix;
             pose.boneCount = published.boneCount;
+            const auto snapshotOf = g_clothPoseSnapshot.load(std::memory_order_acquire);
+            uint64_t copy = 0;
+            uint32_t copyBones = 0;
+            if (snapshotOf && snapshotOf(copy, copyBones) && copyBones == published.boneCount) pose.objectMats = copy;  // the dance, as it was after the pose of the frame was complete
         } else if (context.fallbackValid) {
             pose.objectMats = context.fallbackObjectMats;
             pose.pedMatrix = context.fallbackPedMatrix;
