@@ -230,6 +230,8 @@ inline bool WriteWhileOthersAreStopped(unsigned char* target, const unsigned cha
         }
         bool flushed = true;
         if (clear) {
+            *reinterpret_cast<volatile uint16_t*>(target) = 0xFEEBu;  // `jmp $` first: a thread the list did not have that enters the pass now waits here until the jump is whole
+            MemoryBarrier();
             std::memcpy(target + 2, patch + 2, length - 2u);
             MemoryBarrier();
             *reinterpret_cast<volatile uint16_t*>(target) = static_cast<uint16_t>(patch[0] | (patch[1] << 8));
@@ -245,6 +247,10 @@ inline bool WriteWhileOthersAreStopped(unsigned char* target, const unsigned cha
         }
         for (size_t index = 0u; index < count; ++index)
             if (!stuck[index]) CloseHandle(handles[index]);
+        if (!clear && anyStuck) {  // the handle of the thread that would not resume stays open (the next attempt would overwrite it): no more attempts
+            why = "a thread of the game could not be resumed after an attempt (nothing was written)";
+            return false;
+        }
         if (clear) {
             why = anyStuck ? "installed, but a thread could not be resumed" : (flushed ? "" : "installed, but the instruction cache could not be flushed");
             return true;
@@ -295,7 +301,7 @@ inline std::string Install() {
     const bool written = WriteWhileOthersAreStopped(target, patch, kMoved, why);
     DWORD ignored = 0;
     const bool restored = VirtualProtect(target, kMoved, oldProtect, &ignored) != FALSE;
-    if (!written) return refuse((std::string("refused: ") + why + " (nothing was written): the animation is not applied").c_str());
+    if (!written) return refuse((std::string("refused: ") + why + " (nothing was written)" + (restored ? "" : " (the page could not be put back to its protection)") + ": the animation is not applied").c_str());
     gtav_vtoon::U2RPoseHook::Instance().UseExternalHook();
     g_installed.store(true, std::memory_order_release);
     std::string answer = "installed at exe+22D6C00";

@@ -52,13 +52,14 @@ public:
             std::atomic<bool>& flag;
             ~Idle() { flag.store(false, std::memory_order_release); }
         } idle{busy_};
+        if (broken_.load(std::memory_order_acquire)) return false;  // looked at again now that this thread is the only one drawing
         const D3D12_RESOURCE_DESC targetDesc = target->GetDesc();
         if (!(targetDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) || targetDesc.SampleDesc.Count != 1u) return false;
         const DXGI_FORMAT format = RenderFormat(targetDesc.Format);
         if (!EnsureDevice(queue) || !EnsurePipeline(format)) return false;
         ComPtr<ID3D12Device> targetDevice;  // the swap chain may have been made again on another device: the objects of this renderer belong to the old one
-        if (SUCCEEDED(target->GetDevice(IID_PPV_ARGS(&targetDevice))) && targetDevice.Get() != device_.Get()) {
-            Check(E_FAIL, "the back buffer belongs to another device");
+        if (FAILED(target->GetDevice(IID_PPV_ARGS(&targetDevice))) || targetDevice.Get() != device_.Get()) {  // a failed query proves nothing: the wheel stops too
+            Check(E_FAIL, "the back buffer belongs to another device (or its device could not be asked)");
             return false;
         }
         Slot& slot = slots_[frame_ % kSlots];

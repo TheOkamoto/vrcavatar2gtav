@@ -182,6 +182,7 @@ inline void ScriptMain() {
             const bool playingNow = action.PlayingPose();
             u2r_pose_job::g_chainsAfterPose.store(playingNow, std::memory_order_release);  // the chains of PhysBones follow the body pose in the same hook while an animation plays
             if (wasPlaying && !playingNow) u2r_pose_job::NoteActionStopped();  // after the line above: the chains go back to the PhysBones thread now, whether or not a job of the player comes
+            else if (!playingNow && GetTickCount64() < u2r_pose_job::g_releaseUntil.load(std::memory_order_relaxed)) u2r_pose_job::ReleasePhysBonesHook();  // and again every tick for 2.5 s: a job that was already running can write the mark once more after the first release
             wasPlaying = playingNow;
             const std::string actionState = action.State();
             if (actionState != lastAction && logged < kMaxLayerLines) {
