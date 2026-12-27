@@ -259,6 +259,8 @@ def main(job_path: str) -> None:
         moved = rebind(path, position, total, old_names)
         print(f"rebound {path.name}: {moved} indices", flush=True)
 
+    from animator_gen9 import write_mesh_keys  # the keys of every mesh of this avatar, for the avatars converted after it (the plugin finds a mesh by its key alone)
+    write_mesh_keys(gen9, sorted(out.rglob("*.ydd")), sources[yft_rel].parent)
     if runtime_folders:
         from animator_gen9 import refresh_runtime_sidecar  # the bone indices moved just above: the sidecar must hold the bytes the game has
         for runtime_folder in sorted(runtime_folders):

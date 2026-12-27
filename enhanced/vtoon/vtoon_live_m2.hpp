@@ -207,8 +207,12 @@ inline void STDMETHODCALLTYPE M2Execute(ID3D12CommandQueue* queue, UINT count, I
         ID3D12CommandQueue* const main = m2Main.load(std::memory_order_acquire);
         if (queue == main) {  // the hot path of every list the game executes: one atomic read and one comparison
             if (ID3D12CommandList* ours = g_m2->Inject()) {
-                originalM2Execute(queue, 1, &ours);  // before the game's lists of this call: they draw with what we just wrote
-                g_m2->Submitted(queue);
+                if (g_m2->ClaimSubmission()) {
+                    originalM2Execute(queue, 1, &ours);  // before the game's lists of this call: they draw with what we just wrote
+                    g_m2->Submitted(queue);
+                } else {
+                    g_m2->Cancelled();  // a bind took the range of one of its meshes while this thread was stopped: the list is not executed
+                }
             }
         } else if (!main && !m2MainRefused.load(std::memory_order_acquire)) {
             ChooseMainQueue(queue, GetCurrentThreadId());

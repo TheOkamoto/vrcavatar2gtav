@@ -116,7 +116,7 @@ class PoolLifetimeTest(unittest.TestCase):
     def test_round_three_early_mark_claims_only_names_that_are_not_in_the_folder_yet(self):
         sync = squeeze((Path(__file__).resolve().parent / "runtime_sync.py").read_text(encoding="utf-8"))
         self.assertIn("fresh = {name for name in files if name not in old and not (target / name).exists()}", sync)
-        self.assertIn("write_mark(set(old) | fresh)", sync)
+        self.assertIn("write_mark({**{name: old_digests.get(name) for name in old}, **{name: new_digests[name] for name in fresh}})", sync)
 
     def test_round_four_update_dropped_because_the_mesh_is_not_written_to_asks_for_the_whole_image(self):
         text = squeeze(RUNTIME)
@@ -145,7 +145,7 @@ class PoolLifetimeTest(unittest.TestCase):
     def test_confirmation_list_recorded_before_the_rebind_is_not_executed(self):
         text = squeeze(RUNTIME)
         self.assertIn("slots_[mesh].generation.load(std::memory_order_acquire) != generations[mesh]", text)  # Codex 5: the copy chosen before the rebind
-        self.assertIn("writer_.Abandon();", text)
+        self.assertEqual(text.count("writer_.Abandon();"), 2)  # when Inject finds a target rebound while it recorded, and when a bind cancelled the list in flight
         self.assertIn("void Abandon() {", squeeze(WRITER))
 
     def test_confirmation_swap_chain_queue_gets_time_before_another_direct_queue_may_win(self):
@@ -174,8 +174,21 @@ class PoolLifetimeTest(unittest.TestCase):
         self.assertIn("ForgetUnwrittenOverlappingLocked(address, bytes, found->second);", text)  # Codex 2, Opus 3
         self.assertIn("slots_.back().rangeBytes = key.bytes; // known by its key and its size", text)
         self.assertEqual(text.count("WaitForSubmission(hold);"), 2)  # the bind of OnDraw and ReleaseRange (Codex 3)
-        self.assertIn("listInFlight_.store(true, std::memory_order_release);", text)
-        self.assertIn("listInFlight_.store(false, std::memory_order_release);", text)
+        self.assertIn("listState_.store(kListInFlight, std::memory_order_release);", text)
+        self.assertIn("listState_.store(kListIdle, std::memory_order_release);", text)
+
+    def test_third_round_the_bind_that_runs_out_of_time_cancels_the_list_and_the_submitter_claims_first(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("if (listState_.compare_exchange_strong(expected, kListCancelled, std::memory_order_acq_rel)) return;", text)  # Codex 1: the deadline cancels, it does not go on beside the list
+        self.assertIn("bool ClaimSubmission() {", text)
+        self.assertIn("void Cancelled() {", text)
+        live = squeeze((VTOON / "vtoon_live_m2.hpp").read_text(encoding="utf-8"))
+        self.assertIn("if (g_m2->ClaimSubmission()) {", live)
+        self.assertIn("} else { g_m2->Cancelled();", live)
+
+    def test_third_round_pool_pushed_out_at_the_hard_limit_takes_its_bound_meshes_along(self):
+        text = squeeze(RUNTIME)
+        self.assertIn("for (Slot& slot : slots_) { // the meshes bound in the pool that goes lose their target", text)  # Codex 5
 
     def test_final_batch_cloth_restarts_when_the_avatar_stops_being_active_even_if_not_drawn(self):
         text = squeeze(RUNTIME)

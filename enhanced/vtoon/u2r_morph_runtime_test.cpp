@@ -581,6 +581,7 @@ int main() {
             while (!started) std::this_thread::yield();
             Sleep(150);
             Expect(!finished, "the bind waits while the list is in flight");
+            Expect(waiter.ClaimSubmission(), "the list that nobody cancelled is claimed by the thread that submits it");
             if (list) {
                 ID3D12CommandList* lists[] = {list};
                 rig.queue->ExecuteCommandLists(1, lists);
@@ -589,6 +590,61 @@ int main() {
             }
             rebinder.join();
             Expect(finished, "the bind goes on after the list is submitted");
+
+            // 12b. (Codex 1, third round) the thread that submits is stopped for longer than the deadline: the bind CANCELS the list instead of going on beside it. The list is not
+            //      executed, and the mesh gets its whole image again at the address it has now.
+            auto readAt = [&](uint64_t offset) {
+                float value = 0.0f;
+                rig.Begin();
+                rig.list->CopyBufferRegion(readback.Get(), 0, poolWait.Get(), offset, mesh.bytes);
+                rig.Run();
+                void* mapped = nullptr;
+                D3D12_RANGE range{0, mesh.bytes};
+                DX(readback->Map(0, &range, &mapped));
+                std::memcpy(&value, static_cast<const uint8_t*>(mapped) + size_t(8u) * 72u, sizeof(value));
+                readback->Unmap(0, nullptr);
+                return value;
+            };
+            waiter.OnPresent();
+            if (ID3D12CommandList* settled = waiter.Inject()) {  // whatever the rebind left to write is written and waited for first
+                if (waiter.ClaimSubmission()) {
+                    ID3D12CommandList* lists[] = {settled};
+                    rig.queue->ExecuteCommandLists(1, lists);
+                    waiter.Submitted(rig.queue.Get());
+                    WaitIdle(rig);
+                }
+            }
+            const float before = readAt(sliceOffset + 16384u);
+            gtav_vtoon::U2RShapeValues stronger;
+            stronger["body.smile"] = {275.0f, 1.0f};
+            waiter.Publish("player_zero", stronger, waitNatives);
+            waiter.OnDraw(mesh.indices, mesh.stride, mesh.bytes, second);
+            waiter.OnPresent();
+            waiter.SetSubmitWaitMillis(30);
+            ID3D12CommandList* stale = waiter.Inject();
+            Expect(stale != nullptr, "the stronger pose is recorded");
+            const uint64_t third = first + 32768u;
+            std::atomic<bool> movedOn{false};
+            std::thread mover([&]() {
+                waiter.OnDraw(mesh.indices, mesh.stride, mesh.bytes, third);  // waits 30 ms, then cancels the list and binds
+                movedOn = true;
+            });
+            for (int tries = 0; tries < 400 && !movedOn; ++tries) Sleep(5);
+            mover.join();
+            Expect(movedOn, "the bind goes on when the deadline passes");
+            Expect(!waiter.ClaimSubmission(), "the list that the bind cancelled is not claimed");
+            waiter.Cancelled();
+            Expect(std::fabs(readAt(sliceOffset + 16384u) - before) < 1e-6f, "the cancelled list never ran: the old range holds what it held");
+            waiter.OnPresent();
+            if (ID3D12CommandList* again = waiter.Inject()) {
+                if (waiter.ClaimSubmission()) {
+                    ID3D12CommandList* lists[] = {again};
+                    rig.queue->ExecuteCommandLists(1, lists);
+                    waiter.Submitted(rig.queue.Get());
+                    WaitIdle(rig);
+                }
+            }
+            Expect(std::fabs(readAt(sliceOffset + 32768u) - (8.0f * 0.01f + 0.875f)) < 1e-4f, "the mesh got its whole image at the new address");
         }
         Expect(rig.Errors("group_a_final") == 0u, "zero debug layer errors overall");
 

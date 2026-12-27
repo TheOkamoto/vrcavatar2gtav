@@ -390,6 +390,74 @@ class RemoveTest(unittest.TestCase):
         runtime_sync.remove_bundles(self.root, ["player_one"])
         self.assertEqual(mine.read_bytes(), b"the user's own file")
 
+    def test_restore_whose_reduced_mark_fails_to_write_takes_the_mark_away(self):
+        # audit 66 final (Opus 3, third round): two failures in a row (the audio folder, then the mark) must not leave the old list on disk
+        def fail_on_audio_and_mark(old, new):
+            if "hit.wav" in str(old) or "hit.wav" in str(new) or Path(new).name == runtime_sync.BUNDLE_MARK:
+                raise OSError("antivirus")
+            os.replace(old, new)
+
+        with self.assertRaises(OSError):
+            runtime_sync.remove_bundles(self.root, ["player_one"], fail_on_audio_and_mark)
+        self.assertEqual(runtime_sync.read_bundle_mark(self.target), [])
+        mine = self.target / "u2r_morph.bin"
+        mine.write_bytes(b"the user's own file")
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(mine.read_bytes(), b"the user's own file")
+
+    def test_publication_whose_reduced_mark_fails_to_write_takes_the_mark_away(self):
+        runtime = self.package / "5_rpf_package" / "animator_runtime"
+        (runtime / "u2r_morph.bin").unlink()
+        (runtime / "audio" / "hit.wav").write_bytes(b"a new sound")
+
+        def fail_on_audio_and_mark(old, new):
+            if Path(new).name in ("hit.wav", runtime_sync.BUNDLE_MARK):
+                raise OSError("antivirus")
+            os.replace(old, new)
+
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)], fail_on_audio_and_mark)
+        self.assertEqual(len(problems), 1)
+        self.assertFalse((self.target / "u2r_morph.bin").exists())
+        self.assertEqual(runtime_sync.read_bundle_mark(self.target), [])
+
+    def test_mark_holds_the_digest_of_every_file_the_mark_names(self):
+        digests = runtime_sync.read_bundle_digests(self.target)
+        self.assertEqual(sorted(digests), sorted(BUNDLE))
+        self.assertEqual(digests["u2r_morph.bin"], runtime_sync.digest(self.target / "u2r_morph.bin"))
+
+    def test_file_the_user_put_in_place_of_the_builders_is_never_removed_even_with_the_old_mark(self):
+        # audit 66 final (Codex 3, third round): the mark that could not be updated or deleted still names the file, but the bytes are not the builder's
+        mine = self.target / "u2r_morph.bin"
+        mine.write_bytes(b"the user's own file")
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(mine.read_bytes(), b"the user's own file")
+        self.assertFalse((self.target / "animator_manifest.json").exists())  # what is still the builder's goes
+
+    def test_publication_leaves_the_file_of_the_user_that_the_old_name_of_the_bundle_now_holds(self):
+        runtime = self.package / "5_rpf_package" / "animator_runtime"
+        (runtime / "u2r_morph.bin").unlink()
+        (self.target / "u2r_morph.bin").write_bytes(b"the user's own file")
+        changed, problems = runtime_sync.publish_bundles(self.root, [("player_one", self.package)])
+        self.assertEqual(problems, [])
+        self.assertEqual((self.target / "u2r_morph.bin").read_bytes(), b"the user's own file")
+
+    def test_mark_that_fails_to_delete_after_the_restore_does_not_expose_the_file_put_later(self):
+        real_unlink = Path.unlink
+
+        def keep_the_mark(path, missing_ok=False):
+            if path.name == runtime_sync.BUNDLE_MARK:
+                raise OSError("antivirus")
+            return real_unlink(path, missing_ok=missing_ok)
+
+        with patch.object(Path, "unlink", keep_the_mark):
+            with self.assertRaises(OSError):
+                runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertTrue((self.target / runtime_sync.BUNDLE_MARK).is_file())  # the old mark is still on the disk ...
+        mine = self.target / "u2r_morph.bin"
+        mine.write_bytes(b"the user's own file")
+        runtime_sync.remove_bundles(self.root, ["player_one"])
+        self.assertEqual(mine.read_bytes(), b"the user's own file")  # ... and it takes nothing that is not the builder's
+
     def test_with_nothing_of_the_users_the_folder_goes_too(self):
         runtime_sync.remove_bundles(self.root, ["player_one"])
         self.assertFalse(self.target.exists())

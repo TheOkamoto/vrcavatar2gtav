@@ -96,3 +96,63 @@ def unpack(data: bytes, id_limit: Optional[int] = None) -> List[SidecarMesh]:
     if len({mesh.key for mesh in meshes}) != len(meshes):
         raise ValueError("mesh key repeated")
     return meshes
+
+
+KEYS_NAME = "mesh_keys.txt"  # <package>/5_rpf_package/mesh_keys.txt: `indices stride bytes` of every mesh of every drawable the conversion made (any avatar, with or without Animator)
+
+
+def parse_key_rows(text: str) -> set:
+    """{(indices, stride, bytes)} from rows of three whole numbers; anything else is ignored (a note, a blank line)."""
+    keys = set()
+    for line in text.splitlines():
+        tokens = line.split()
+        if len(tokens) == 3 and all(token.isdigit() for token in tokens):
+            keys.add(tuple(int(token) for token in tokens))
+    return keys
+
+
+def filter_keys(text: str) -> set:
+    """The geometry rows of a VToonTrace.txt (index counts, the trace mode, then `indices stride bytes` rows): what an avatar converted before mesh_keys.txt existed still tells."""
+    tokens = text.split()
+    position = 0
+    while position < len(tokens) and tokens[position].isdigit():
+        position += 1
+    rest = tokens[position + 1:]
+    if len(rest) % 3 or not all(token.isdigit() for token in rest):
+        return set()
+    return {tuple(int(token) for token in rest[start:start + 3]) for start in range(0, len(rest), 3)}
+
+
+def package_keys(folder) -> set:
+    """The mesh keys a package folder (`<avatar>/5_rpf_package/...`) tells, with or without a sidecar: its mesh_keys.txt and the rows of its draw filter."""
+    from pathlib import Path
+    keys = set()
+    for name, read in ((KEYS_NAME, parse_key_rows), ("VToonTrace.txt", filter_keys)):
+        try:
+            keys.update(read((Path(folder) / "5_rpf_package" / name).read_text(encoding="utf-8-sig")))
+        except (OSError, ValueError):
+            pass
+    return keys
+
+
+def read_keys(data: bytes) -> set:
+    """{(indices, stride, bytes)} of the meshes of a sidecar, from the headers only (the vertex ids and the original bytes are skipped, not materialised): what another avatar
+    needs to know. The checksum is not computed here; a file that is cut short or inconsistent raises ValueError, as `unpack` does."""
+    if len(data) < 20 or data[:4] != MAGIC:
+        raise ValueError("bad magic or too short")
+    version, count, _reserved = struct.unpack_from("<III", data, 4)
+    if version != VERSION or count > MAX_MESHES:
+        raise ValueError("unsupported version or too many meshes")
+    cursor, end, keys = 16, len(data) - 4, set()
+    for _ in range(count):
+        if end - cursor < 16:
+            raise ValueError("truncated mesh header")
+        indices, stride, size, vertices = struct.unpack_from("<IIII", data, cursor)
+        cursor += 16
+        if stride not in STRIDES or not 0 < vertices <= MAX_VERTICES or vertices * stride != size:
+            raise ValueError("inconsistent mesh header")
+        if end - cursor < vertices * 4 + size:
+            raise ValueError("truncated mesh data")
+        cursor += vertices * 4 + size
+        keys.add((indices, stride, size))
+    return keys

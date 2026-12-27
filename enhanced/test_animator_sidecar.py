@@ -209,6 +209,82 @@ class RuntimeSidecarTest(unittest.TestCase):
         self.assertEqual(len(free.ib.indices), 12)  # a mesh with a free key is left alone
         self.assertGreaterEqual(changed, 2)
 
+    def test_only_the_keys_another_avatar_holds_move_when_the_twins_are_left_alone(self):
+        twin_one, twin_two, taken_mesh = geometry(40, 90, 1), geometry(40, 90, 2), geometry(10, 12, 3)
+        animator_gen9.separate_twin_meshes([twin_one, twin_two, taken_mesh], {animator_gen9.geometry_key(taken_mesh)}, twins=False)
+        self.assertEqual(len(twin_one.ib.indices), 90)
+        self.assertEqual(len(twin_two.ib.indices), 90)  # the twins of this avatar stay as they are (the baked pose does not need them apart)
+        self.assertEqual(len(taken_mesh.ib.indices), 15)
+
+    def test_neighbour_without_any_sidecar_gives_its_keys_from_the_list_or_from_the_draw_filter(self):
+        with tempfile.TemporaryDirectory() as base:
+            own = Path(base) / "ig_own" / "5_rpf_package" / "animator_runtime"
+            own.mkdir(parents=True)
+            listed = Path(base) / "ig_listed" / "5_rpf_package"
+            listed.mkdir(parents=True)
+            (listed / "mesh_keys.txt").write_text("57999 72 7200\n3 72 216\nnot a row\n")
+            filtered = Path(base) / "ig_filtered" / "5_rpf_package"
+            filtered.mkdir(parents=True)
+            (filtered / "VToonTrace.txt").write_text("7116\n24\nvtoon-forward\n24 64 1280\n7116 72 7200\n")
+            taken = animator_gen9.other_avatar_keys(own, "ig_own")
+            self.assertEqual(taken, {(57999, 72, 7200), (3, 72, 216), (24, 64, 1280), (7116, 72, 7200)})
+
+    def test_avatar_with_nothing_to_pose_is_still_told_apart_from_the_other_avatars(self):
+        # audit 66 final (Opus 1, third round): without a sidecar the plugin cannot see the avatar, and writes the vertices of another one over its mesh
+        with tempfile.TemporaryDirectory() as base:
+            package = Path(base) / "ig_own" / "5_rpf_package"
+            (package / "animator_runtime").mkdir(parents=True)  # no u2r_morph.bin, no manifest: nothing to pose
+            other = Path(base) / "ig_other" / "5_rpf_package"
+            other.mkdir(parents=True)
+            (other / "mesh_keys.txt").write_text("90 72 2880\n")
+            ydd = package / "uppr_000_u.ydd"
+            ydd.write_bytes(b"first")
+            snapshot = [fake_dictionary(("HIGH", [geometry(40, 90, 1), geometry(10, 12, 2)]))]
+
+            class Dictionary:
+                @staticmethod
+                def import_rsc(path):
+                    return types.SimpleNamespace(result=copy.deepcopy(snapshot[0]))
+
+                @staticmethod
+                def export_rsc(target, path):
+                    snapshot[0] = copy.deepcopy(target)
+                    Path(path).write_bytes(b"second")
+
+            gen9 = types.SimpleNamespace(DrawableDictionary=Dictionary)
+            self.assertFalse(animator_gen9.apply_startup_pose(gen9, ydd, ydd, "ig_own"))
+            self.assertEqual(ydd.read_bytes(), b"second")  # the drawable was written again with the mesh moved
+            keys = [animator_gen9.geometry_key(item) for item in animator_gen9.all_geometries(snapshot[0])]
+            self.assertNotIn((90, 72, 2880), keys)
+            self.assertIn((12, 72, 720), keys)  # the mesh with a free key is untouched
+
+    def test_conversion_writes_the_keys_of_every_mesh_of_the_package(self):
+        with tempfile.TemporaryDirectory() as base:
+            package = Path(base) / "ig_own" / "5_rpf_package"
+            package.mkdir(parents=True)
+            first, second = package / "uppr_000_u.ydd", package / "hair_000_u.ydd"
+            first.write_bytes(b"1")
+            second.write_bytes(b"2")
+            by_file = {str(first): fake_dictionary(("HIGH", [geometry(40, 90, 1)])), str(second): fake_dictionary(("HIGH", [geometry(10, 12, 2)]))}
+
+            class Dictionary:
+                @staticmethod
+                def import_rsc(path):
+                    return types.SimpleNamespace(result=by_file[path])
+
+            written = animator_gen9.write_mesh_keys(types.SimpleNamespace(DrawableDictionary=Dictionary), [first, second, package / "missing.ydd"], package)
+            self.assertEqual(written, 2)
+            self.assertEqual(sidecar.parse_key_rows((package / "mesh_keys.txt").read_text()), {(90, 72, 2880), (12, 72, 720)})
+        text = (HERE / "gen9_worker.py").read_text(encoding="utf-8")
+        self.assertIn("write_mesh_keys(gen9, sorted(out.rglob(\"*.ydd\")), sources[yft_rel].parent)", text)
+
+    def test_keys_are_read_from_the_headers_of_the_sidecar(self):
+        data = sidecar.pack([sidecar.SidecarMesh(90, 72, [0] * 40, bytes(40 * 72)), sidecar.SidecarMesh(12, 64, [1] * 10, bytes(10 * 64))])
+        self.assertEqual(sidecar.read_keys(data), {(90, 72, 2880), (12, 64, 640)})
+        for broken in (b"", b"U2GV" + bytes(30), data[:30]):
+            with self.assertRaises(ValueError):
+                sidecar.read_keys(broken)
+
     def test_key_taken_again_after_the_move_is_moved_again(self):
         mesh = geometry(40, 90, 1)
         taken = {(90, 72, 40 * 72), (93, 72, 40 * 72), (96, 72, 40 * 72)}
@@ -230,8 +306,10 @@ class RuntimeSidecarTest(unittest.TestCase):
     def test_runtime_pose_asks_the_neighbours_for_their_keys_before_writing_the_sidecar(self):
         text = (HERE / "animator_gen9.py").read_text(encoding="utf-8")
         body = text[text.index("def apply_startup_pose"):]
-        self.assertLess(body.index("other_avatar_keys(runtime, ped)"), body.index("separate_twin_meshes(all_geometries(dictionary), taken)"))
-        self.assertLess(body.index("separate_twin_meshes(all_geometries(dictionary), taken)"), body.index("write_runtime_sidecar(dictionary, runtime, exe, ped, work)"))
+        self.assertLess(body.index("other_avatar_keys(runtime, ped)"), body.index("separate_and_reload(gen9, dictionary, path, ped, taken, work)"))
+        self.assertLess(body.index("separate_and_reload(gen9, dictionary, path, ped, taken, work)"), body.index("write_runtime_sidecar(dictionary, runtime, exe, ped, work)"))
+        self.assertEqual(body.count("separate_and_reload("), 3)  # the run-time pose, the baked pose and the avatar with nothing to pose: every conversion tells its meshes apart from the other avatars'
+        self.assertIn("twins=False", body)
 
     def test_twin_meshes_with_more_indices_than_sixteen_bit_index_can_name_are_still_told_apart(self):
         # a 16-bit index limits the vertex NUMBERS to 65535, not how many indices a mesh has: 70000 indices of uint16 are a valid mesh

@@ -1254,7 +1254,8 @@ def publish_runtime(prepared, entries, batch, report=say):
     # The Animator bundle of every installed avatar goes to animator_profiles/<ped>/ (what the runtime in the plugin reads): the build already
     # exported it next to the package. An avatar whose bundle cannot be put there still plays, so a problem is a warning, never a failed build.
     bundles, bundle_problems = runtime_sync.publish_bundles(root, entries, replace_with_retry,
-                                                            warn=lambda name, error: print(message("runtime_cleanup_warning", name=name, error=error), flush=True))
+                                                            warn=lambda name, error: print(message("runtime_cleanup_warning", name=name, error=error), flush=True),
+                                                            notes=lambda text: print(f"[Animator] {text}", flush=True))
     result = {**result, "changed": [*result["changed"], *(f"{runtime_sync.BUNDLE_DIR}/{ped}" for ped in bundles)],
               "warnings": [*result.get("warnings", ()), *bundle_problems]}
     report_sync(result)

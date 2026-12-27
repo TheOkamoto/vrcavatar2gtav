@@ -442,16 +442,52 @@ public:
             if (where && where < address + bytes && address < where + other.rangeBytes) other.address.store(0u, std::memory_order_relaxed);
         }
     }
-    // The list Inject handed out is between its last check and its submission (Submitted): rebinding a range now could put its copies on the bytes of another mesh. A bind waits
-    // for it, a few milliseconds at most (`hold` is let go while it waits: nothing else needs the pools for that long, and the list may need the thread to go on).
+    // The list Inject handed out is between its last check and its submission (Submitted). Its copies are for the OLD owner of the range and will run anyway: a bind that comes
+    // now waits (a few milliseconds at most; `hold` is let go while it waits) so that the new owner is bound AFTER the list is on the queue, and its whole rewrite, asked for at the
+    // bind, comes in a later list of the same queue. What the wait cannot do is stop the copies from reaching a mesh the plugin does not write (known limit: the range has to
+    // change owner inside the writing window, 50 ms or three presents, audit 66 final: Opus 4).
+    // When the deadline passes (the thread that has to submit was stopped for longer than that) the list is CANCELLED instead of the bind going on beside it: the thread that
+    // submits claims the list first (ClaimSubmission) and finds it cancelled, drops it and asks for the whole image of its meshes again (Cancelled). A list that is already
+    // being submitted cannot be cancelled: the bind waits for it (with a long deadline, only against a hook that never calls Submitted). The thread that holds the list cannot
+    // wait for itself: its bind cancels the list at once (audit 66 final: Codex 1, third round).
     void WaitForSubmission(std::unique_lock<std::mutex>& hold) {
-        if (!listInFlight_.load(std::memory_order_acquire) || injectThread_.load(std::memory_order_relaxed) == GetCurrentThreadId()) return;
+        uint8_t state = listState_.load(std::memory_order_acquire);
+        if (state == kListIdle || state == kListCancelled) return;
+        if (injectThread_.load(std::memory_order_relaxed) == GetCurrentThreadId()) {
+            uint8_t expected = kListInFlight;
+            listState_.compare_exchange_strong(expected, kListCancelled, std::memory_order_acq_rel);
+            return;
+        }
         const auto begin = std::chrono::steady_clock::now();
-        while (listInFlight_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(submitWaitMillis_.load(std::memory_order_relaxed))) {
+        for (;;) {
+            state = listState_.load(std::memory_order_acquire);
+            if (state == kListIdle || state == kListCancelled) return;
+            const auto waited = std::chrono::steady_clock::now() - begin;
+            if (state == kListInFlight && waited >= std::chrono::milliseconds(submitWaitMillis_.load(std::memory_order_relaxed))) {
+                uint8_t expected = kListInFlight;
+                if (listState_.compare_exchange_strong(expected, kListCancelled, std::memory_order_acq_rel)) return;
+                continue;  // it was claimed meanwhile: it is being submitted, wait for that
+            }
+            if (state == kListSubmitting && waited >= std::chrono::seconds(2)) return;  // a hook that never reports: the bind goes on rather than hang the render thread
             hold.unlock();
             std::this_thread::yield();
             hold.lock();
         }
+    }
+    // The thread that executes the lists asks before it submits the list Inject gave: false when a bind cancelled it (then it calls Cancelled instead of submitting).
+    bool ClaimSubmission() {
+        uint8_t expected = kListInFlight;
+        return listState_.compare_exchange_strong(expected, kListSubmitting, std::memory_order_acq_rel);
+    }
+    // The list was cancelled by a bind: its copies never run, the slot of the ring is free again and every mesh of its batch gets the whole image again.
+    void Cancelled() {
+        writer_.Abandon();
+        for (const size_t mesh : inFlightMeshes_) {
+            if (mesh < slots_.size()) RequestResync(slots_[mesh], 2u);
+        }
+        inFlightMeshes_.clear();
+        listState_.store(kListIdle, std::memory_order_release);
+        injectMutex_.unlock();
     }
     void SetSubmitWaitMillis(unsigned millis) { submitWaitMillis_.store(millis, std::memory_order_relaxed); }  // for the test
     void ReleaseRange(uint64_t address, uint64_t bytes) {
@@ -506,6 +542,13 @@ public:
                     released.push_back(std::move(pools_[victim].resource));
                     pools_.erase(pools_.begin() + static_cast<ptrdiff_t>(victim));
                 } else if (pools_.size() >= kHardMaxPools) {
+                    for (Slot& slot : slots_) {  // the meshes bound in the pool that goes lose their target: nothing is written there any more (audit 66 final: Codex 5, third round)
+                        if (slot.target.pool.Get() != pools_.front().resource.Get()) continue;
+                        released.push_back(std::move(slot.target.pool));
+                        slot.target = {};
+                        slot.address.store(0u, std::memory_order_release);
+                        slot.generation.fetch_add(1u, std::memory_order_acq_rel);
+                    }
                     released.push_back(std::move(pools_.front().resource));
                     pools_.erase(pools_.begin());
                 }
@@ -630,7 +673,9 @@ public:
                 }
                 if (!stale) {  // set under the same lock as the check: a bind that gets the lock after it sees the list in flight and waits for Submitted
                     injectThread_.store(GetCurrentThreadId(), std::memory_order_relaxed);
-                    listInFlight_.store(true, std::memory_order_release);
+                    inFlightMeshes_.clear();
+                    for (size_t index = 0; index < take; ++index) inFlightMeshes_.push_back(carry_[index].update.mesh);
+                    listState_.store(kListInFlight, std::memory_order_release);
                 }
             }
             if (stale) {
@@ -660,7 +705,8 @@ public:
         return list;
     }
     void Submitted(ID3D12CommandQueue* queue) {
-        listInFlight_.store(false, std::memory_order_release);  // the list is on the queue (or never will be): the binds that waited go on
+        inFlightMeshes_.clear();
+        listState_.store(kListIdle, std::memory_order_release);  // the list is on the queue (or never will be): the binds that waited go on
         if (!writer_.Submitted(queue)) {
             carry_.clear();
             carryMirror_.store(0, std::memory_order_relaxed);
@@ -930,7 +976,9 @@ private:
     uint64_t published_ = 0;
     std::atomic<uint64_t> presentCalls_{0};
     std::mutex injectMutex_;                                   // Inject .. Submitted: see Inject
-    std::atomic<bool> listInFlight_{false};                    // between the last check of Inject and Submitted
+    static constexpr uint8_t kListIdle = 0, kListInFlight = 1, kListSubmitting = 2, kListCancelled = 3;
+    std::atomic<uint8_t> listState_{kListIdle};                // the list Inject gave: checked (in flight), claimed by the thread that submits it, cancelled by a bind, or none
+    std::vector<size_t> inFlightMeshes_;                       // the meshes of its batch (flat indices): only the thread that holds the list touches it
     std::atomic<DWORD> injectThread_{0};                       // the thread that holds that list (it never waits for itself)
     std::atomic<unsigned> submitWaitMillis_{3};                // the longest a bind waits for it
     std::mutex presentMutex_;                                  // one thread inside the evaluation of a frame at a time (OnPresent, OnPresentHook)

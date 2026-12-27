@@ -165,7 +165,7 @@ def package_inputs(folder, with_animator=True):
     source = bundle_source(folder) if with_animator else None
     if source is not None:  # a package whose only change is the Animator (a toggle, a loop, the start pose) is another package (audit 66, Opus 5, agy 11, Codex 12)
         try:
-            parts += [("animator:" + path.relative_to(source).as_posix(), path) for path in sorted(source.rglob("*")) if path.is_file()]
+            parts += [("animator:" + path.relative_to(source).as_posix(), path) for path in walk_files(source)]
         except OSError:  # a folder that cannot be listed is not a folder without files: the label tells (the print changes, the next build looks again)
             parts.append(("animator:unreadable", Path("<unreadable>")))
     return profile, parts
@@ -1376,10 +1376,22 @@ def ped_folder(root, ped):
     return Path(root) / BUNDLE_DIR / ped
 
 
+def walk_files(folder):
+    """Every file under `folder`, sorted. A folder that cannot be listed raises OSError: `Path.rglob` hides it, and the files in it would look like they were never there (a
+    fingerprint without them, a bundle that "no longer has" them: audit 66 final, Codex 4, third round)."""
+    def refuse(error):
+        raise error
+
+    found = []
+    for top, _folders, names in os.walk(folder, onerror=refuse):
+        found.extend(Path(top) / name for name in names)
+    return sorted(found)
+
+
 def bundle_names(source):
     """{name relative to the bundle: file} of everything the bundle holds (the audio folder too), without the names `safe_bundle_name` refuses."""
     names, seen = {}, set()
-    for path in sorted(Path(source).rglob("*")):
+    for path in walk_files(source):
         name = path.relative_to(source).as_posix()
         if path.is_file() and safe_bundle_name(name) and name.lower() not in seen:
             seen.add(name.lower())
@@ -1395,6 +1407,27 @@ def read_bundle_mark(target):
     if not isinstance(names, list):
         return []
     return [name for name in names if safe_bundle_name(name) and inside_folder(target, name)]
+
+
+def read_bundle_digests(target):
+    """{name: sha256 of the file as the builder published it} that the mark holds; {} for a mark without them (an earlier kind) or one that cannot be read."""
+    try:
+        digests = json.loads((Path(target) / BUNDLE_MARK).read_text("utf-8")).get("digests", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {name: value for name, value in digests.items() if isinstance(name, str) and isinstance(value, str)} if isinstance(digests, dict) else {}
+
+
+def owned(path, expected):
+    """May the builder remove this file? Yes when it is not there, when the mark has no digest for it (an earlier kind of mark), or when it still has the bytes the builder
+    published. A file with other bytes is the user's and stays, WHATEVER the mark says: a mark that could not be updated or deleted never makes a restore take it (audit 66 final:
+    Codex 3, third round)."""
+    try:
+        if not path.exists() or expected is None:
+            return True
+        return path.is_file() and digest(path) == expected
+    except OSError:  # held by somebody: it is not removed
+        return False
 
 
 def swap_in_folders(target, pairs, removals, replace, warn):
@@ -1423,41 +1456,58 @@ def publish_bundle(root, ped, source, replace=os.replace, warn=None):
     if outside:  # a junction in the folder of the ped would make the swap replace a file somewhere else
         raise ValueError(f"{outside[0]}: the folder leads outside {target}")
     old = read_bundle_mark(target)
+    old_digests = read_bundle_digests(target)
+    new_digests = {name: digest(path) for name, path in files.items()}
     mark = target / BUNDLE_MARK
 
-    def write_mark(names):
+    def write_mark(entries):
+        """entries: {name: digest of the file as published (None: not known)}"""
         target.mkdir(parents=True, exist_ok=True)
         scratch = beside(mark, ".new")
-        write_fresh_text(scratch, json.dumps({"files": sorted(names)}, indent=1))
+        write_fresh_text(scratch, json.dumps({"files": sorted(entries), "digests": {name: value for name, value in sorted(entries.items()) if value}}, indent=1))
         replace(scratch, mark)
 
     fresh = {name for name in files if name not in old and not (target / name).exists()}  # a file that is already there may be the user's: only what we are about to create is claimed
     if fresh:
-        write_mark(set(old) | fresh)
+        write_mark({**{name: old_digests.get(name) for name in old}, **{name: new_digests[name] for name in fresh}})
     wanted = {name.lower() for name in files}  # a name that only changes case is the same file on Windows: it is not one to remove (audit 66 confirmation, Opus 1)
     try:
-        changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()], [target / name for name in old if name.lower() not in wanted],
-                                  replace, warn)
+        changed = swap_in_folders(target, [(path, target / name) for name, path in files.items()],
+                                  [target / name for name in old if name.lower() not in wanted and owned(target / name, old_digests.get(name))], replace, warn)
     except BaseException:  # also RuntimeRefused: it is raised before any write too, and what stayed behind (same bytes as ours) is claimed by the reconciliation below
         # the mark goes back to what it was minus what a finished folder already removed, plus what really got published (a folder finished before the next one failed, a file
         # that stayed because the undo could not put it back); a name that was only an intention, or a file already removed, must not stay claimed, or a file the user puts
         # there later would be removed by a restore (audit 66, Codex 3, and the final confirmation 1)
-        def same(path, other):
+        def claim(name):
+            """The digest the file has if it is still the builder's (None: an old mark with no digest), False when it is not there, not a file, held, or somebody else's."""
+            path = target / name
             try:
-                return path.is_file() and same_bytes(path, other)
+                if not path.is_file():
+                    return False
+                current = digest(path)
             except OSError:  # held by somebody: it is not claimed
                 return False
+            if name in old:
+                return current if old_digests.get(name) is None or current in (old_digests.get(name), new_digests.get(name)) else False
+            return current if name in fresh and current == new_digests.get(name) else False
 
-        keep = {name for name in old if (target / name).exists()} | {name for name, path in files.items() if name in fresh and same(target / name, path)}
-        with contextlib.suppress(OSError):  # the original error is the one that matters
+        keep = {}
+        for name in sorted(set(old) | fresh):
+            claimed = claim(name)
+            if claimed is not False:
+                keep[name] = claimed
+        try:  # the original error is the one that matters
             if keep:
                 write_mark(keep)
             else:
                 mark.unlink(missing_ok=True)
+        except OSError:  # the reduced mark cannot be written either: fail closed, nothing stays claimed (audit 66 final: Opus 3)
+            with contextlib.suppress(OSError):
+                mark.unlink(missing_ok=True)
         raise
-    if sorted(files) != sorted(old):
+    if sorted(files) != sorted(old) or any(old_digests.get(name) != value for name, value in new_digests.items()):
         try:
-            write_mark(files)
+            write_mark(new_digests)
         except OSError:
             with contextlib.suppress(OSError):  # fail closed: a mark that still names files this bundle removed would let a restore take what the user puts there (audit 66 final, Codex 1 B)
                 mark.unlink(missing_ok=True)
@@ -1492,7 +1542,7 @@ def shared_mesh_keys(root):
         return {}
     for folder in folders:
         try:
-            keys = {mesh.key for mesh in sidecar.unpack((folder / "u2r_gen9_vertices.bin").read_bytes())}
+            keys = sidecar.read_keys((folder / "u2r_gen9_vertices.bin").read_bytes())
         except (OSError, ValueError):
             continue
         for key in keys:
@@ -1507,10 +1557,47 @@ def m2_keys_off(root):
         text = (Path(root) / "VToonTrace.ini").read_text(encoding="latin-1")
     except OSError:
         return []
-    return [key for key in ("u2r_host", "m2_morph") if re.search(rf"(?mi)^\s*{key}\s*=\s*0\s*(?:;.*)?$", text)]
+    section = re.search(r"(?ims)^\s*\[Global\]\s*$(.*?)(?=^\s*\[|\Z)", text)  # the plugin reads the keys from [Global] only
+    body = section.group(1) if section else ""
+    return [key for key in ("u2r_host", "m2_morph") if re.search(rf"(?mi)^\s*{key}\s*=\s*0\s*(?:;.*)?$", body)]
 
 
-def publish_bundles(root, entries, replace=os.replace, warn=None):
+def key_notes(root, entries):
+    """What to tell about mesh keys and the M2 after the bundles are published (the texts are for the builder's console, not for `warn`, whose text is about a copy that
+    could not be deleted): the keys that two installed bundles share; the meshes of a package without a sidecar that carry the key of an installed bundle (the plugin
+    writes the vertices of the bundle over them); VToonTrace.ini with the M2 off for avatars converted for it."""
+    notes = []
+    sidecar = sidecar_module()
+    for key, peds in sorted(shared_mesh_keys(root).items()):
+        notes.append(f"the mesh {key[0]}/{key[1]}/{key[2]} is in the Animator bundle of {', '.join(peds)}: the plugin cannot tell them apart and leaves it unposed; convert them again")
+    installed = {}
+    try:
+        folders = sorted(path for path in (Path(root) / BUNDLE_DIR).iterdir() if path.is_dir() and not path.is_symlink())
+    except OSError:
+        folders = []
+    for folder in folders:
+        try:
+            for key in sidecar.read_keys((folder / "u2r_gen9_vertices.bin").read_bytes()):
+                installed.setdefault(key, []).append(folder.name)
+        except (OSError, ValueError):
+            continue
+    for ped, package in entries:
+        source = bundle_source(package)
+        if source is not None and (source / "u2r_gen9_vertices.bin").is_file():
+            continue  # it has its own sidecar: the check above covers it
+        for key in sorted(sidecar.package_keys(package)):
+            others = [name for name in installed.get(key, []) if name != ped]
+            if others:
+                notes.append(f"the mesh {key[0]}/{key[1]}/{key[2]} of {ped} (no Animator sidecar) has the key of the bundle of {', '.join(others)}: the plugin would write that avatar's vertices over it; "
+                             f"convert {ped} again")
+    off = m2_keys_off(root)
+    posed = [ped for ped, folder in entries if bundle_source(folder) is not None and (bundle_source(folder) / "u2r_gen9_vertices.bin").is_file()]
+    if off and posed:
+        notes.append(f"VToonTrace.ini: {' and '.join(off)} = 0, but {', '.join(posed)} was converted for the M2 (every part kept, posed by the plugin): set it to 1, or convert again with U2R_RUNTIME_POSE=0")
+    return notes
+
+
+def publish_bundles(root, entries, replace=os.replace, warn=None, notes=None):
     """The bundle of every avatar of `entries` ((ped, package folder) pairs) that has one; each avatar on its own, so one that fails does not stop the
     others. Returns ({peds changed}, [(name, error)]): an avatar without its bundle still plays, only the Animator is missing, so this never fails the build."""
     changed, problems = [], []
@@ -1525,17 +1612,12 @@ def publish_bundles(root, entries, replace=os.replace, warn=None):
                 changed.append(ped)
         except (OSError, ValueError, RuntimeRefused) as failure:
             problems.append((f"{BUNDLE_DIR}/{ped}", str(failure)))
-    if warn:  # a mesh key two installed avatars share is written for neither: the builder pads them apart, so this only happens with avatars converted apart from each other
+    if notes:  # about the keys and the ini: never worth a failed build
         try:
-            shared = shared_mesh_keys(root)
-        except Exception:  # a word about the avatars is never worth a failed build
-            shared = {}
-        for key, peds in sorted(shared.items()):
-            warn(BUNDLE_DIR, f"the mesh {key[0]}/{key[1]}/{key[2]} is in the Animator bundle of {', '.join(peds)}: the plugin cannot tell them apart and leaves it unposed; convert them again")
-        off = m2_keys_off(root)
-        posed = [ped for ped, folder in entries if bundle_source(folder) is not None and (bundle_source(folder) / "u2r_gen9_vertices.bin").is_file()]
-        if off and posed:  # converted for the M2 and the plugin is told not to run it: the parts that should be hidden are drawn
-            warn("VToonTrace.ini", f"{' and '.join(off)} = 0, but {', '.join(posed)} was converted for the M2 (every part kept, posed by the plugin): set it to 1, or convert again with U2R_RUNTIME_POSE=0")
+            for text in key_notes(root, entries):
+                notes(text)
+        except Exception:
+            pass
     return changed, problems
 
 
@@ -1553,17 +1635,22 @@ def remove_bundles(root, peds, replace=os.replace, warn=None):
         names = read_bundle_mark(target)
         if not names:
             continue
+        digests = read_bundle_digests(target)
+        names = [name for name in names if owned(target / name, digests.get(name))]  # what the user put there since is not the builder's: it stays
         try:
             swap_in_folders(target, [], [target / name for name in names], replace, warn)
         except BaseException:
             # the folders that finished did remove their files: the mark names only what is still there, or a file the user puts in the place of a removed one would be taken by
             # the next restore (audit 66 final, Codex 1 A)
             keep = [name for name in names if (target / name).exists()]
-            with contextlib.suppress(OSError):
+            try:
                 if keep:
-                    write_fresh_text(beside(target / BUNDLE_MARK, ".new"), json.dumps({"files": sorted(keep)}, indent=1))
+                    write_fresh_text(beside(target / BUNDLE_MARK, ".new"), json.dumps({"files": sorted(keep), "digests": {name: digests[name] for name in sorted(keep) if name in digests}}, indent=1))
                     replace(beside(target / BUNDLE_MARK, ".new"), target / BUNDLE_MARK)
                 else:
+                    (target / BUNDLE_MARK).unlink(missing_ok=True)
+            except OSError:  # the reduced mark cannot be written either: fail closed, nothing stays claimed (audit 66 final: Opus 3)
+                with contextlib.suppress(OSError):
                     (target / BUNDLE_MARK).unlink(missing_ok=True)
             raise
         (target / BUNDLE_MARK).unlink(missing_ok=True)

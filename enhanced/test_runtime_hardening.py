@@ -729,10 +729,28 @@ class FingerprintMigrationTest(unittest.TestCase):
         self.package()
         self.write("5_rpf_package/animator_runtime/animator_manifest.json", "{}")
         with_files = sync.package_fingerprint(self.avatar)
-        with patch.object(Path, "rglob", side_effect=OSError("locked")):
+        with patch.object(sync.os, "walk", side_effect=OSError("locked")):
             unreadable = sync.package_fingerprint(self.avatar)
         self.assertNotEqual(unreadable, with_files)
         self.assertNotEqual(unreadable, sync.package_fingerprint(self.avatar, with_animator=False).replace(sync.OLD_FINGERPRINT_VERSION, sync.FINGERPRINT_VERSION))
+
+    def test_folder_that_fails_to_list_raises_instead_of_looking_empty(self):
+        # audit 66 final (Codex 4, third round): Path.rglob swallows the error of one subfolder; the walk must say it
+        root = self.avatar / "5_rpf_package" / "animator_runtime"
+        (root / "audio").mkdir(parents=True)
+        (root / "audio" / "hit.wav").write_bytes(b"sound")
+        (root / "animator_manifest.json").write_text("{}")
+        real = os.scandir
+
+        def deny(path=None):
+            if str(path).endswith("audio"):
+                raise PermissionError("denied")
+            return real(path)
+
+        with patch("os.scandir", deny):
+            with self.assertRaises(OSError):
+                sync.walk_files(root)
+        self.assertEqual(sorted(path.name for path in sync.walk_files(root)), ["animator_manifest.json", "hit.wav"])
 
     def test_fingerprint_hashes_big_files_in_blocks_with_the_same_digest(self):
         self.package()
@@ -771,10 +789,11 @@ class SharedMeshKeysTest(unittest.TestCase):
     def test_install_says_which_avatars_share_the_key(self):
         self.install("ig_molly", [(57999, 100)])
         self.install("ig_patricia", [(57999, 100)])
-        heard = []
-        sync.publish_bundles(self.root, [], warn=lambda name, text: heard.append((name, text)))
+        heard, warned = [], []
+        sync.publish_bundles(self.root, [], warn=lambda name, text: warned.append(text), notes=heard.append)
         self.assertEqual(len(heard), 1)
-        self.assertIn("ig_molly, ig_patricia", heard[0][1])
+        self.assertIn("ig_molly, ig_patricia", heard[0])
+        self.assertEqual(warned, [])  # `warn` is the one that says "delete the old copy by hand": it never hears of keys or of the M2 (audit 66 final, Opus 2)
 
     def test_install_says_when_the_ini_turns_the_m2_off_for_avatars_converted_for_the_m2(self):
         sidecar = sync.sidecar_module()
@@ -784,16 +803,44 @@ class SharedMeshKeysTest(unittest.TestCase):
         (runtime / "animator_manifest.json").write_text("{}")
         (runtime / "u2r_gen9_vertices.bin").write_bytes(sidecar.pack([sidecar.SidecarMesh(1, 72, [0], bytes(72))]))
         (self.root / "VToonTrace.ini").write_text("[Global]\nu2r_host = 0\nm2_morph = 0 ; the old default\nm2_cloth = 1\n")
-        heard = []
-        sync.publish_bundles(self.root, [("ig_molly", package)], warn=lambda name, text: heard.append((name, text)))
-        words = [text for name, text in heard if name == "VToonTrace.ini"]
+        heard, warned = [], []
+        sync.publish_bundles(self.root, [("ig_molly", package)], warn=lambda name, text: warned.append(text), notes=heard.append)
+        words = [text for text in heard if text.startswith("VToonTrace.ini")]
         self.assertEqual(len(words), 1)
         self.assertIn("u2r_host and m2_morph = 0", words[0])
         self.assertIn("U2R_RUNTIME_POSE=0", words[0])
+        self.assertEqual(warned, [])
         (self.root / "VToonTrace.ini").write_text("[Global]\nu2r_host = 1\nm2_morph = 1\n")
         heard.clear()
-        sync.publish_bundles(self.root, [("ig_molly", package)], warn=lambda name, text: heard.append((name, text)))
-        self.assertEqual([name for name, _text in heard if name == "VToonTrace.ini"], [])  # both on: nothing to say
+        sync.publish_bundles(self.root, [("ig_molly", package)], warn=lambda name, text: warned.append(text), notes=heard.append)
+        self.assertEqual([text for text in heard if text.startswith("VToonTrace.ini")], [])  # both on: nothing to say
+
+    def test_package_without_any_sidecar_that_carries_the_key_of_the_installed_bundle_is_named(self):
+        # audit 66 final (Opus 1, third round): the plugin cannot see a mesh of an avatar with no sidecar, and writes the vertices of the bundle over it
+        self.install("ig_patricia", [(57999, 100)])
+        package = self.root / "package_molly"
+        (package / "5_rpf_package").mkdir(parents=True)
+        (package / "5_rpf_package" / "mesh_keys.txt").write_text("57999 72 7200\n3 72 216\n")
+        heard = []
+        sync.publish_bundles(self.root, [("ig_molly", package)], notes=heard.append)
+        self.assertEqual(len(heard), 1)
+        self.assertIn("ig_molly (no Animator sidecar)", heard[0])
+        self.assertIn("ig_patricia", heard[0])
+        self.assertIn("57999/72/7200", heard[0])
+
+    def test_package_whose_keys_are_only_in_its_draw_filter_is_named_too(self):
+        self.install("ig_patricia", [(57999, 100)])
+        package = self.root / "package_molly"
+        (package / "5_rpf_package").mkdir(parents=True)
+        (package / "5_rpf_package" / "VToonTrace.txt").write_text(GOOD.replace("7116 72 7200", "57999 72 7200").replace("7116\n", "57999\n"))
+        heard = []
+        sync.publish_bundles(self.root, [("ig_molly", package)], notes=heard.append)
+        self.assertEqual(len(heard), 1)
+        self.assertIn("57999/72/7200", heard[0])
+
+    def test_the_installer_hands_the_notes_to_the_console_and_not_to_the_cleanup_warning(self):
+        text = (Path(__file__).resolve().parent / "replace_avatar.py").read_text(encoding="utf-8")
+        self.assertIn('notes=lambda text: print(f"[Animator] {text}", flush=True))', text)
 
     def test_reader_of_the_sidecar_is_found_when_nothing_imported_the_module_before(self):
         # the builder reaches publish_bundles with the reader not imported yet: its dataclass needs the module to be in sys.modules (found by the suite, not by the unit test)
@@ -803,6 +850,12 @@ class SharedMeshKeysTest(unittest.TestCase):
             sys.modules.pop("u2r_gen9_sidecar", None)
             self.assertEqual(sorted(sum(sync.shared_mesh_keys(self.root).values(), [])), ["ig_molly", "ig_patricia"])
             self.assertIn("u2r_gen9_sidecar", sys.modules)
+
+    def test_keys_of_the_ini_that_belong_to_another_section_do_not_count(self):
+        (self.root / "VToonTrace.ini").write_text("[Other]\nm2_morph = 0\nu2r_host = 0\n[Global]\nm2_morph = 1\nu2r_host = 1\n")
+        self.assertEqual(sync.m2_keys_off(self.root), [])
+        (self.root / "VToonTrace.ini").write_text("[Other]\nm2_morph = 1\n[Global]\nm2_morph = 0\n")
+        self.assertEqual(sync.m2_keys_off(self.root), ["m2_morph"])
 
     def test_no_shared_key_no_word(self):
         self.install("ig_molly", [(1, 1)])
