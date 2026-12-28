@@ -646,6 +646,7 @@ namespace Vrc2Gtav.Editor
             string dir = Path.Combine(Path.GetDirectoryName(Application.dataPath) ?? string.Empty, "Temp", "Vrc2GtavNdmfBake");
             string json = Path.Combine(dir, source.name.Replace('/', '_').Replace('\\', '_') + ".json");
             if (!run) return json; // the window builds the command on every repaint: only Start really bakes
+            Vrc2GtavMarshmallowInit.PrepareSource(source); // Marshmallow PB of the avatar of the user (Undo step, scene marked as changed)
             bool ok;
             string message;
             try
@@ -692,6 +693,7 @@ namespace Vrc2Gtav.Editor
             clone.SetActive(true);  // as on a VRChat upload; an Animator on an inactive copy moves nothing
             try
             {
+                Vrc2GtavMarshmallowInit.PrepareClone(clone); // a Marshmallow PB component nobody opened would stop NDMF
                 foreach (Component comp in clone.GetComponentsInChildren<Component>(true))
                 {
                     string ns = comp != null ? comp.GetType().Namespace : null;
