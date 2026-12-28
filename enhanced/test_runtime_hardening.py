@@ -385,16 +385,16 @@ class FormatTest(unittest.TestCase):
         sync.parse_draw_filter("12\n24\nvtoon-forward\n24 64 1280\n12 72 720\n")
 
     def test_the_limits_of_the_plugin_are_these_numbers(self):
-        """The limits are written here as numbers, not taken from the constants they test: 63 index counts, 256 geometries, 16 avatars."""
-        counts = "\n".join(str(number) for number in range(1, 64)) + "\nvtoon-forward\n1 72 72\n"
-        sync.merge_draw_filters([counts])  # 63 fit
+        """The limits are written here as numbers, not taken from the constants they test: 255 index counts, 1024 geometries, 16 avatars."""
+        counts = "\n".join(str(number) for number in range(1, 256)) + "\nvtoon-forward\n1 72 72\n"
+        sync.merge_draw_filters([counts])  # 255 fit
         with self.assertRaises(sync.RuntimeRefused):
-            sync.merge_draw_filters([counts.replace("\nvtoon-forward", "\n64\nvtoon-forward")])  # 64 do not
+            sync.merge_draw_filters([counts.replace("\nvtoon-forward", "\n256\nvtoon-forward")])  # 256 do not
         rows = lambda amount: "1\nvtoon-forward\n" + "\n".join(f"1 72 {72 * (index + 1)}" for index in range(amount)) + "\n"
-        sync.merge_draw_filters([rows(256)])
+        sync.merge_draw_filters([rows(1024)])
         with self.assertRaises(sync.RuntimeRefused):
-            sync.merge_draw_filters([rows(257)])
-        self.assertEqual((sync.MAX_COUNTS, sync.MAX_GEOMETRIES, sync.MAX_AVATARS), (63, 256, 16))
+            sync.merge_draw_filters([rows(1025)])
+        self.assertEqual((sync.MAX_COUNTS, sync.MAX_GEOMETRIES, sync.MAX_AVATARS), (255, 1024, 16))
 
     def test_manifest_that_is_not_object_is_refused_not_traceback(self):
         plugins = self.root / "plugins"

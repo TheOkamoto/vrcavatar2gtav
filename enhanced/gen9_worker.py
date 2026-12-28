@@ -174,6 +174,16 @@ def rebind(path: Path, new_position: dict, total: int, old_names: list) -> int:
     return moved
 
 
+def body_relative_path(job: dict) -> str:
+    ped = job["ped"]
+    if job.get("body_rel"):
+        return str(job["body_rel"])
+    body = job.get("body_name") or "uppr_000_u.ydd"
+    if job.get("flat") or body.lower() == f"{ped}.ydd".lower():
+        return body
+    return f"{ped}/{body}"
+
+
 def blank_main(job: dict) -> None:
     """Use each ped's converted blanks for higher-priority DLC slots, keeping torso drawables and atlases."""
     import re
@@ -184,11 +194,25 @@ def blank_main(job: dict) -> None:
     for rel in job["files"]:
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        ped = Path(rel).parts[0]
+        rel_parts = Path(rel).parts
+        flat_hit = len(rel_parts) == 1
+        ped = target.stem if flat_hit else rel_parts[0]
         entry = job["dummies"][ped]
         suffix = target.suffix.lower()
         name = target.name
-        if upper_body.match(name) and entry.get("body"):
+        if flat_hit or entry.get("flat"):
+            if suffix == ".ydd" and entry.get("body"):
+                shutil.copyfile(Path(entry["body"]), target)
+                kept += 1
+            elif suffix == ".ytd" and entry.get("atlas"):
+                shutil.copyfile(Path(entry["atlas"]), target)
+                kept += 1
+            elif suffix == ".yft" and entry.get("fragment"):
+                shutil.copyfile(Path(entry["fragment"]), target)
+                kept += 1
+            else:
+                raise SystemExit(f"{rel}: missing converted flat replacement for {ped}")
+        elif upper_body.match(name) and entry.get("body"):
             src = Path(entry["body"])
             copy_with_key(src, target, drawable_key(src))
             kept += 1
@@ -210,6 +234,8 @@ def main(job_path: str) -> None:
     if job.get("blank"):
         return blank_main(job)
     ped, out = job["ped"], Path(job["out"])
+    body_rel = body_relative_path(job)
+    flat_ped = bool(job.get("flat")) or ("/" not in body_rel and "\\" not in body_rel)
     enhanced = Path(job["enhanced_dir"])
     sources = {rel: Path(source) for rel, source in job["sources"].items()}
     # A rebuild into the same work folder finds the previous conversion here; conversion is nondeterministic, so
@@ -239,7 +265,7 @@ def main(job_path: str) -> None:
             shutil.copyfile(sources[rel], out / rel)
         else:
             convert(sources[rel], out / rel)
-        if rel.lower() == f"{ped}/{job.get('body_name') or 'uppr_000_u.ydd'}".lower():
+        if rel.lower() == body_rel.lower():
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from animator_gen9 import apply_startup_pose
             if apply_startup_pose(gen9, out / rel, sources[rel], ped):  # only a sidecar written NOW is refreshed: an older one was deleted
@@ -266,19 +292,23 @@ def main(job_path: str) -> None:
         for runtime_folder in sorted(runtime_folders):
             refresh_runtime_sidecar(gen9, sorted(out.rglob("*.ydd")), runtime_folder, ped)
 
-    keys = {rel: drawable_key(out / rel) for rel in first_with.values() if rel.lower().endswith(".ydd")}
-    for rel, original in alias.items():
-        if original in keys:
-            copy_with_key(out / original, out / rel, keys[original])
-        else:
+    if flat_ped:
+        for rel, original in alias.items():
             shutil.copyfile(out / original, out / rel)
-    for rel, old_key in keys.items():
-        if joaat(Path(rel).stem) != old_key:
-            copy_with_key(out / rel, out / rel, old_key)
+    else:
+        keys = {rel: drawable_key(out / rel) for rel in first_with.values() if rel.lower().endswith(".ydd")}
+        for rel, original in alias.items():
+            if original in keys:
+                copy_with_key(out / original, out / rel, keys[original])
+            else:
+                shutil.copyfile(out / original, out / rel)
+        for rel, old_key in keys.items():
+            if joaat(Path(rel).stem) != old_key:
+                copy_with_key(out / rel, out / rel, old_key)
 
     for path in sorted(out.rglob("*.ydd")):
         check = gen9.DrawableDictionary.import_rsc(str(path)).result
-        if job.get("draw_filter") and path == out / ped / (job.get("body_name") or "uppr_000_u.ydd"):
+        if job.get("draw_filter") and path == out / body_rel:
             # Recompute from final Gen9 buffers. Animator and Blender can change
             # vertex counts even when index counts and materials stay identical.
             from vtoon.vtoon_geometry import geometry, write_filter
@@ -288,7 +318,10 @@ def main(job_path: str) -> None:
                 write_filter(geometry(check), output, "vtoon-forward")
             except ValueError as error:
                 print(f"[VToon] {ped}: {error}", flush=True)
-        assert drawable_key(path) == joaat(path.stem), f"{path.name}: wrong drawable key"
+        if flat_ped:
+            assert check.drawables, f"{path.name}: empty drawable dictionary"
+        else:
+            assert drawable_key(path) == joaat(path.stem), f"{path.name}: wrong drawable key"
         for drawable in check.drawables.values():
             direct = total <= DIRECT_LIMIT
             assert (drawable.skeleton is None) == direct, f"{path.name}: unexpected embedded skeleton state"

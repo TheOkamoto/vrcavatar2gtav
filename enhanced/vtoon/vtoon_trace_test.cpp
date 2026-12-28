@@ -163,6 +163,39 @@ static bool CheckListState() {
     return seenTargets == 1 && moved && kept;
 }
 
+// Verify the expanded draw filter tables (255 counts, 1024 geometries) and O(1) hash lookup.
+static bool CheckFilterTables() {
+    using namespace vtoon_live;
+    if (kMaxCounts != 256u || kMaxGeometries != 1024u) return false;
+    ResetFilterTables();
+    for (UINT idx = 0u; idx < 255u; ++idx) counts[countSize++] = 1000u + idx * 3u;
+    for (UINT idx = 0u; idx < kMaxGeometries; ++idx) {
+        const UINT countVal = counts[idx % 255u];
+        const UINT stride = (idx & 1u) ? 64u : 72u;
+        const UINT bytes = stride * (100u + idx);
+        geometry[geometryCount++] = {countVal, stride, bytes};
+    }
+    BuildFilterTables();
+    if (countTableBuilt != 255u || geometryTableBuilt != kMaxGeometries) return false;
+    if (HasCount(0u) || HasCount(999u) || HasCount(1001u) || HasCount(999999u)) return false;
+    for (UINT idx = 0u; idx < 255u; ++idx) {
+        if (!HasCount(1000u + idx * 3u)) return false;
+    }
+    for (UINT idx = 0u; idx < kMaxGeometries; ++idx) {
+        const UINT countVal = counts[idx % 255u];
+        const UINT stride = (idx & 1u) ? 64u : 72u;
+        const UINT bytes = stride * (100u + idx);
+        const Stats draw{nullptr, nullptr, 5u, stride, bytes, true};
+        if (!MatchesMesh(draw, countVal)) return false;
+        const Stats wrongStride{nullptr, nullptr, 5u, stride == 64u ? 72u : 64u, bytes, true};
+        const Stats wrongBytes{nullptr, nullptr, 5u, stride, bytes + stride, true};
+        if (MatchesMesh(wrongStride, countVal) || MatchesMesh(wrongBytes, countVal) || MatchesMesh(draw, 0u)) return false;
+    }
+    ResetFilterTables();
+    std::puts("PASS draw filter tables: 255 counts and 1024 geometries with hash lookup");
+    return true;
+}
+
 int main() {
     using namespace vtoon_live;
     using vtoon_gen9::Opacity;
@@ -516,6 +549,7 @@ int main() {
         std::puts("PASS WARP bump map mip-chain, upload and TBN input detection");
     }
     counts[countSize++] = 12345;
+    BuildFilterTables();
     if (!Start(device.Get())) return 2;
     if (FAILED(list->Close()) || FAILED(list->Reset(allocator.Get(), nullptr))) return 6;
     list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
@@ -534,5 +568,6 @@ int main() {
     if (hits != 1 || anyDraw.load()) return 4;
     std::puts("PASS WARP draw filter and duplicate suppression");
     if (!CheckFurPipelines(device.Get())) return 90;
+    if (!CheckFilterTables()) return 100;
     return 0;
 }

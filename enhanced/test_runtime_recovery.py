@@ -418,7 +418,7 @@ class InstallFixture(RecoveryFixture):
         enter(patch.object(replacement, "avatar_inputs", lambda ped, packages=None, atlas_slot=None: {}))
         enter(patch.object(replacement, "replacement_sources", lambda *args, **kwargs: {}))
         enter(patch.object(replacement, "body_name", lambda ped, packages=None: "uppr_000_u.ydd"))
-        enter(patch.object(replacement, "atlas_name", lambda ped, files=None: "a.ytd"))
+        enter(patch.object(replacement, "atlas_name", lambda ped, files=None, packages=None: "a.ytd"))
         enter(patch.object(replacement, "rage", lambda *args: None))
         enter(patch.object(replacement, "build_dummy_texture", lambda target: None))
         enter(patch.object(replacement, "build_rpf7_open_streaming", lambda output, folder: None))

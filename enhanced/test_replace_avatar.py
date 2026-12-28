@@ -256,6 +256,158 @@ class EnhancedInputsTest(unittest.TestCase):
             ("dummy.ydd", "hair_004_u.ydd", "key:dummy.ydd"),
         ])
 
+        # Override plano de componentped (ig_tanisha em mpPatchesNG) copia .ydd/.ytd/.yft direto, sem copy_with_key.
+        flat_ydd = dummy_dir / "ig_tanisha.ydd"
+        flat_ytd = dummy_dir / "ig_tanisha.ytd"
+        flat_yft = dummy_dir / "ig_tanisha.yft"
+        flat_ydd.write_bytes(b"FLAT_YDD")
+        flat_ytd.write_bytes(b"FLAT_YTD")
+        flat_yft.write_bytes(b"FLAT_YFT")
+        flat_out = self.root / "dlc_flat_out"
+        flat_job = {
+            "out": str(flat_out),
+            "files": ["ig_tanisha.ydd", "ig_tanisha.ytd", "ig_tanisha.yft"],
+            "dummies": {
+                "ig_tanisha": {
+                    "body": str(flat_ydd),
+                    "atlas": str(flat_ytd),
+                    "fragment": str(flat_yft),
+                    "flat": True,
+                }
+            },
+        }
+        with patch.object(gen9_worker, "copy_with_key", side_effect=AssertionError("nao deve re-chavear componentped")), \
+             contextlib.redirect_stdout(StringIO()):
+            gen9_worker.blank_main(flat_job)
+        self.assertEqual((flat_out / "ig_tanisha.ydd").read_bytes(), b"FLAT_YDD")
+        self.assertEqual((flat_out / "ig_tanisha.ytd").read_bytes(), b"FLAT_YTD")
+        self.assertEqual((flat_out / "ig_tanisha.yft").read_bytes(), b"FLAT_YFT")
+
+    def test_cutscene_ped_is_grouped_into_cutspeds_and_dry_run_works(self):
+        # Versão de cutscene (cs_lamardavis) vai para x64g.rpf/levels/gta5/generic/cutspeds.rpf.
+        ped = "cs_lamardavis"
+        package = self.root / "npcs" / ped / "5_rpf_package"
+        package.mkdir(parents=True)
+        (package / f"{ped}.yft").touch()
+        (package / "uppr_000_u.ydd").touch()
+        atlas = self.root / "npcs" / ped / "3_textures_gtav" / f"{ped}_atlas.ytd"
+        atlas.parent.mkdir(parents=True)
+        atlas.touch()
+        self.assertEqual(replacement.group_peds([ped]), {("x64g.rpf", "levels/gta5/generic/cutspeds.rpf"): [ped]})
+
+        def fake_extract(command, option, destination, archive, pattern):
+            if pattern == "levels/gta5/generic/cutspeds.rpf":
+                self.assertEqual(archive, self.game / "x64g.rpf")
+                return
+            (destination / ped).mkdir(parents=True, exist_ok=True)
+            (destination / f"{ped}.yft").touch()
+            for name in ("uppr_000_u.ydd", "uppr_diff_000_a_uni.ytd", "head_000_r.ydd"):
+                (destination / ped / name).touch()
+
+        output = StringIO()
+        with patch.object(replacement, "rage", fake_extract), contextlib.redirect_stdout(output):
+            self.assertEqual(replacement.replace([ped], dry=True), 0)
+        self.assertIn("cs_lamardavis/uppr_000_u.ydd <- uppr_000_u.ydd", output.getvalue())
+        self.assertIn("cs_lamardavis/head_000_r.ydd <- head_000_r.ydd", output.getvalue())
+
+    def test_componentped_single_piece_layout_and_group_routing(self):
+        # Peds de peça única (ig_maude, ig_tanisha, ig_chef) usam componentpeds_ig.rpf e arquivos planos sem subpasta.
+        ped = "ig_maude"
+        package = self.root / "npcs" / ped / "5_rpf_package"
+        package.mkdir(parents=True)
+        (package / f"{ped}.yft").touch()
+        (package / f"{ped}.ydd").touch()
+        atlas = self.root / "npcs" / ped / "3_textures_gtav" / f"{ped}_atlas.ytd"
+        atlas.parent.mkdir(parents=True)
+        atlas.touch()
+        self.assertTrue(replacement.is_component_ped(ped))
+        self.assertEqual(replacement.body_name(ped), "ig_maude.ydd")
+        self.assertEqual(replacement.group_peds([ped]), {("x64e.rpf", "models/cdimages/componentpeds_ig.rpf"): [ped]})
+
+        game_files = self.root / "component_files"
+        game_files.mkdir()
+        for name in ("ig_maude.yft", "ig_maude.ydd", "ig_maude.ytd", "ig_maude.ymt"):
+            (game_files / name).touch()
+        self.assertEqual(replacement.atlas_name(ped, game_files), "ig_maude.ytd")
+        sources = replacement.replacement_sources(
+            ped, game_files, {".ydd": self.root / "dummy.ydd", ".ytd": self.root / "dummy.ytd"}
+        )
+        self.assertEqual(sources, {
+            "ig_maude.yft": package / "ig_maude.yft",
+            "ig_maude.ydd": package / "ig_maude.ydd",
+            "ig_maude.ytd": atlas,
+        })
+
+        patterns_seen = []
+
+        def fake_extract(command, option, destination, archive, pattern):
+            patterns_seen.append(pattern)
+            if pattern == "models/cdimages/componentpeds_ig.rpf":
+                return
+            destination.mkdir(parents=True, exist_ok=True)
+            for name in ("ig_maude.yft", "ig_maude.ydd", "ig_maude.ytd", "ig_maude.ymt"):
+                (destination / name).touch()
+
+        output = StringIO()
+        with patch.object(replacement, "rage", fake_extract), contextlib.redirect_stdout(output):
+            self.assertEqual(replacement.replace([ped], dry=True), 0)
+        self.assertIn("ig_maude.ydd <- ig_maude.ydd", output.getvalue())
+        self.assertIn("ig_maude.ytd <- ig_maude_atlas.ytd", output.getvalue())
+        self.assertNotIn("ig_maude/*", patterns_seen)
+
+    def test_streamed_and_componentped_coexist_in_same_outer_archive_batch_and_restore(self):
+        # Um mesmo lote com ig_denise (streamed) e ig_maude (componentpeds) mantém os dois arquivos aninhados em x64e.rpf.
+        for ped, is_flat in (("ig_denise", False), ("ig_maude", True)):
+            package = self.root / "npcs" / ped / "5_rpf_package"
+            package.mkdir(parents=True)
+            (package / f"{ped}.yft").touch()
+            (package / (f"{ped}.ydd" if is_flat else "uppr_000_u.ydd")).touch()
+            atlas = self.root / "npcs" / ped / "3_textures_gtav" / f"{ped}_atlas.ytd"
+            atlas.parent.mkdir(parents=True)
+            atlas.touch()
+
+        groups = replacement.group_peds(["ig_denise", "ig_maude"])
+        self.assertEqual(groups, {
+            ("x64e.rpf", "models/cdimages/streamedpeds_ig.rpf"): ["ig_denise"],
+            ("x64e.rpf", "models/cdimages/componentpeds_ig.rpf"): ["ig_maude"],
+        })
+
+        # No restore combinado, ambos os RPFs aninhados de x64e.rpf precisam ser extraídos e reempacotados sem um sobrescrever o outro.
+        (self.game / "mods").mkdir(parents=True, exist_ok=True)
+        (self.game / "mods" / "x64e.rpf").write_bytes(b"MOD")
+        (self.game / "x64e.rpf").write_bytes(b"VANILLA")
+        restored_nested = []
+
+        def fake_rage(*args):
+            if len(args) >= 5 and args[0] == "extract" and args[3] == self.game / "x64e.rpf":
+                restored_nested.append(args[4])
+                target = Path(args[2]) / args[4]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+            elif len(args) >= 4 and args[0] == "extract":
+                destination = Path(args[2])
+                destination.mkdir(parents=True, exist_ok=True)
+                if args[3] == self.game / "mods" / "x64e.rpf":
+                    for nested_name in ("models/cdimages/streamedpeds_ig.rpf", "models/cdimages/componentpeds_ig.rpf"):
+                        nested_file = destination / nested_name
+                        nested_file.parent.mkdir(parents=True, exist_ok=True)
+                        nested_file.touch()
+
+        with patch.object(replacement, "check_game_closed"), \
+             patch.object(replacement, "find_dlc_overrides", return_value={}), \
+             patch.object(replacement, "check_room_for_batch"), \
+             patch.object(replacement, "check_room_before_writing"), \
+             patch.object(replacement, "save_backups"), \
+             patch.object(replacement, "rage", fake_rage), \
+             patch.object(replacement, "build_rpf7_open_streaming", lambda output, folder: Path(output).write_bytes(b"PACKED")), \
+             patch.object(replacement, "runtime_after_restore", return_value=0), \
+             contextlib.redirect_stdout(StringIO()):
+            self.assertEqual(replacement.restore_peds(False, "ig_denise,ig_maude", False), 0)
+        self.assertEqual(sorted(restored_nested), [
+            "models/cdimages/componentpeds_ig.rpf",
+            "models/cdimages/streamedpeds_ig.rpf",
+        ])
+
 
 class ReinstallTemplateTest(unittest.TestCase):
     def test_reinstall_converts_from_the_games_own_files(self):

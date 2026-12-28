@@ -1,6 +1,7 @@
 """Bake the current Michael fixture into the Gen9 shader without a runtime INI dependency."""
 import argparse
 import configparser
+import hashlib
 import json
 import math
 import struct
@@ -8,6 +9,15 @@ import zlib
 from pathlib import Path
 
 from PIL import Image
+
+
+def character_key(ped_name):
+    """Base character key: ig_X, cs_X and csb_X of the same character share one key (and one VToon bank)."""
+    low = str(ped_name or "").strip().lower()
+    for prefix in ("ig_", "csb_", "cs_"):
+        if low.startswith(prefix):
+            return low[len(prefix):]
+    return low
 
 
 def literal(values):
@@ -234,7 +244,8 @@ def resolve_bump2nd_path(package, ini, char_section="Char_1"):
     return None
 
 
-def write_normal_bin(output_path, ped, manifest):
+def normal_blob(ped, manifest):
+    """Bytes of one character's VToon main normal map (neutral 4x4 when flat or disabled)."""
     bump_val = float(manifest.get("shader_bumpiness", 0.0) or 0.0)
     normal_path = resolve_normal_path(ped, manifest)
     if normal_path and bump_val > 0.01 and is_non_flat_normal(normal_path):
@@ -243,14 +254,17 @@ def write_normal_bin(output_path, ped, manifest):
             if rgba.width > 1024 or rgba.height > 1024:
                 scale_dim = min(rgba.width, 1024)
                 rgba = rgba.resize((scale_dim, scale_dim), Image.Resampling.LANCZOS)
-            payload = struct.pack("<II", rgba.width, rgba.height) + rgba.tobytes()
-            output_path.write_bytes(payload)
-            return
+            return struct.pack("<II", rgba.width, rgba.height) + rgba.tobytes()
     neutral = bytes((128, 128, 255, 255)) * 16
-    output_path.write_bytes(struct.pack("<II", 4, 4) + neutral)
+    return struct.pack("<II", 4, 4) + neutral
 
 
-def write_bump2nd_bin(output_path, package, ini, char_section="Char_1"):
+def write_normal_bin(output_path, ped, manifest):
+    output_path.write_bytes(normal_blob(ped, manifest))
+
+
+def bump2nd_blob(package, ini, char_section="Char_1"):
+    """Bytes of one character's VToon secondary normal strip (neutral 4x4 single slice when absent)."""
     strip_path = resolve_bump2nd_path(package, ini, char_section)
     if strip_path:
         with Image.open(strip_path) as strip_img:
@@ -261,10 +275,12 @@ def write_bump2nd_bin(output_path, package, ini, char_section="Char_1"):
                 slice_count = min(rgba.height // slice_size, 255)
                 if slice_count >= 2:
                     cropped = rgba.crop((0, 0, slice_size, slice_size * slice_count))
-                    payload = struct.pack("<II", slice_size, slice_count) + cropped.tobytes()
-                    output_path.write_bytes(payload)
-                    return
-    output_path.write_bytes(struct.pack("<II", 4, 1) + bytes(4 * 4 * 4))
+                    return struct.pack("<II", slice_size, slice_count) + cropped.tobytes()
+    return struct.pack("<II", 4, 1) + bytes(4 * 4 * 4)
+
+
+def write_bump2nd_bin(output_path, package, ini, char_section="Char_1"):
+    output_path.write_bytes(bump2nd_blob(package, ini, char_section))
 
 
 MAX_EMISSION_EFFECTS = 8  # kMaxVToonEmisAnim in the Legacy
@@ -296,12 +312,8 @@ def read_emission_effects(ini, char_section="Char_1"):
     return effects
 
 
-def write_emission_bin(output_path, package, ini, char_section="Char_1"):
-    """Blinking / scrolling emission of one character: header, the numbers of every effect, then the strip slices.
-
-    Layout (little endian): u32 effects, u32 slices, u32 slice size, u32 reserved; 8 x 16 float32 effect numbers; RGBA8
-    slices stacked top to bottom (slice 0: R = effect number + 1, G = blend mask; 1..N: the emission maps).
-    No effect, or a strip that does not fit, writes the 16 byte header with zeros."""
+def emission_blob(package, ini, char_section="Char_1"):
+    """Blinking / scrolling emission bytes of one character (16 zero bytes when disabled or invalid)."""
     effects = read_emission_effects(ini, char_section)
     strip_path = resolve_emission_path(package, ini, char_section)
     if effects and strip_path:
@@ -314,10 +326,17 @@ def write_emission_bin(output_path, package, ini, char_section="Char_1"):
                 numbers = [value for effect in effects for value in effect]
                 numbers += [0.0] * (MAX_EMISSION_EFFECTS * EMISSION_FLOATS - len(numbers))
                 payload = struct.pack("<IIII", len(effects), slices, slice_size, 0)
-                payload += struct.pack(f"<{MAX_EMISSION_EFFECTS * EMISSION_FLOATS}f", *numbers) + rgba.tobytes()
-                output_path.write_bytes(payload)
-                return
-    output_path.write_bytes(struct.pack("<IIII", 0, 0, 0, 0))
+                return payload + struct.pack(f"<{MAX_EMISSION_EFFECTS * EMISSION_FLOATS}f", *numbers) + rgba.tobytes()
+    return struct.pack("<IIII", 0, 0, 0, 0)
+
+
+def write_emission_bin(output_path, package, ini, char_section="Char_1"):
+    """Blinking / scrolling emission of one character: header, the numbers of every effect, then the strip slices.
+
+    Layout (little endian): u32 effects, u32 slices, u32 slice size, u32 reserved; 8 x 16 float32 effect numbers; RGBA8
+    slices stacked top to bottom (slice 0: R = effect number + 1, G = blend mask; 1..N: the emission maps).
+    No effect, or a strip that does not fit, writes the 16 byte header with zeros."""
+    output_path.write_bytes(emission_blob(package, ini, char_section))
 
 
 def materials_without_second_shadow_alpha(ini_path, char_id):
@@ -409,13 +428,87 @@ MAX_PROFILE_BANKS = 16
 DATA_FILES = ("vtoon_panels.bin", "vtoon_normal.bin", "vtoon_bump2nd.bin", "vtoon_emission.bin")
 
 
-def check_char_ids(char_ids):
-    """The ids the game tags avatars with are 1..31 (the Legacy range): 0 would match every untagged ped, a repeat hides the second bank."""
+def panel_bank_digest(package_dir, resolved_ped):
+    """SHA-256 of the normalized LUT, shadow and matcap panels of one bank (independent of ped filename)."""
+    panels = Path(package_dir) / "vtoon_profiles"
+    hasher = hashlib.sha256()
+    for kind, size in (("lut", (1536, 512)), ("shadow", (2048, 2048)), ("matcap", (1024, 512))):
+        if kind == "shadow":
+            rgba = shadow_image(panels, resolved_ped, size)
+            if rgba.size != size:
+                raise ValueError(f"{kind}: expected {size}, got {rgba.size}")
+            hasher.update(rgba.tobytes())
+            continue
+        with Image.open(panels / f"vtoon_{kind}_{resolved_ped}.png") as img:
+            rgba = img.convert("RGBA")
+            if kind == "lut":
+                rgba = full_lut_bank(rgba)
+            elif kind == "matcap":
+                rgba = full_matcap_bank(rgba)
+            if rgba.size != size:
+                raise ValueError(f"{kind}: expected {size}, got {img.size}")
+            hasher.update(rgba.tobytes())
+    return hasher.hexdigest()
+
+
+def check_char_ids(char_ids, ped_names=None):
+    """The ids the game tags avatars with are 1..31 (the Legacy range): 0 would match every untagged ped.
+    When `ped_names` is given, variants of the same character (ig_X and cs_X) may share one id; different characters may not."""
     for char_id in char_ids:
         if not 1 <= char_id <= 31:
             raise ValueError(f"character id {char_id} is outside 1..31")
-    if len(set(char_ids)) != len(char_ids):
-        raise ValueError(f"two avatars share a character id: {char_ids}")
+    if ped_names is None:
+        if len(set(char_ids)) != len(char_ids):
+            raise ValueError(f"two avatars share a character id: {char_ids}")
+        return
+    if len(ped_names) != len(char_ids):
+        raise ValueError("ped_names length does not match char_ids")
+    owners = {}
+    for ped_name, char_id in zip(ped_names, char_ids):
+        base_key = character_key(ped_name)
+        previous = owners.get(char_id)
+        if previous is not None and previous[0] != base_key:
+            raise ValueError(f"different characters share character id {char_id}: {previous[1]} and {ped_name}")
+        owners[char_id] = (base_key, ped_name)
+
+
+def bank_signature(block):
+    """Canonical digest of every VToon value and map that goes into one runtime bank (independent of ped filename)."""
+    return {
+        "global_lighting": (block["light0_values"], block["light1_values"]),
+        "material_presets": block["preset_values"],
+        "main_bump": float(block["main_bump"]),
+        "has_bump2nd": int(block["has_bump2nd"]),
+        "panels": panel_bank_digest(block["package"], block["ped_name"]),
+        "normal": hashlib.sha256(normal_blob(block["ped"], block["manifest"])).hexdigest(),
+        "bump2nd": hashlib.sha256(bump2nd_blob(block["package"], block["ini"], block["char_section"])).hexdigest(),
+        "emission": hashlib.sha256(emission_blob(block["package"], block["ini"], block["char_section"])).hexdigest(),
+        "fur": hashlib.sha256(fur_slices(fur_strip_path(block["package"], block["ped_name"]))[0]).hexdigest(),
+    }
+
+
+def deduplicate_bank_blocks(blocks):
+    """Keep one bank block per distinct character id (the first one). Different characters sharing an id, or variants of
+    the same character whose VToon profile/panel data disagree, are refused with ValueError."""
+    check_char_ids([int(blk["char_id"]) for blk in blocks], [blk["ped_name"] for blk in blocks])
+    unique, kept_by_id, sig_by_id = [], {}, {}
+    for blk in blocks:
+        char_id = int(blk["char_id"])
+        if char_id not in kept_by_id:
+            kept_by_id[char_id] = blk
+            unique.append(blk)
+            continue
+        first = kept_by_id[char_id]
+        if char_id not in sig_by_id:
+            sig_by_id[char_id] = bank_signature(first)
+        other_sig = bank_signature(blk)
+        diff = [part for part, value in sig_by_id[char_id].items() if other_sig[part] != value]
+        if diff:
+            raise ValueError(
+                f"{first['ped_name']} and {blk['ped_name']} share character id {char_id} "
+                f"but have different VToon data ({', '.join(diff)}); rebuild both from the same avatar"
+            )
+    return unique
 
 
 # VToonTrace_fur.bin: the lilToon Fur parameter and noise slices of every avatar that has them (vtoon_fur.py writes one strip PNG per avatar).
@@ -536,7 +629,7 @@ if __name__ == "__main__":
     args = cli.parse_args()
     resolved_ped = args.ped_name.strip()
     if not resolved_ped:
-        if args.ped.name.startswith("player_") or args.ped.name.startswith("ig_") or args.ped.name.startswith("u_"):
+        if args.ped.name.startswith(("player_", "ig_", "cs_", "csb_", "u_")):
             resolved_ped = args.ped.name
         else:
             resolved_ped = "player_zero"
@@ -546,28 +639,18 @@ if __name__ == "__main__":
             raise ValueError(f"--extra-ped expects <path>::<ped_name>, got {spec!r}")
         raw_path, raw_name = spec.rsplit("::", 1)
         entries.append((Path(raw_path), raw_name.strip()))
-    if len(entries) > MAX_PROFILE_BANKS:
-        raise ValueError(f"1 to {MAX_PROFILE_BANKS} avatars per build, got {len(entries)}")
-    blocks = [_emit_char_block(ped, name) for ped, name in entries]
+    blocks = deduplicate_bank_blocks([_emit_char_block(ped, name) for ped, name in entries])
+    if not 1 <= len(blocks) <= MAX_PROFILE_BANKS:
+        raise ValueError(f"1 to {MAX_PROFILE_BANKS} distinct character banks per build, got {len(blocks)}")
     check_char_ids([int(blk["char_id"]) for blk in blocks])  # before any output file is touched
     # vtoon_lit.hlsl (a development preview mode) still bakes the first avatar; the shipped passes read vtoon_profiles.bin at run time
     args.output.write_text(generate(entries[0][0], entries[0][1]), encoding="utf-8")
     with args.output.with_name("vtoon_panels.bin").open("wb") as output:
         for blk in blocks:
             _append_panel_bank(output, blk["package"], blk["ped_name"])
-    normal_blobs, bump2nd_blobs, emission_blobs = [], [], []
-    for idx, blk in enumerate(blocks):
-        tmp_norm = args.output.with_name(f"_norm_{idx}.tmp")
-        tmp_b2 = args.output.with_name(f"_b2_{idx}.tmp")
-        tmp_emis = args.output.with_name(f"_emis_{idx}.tmp")
-        write_normal_bin(tmp_norm, blk["ped"], blk["manifest"])
-        write_bump2nd_bin(tmp_b2, blk["package"], blk["ini"], blk["char_section"])
-        write_emission_bin(tmp_emis, blk["package"], blk["ini"], blk["char_section"])
-        normal_blobs.append(tmp_norm.read_bytes())
-        bump2nd_blobs.append(tmp_b2.read_bytes())
-        emission_blobs.append(tmp_emis.read_bytes())
-        for tmp in (tmp_norm, tmp_b2, tmp_emis):
-            tmp.unlink(missing_ok=True)
+    normal_blobs = [normal_blob(blk["ped"], blk["manifest"]) for blk in blocks]
+    bump2nd_blobs = [bump2nd_blob(blk["package"], blk["ini"], blk["char_section"]) for blk in blocks]
+    emission_blobs = [emission_blob(blk["package"], blk["ini"], blk["char_section"]) for blk in blocks]
     _write_vmc2_container(args.output.with_name("vtoon_normal.bin"), normal_blobs)
     _write_vmc2_container(args.output.with_name("vtoon_bump2nd.bin"), bump2nd_blobs)
     _write_vmc2_container(args.output.with_name("vtoon_emission.bin"), emission_blobs)

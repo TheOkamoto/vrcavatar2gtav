@@ -46,8 +46,8 @@ PLUGINS = ("VToonTrace.asi", "GTAVPhysBones.asi")
 PLUGIN_BUILDERS = {"VToonTrace.asi": "enhanced\\vtoon\\build_trace.bat", "GTAVPhysBones.asi": "enhanced\\asi\\build_physbones.bat"}
 PROTAGONISTS = ("player_zero", "player_one", "player_two")  # Michael, Franklin, Trevor
 MAX_AVATARS = 16  # banks of the profile data (vtoon_gen9_profiles.MAX_PROFILE_BANKS)
-MAX_COUNTS = 63  # the plugin keeps 64 numbers and reads the trace mode right after them
-MAX_GEOMETRIES = 256
+MAX_COUNTS = 255  # the plugin keeps 256 numbers and reads the trace mode right after them
+MAX_GEOMETRIES = 1024
 # The format of VToonTrace_profiles.bin as the plugin checks it (ParseProfiles in vtoon_bump_gen9.hpp); the tests tie these numbers to the
 # generator and to that header, so a format change cannot go unnoticed here.
 PROFILE_MAGIC = 0x31445056  # "VPD1"
@@ -255,10 +255,43 @@ def same_package(folder, recorded):
     return recorded in (legacy_fingerprint(folder), middle_fingerprint(folder))
 
 
+def character_key(ped):
+    """Base character key: ig_X, cs_X and csb_X of the same character share one VToon bank."""
+    low = str(ped or "").strip().lower()
+    for prefix in ("ig_", "csb_", "cs_"):
+        if low.startswith(prefix):
+            return low[len(prefix):]
+    return low
+
+
+def check_ped_char_ids(ids):
+    """Validate {ped: char_id}: each id in 1..31, shared ids allowed only for variants of the same character (ig_X / cs_X)."""
+    owners = {}
+    for ped, char_id in ids.items():
+        if not (isinstance(char_id, int) and not isinstance(char_id, bool) and CHAR_ID_RANGE.start <= char_id < CHAR_ID_RANGE.stop):
+            raise RuntimeRefused("runtime_invalid", reason=f"character id {char_id} is outside 1..31")
+        base_key = character_key(ped)
+        previous = owners.get(char_id)
+        if previous is not None and previous[0] != base_key:
+            raise RuntimeRefused("runtime_invalid", reason=f"different characters share character id {char_id}: {previous[1]} and {ped}")
+        owners[char_id] = (base_key, ped)
+
+
+def bank_entries(entries, ids):
+    """One representative (ped, folder) per distinct character id, keeping the first entry for each shared bank."""
+    chosen, seen = [], set()
+    for ped, folder in entries:
+        char_id = ids[ped]
+        if char_id not in seen:
+            seen.add(char_id)
+            chosen.append((ped, folder))
+    return chosen
+
+
 def entry_char_ids(entries):
-    """{ped: character id} of the profile section each package was built with; a duplicated or invalid id is refused."""
+    """{ped: character id} of the profile section each package was built with; variants of the same character may share an id when their VToon data match."""
     profiles = profile_module()
-    found = {}
+    found, folders = {}, {}
     for ped, folder in entries:
         try:
             package = profiles.profile_folder(Path(folder))
@@ -266,11 +299,18 @@ def entry_char_ids(entries):
             with (package / "GTAVVToon.ini").open(encoding="utf-8-sig") as stream:
                 ini.read_file(stream)
             found[ped] = profiles.resolve_char_section(ini, ped)[1]
+            folders[ped] = Path(folder)
         except (FileNotFoundError, ValueError, configparser.Error, OSError) as problem:
             raise RuntimeRefused("runtime_invalid", reason=f"{ped}: {problem}")
     try:
-        profiles.check_char_ids(list(found.values()))
-    except ValueError as problem:
+        profiles.check_char_ids(list(found.values()), list(found.keys()))
+        by_id = {}
+        for ped, char_id in found.items():
+            by_id.setdefault(char_id, []).append(ped)
+        for shared_peds in by_id.values():
+            if len(shared_peds) > 1:
+                profiles.deduplicate_bank_blocks([profiles._emit_char_block(folders[ped], ped) for ped in shared_peds])
+    except (FileNotFoundError, ValueError, configparser.Error, OSError) as problem:
         raise RuntimeRefused("runtime_invalid", reason=str(problem))
     return found
 
@@ -472,7 +512,7 @@ def merge_draw_filters(texts, names=None):
     """The draw filter of the avatars together: every triangle count, the trace mode, every geometry (`count stride bytes`).
 
     Each filter is judged alone first (`parse_draw_filter`: a filter the plugin would refuse disables the VToon of every avatar). The plugin
-    keeps 64 numbers and 256 geometries: more than that is refused here (it would read a number as the trace mode and draw no VToon)."""
+    keeps 256 numbers and 1024 geometries: more than that is refused here (it would read a number as the trace mode and draw no VToon)."""
     counts, geometries, modes = set(), set(), set()
     for index, text in enumerate(texts):
         part_counts, mode, part_geometries = parse_draw_filter(text, names[index] if names else f"draw filter {index + 1}")
@@ -675,9 +715,13 @@ def validate(root, entries, ids_of=None, dropping=(), known_ids=None, filters=Tr
     installed (or will be) and must have a usable package; raises RuntimeRefused with the reason.
 
     `filters` is False before the conversion of a build: the draw filter is made by the conversion, so it cannot be judged yet."""
-    if not 1 <= len(entries) <= MAX_AVATARS:
-        raise RuntimeRefused("runtime_invalid", reason=f"{len(entries)} avatars (the data files hold 1 to {MAX_AVATARS})")
+    if not entries:
+        raise RuntimeRefused("runtime_invalid", reason=f"0 avatars (the data files hold 1 to {MAX_AVATARS} banks)")
     ids = (ids_of or entry_char_ids)(entries)  # looked up when called: a test can stand in for it
+    check_ped_char_ids(ids)
+    banks = len(set(ids.values()))
+    if not 1 <= banks <= MAX_AVATARS:
+        raise RuntimeRefused("runtime_invalid", reason=f"{banks} character banks (the data files hold 1 to {MAX_AVATARS})")
     check_covered(root, [ped for ped, _folder in entries], ids, dropping, known_ids)
     drawing, chains, _views = read_package_texts(entries, filters)
     if filters:
@@ -1243,7 +1287,7 @@ def prepare(root, entries, plugin_dir, generate=generate_data, ids_of=None, drop
     try:
         folder = Path(scratch.name)
         (folder / OWNER_MARK).write_text(str(os.getpid()), encoding="utf8")
-        outputs = dict(generate(entries, folder))
+        outputs = dict(generate(bank_entries(entries, ids), folder))
         check_generated(outputs, ids)
         filters, chains, views = read_package_texts(entries)
         removals, encodings = [], {"VToonTrace.ini": "latin-1"}

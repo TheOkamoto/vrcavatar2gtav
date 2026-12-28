@@ -53,8 +53,6 @@ inline TargetsFn originalTargets{};
 inline VertexFn originalVertex{};
 inline CreateFn originalCreate{};
 inline std::atomic<bool> enabled{};
-inline UINT counts[64]{};
-inline UINT countSize{};
 struct Stats {
     List* list{};
     State* state{};
@@ -113,19 +111,7 @@ struct Pipeline {
     const char* origin{};
     uintptr_t root{};
 };
-// Strict per-package geometry match, in addition to shader, MRT and atlas checks.
-struct Geometry {
-    UINT indices{}, stride{}, bytes{};
-};
-inline Geometry geometry[256]{};
-inline UINT geometryCount{};
-inline bool MatchesMesh(const Stats& draw, UINT indices) {
-    for (UINT i=0; i<geometryCount; ++i) {
-        const auto& mesh = geometry[i];
-        if (indices == mesh.indices && draw.stride == mesh.stride && draw.bytes == mesh.bytes) return true;
-    }
-    return false;
-}
+#include "vtoon_filter_table.hpp"
 enum class Gen9Pass { Other, Opaque, Alpha };
 inline Gen9Pass PassFor(const Pipeline& p, const Stats& draw, UINT instances) {
     if (instances != 1 || !draw.depth || draw.targets != 5 || p.count != 5 ||
@@ -678,42 +664,40 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
             if (const auto* curD = Current(list))
                 vtoon_gen9::ObserveDeferredCandidate(curD->state, indices, instances, curD->targets, curD->depth, curD->viewport, true);
         }
-        for (UINT idx = 0; idx < countSize; ++idx) {
-            if (indices != counts[idx]) continue;
-            const auto* current = Current(list);
-            if (!current) break;
-            const auto& info = *current;
-            preview = PreviewFor(info, indices, instances);
-            source = info.state;
-            if (preview && preview->extended) {
-                if (info.viewport) materialViewport.store(info.viewport,std::memory_order_relaxed);
-                tables = info.tables;
-                if (!tables.Complete(reinterpret_cast<ID3D12RootSignature*>(preview->pipeline->root)) ||
-                    !vtoon_gen9::frame.load() ||
-                    (!cbProbeEnabled && (!vtoon_gen9::masks ||
-                        !vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire) ||
-                        !vtoon_gen9::bumpMaps.mainNormal || !vtoon_gen9::bumpMaps.bumpSecond || !vtoon_gen9::profileBuffer)) ||
-                    (cbProbeEnabled && !vtoon_gen9::cbProbe.gpuBuffer)) {
-                    missedTables.fetch_add(1,std::memory_order_relaxed);
-                    preview = nullptr;
+        if (HasCount(indices)) {
+            if (const auto* current = Current(list)) {
+                const auto& info = *current;
+                preview = PreviewFor(info, indices, instances);
+                source = info.state;
+                if (preview && preview->extended) {
+                    if (info.viewport) materialViewport.store(info.viewport,std::memory_order_relaxed);
+                    tables = info.tables;
+                    if (!tables.Complete(reinterpret_cast<ID3D12RootSignature*>(preview->pipeline->root)) ||
+                        !vtoon_gen9::frame.load() ||
+                        (!cbProbeEnabled && (!vtoon_gen9::masks ||
+                            !vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire) ||
+                            !vtoon_gen9::bumpMaps.mainNormal || !vtoon_gen9::bumpMaps.bumpSecond || !vtoon_gen9::profileBuffer)) ||
+                        (cbProbeEnabled && !vtoon_gen9::cbProbe.gpuBuffer)) {
+                        missedTables.fetch_add(1,std::memory_order_relaxed);
+                        preview = nullptr;
+                    }
+                }
+                const auto key = (reinterpret_cast<uintptr_t>(info.state) >> 5) ^ (indices * 131u) ^ info.targets ^ (info.bytes >> 3);
+                for (UINT probe = 0; probe < 16; ++probe) {
+                    auto& slot = samples[(key + probe) % _countof(samples)];
+                    unsigned available = slot.ready.load();
+                    if (available == 0 && slot.ready.compare_exchange_strong(available, 1)) {
+                        slot.data = info;
+                        slot.indices = indices;
+                        slot.instances = instances;
+                        slot.ready.store(2);
+                        break;
+                    }
+                    if (available >= 2 && slot.indices == indices && slot.data.state == info.state &&
+                        slot.data.targets == info.targets && slot.data.bytes == info.bytes &&
+                        slot.data.stride == info.stride) break;
                 }
             }
-            const auto key = (reinterpret_cast<uintptr_t>(info.state) >> 5) ^ (indices * 131u) ^ info.targets ^ (info.bytes >> 3);
-            for (UINT probe = 0; probe < 16; ++probe) {
-                auto& slot = samples[(key + probe) % _countof(samples)];
-                unsigned available = slot.ready.load();
-                if (available == 0 && slot.ready.compare_exchange_strong(available, 1)) {
-                    slot.data = info;
-                    slot.indices = indices;
-                    slot.instances = instances;
-                    slot.ready.store(2);
-                    break;
-                }
-                if (available >= 2 && slot.indices == indices && slot.data.state == info.state &&
-                    slot.data.targets == info.targets && slot.data.bytes == info.bytes &&
-                    slot.data.stride == info.stride) break;
-            }
-            break;
         }
     }
     if (preview && preview->forward && !cbProbeEnabled)

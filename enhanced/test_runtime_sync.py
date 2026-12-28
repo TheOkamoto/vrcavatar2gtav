@@ -140,12 +140,31 @@ class MergeTest(unittest.TestCase):
         self.assertIn("vtoon-forward", sync.merge_draw_filters([at_the_limit]))  # the limit itself fits
 
     def test_two_filters_that_fit_alone_but_not_together_are_refused(self):
-        first = "\n".join(str(number) for number in range(1, 41)) + "\nvtoon-forward\n5 72 7200\n"
-        second = "\n".join(str(number) for number in range(100, 140)) + "\nvtoon-forward\n100 72 7200\n"
+        half_over = sync.MAX_COUNTS // 2 + 1
+        first = "\n".join(str(number) for number in range(1, half_over + 1)) + "\nvtoon-forward\n5 72 7200\n"
+        second = "\n".join(str(number) for number in range(1000, 1000 + half_over)) + "\nvtoon-forward\n1000 72 7200\n"
         sync.merge_draw_filters([first])
         sync.merge_draw_filters([second])
         with self.assertRaises(sync.RuntimeRefused):
             sync.merge_draw_filters([first, second])
+
+    def test_draw_filters_accept_twenty_two_peds_and_deduplicate_identical_rows(self):
+        # 22 peds with 302 distinct geometries and 45 distinct index counts must fit after raising the plugin limits,
+        # and identical rows from two peds sharing the exact same geometry key must collapse to one row.
+        ped_filters = []
+        for ped_index in range(22):
+            base_count = 1000 + ped_index * 10
+            extra_count = 2000 + ped_index * 10
+            row_total = 14 if ped_index < 16 else 13
+            ped_counts = [base_count, extra_count, 57999]
+            rows = [f"{base_count} 72 {72 * (10 + ped_index)}", f"{extra_count} 72 {72 * (50 + ped_index)}"]
+            rows += [f"57999 72 {72 * (1000 + ped_index * 20 + row_index)}" for row_index in range(row_total - 2)]
+            ped_filters.append("\n".join([*map(str, ped_counts), "vtoon-forward", *rows]) + "\n")
+        # Repeat the first two ped filters to confirm deduplication keeps exact counts.
+        merged = sync.merge_draw_filters([*ped_filters, ped_filters[0], ped_filters[1]]).splitlines()
+        mode_index = merged.index("vtoon-forward")
+        self.assertEqual(mode_index, 45)
+        self.assertEqual(len(merged) - mode_index - 1, 302)
 
     def test_physbones_join_renumbers_and_lists_the_peds(self):
         merged = sync.merge_physbones([PHYSBONES_ONE, PHYSBONES_TWO])
@@ -589,6 +608,131 @@ class GeneratorWiringTest(unittest.TestCase):
     def test_avatar_order_is_the_game_order_then_by_name(self):
         peds = ["ig_denise", "player_two", "ig_amandatownley", "player_zero", "player_one"]
         self.assertEqual(sorted(peds, key=sync.avatar_order), ["player_zero", "player_one", "player_two", "ig_amandatownley", "ig_denise"])
+
+
+class SharedBanksSyncTest(unittest.TestCase):
+    """Testes do limite de 16 bancos por char_id distinto e compartilhamento entre variantes de jogo e cutscene."""
+
+    def setUp(self):
+        small_panels(self)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.game = self.root / "game"
+        self.plugins = self.root / "plugins"
+        self.plugins.mkdir()
+        (self.plugins / "VToonTrace.asi").write_bytes(b"ASI ONE")
+        (self.plugins / "GTAVPhysBones.asi").write_bytes(b"ASI TWO")
+
+    def make_entry(self, ped, count_value):
+        folder = self.root / "npcs" / ped
+        (folder / "5_rpf_package").mkdir(parents=True, exist_ok=True)
+        (folder / "3_textures_gtav").mkdir(exist_ok=True)
+        (folder / "3_textures_gtav" / "atlas_manifest.json").write_text("{}")
+        (folder / "5_rpf_package" / "VToonTrace.txt").write_text(
+            f"{count_value}\nvtoon-forward\n{count_value} 72 {count_value * 72}\n", "ascii"
+        )
+        (folder / "5_rpf_package" / "GTAVPhysBones.ini").write_text(
+            f"[General]\nenabled = 1\ntarget_ped_model = {ped}\nchain_count = 1\n\n[Chain_0]\nmodel = {ped}\nbone = Hair\n",
+            "utf-8",
+        )
+        (folder / "5_rpf_package" / "GTAVView.ini").write_text(f"[{ped}]\nview = 0.1, 0.2, 0.3\n", "utf-8")
+        return (ped, folder)
+
+    def test_two_peds_of_same_character_share_one_bank_and_keep_both_filters_and_chains(self):
+        # ig_amandatownley e cs_amandatownley usam o mesmo banco (char_id 6), mas ambos ficam em VToonTrace.txt, PhysBones e View.
+        entries = [self.make_entry("ig_amandatownley", 100), self.make_entry("cs_amandatownley", 200)]
+        mapping = {"ig_amandatownley": 6, "cs_amandatownley": 6}
+        generated_peds = []
+
+        def fake_gen(bank_list, scratch):
+            generated_peds.append([ped for ped, _folder in bank_list])
+            chosen_ids = [mapping[ped] for ped, _folder in bank_list]
+            blobs = make_blobs(len(chosen_ids), tag=b"shared")
+            for name, data in blobs.items():
+                (Path(scratch) / name).write_bytes(data)
+            write_profiles(Path(scratch) / "vtoon_profiles.bin", chosen_ids, blobs=blobs)
+            return {target: Path(scratch) / source for source, target in sync.DATA_FILES.items()}
+
+        sync.sync_runtime(self.game, entries, self.plugins, generate=fake_gen, ids_of=lambda items: {ped: mapping[ped] for ped, _folder in items})
+        self.assertEqual(generated_peds, [["ig_amandatownley"]])
+        self.assertEqual(sync.installed_runtime(self.game)["ids"], {6})
+        trace = (self.game / "VToonTrace.txt").read_text("ascii")
+        self.assertIn("100 72 7200", trace)
+        self.assertIn("200 72 14400", trace)
+        chains = (self.game / "GTAVPhysBones.ini").read_text("utf-8")
+        self.assertIn("ig_amandatownley", chains)
+        self.assertIn("cs_amandatownley", chains)
+        view = (self.game / "GTAVView.ini").read_text("utf-8")
+        self.assertIn("[ig_amandatownley]", view)
+        self.assertIn("[cs_amandatownley]", view)
+
+        # Restaurar cs_amandatownley mantendo ig_amandatownley preserva o banco 6 e remove apenas a cutscene das cadeias/visão.
+        sync.sync_runtime(
+            self.game, entries[:1], self.plugins, generate=fake_gen,
+            ids_of=lambda items: {ped: mapping[ped] for ped, _folder in items},
+            dropping={"cs_amandatownley"}, known_ids={"ig_amandatownley": 6, "cs_amandatownley": 6},
+        )
+        self.assertEqual(sync.installed_runtime(self.game)["ids"], {6})
+        self.assertEqual(sync.installed_runtime(self.game)["models"], {"ig_amandatownley"})
+
+    def test_eighteen_peds_sharing_twelve_banks_succeed_while_seventeen_distinct_banks_fail(self):
+        # 12 personagens + 6 variantes de cutscene = 18 peds em 12 bancos devem passar; 17 bancos distintos devem falhar.
+        base_peds = [
+            "player_zero", "player_one", "player_two",
+            "ig_amandatownley", "ig_lamardavis", "ig_davenorton",
+            "ig_denise", "ig_tracydisanto", "ig_jimmydisanto",
+            "ig_maude", "ig_tanisha", "ig_chef",
+        ]
+        cutscene_peds = [
+            "cs_amandatownley", "cs_lamardavis", "cs_davenorton",
+            "cs_denise", "cs_tracydisanto", "cs_jimmydisanto",
+        ]
+        entries = [self.make_entry(ped, 1000 + index * 3) for index, ped in enumerate(base_peds + cutscene_peds)]
+        char_map = {}
+        for index, ped in enumerate(base_peds, start=1):
+            char_map[sync.character_key(ped)] = index
+        ids_map = {ped: char_map[sync.character_key(ped)] for ped, _folder in entries}
+        seen_banks = []
+
+        def fake_gen(bank_list, scratch):
+            seen_banks.append(len(bank_list))
+            chosen_ids = [ids_map[ped] for ped, _folder in bank_list]
+            blobs = make_blobs(len(chosen_ids), tag=b"eighteen")
+            for name, data in blobs.items():
+                (Path(scratch) / name).write_bytes(data)
+            write_profiles(Path(scratch) / "vtoon_profiles.bin", chosen_ids, blobs=blobs)
+            return {target: Path(scratch) / source for source, target in sync.DATA_FILES.items()}
+
+        sync.sync_runtime(self.game, entries, self.plugins, generate=fake_gen, ids_of=lambda items: {ped: ids_map[ped] for ped, _folder in items})
+        self.assertEqual(seen_banks, [12])
+        self.assertEqual(len(sync.installed_runtime(self.game)["ids"]), 12)
+
+        # Três avatares distintos continuam em três bancos distintos.
+        three_entries = entries[:3]
+        three_ids = {ped: index + 1 for index, (ped, _folder) in enumerate(three_entries)}
+        three_banks = []
+        sync.sync_runtime(
+            self.root / "game_three", three_entries, self.plugins,
+            generate=lambda bank_list, scratch: (three_banks.append(len(bank_list)) or fake_generate(bank_list, scratch)),
+            ids_of=lambda items: {ped: three_ids[ped] for ped, _folder in items},
+        )
+        self.assertEqual(three_banks, [3])
+
+        # 17 bancos distintos continuam recusados com mensagem clara.
+        too_many = [self.make_entry(f"ig_extra{index}", 5000 + index * 3) for index in range(sync.MAX_AVATARS + 1)]
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.validate(self.root / "game_limit", too_many, ids_of=lambda items: {ped: index + 1 for index, (ped, _folder) in enumerate(items)})
+        self.assertEqual(caught.exception.key, "runtime_invalid")
+        self.assertIn("17", caught.exception.values["reason"])
+
+    def test_different_characters_sharing_one_id_are_refused(self):
+        # Personagens diferentes nunca podem dividir o mesmo char_id.
+        entries = [self.make_entry("ig_denise", 300), self.make_entry("ig_molly", 400)]
+        with self.assertRaises(sync.RuntimeRefused) as caught:
+            sync.validate(self.game, entries, ids_of=lambda items: {"ig_denise": 8, "ig_molly": 8})
+        self.assertEqual(caught.exception.key, "runtime_invalid")
+        self.assertIn("different characters", caught.exception.values["reason"])
 
 
 if __name__ == "__main__":

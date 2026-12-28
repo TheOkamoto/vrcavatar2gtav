@@ -139,7 +139,7 @@ class SurvivorsTest(RecoveryFixture):
         self.patches.enter_context(patch.object(replacement, "avatar_inputs", lambda ped, packages=None, atlas_slot=None: {}))
         self.patches.enter_context(patch.object(replacement, "replacement_sources", lambda *args, **kwargs: {}))
         self.patches.enter_context(patch.object(replacement, "body_name", lambda ped, packages=None: "uppr_000_u.ydd"))
-        self.patches.enter_context(patch.object(replacement, "atlas_name", lambda ped, files=None: "a.ytd"))
+        self.patches.enter_context(patch.object(replacement, "atlas_name", lambda ped, files=None, packages=None: "a.ytd"))
         self.patches.enter_context(patch.object(replacement, "rage", lambda *args: None))
         self.patches.enter_context(patch.object(replacement, "build_dummy_texture", lambda target: None))
         self.patches.enter_context(patch.object(replacement, "find_dlc_overrides", lambda peds: {}))

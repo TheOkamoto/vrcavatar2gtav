@@ -226,6 +226,18 @@ class PrecheckTest(PlanFixture):
         peds = [f"ig_ped{index}" for index in range(sync.MAX_AVATARS + 1)]
         self.refused(replacement.precheck_runtime, None, peds, "early")
 
+    def test_early_check_counts_distinct_characters_for_cutscene_variants(self):
+        # 12 personagens + 6 versões de cutscene = 18 peds em 12 personagens distintos devem passar na checagem inicial.
+        peds = [
+            "player_zero", "player_one", "player_two",
+            "ig_amandatownley", "ig_lamardavis", "ig_davenorton",
+            "ig_denise", "ig_tracydisanto", "ig_jimmydisanto",
+            "ig_maude", "ig_tanisha", "ig_chef",
+            "cs_amandatownley", "cs_lamardavis", "cs_davenorton",
+            "cs_denise", "cs_tracydisanto", "cs_jimmydisanto",
+        ]
+        replacement.precheck_runtime(None, peds, "early")
+
     def test_clean_state_passes_and_validates_the_entries(self):
         self.make_package("player_zero")
         with patch.object(sync, "validate") as validate:
@@ -556,6 +568,36 @@ class DlcSearchTest(PlanFixture):
         first.clear()  # a caller changing the answer does not change what the next one gets
         with self.fake_run(0, stdout=line):
             self.assertTrue(replacement.find_dlc_overrides(["player_two"]))
+
+    def test_cutscene_search_scans_dlc1_and_never_matches_numbered_variant(self):
+        # Busca de cutscene também lê dlc1.rpf e nunca confunde cs_lamardavis com cs_lamardavis_02 nem ig_lamardavis.
+        dlc_one = self.game / "update" / "x64" / "dlcpacks" / "pack_cutscene" / "dlc1.rpf"
+        dlc_one.parent.mkdir(parents=True)
+        dlc_one.touch()
+        lines = "\n".join([
+            "x:dlc1.rpf:dlc1.rpf/x64/models/cdimages/patch_cutspeds.rpf/cs_lamardavis/uppr_000_u.ydd",
+            "x:dlc1.rpf:dlc1.rpf/x64/models/cdimages/patch_cutspeds.rpf/cs_lamardavis_02/uppr_000_u.ydd",
+            "x:dlc1.rpf:dlc1.rpf/x64/models/cdimages/patch_ig.rpf/ig_lamardavis/uppr_000_u.ydd",
+        ]) + "\n"
+        with self.fake_run(0, stdout=lines):
+            found = replacement.find_dlc_overrides(["cs_lamardavis"])
+        self.assertEqual(found, {dlc_one: {"x64/models/cdimages/patch_cutspeds.rpf": ["cs_lamardavis/uppr_000_u.ydd"]}})
+
+    def test_flat_componentped_search_finds_exact_files_only(self):
+        # Ped de peça única (ig_tanisha) acha só .ydd/.ytd/.yft com nome exato, ignorando .ymt, _02 e pedprops _p.
+        lines = "\n".join([
+            "x:dlc.rpf:dlc.rpf/x64/models/cdimages/mppatches.rpf/ig_tanisha.ydd",
+            "x:dlc.rpf:dlc.rpf/x64/models/cdimages/mppatches.rpf/ig_tanisha.yft",
+            "x:dlc.rpf:dlc.rpf/x64/models/cdimages/mppatches.rpf/ig_tanisha.ytd",
+            "x:dlc.rpf:dlc.rpf/x64/models/cdimages/mppatches.rpf/ig_tanisha.ymt",
+            "x:dlc.rpf:dlc.rpf/x64/models/cdimages/mppatches.rpf/ig_tanisha_02.ydd",
+            "x:dlc.rpf:dlc.rpf/x64/models/cdimages/pedprops.rpf/ig_tanisha_p.ydd",
+        ]) + "\n"
+        with self.fake_run(0, stdout=lines):
+            found = replacement.find_dlc_overrides(["ig_tanisha"])
+        self.assertEqual(found, {
+            self.pack: {"x64/models/cdimages/mppatches.rpf": ["ig_tanisha.ydd", "ig_tanisha.yft", "ig_tanisha.ytd"]}
+        })
 
 
 if __name__ == "__main__":

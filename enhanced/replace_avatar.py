@@ -61,7 +61,13 @@ MAX_ATLAS_SIDE = int(os.environ.get("VRC2GTAV_MAX_ATLAS", "4096"))
 KINDS = {
     "ig_": ("x64e.rpf", "models/cdimages/streamedpeds_ig.rpf"),
     "player_": ("x64v.rpf", "models/cdimages/streamedpeds_players.rpf"),
+    "cs_": ("x64g.rpf", "levels/gta5/generic/cutspeds.rpf"),  # the cutscene version of a character: the same avatar as the in-game one
 }
+# ped prefix -> (outer archive, nested archive holding single-piece flat componentpeds)
+COMPONENT_KINDS = {
+    "ig_": ("x64e.rpf", "models/cdimages/componentpeds_ig.rpf"),
+}
+KNOWN_COMPONENT_PEDS = frozenset({"ig_maude", "ig_tanisha", "ig_chef"})
 
 
 def message(key, **values):
@@ -90,22 +96,44 @@ def package_dir(ped: str, packages=None) -> Path:
     return packages[ped][0] if packages is not None else NPCS / ped / "5_rpf_package"
 
 
+def is_component_ped(ped: str, packages=None) -> bool:
+    """True when `ped` uses the flat componentpeds layout (<ped>.ydd/.ytd/.yft) instead of <ped>/uppr_*."""
+    folder = package_dir(ped, packages)
+    if folder.is_dir():
+        if any(UPPER_BODY.match(path.name) for path in folder.glob("uppr_*.ydd")):
+            return False
+        if (folder / f"{ped}.ydd").is_file():
+            return True
+    return ped in KNOWN_COMPONENT_PEDS
+
+
 def body_name(ped: str, packages=None) -> str:
-    """The torso drawable the avatar was built as: ig_davenorton and ig_molly use uppr_000_u, ig_amandatownley uppr_000_r. The Legacy
-    package holds exactly the primary drawable, so its name is the game's own component name for this ped."""
-    names = sorted(path.name for path in package_dir(ped, packages).glob("uppr_*.ydd") if UPPER_BODY.match(path.name))
+    """The torso drawable the avatar was built as: ig_davenorton and ig_molly use uppr_000_u, ig_amandatownley uppr_000_r,
+    and single-piece componentpeds (ig_maude, ig_tanisha, ig_chef) use <ped>.ydd."""
+    folder = package_dir(ped, packages)
+    names = sorted(path.name for path in folder.glob("uppr_*.ydd") if UPPER_BODY.match(path.name))
     if len(names) > 1:
         # a leftover drawable from another build would silently become the body (pose, draw filter and every outfit copy follow it)
         raise ValueError(f"{ped}: the package holds more than one torso drawable ({', '.join(names)}); keep only the one the builder exported")
-    return names[0] if names else BODY
+    if names:
+        return names[0]
+    if (folder / f"{ped}.ydd").is_file() or ped in KNOWN_COMPONENT_PEDS:
+        return f"{ped}.ydd"
+    return BODY
 
 
-def atlas_name(ped: str, enhanced_files: Path = None) -> str:
-    """The first torso atlas of the ped in the game (uppr_diff_000_a_uni for most, uppr_diff_000_a_whi for ig_amandatownley and ig_wade)."""
-    if enhanced_files is not None and (enhanced_files / ped).is_dir():
-        found = sorted(path.name for path in (enhanced_files / ped).glob("uppr_diff_000_a_*.ytd"))
-        if found:
-            return found[0]
+def atlas_name(ped: str, enhanced_files: Path = None, packages=None) -> str:
+    """The first torso atlas of the ped in the game (uppr_diff_000_a_uni for most, uppr_diff_000_a_whi for ig_amandatownley and ig_wade,
+    or <ped>.ytd for single-piece componentpeds)."""
+    if enhanced_files is not None:
+        if (enhanced_files / ped).is_dir():
+            found = sorted(path.name for path in (enhanced_files / ped).glob("uppr_diff_000_a_*.ytd"))
+            if found:
+                return found[0]
+        elif (enhanced_files / f"{ped}.ytd").is_file():
+            return f"{ped}.ytd"
+    if is_component_ped(ped, packages):
+        return f"{ped}.ytd"
     return ATLAS
 
 
@@ -122,6 +150,12 @@ def avatar_inputs(ped: str, packages=None, atlas_slot: str = None) -> dict:
             raise SystemExit(f"missing build input: {atlas} or {packed}")
         atlas = packed
     body = body_name(ped, packages)
+    if body.lower() == f"{ped}.ydd".lower():
+        return {
+            f"{ped}.yft": package / f"{ped}.yft",
+            f"{ped}.ydd": package / body,
+            atlas_slot or f"{ped}.ytd": atlas,
+        }
     return {
         f"{ped}.yft": package / f"{ped}.yft",
         f"{ped}/{body}": package / body,
@@ -131,11 +165,13 @@ def avatar_inputs(ped: str, packages=None, atlas_slot: str = None) -> dict:
 
 def replacement_sources(ped: str, enhanced_files: Path, dummies: dict, packages=None) -> dict:
     """Only replace slots present in the Enhanced archive. Preserve metadata and cloth."""
-    body, atlas_slot = body_name(ped, packages), atlas_name(ped, enhanced_files)
+    body, atlas_slot = body_name(ped, packages), atlas_name(ped, enhanced_files, packages)
     sources = avatar_inputs(ped, packages, atlas_slot)
     for rel in sources:
         if not (enhanced_files / rel).is_file():
             raise SystemExit(f"missing Enhanced slot: {rel}")
+    if body.lower() == f"{ped}.ydd".lower():
+        return sources
     for component in sorted((enhanced_files / ped).iterdir()):
         suffix = component.suffix.lower()
         if not (suffix in dummies and component.is_file()):
@@ -161,41 +197,67 @@ def run_worker(job: dict) -> None:
 _dlc_cache = {}  # the overrides of one operation: the search runs the RAGE over every pack, the early check and the build share it
 
 
-def find_dlc_overrides(peds: list) -> dict:
-    """Online DLC packs hold their own copies of some ped files (Trevor's head is in mpPatchesNG) and win over the base archive.
-    Returns {dlc.rpf path: {nested archive: [ped file path inside it]}}. A search the RAGE could not make is an error, not "no overrides"."""
-    packs = sorted((ENHANCED / "update" / "x64" / "dlcpacks").glob("*/dlc.rpf"))
-    key = (str(ENHANCED), str(RAGE), tuple(sorted(peds)), tuple((str(pack), pack.stat().st_size, pack.stat().st_mtime_ns) for pack in packs))
+def find_dlc_overrides(peds: list, packages=None) -> dict:
+    """Online DLC packs hold their own copies of some ped files (Trevor's head and ig_tanisha are in mpPatchesNG; some packs use dlc1.rpf)
+    and win over the base archive. Returns {dlc*.rpf path: {nested archive: [ped file path inside it]}}. A search the RAGE could not make is
+    an error, not "no overrides"."""
+    packs = sorted((ENHANCED / "update" / "x64" / "dlcpacks").glob("*/dlc*.rpf"))
+    ped_modes = tuple(sorted((ped, is_component_ped(ped, packages)) for ped in peds))
+    key = (str(ENHANCED), str(RAGE), ped_modes, tuple((str(pack), pack.stat().st_size, pack.stat().st_mtime_ns) for pack in packs))
     if key not in _dlc_cache:
         found: dict = {}
         env = dict(os.environ, RAGE_NO_UPDATE_CHECK="1")
         for dlc in packs:
+            marker = f"{dlc.name}:{dlc.name}/"
             for ped in peds:
-                result = subprocess.run([str(RAGE), "--exe", str(ENHANCED_EXE), "search", str(dlc), f"{ped}/"],
+                flat = is_component_ped(ped, packages)
+                pattern = f"{ped}.*" if flat else f"{ped}/"
+                result = subprocess.run([str(RAGE), "--exe", str(ENHANCED_EXE), "search", str(dlc), pattern],
                                         env=env, capture_output=True, text=True, errors="replace")
                 if result.returncode != 0:  # no match is code 0; a pack the RAGE cannot read is not
                     print(message("dlc_search_failed", path=dlc, ped=ped, error=(result.stderr or result.stdout).strip()[:300]), flush=True)
                     raise SystemExit(1)
                 for line in result.stdout.splitlines():
-                    inside = line.split("dlc.rpf:dlc.rpf/", 1)
-                    if len(inside) != 2 or f"/{ped}/" not in inside[1] or not inside[1].lower().endswith((".ydd", ".ytd")):
+                    inside = line.split(marker, 1)
+                    if len(inside) != 2:
                         continue
-                    nested, _, rel = inside[1].partition(f".rpf/{ped}/")
-                    found.setdefault(dlc, {}).setdefault(nested + ".rpf", []).append(f"{ped}/{rel}")
+                    entry_path = inside[1].strip()
+                    if flat:
+                        nested_base, sep, rel = entry_path.rpartition(".rpf/")
+                        if not sep or "/" in rel:
+                            continue
+                        lower_nested = nested_base.lower()
+                        if "pedprops" in lower_nested or "/anim/" in lower_nested or "/audio/" in lower_nested:
+                            continue
+                        rel_path = Path(rel)
+                        if rel_path.stem.lower() != ped.lower() or rel_path.suffix.lower() not in (".ydd", ".ytd", ".yft"):
+                            continue
+                        bucket = found.setdefault(dlc, {}).setdefault(nested_base + ".rpf", [])
+                        if rel not in bucket:
+                            bucket.append(rel)
+                    else:
+                        if f"/{ped}/" not in entry_path or not entry_path.lower().endswith((".ydd", ".ytd")):
+                            continue
+                        nested, _, rel = entry_path.partition(f".rpf/{ped}/")
+                        bucket = found.setdefault(dlc, {}).setdefault(nested + ".rpf", [])
+                        item = f"{ped}/{rel}"
+                        if item not in bucket:
+                            bucket.append(item)
         _dlc_cache[key] = found
     return {dlc: {nested: list(files) for nested, files in nested_map.items()} for dlc, nested_map in _dlc_cache[key].items()}
 
 
 def build_dlc_packs(peds: list, samples: dict, report=say, overrides=None, low=88.0, high=92.0) -> list:
-    """Builds, in the work folder, mods/update/x64/dlcpacks/<pack>/dlc.rpf for every pack that overrides one of the peds, with those files
-    emptied. Nothing is written to the game folder: returns [(target, folder to pack, work folder)] for `publish_dlc_packs`."""
+    """Builds, in the work folder, mods/update/x64/dlcpacks/<pack>/dlc*.rpf for every pack that overrides one of the peds, with those files
+    updated or emptied. Nothing is written to the game folder: returns [(target, folder to pack, work folder)] for `publish_dlc_packs`."""
     if overrides is None:
         overrides = find_dlc_overrides(peds)
     built = []
     for index, (dlc, nested_map) in enumerate(overrides.items()):
         pack = dlc.parent.name
         report(low + (high - low) * index / len(overrides), f"{pack}: " + message("dlc", count=sum(map(len, nested_map.values()))))
-        work = WORK / f"dlc_{pack}"
+        work_name = f"dlc_{pack}" if dlc.name.lower() == "dlc.rpf" else f"dlc_{pack}_{dlc.stem}"
+        work = WORK / work_name
         shutil.rmtree(work, ignore_errors=True)
         outer_dir = work / "outer"
         existing = MODS / dlc.relative_to(ENHANCED)
@@ -205,14 +267,14 @@ def build_dlc_packs(peds: list, samples: dict, report=say, overrides=None, low=8
             nested_dir = work / "nested"
             rage("extract", "-o", nested_dir, nested_file)
             blank = work / "blank"
-            job = {"ped": f"dlc_{pack}", "blank": True, "out": str(blank), "files": files,
+            job = {"ped": work_name, "blank": True, "out": str(blank), "files": files,
                    "dummies": samples}
             run_worker(job)
             for rel in files:
                 shutil.copyfile(blank / rel, nested_dir / rel)
             build_rpf7_open_streaming(nested_file, nested_dir)
             shutil.rmtree(nested_dir, ignore_errors=True)
-        built.append((MODS / "update" / "x64" / "dlcpacks" / pack / "dlc.rpf", outer_dir, work))
+        built.append((MODS / dlc.relative_to(ENHANCED), outer_dir, work))
     return built
 
 
@@ -1121,8 +1183,12 @@ def precheck_runtime(packages, batch, stage="final"):
         runtime_sync.check_no_leftovers(root)
         if stage == "early":
             names = set(recorded) | set(batch)
-            if len(names) > runtime_sync.MAX_AVATARS:
-                raise runtime_sync.RuntimeRefused("runtime_invalid", reason=f"{len(names)} avatars (the data files hold 1 to {runtime_sync.MAX_AVATARS})")
+            characters = {runtime_sync.character_key(ped) for ped in names}
+            if len(characters) > runtime_sync.MAX_AVATARS:
+                raise runtime_sync.RuntimeRefused(
+                    "runtime_invalid",
+                    reason=f"{len(characters)} distinct characters ({len(names)} peds; the data files hold 1 to {runtime_sync.MAX_AVATARS} banks)",
+                )
             runtime_sync.check_covered(root, names, known_ids=known, dropping=leaving)
             check_banks_early(root, batch, known, leaving, entries)
         elif entries:
@@ -1389,7 +1455,7 @@ def early_preflight(options, peds):
         say(0.6, message("preflight_dlc"))
         overrides = find_dlc_overrides(peds)
         archives = list(dict.fromkeys([MODS / outer for outer, _nested in groups] + [MODS / dlc.relative_to(ENHANCED) for dlc in overrides]))
-        count = len(set(installed_registry()) | set(peds))
+        count = len({runtime_sync.character_key(ped) for ped in set(installed_registry()) | set(peds)})
         check_room_for_batch([archive for archive in archives if archive.is_file()], [archive for archive in archives if not archive.is_file()], WORK,
                              runtime_sync.runtime_files(runtime_root()), regenerate_bytes(count))
     finally:
@@ -1524,8 +1590,13 @@ def restore_peds(all_peds, names, dry):
     # Only touch the requested components. Keep other characters in the same RPF.
     changes = {}
     for (outer, nested), group in (group_peds(todo) if todo else {}).items():
-        changes[ENHANCED / outer] = {nested: [pattern for ped in group
-                                            for pattern in (ped + ".yft", ped + "/*.ydd", ped + "/*.ytd")]}
+        patterns = []
+        for ped in group:
+            if is_component_ped(ped):
+                patterns.extend((ped + ".yft", ped + ".ydd", ped + ".ytd"))
+            else:
+                patterns.extend((ped + ".yft", ped + "/*.ydd", ped + "/*.ytd"))
+        changes.setdefault(ENHANCED / outer, {})[nested] = patterns
     dlc_overrides = find_dlc_overrides(todo) if todo else {}
     changes.update(dlc_overrides)
     targets = {original: MODS / original.relative_to(ENHANCED) for original in changes}
@@ -1543,7 +1614,7 @@ def restore_peds(all_peds, names, dry):
         say(100.0, message("restore_nothing_done"))
         return 0
     # the extractions of a restore are made one archive at a time inside the mods folder, the run-time data in the work folder: both disks count
-    regenerate = regenerate_bytes(len(set(installed_registry()) - set(leaves)))
+    regenerate = regenerate_bytes(len({runtime_sync.character_key(ped) for ped in set(installed_registry()) - set(leaves)}))
     check_room_for_batch([targets[original] for original in existing], [], MODS, runtime_sync.runtime_files(runtime_root()), regenerate, WORK, one_by_one=True)
     steps_total, steps_done = max(1, 3 * len(existing)), 0
 
@@ -1641,13 +1712,14 @@ def main(argv: list) -> int:
         return 1
 
 
-def group_peds(peds):
+def group_peds(peds, packages=None):
     groups: dict = {}
     for ped in peds:
         kind = next((kind_prefix for kind_prefix in KINDS if ped.startswith(kind_prefix)), None)
         if kind is None or not ped.replace("_", "").isalnum():
             raise SystemExit(f"unsupported ped '{ped}' (supported prefixes: {', '.join(KINDS)})")
-        groups.setdefault(KINDS[kind], []).append(ped)
+        archive_pair = COMPONENT_KINDS[kind] if (kind in COMPONENT_KINDS and is_component_ped(ped, packages)) else KINDS[kind]
+        groups.setdefault(archive_pair, []).append(ped)
 
     return groups
 
@@ -1673,7 +1745,7 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
     draw filters are made by the conversion), the run-time data files and the DLC packs are made there too, every new archive is packed
     and everything is checked (the data against the definitive filters, the plugins, the leftovers of an earlier update, what the generator
     made, the room); only then are the backups saved and the files swapped in."""
-    groups = group_peds(peds)
+    groups = group_peds(peds, packages) if packages is not None else group_peds(peds)
 
     def report(percent, text):
         # The common builder reserves its final 18 percent for deployment.
@@ -1694,13 +1766,14 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
         check_game_closed()
         if packages is not None:  # the direct command writes no run-time files: where they would go does not matter to it
             check_runtime_root()
-        overrides = find_dlc_overrides(peds)
+        custom_flat = packages is not None and any(is_component_ped(ped, packages) and not is_component_ped(ped) for ped in peds)
+        overrides = find_dlc_overrides(peds, packages=packages) if custom_flat else find_dlc_overrides(peds)
         archives = list(dict.fromkeys([MODS / outer for outer, _nested in groups] + [MODS / dlc.relative_to(ENHANCED) for dlc in overrides]))
         if groups:
             check_registered_archives(groups, peds)
             if packages is not None:
                 precheck_runtime(packages, peds, "start")  # the export exists, the conversion has not made the draw filters yet
-            count = len(set(installed_registry()) | set(peds))
+            count = len({runtime_sync.character_key(ped) for ped in set(installed_registry()) | set(peds)})
             check_room_for_batch([archive for archive in archives if archive.is_file()], [archive for archive in archives if not archive.is_file()], WORK,
                                  runtime_sync.runtime_files(runtime_root()) if packages is not None else [],
                                  regenerate_bytes(count) if packages is not None else 0)
@@ -1709,10 +1782,13 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
         if not dry:
             build_dummy_texture(dummies[".ytd"])
         samples = {}
-        converted = []  # (group, archive to write, folder it is packed from) of every group, ready to pack
+        converted = []  # (group, archive to write, folder it is packed from) of every outer archive, ready to pack
+        by_outer: dict = {}
+        for (outer, nested), group in groups.items():
+            by_outer.setdefault(outer, []).append((nested, group))
         total_steps = len(groups) * (2 if dry else 4)
         step = 0
-        for (outer, nested), group in groups.items():
+        for outer, nested_groups in by_outer.items():
             def tick(text):
                 nonlocal step
                 report(RUNTIME_LOW * step / total_steps, f"{outer}: {message(text)}")
@@ -1720,74 +1796,87 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
 
             base = WORK / outer.replace(".", "_")
             shutil.rmtree(base, ignore_errors=True)
-            tick("read")
             enhanced_outer = base / "enhanced_outer"
             archive = MODS / outer
             origin = archive if archive.is_file() else ENHANCED / outer
-            if dry or loose:
-                rage("extract", "-o", enhanced_outer, ENHANCED / outer, nested)
-            else:
+            if real:
                 rage("extract", "-o", enhanced_outer, origin)
-            nested_path = enhanced_outer / nested
-            template_path = nested_path
-            if real and origin != ENHANCED / outer:
-                # an earlier install already rewrote these peds in the mods copy: convert from the game's own files
-                vanilla_outer = base / "vanilla_outer"
-                rage("extract", "-o", vanilla_outer, ENHANCED / outer, nested)
-                template_path = vanilla_outer / nested
-            enhanced_files = base / "enhanced_files"
-            for ped in group:
-                rage("extract", "-o", enhanced_files, template_path, f"{ped}.*")
-                rage("extract", "-o", enhanced_files, template_path, f"{ped}/*")
+            outer_peds = []
+            for nested_index, (nested, group) in enumerate(nested_groups):
+                tick("read")
+                if dry or loose:
+                    rage("extract", "-o", enhanced_outer, ENHANCED / outer, nested)
+                nested_path = enhanced_outer / nested
+                template_path = nested_path
+                if real and origin != ENHANCED / outer:
+                    # an earlier install already rewrote these peds in the mods copy: convert from the game's own files
+                    vanilla_outer = base / "vanilla_outer"
+                    rage("extract", "-o", vanilla_outer, ENHANCED / outer, nested)
+                    template_path = vanilla_outer / nested
+                enhanced_files = base / ("enhanced_files" if nested_index == 0 else f"enhanced_files_{nested_index}")
+                for ped in group:
+                    flat = is_component_ped(ped, packages)
+                    rage("extract", "-o", enhanced_files, template_path, f"{ped}.*")
+                    if not flat:
+                        rage("extract", "-o", enhanced_files, template_path, f"{ped}/*")
 
-            tick("list" if dry else "convert")
-            outputs = []
-            for ped in group:
-                sources = replacement_sources(ped, enhanced_files, dummies, packages)
-                print(f"{ped}: " + message("count", count=len(sources)), flush=True)
-                if dry:
+                tick("list" if dry else "convert")
+                outputs = []
+                for ped in group:
+                    flat = is_component_ped(ped, packages)
+                    sources = replacement_sources(ped, enhanced_files, dummies, packages)
+                    print(f"{ped}: " + message("count", count=len(sources)), flush=True)
+                    if dry:
+                        for rel, source in sources.items():
+                            print(f"  {rel} <- {source.name}")
+                        continue
+                    out = base / "out" / ped
+                    body = body_name(ped, packages)
+                    body_rel = body if flat else f"{ped}/{body}"
+                    atlas_slot = atlas_name(ped, enhanced_files, packages)
+                    atlas_rel = atlas_slot if flat else f"{ped}/{atlas_slot}"
+                    run_worker({"ped": ped, "out": str(out), "enhanced_dir": str(enhanced_files), "body_name": body,
+                                "body_rel": body_rel, "flat": flat,
+                                "draw_filter": str(packages[ped][0] / "VToonTrace.txt") if packages else None,
+                                "sources": {rel: str(source) for rel, source in sources.items()},
+                                "shrink": {"max_side": MAX_ATLAS_SIDE, "python": sys.executable, "rage": str(RAGE), "exe": str(ENHANCED_EXE),
+                                           "helper": str(Path(__file__).with_name("shrink_image.py"))} if MAX_ATLAS_SIDE else None})
+                    # A DLC must reuse a blank rebound to this ped's own skeleton,
+                    # while keeping the converted avatar torso/atlas (or flat files) on DLC overrides.
+                    samples[ped] = {
+                        "body": str(out / body_rel),
+                        "atlas": str(out / atlas_rel),
+                        "fragment": str(out / f"{ped}.yft"),
+                        "flat": flat,
+                    }
                     for rel, source in sources.items():
-                        print(f"  {rel} <- {source.name}")
+                        if source in dummies.values():
+                            samples[ped].setdefault(source.suffix, str(out / rel))
+                    if loose:
+                        shutil.copytree(out, MODS / "loose" / outer / nested, dirs_exist_ok=True)
+                    outputs.append(out)
+                if dry or loose:
                     continue
-                out = base / "out" / ped
-                body = body_name(ped, packages)
-                run_worker({"ped": ped, "out": str(out), "enhanced_dir": str(enhanced_files), "body_name": body,
-                            "draw_filter": str(packages[ped][0] / "VToonTrace.txt") if packages else None,
-                            "sources": {rel: str(source) for rel, source in sources.items()},
-                            "shrink": {"max_side": MAX_ATLAS_SIDE, "python": sys.executable, "rage": str(RAGE), "exe": str(ENHANCED_EXE),
-                                       "helper": str(Path(__file__).with_name("shrink_image.py"))} if MAX_ATLAS_SIDE else None})
-                # A DLC must reuse a blank rebound to this ped's own skeleton,
-                # while keeping the converted avatar torso/atlas on DLC uppr_* overrides.
-                samples[ped] = {
-                    "body": str(out / ped / body),
-                    "atlas": str(out / ped / atlas_name(ped, enhanced_files)),
-                }
-                for rel, source in sources.items():
-                    if source in dummies.values():
-                        samples[ped].setdefault(source.suffix, str(out / rel))
-                if loose:
-                    shutil.copytree(out, MODS / "loose" / outer / nested, dirs_exist_ok=True)
-                outputs.append(out)
-            if dry or loose:
-                continue
 
-            tick("replace")
-            nested_dir = base / "enhanced_nested"
-            rage("extract", "-o", nested_dir, nested_path)
-            added = replaced = 0
-            for out in outputs:
-                for source in out.rglob("*"):
-                    if source.is_file():
-                        target = nested_dir / source.relative_to(out)
-                        added += not target.is_file()
-                        replaced += target.is_file()
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(source, target)
-            print(message("replaced", count=replaced, added=added), flush=True)
+                tick("replace")
+                nested_dir = base / ("enhanced_nested" if nested_index == 0 else f"enhanced_nested_{nested_index}")
+                rage("extract", "-o", nested_dir, nested_path)
+                added = replaced = 0
+                for out in outputs:
+                    for source in out.rglob("*"):
+                        if source.is_file():
+                            target = nested_dir / source.relative_to(out)
+                            added += not target.is_file()
+                            replaced += target.is_file()
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(source, target)
+                print(message("replaced", count=replaced, added=added), flush=True)
 
-            tick("pack")
-            build_rpf7_open_streaming(nested_path, nested_dir)
-            converted.append((group, archive, enhanced_outer))
+                tick("pack")
+                build_rpf7_open_streaming(nested_path, nested_dir)
+                outer_peds.extend(group)
+            if real and outer_peds:
+                converted.append((outer_peds, archive, enhanced_outer))
 
         if real:
             with contextlib.ExitStack() as stack:

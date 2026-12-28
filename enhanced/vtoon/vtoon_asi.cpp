@@ -254,10 +254,11 @@ DWORD WINAPI RunBody(void* module) {
     fclose(config);
     if (previewEnabled && !geometryCount) return 0;
     if (!countSize) return 0;
+    BuildFilterTables();
     FILE* log = _wfsopen((folder + L"VToonTrace.log").c_str(), L"w", _SH_DENYWR);
     if (!log) return 0;
     setvbuf(log, nullptr, _IONBF, 0);
-    std::fprintf(log, "VToon DX12 native trace, %u candidate counts\n", countSize);
+    std::fprintf(log, "VToon DX12 native trace, %u candidate counts, %u geometries\n", countSize, geometryCount);
     if (GetPrivateProfileIntW(L"Global", L"crash_report", 1, (folder + L"VToonTrace.ini").c_str()) != 0)
         std::fprintf(log, "crash_report=1: a heap corruption writes VToonTrace_crash_<time>.txt and .dmp beside the plugin (%s)\n", vtoon_crash::Install(folder.c_str()) ? "handler installed" : "NOT installed");
     vtoon_gen9::Opacity startup{};
