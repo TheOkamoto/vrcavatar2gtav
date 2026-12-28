@@ -163,26 +163,26 @@ static bool CheckListState() {
     return seenTargets == 1 && moved && kept;
 }
 
-// Verify the expanded draw filter tables (255 counts, 1024 geometries) and O(1) hash lookup.
+// Verify the expanded draw filter tables (256 counts, 1024 geometries) and O(1) hash lookup.
 static bool CheckFilterTables() {
     using namespace vtoon_live;
     if (kMaxCounts != 256u || kMaxGeometries != 1024u) return false;
     ResetFilterTables();
-    for (UINT idx = 0u; idx < 255u; ++idx) counts[countSize++] = 1000u + idx * 3u;
+    for (UINT idx = 0u; idx < kMaxCounts; ++idx) counts[countSize++] = 1000u + idx * 3u;
     for (UINT idx = 0u; idx < kMaxGeometries; ++idx) {
-        const UINT countVal = counts[idx % 255u];
+        const UINT countVal = counts[idx % kMaxCounts];
         const UINT stride = (idx & 1u) ? 64u : 72u;
         const UINT bytes = stride * (100u + idx);
         geometry[geometryCount++] = {countVal, stride, bytes};
     }
     BuildFilterTables();
-    if (countTableBuilt != 255u || geometryTableBuilt != kMaxGeometries) return false;
+    if (countTableBuilt != kMaxCounts || geometryTableBuilt != kMaxGeometries) return false;
     if (HasCount(0u) || HasCount(999u) || HasCount(1001u) || HasCount(999999u)) return false;
-    for (UINT idx = 0u; idx < 255u; ++idx) {
+    for (UINT idx = 0u; idx < kMaxCounts; ++idx) {
         if (!HasCount(1000u + idx * 3u)) return false;
     }
     for (UINT idx = 0u; idx < kMaxGeometries; ++idx) {
-        const UINT countVal = counts[idx % 255u];
+        const UINT countVal = counts[idx % kMaxCounts];
         const UINT stride = (idx & 1u) ? 64u : 72u;
         const UINT bytes = stride * (100u + idx);
         const Stats draw{nullptr, nullptr, 5u, stride, bytes, true};
@@ -192,7 +192,7 @@ static bool CheckFilterTables() {
         if (MatchesMesh(wrongStride, countVal) || MatchesMesh(wrongBytes, countVal) || MatchesMesh(draw, 0u)) return false;
     }
     ResetFilterTables();
-    std::puts("PASS draw filter tables: 255 counts and 1024 geometries with hash lookup");
+    std::puts("PASS draw filter tables: 256 counts and 1024 geometries with hash lookup");
     return true;
 }
 
