@@ -81,6 +81,37 @@ except ImportError:
     )
 
 
+def fence_other_sub_armatures(
+    sub_armature_stops: Iterable[Tuple[str, str]],
+    transform_map: Dict[str, Dict[str, Any]],
+    arm_root_transform: str,
+    host_transform: str,
+) -> Set[str]:
+    """Transforms the scene walk of one FBX armature must not enter: the roots of the OTHER armatures and the hosts they hang from.
+
+    An accessory whose `Armature` sits directly under a bone of this armature (ButterflyGL under `Head`) has that bone as its host:
+    fencing it cut the whole head, the hair bones included, out of the scene poses (the hair then collapsed at the feet, 28/12/2026). A host
+    inside this armature is one of its own transforms: only the root of the other armature is fenced."""
+    def inside_own_armature(transform: str) -> bool:
+        current = str((transform_map.get(transform) or {}).get("father_tr", "0") or "0")
+        for _step in range(64):
+            if current == arm_root_transform:
+                return True
+            if current == "0" or current not in transform_map:
+                return False
+            current = str(transform_map[current].get("father_tr", "0") or "0")
+        return False
+
+    fence: Set[str] = set()
+    for sub_arm, sub_host in sub_armature_stops:
+        if sub_arm == arm_root_transform:
+            continue
+        fence.add(sub_arm)
+        if sub_host and sub_host != host_transform and sub_host != arm_root_transform and not (arm_root_transform and inside_own_armature(sub_host)):
+            fence.add(sub_host)
+    return fence
+
+
 def build_modular_avatar_bake_plan(
     scene_or_prefab_path: Union[str, Path],
     toggle_items: Optional[Sequence[Dict[str, Any]]] = None,
@@ -731,13 +762,7 @@ def build_modular_avatar_bake_plan(
                     if host_transform in doc_transform_map
                     else base_world
                 )
-                other_stops: Set[str] = set()
-                for sub_arm, sub_host in doc_sub_arm_stops:
-                    if sub_arm == arm_root_transform:
-                        continue
-                    other_stops.add(sub_arm)
-                    if sub_host and sub_host != host_transform and sub_host != arm_root_transform:
-                        other_stops.add(sub_host)
+                other_stops = fence_other_sub_armatures(doc_sub_arm_stops, doc_transform_map, arm_root_transform, host_transform)
                 bone_parents: Dict[str, str] = {}
                 bone_mats = (
                     _collect_arm_subtree_matrices(doc_data, doc_transform_map, arm_root_transform, other_stops, bone_parents)
@@ -1314,6 +1339,29 @@ def _apply_unity_transform_deltas_to_outfit(
     return delta_by_bone, custom_renames
 
 
+COPY_LIFT_METERS = 0.0005  # how far a copy of a mesh stands above its source: half a millimetre, 50 cells of the 0.01 mm grid of the vertex ids
+
+
+def lift_mesh_copy(copy_obj: Any, meters: float = COPY_LIFT_METERS) -> None:
+    """Moves the vertices of a copy of a mesh outward along their normals. The Enhanced finds the animator id of a converted vertex by its POSITION
+    (rounded to 0.01 mm): the vertices of a copy lie exactly where those of its source do, so the two objects shared ids and what switched the
+    hidden copy off switched the visible source off too (Lottie's black Inner_Top_Half hid the white Inner_Top). The copy is the layer above (the
+    Unity queue puts it there): half a millimetre out tells the two apart and gives the layering its room."""
+    scale = copy_obj.matrix_world.to_scale()
+    mean_scale = (abs(scale[0]) + abs(scale[1]) + abs(scale[2])) / 3.0
+    if mean_scale < 1e-9:
+        return
+    local = meters / mean_scale
+    mesh = copy_obj.data
+    normals = mesh.vertex_normals
+    for index, vertex in enumerate(mesh.vertices):
+        normal = normals[index].vector
+        vertex.co.x += normal.x * local
+        vertex.co.y += normal.y * local
+        vertex.co.z += normal.z * local
+    mesh.update()
+
+
 def _add_mesh_copies(bpy_mod: Any, mesh_list: List[Any], mesh_copies: Dict[str, str], keep_names: Sequence[str]) -> None:
     """Duplicate each source mesh of `mesh_copies` (`{copy name: source mesh}`) under the copy's name, then drop the sources
     that were only imported to be copied. The copy keeps the parent, armature modifier and weights of its source."""
@@ -1325,6 +1373,7 @@ def _add_mesh_copies(bpy_mod: Any, mesh_list: List[Any], mesh_copies: Dict[str, 
             continue
         copy_obj = source_obj.copy()
         copy_obj.data = source_obj.data.copy()
+        copy_obj[u2r_morph_export.COPY_PROP] = 1  # the builder lifts it once the layers are placed (see lift_mesh_copy)
         for coll in source_obj.users_collection:
             coll.objects.link(copy_obj)
         copy_obj.name = copy_name

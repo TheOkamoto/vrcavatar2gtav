@@ -603,6 +603,10 @@ def _mesh_copy_checks(print_status_result) -> bool:
         def copy(self):
             return FakeObj(self.name + ".001", self.data)
 
+        def __setitem__(self, key, value):  # the custom properties of a Blender object (the copy is flagged for the builder)
+            self.props = getattr(self, "props", {})
+            self.props[key] = value
+
     class FakeData:
         def __init__(self, tag):
             self.tag = tag

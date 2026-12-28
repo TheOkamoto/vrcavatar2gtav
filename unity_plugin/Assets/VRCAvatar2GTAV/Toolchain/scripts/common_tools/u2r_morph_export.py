@@ -30,6 +30,7 @@ import u2r_loop_motion
 TOGGLE_PREFIX = "@"
 TOGGLE_PROP = "u2r_toggles"
 HIDDEN_PROP = "u2r_hidden"
+COPY_PROP = "u2r_mesh_copy"  # the object is a copy of another mesh (see modular_avatar_helper.lift_mesh_copy)
 TOGGLE_ATTR = "u2r_toggle_mask"
 
 
@@ -191,6 +192,8 @@ def carry_tag(src_obj: Any, new_obj: Any) -> None:
         new_obj[TOGGLE_PROP] = src_obj[TOGGLE_PROP]
     if src_obj.get(HIDDEN_PROP):
         new_obj[HIDDEN_PROP] = 1
+    if src_obj.get(COPY_PROP):
+        new_obj[COPY_PROP] = 1
     u2r_loop_motion.carry_tag(src_obj, new_obj)
 
 

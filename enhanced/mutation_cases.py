@@ -350,8 +350,8 @@ CASES = [
         'first model key wins',
         'a primeira chave model vence',
         'enhanced/runtime_sync.py',
-        '    found = re.findall(r"(?m)^[ \\t]*model[ \\t]*=[ \\t]*(\\S+)", section)\n    return found[-1] if found else None',
-        '    found = re.findall(r"(?m)^[ \\t]*model[ \\t]*=[ \\t]*(\\S+)", section)\n    return found[0] if found else None',
+        '    found = re.findall(r"(?m)^[ \\t]*model[ \\t]*=[ \\t]*(\\S*)", section)\n    return (found[-1] or None) if found else None',
+        '    found = re.findall(r"(?m)^[ \\t]*model[ \\t]*=[ \\t]*(\\S*)", section)\n    return (found[0] or None) if found else None',
         False,
     ),
     Case(
@@ -1754,6 +1754,22 @@ CASES = [
         'enhanced/vtoon/u2r_radial_overlay_gen9.hpp',
         'if (broken_.load(std::memory_order_acquire)) return false;  // looked at again',
         '// if (broken_.load(std::memory_order_acquire)) return false;  // looked at again',
+        True,
+    ),
+    Case(
+        'the colour of the Main 2nd layer no longer tells two materials of one texture apart (the lilac button takes the green of the ribbon)',
+        'a cor da camada Main 2nd deixa de separar dois materiais da mesma textura (o botão lilás pega o verde do laço)',
+        'scripts/common_tools/vtoon_main_layers.py',
+        'for key, value in colors.items() if key.startswith(prefix) or key == f"_Color{layer_name}"))',
+        'for key, value in colors.items() if key.startswith(prefix)))',
+        True,
+    ),
+    Case(
+        'the atlas tile key no longer carries the signature of the Main 2nd / 3rd layers',
+        'a chave do quadrado do atlas deixa de levar a assinatura das camadas Main 2nd / 3rd',
+        'scripts/common_tools/universal_atlas_builder.py',
+        '                dedup_key += (vtoon_main_layers.layers_signature(\n                    hair_bake_layer.parse_unity_material(Path(mat_info["mat_path"]), unity_assets_root=layers_anchor)),)',
+        '                dedup_key += ()',
         True,
     ),
 ]

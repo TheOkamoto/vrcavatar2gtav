@@ -109,6 +109,7 @@ class EnhancedInputsTest(unittest.TestCase):
         self.assertEqual(commands, [
             [*prefix, "extract", str(self.game / "x64v.rpf")],
             [*prefix, "search", str(archive), f"{self.ped}/"],
+            [*prefix, "search", str(archive), f"{self.ped}.yft"],
         ])
 
     def test_packaged_atlas_preserves_builder_priority(self):
@@ -215,10 +216,13 @@ class EnhancedInputsTest(unittest.TestCase):
         body_ydd.write_bytes(b"BODY")
         atlas_ytd.write_bytes(b"ATLS")
 
+        fragment = dummy_dir / "converted.yft"
+        fragment.write_bytes(b"STREAMED_FRAGMENT")
         out = self.root / "dlc_out"
         job = {
             "out": str(out),
             "files": [
+                f"{self.ped.upper()}.YFT",
                 f"{self.ped}/uppr_008_r.ydd",
                 f"{self.ped}/uppr_005_u_1.ydd",
                 f"{self.ped}/uppr_diff_008_a_whi.ytd",
@@ -230,6 +234,7 @@ class EnhancedInputsTest(unittest.TestCase):
                     ".ydd": str(dummy_ydd),
                     ".ytd": str(dummy_ytd),
                     "body": str(body_ydd),
+                    "fragment": str(fragment),
                     "atlas": str(atlas_ytd),
                 }
             },
@@ -245,6 +250,7 @@ class EnhancedInputsTest(unittest.TestCase):
              contextlib.redirect_stdout(StringIO()):
             gen9_worker.blank_main(job)
 
+        self.assertEqual((out / f"{self.ped.upper()}.YFT").read_bytes(), b"STREAMED_FRAGMENT")
         self.assertEqual((out / self.ped / "uppr_008_r.ydd").read_bytes(), b"BODY")
         self.assertEqual((out / self.ped / "uppr_005_u_1.ydd").read_bytes(), b"BODY")
         self.assertEqual((out / self.ped / "uppr_diff_008_a_whi.ytd").read_bytes(), b"ATLS")
@@ -594,3 +600,28 @@ class DirectScriptTest(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 self.assertEqual(replacement.main(["--lang", "en", "player_two"]), 1)
         self.assertIn("no room here", output.getvalue())
+
+
+class InstallBarTest(unittest.TestCase):
+    def test_the_bar_never_goes_back_and_ends_at_the_end(self):
+        positions = [replacement.install_bar_position(step / 10.0) for step in range(0, 1001)]
+        self.assertEqual(positions, sorted(positions))
+        self.assertAlmostEqual(positions[0], 0.0)
+        self.assertAlmostEqual(positions[-1], 100.0)
+
+    def test_backups_have_their_own_window(self):
+        start, end = replacement.install_bar_position(replacement.BACKUP_LOW), replacement.install_bar_position(replacement.BACKUP_HIGH)
+        self.assertGreater(end - start, 20.0)  # the first archive is written only after them: they used to share one percent
+        self.assertLess(end, replacement.install_bar_position(93.0))
+        self.assertLess(replacement.install_bar_position(92.0), 60.0)  # the conversions no longer take 92 percent of the stretch
+
+    def test_the_meter_reports_bytes_and_stays_inside_its_window(self):
+        reported = []
+        meter = replacement.CopyMeter(1000, lambda percent, text: reported.append((percent, text)))
+        meter.update(250)
+        meter.done = 1000
+        meter.update()
+        self.assertEqual(len(reported), 2)
+        self.assertGreaterEqual(reported[0][0], replacement.BACKUP_LOW)
+        self.assertAlmostEqual(reported[-1][0], replacement.BACKUP_HIGH)
+        self.assertLess(reported[0][0], reported[-1][0])

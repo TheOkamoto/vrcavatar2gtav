@@ -21,6 +21,7 @@ import stat
 import subprocess
 import tempfile
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -211,36 +212,33 @@ def find_dlc_overrides(peds: list, packages=None) -> dict:
             marker = f"{dlc.name}:{dlc.name}/"
             for ped in peds:
                 flat = is_component_ped(ped, packages)
-                pattern = f"{ped}.*" if flat else f"{ped}/"
-                result = subprocess.run([str(RAGE), "--exe", str(ENHANCED_EXE), "search", str(dlc), pattern],
-                                        env=env, capture_output=True, text=True, errors="replace")
-                if result.returncode != 0:  # no match is code 0; a pack the RAGE cannot read is not
-                    print(message("dlc_search_failed", path=dlc, ped=ped, error=(result.stderr or result.stdout).strip()[:300]), flush=True)
-                    raise SystemExit(1)
-                for line in result.stdout.splitlines():
-                    inside = line.split(marker, 1)
-                    if len(inside) != 2:
-                        continue
-                    entry_path = inside[1].strip()
-                    if flat:
-                        nested_base, sep, rel = entry_path.rpartition(".rpf/")
-                        if not sep or "/" in rel:
+                # A streamed fragment is next to the ped folder, outside the folder search.
+                patterns = (f"{ped}.*",) if flat else (f"{ped}/", f"{ped}.yft")
+                for pattern in patterns:
+                    result = subprocess.run([str(RAGE), "--exe", str(ENHANCED_EXE), "search", str(dlc), pattern],
+                                            env=env, capture_output=True, text=True, errors="replace")
+                    if result.returncode != 0:
+                        print(message("dlc_search_failed", path=dlc, ped=ped, error=(result.stderr or result.stdout).strip()[:300]), flush=True)
+                        raise SystemExit(1)
+                    for line in result.stdout.splitlines():
+                        start = line.lower().find(marker.lower())
+                        if start < 0:
                             continue
-                        lower_nested = nested_base.lower()
-                        if "pedprops" in lower_nested or "/anim/" in lower_nested or "/audio/" in lower_nested:
+                        entry_path = line[start + len(marker):].strip()
+                        nested, sep, relative = entry_path.lower().rpartition(".rpf/")
+                        if not sep:
                             continue
-                        rel_path = Path(rel)
-                        if rel_path.stem.lower() != ped.lower() or rel_path.suffix.lower() not in (".ydd", ".ytd", ".yft"):
+                        if "pedprops" in nested or "/anim/" in nested or "/audio/" in nested:
                             continue
-                        bucket = found.setdefault(dlc, {}).setdefault(nested_base + ".rpf", [])
-                        if rel not in bucket:
-                            bucket.append(rel)
-                    else:
-                        if f"/{ped}/" not in entry_path or not entry_path.lower().endswith((".ydd", ".ytd")):
+                        if not flat and relative.startswith(f"{ped.lower()}/"):
+                            if not relative.endswith((".ydd", ".ytd")):
+                                continue
+                        elif relative != f"{ped.lower()}.yft" and not (flat and relative in (f"{ped.lower()}.ydd", f"{ped.lower()}.ytd")):
                             continue
-                        nested, _, rel = entry_path.partition(f".rpf/{ped}/")
-                        bucket = found.setdefault(dlc, {}).setdefault(nested + ".rpf", [])
-                        item = f"{ped}/{rel}"
+                        # Preserve archive and file spelling for extraction and restore.
+                        archive = entry_path[:len(nested) + 4]
+                        item = entry_path[len(archive) + 1:]
+                        bucket = found.setdefault(dlc, {}).setdefault(archive, [])
                         if item not in bucket:
                             bucket.append(item)
         _dlc_cache[key] = found
@@ -331,10 +329,61 @@ def runtime_backups_dir():
     return backups_base() / (EDITION_BACKUPS + "_runtime")
 
 
+def install_bar_position(percent):
+    """Where the bar of the deployment stretch is (0 to 100) for the percent the installer reports (0 to 100, the backups at 92 to 93): the
+    conversions and the packing take the first 55, the backups (several GB) the next 25 and the writes, the DLC packs and the data files the last 20."""
+    if percent <= 92.0:
+        return percent * 55.0 / 92.0
+    if percent <= 93.0:
+        return 55.0 + (percent - 92.0) * 25.0
+    return 80.0 + (percent - 93.0) * 20.0 / 7.0
+
+
+class CopyMeter:
+    """The bar of the backups of one batch, weighted by bytes: the backups are several GB copied while the bar of the whole build used to sit
+    at its last percent. `update(extra)` is told how much of the file being copied is there already."""
+
+    def __init__(self, total, report):
+        self.total, self.done, self.report, self.last = max(1, int(total)), 0, report, -1.0
+
+    def update(self, extra=0):
+        fraction = min(1.0, (self.done + extra) / self.total)
+        percent = BACKUP_LOW + (BACKUP_HIGH - BACKUP_LOW) * fraction
+        if percent - self.last >= 0.005 or fraction >= 1.0:
+            self.last = percent
+            self.report(percent, message("backup", done=round((self.done + extra) / 1e6), total=round(self.total / 1e6)))
+
+
+_copy_meter = None  # the CopyMeter of the backups being made, or None
+
+
 def copy_with_progress(source, copy, label):
-    """The copy of the Legacy deploy: a temporary name, progress bar and speed, clean-up when it fails."""
+    """The copy of the Legacy deploy: a temporary name, progress bar and speed, clean-up when it fails. With a meter running, a thread reads the
+    size of the temporary file the copy writes (`.<name>.tmp.<pid>`, as the deploy names it) and moves the bar of the build."""
     import repack_and_deploy_everything as legacy_deploy
-    legacy_deploy.copy_file_with_progress(source, copy, label)
+    meter = _copy_meter
+    if meter is None:
+        legacy_deploy.copy_file_with_progress(source, copy, label)
+        return
+    temporary = Path(copy).with_name(f".{Path(copy).name}.tmp.{os.getpid()}")
+    stop = threading.Event()
+
+    def watch():
+        while not stop.wait(0.5):
+            try:
+                meter.update(temporary.stat().st_size)
+            except OSError:
+                pass  # the copy has not created it yet, or has renamed it already
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        legacy_deploy.copy_file_with_progress(source, copy, label)
+    finally:
+        stop.set()
+        watcher.join(timeout=2)
+    meter.done += Path(source).stat().st_size
+    meter.update()
 
 
 def replace_with_retry(temporary, target):
@@ -737,10 +786,19 @@ def settle_registry():
         banks, models = (None, set()) if installed["unreadable"] else (set(installed["ids"]), set(installed["models"]))
     except (OSError, ValueError, KeyError, runtime_sync.RuntimeRefused):
         banks, models = None, set()  # the data cannot be read: nobody is forgotten on a guess
+    # An installed sibling (ig_/cs_) explains its shared bank even if this install never swapped an archive.
+    owners = {
+        (runtime_sync.character_key(name), record["runtime_id"] if record["runtime_id"] is not None else record["char_id"])
+        for name, record in entries.items() if not record["installing"] and not record["leaving"]
+    }
+    installed_banks = banks
     never, finished = [], []
     for ped, entry in entries.items():
         if not entry["installing"]:
             continue
+        banks = installed_banks
+        if banks is not None and (runtime_sync.character_key(ped), entry["char_id"]) in owners:
+            banks = banks - {entry["char_id"]}
         if ped in away:  # the restore swapped its archive and died before the note that says so: it is restored
             finished.append(ped)
         elif kind_of(ped) and not (MODS / kind_of(ped)[0]).is_file() and banks is not None \
@@ -798,6 +856,7 @@ def operation(wait=0):
 
 REGISTRY_NAME = "vrc2gtav_peds.json"
 RESTORE_SHARE = 88.0  # the archives take the first part of the bar of a restore, the run-time files the rest
+BACKUP_LOW, BACKUP_HIGH = 92.0, 92.95  # the window of the bar (in the percent of `replace_peds`) for the backups, before the first archive is written
 RUNTIME_LOW, RUNTIME_HIGH = 80.0, 88.0  # where the bar of a build is while the run-time data files are made (after the conversions)
 _told_forgotten = set()
 
@@ -1494,13 +1553,34 @@ def stage_archive(target, folder, stack):
     scratch = stack.enter_context(owned_folder(target.parent))  # the folder of a DLC pack does not exist in a mods folder that is new
     output = scratch / target.name
     build_rpf7_open_streaming(output, folder)
+    say_rpf7_audit(output, target)
     return output
 
 
+def say_rpf7_audit(archive, target):
+    """The audit of the Legacy deploy on the packed archive (the container of the Enhanced is RPF7 too: what changes is the resources inside it) and its
+    line, `[RPF7 PATCH] <name>: enc='OPEN', ... 0 entries`: this packer writes the archive open and already right, so nothing is patched."""
+    import ped_damage_helper
+    with open(archive, "rb") as handle:
+        if handle.read(4) != b"7FPR":  # what the packer writes is always RPF7: anything else is not an archive to audit (a test double)
+            return
+    audit = ped_damage_helper.inspect_rpf7_archive_limits(archive)
+    if audit["resource_overflows"]:
+        raise ValueError(f"RPF7 16 MiB resource overflow (f_size=0xFFFFFF) in {target.name}: {audit['resource_overflows'][:5]}")
+    if audit["offset_overflows"] or not audit["archive_size_ok"]:
+        raise ValueError(f"RPF7 4.00 GiB sector offset overflow in {target.name}: size={audit['total_bytes']:,}, overflows={audit['offset_overflows'][:5]}")
+    if audit["compressed_binaries"]:
+        raise ValueError(f"RPF7 uncompressed-binary TOC check failed in {target.name}: {audit['compressed_binaries'][:5]}")
+    print(project_i18n.translate("repack.rpf7_patched_summary", filename=target.name, count=0), flush=True)
+
+
 def install_staged(target, staged):
-    """Swaps a packed archive in (the one it replaces was saved with the rest of the batch)."""
+    """Swaps a packed archive in (the one it replaces was saved with the rest of the batch). Says it with the lines of the Legacy deploy."""
+    label = f"Deploy {target.name}" if target.parent == MODS else f"Deploy {target.parent.name}/{target.name}"
+    print(project_i18n.translate("repack.installing_start", label=label, megabytes=staged.stat().st_size / (1024.0 * 1024.0), dest=target), flush=True)
     replace_with_retry(staged, target)
     deploy_safety_helper.mark_installed(target)
+    print(project_i18n.translate("repack.installed_ok", label=label), flush=True)
 
 
 def install_main_archive(target, staged, installing=()):
@@ -1525,7 +1605,7 @@ def publish(target, folder):
 def owns_file(ped, name):
     """The file of a DLC pack (`name`, a path inside it) is a file of the avatar `ped`."""
     parts = Path(name).parts
-    return bool(parts) and (parts[0] == ped or Path(name).stem == ped)
+    return bool(parts) and (parts[0].lower() == ped.lower() or Path(name).stem.lower() == ped.lower())
 
 
 def packs_changed(entry):
@@ -1748,8 +1828,12 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
     groups = group_peds(peds, packages) if packages is not None else group_peds(peds)
 
     def report(percent, text):
-        # The common builder reserves its final 18 percent for deployment.
-        say(82 + 0.18 * percent if packages is not None else percent, text)
+        # The common builder reserves its final 18 percent for deployment (the bar used to spend 92 percent of it on the conversions and wait
+        # at the end for the backups: see install_bar_position).
+        if packages is None:
+            say(percent, text)
+            return
+        say(82 + 0.18 * install_bar_position(percent), text)
 
     # The shared project config can point to a separate Legacy installation.
     dummy_drawable = REPO / "_deploy_tools" / "head_000_r.ydd"
@@ -1898,7 +1982,12 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
                 if prepared is not None:
                     check_plan_unchanged(prepared, peds)  # every avatar of the data, not only the batch
                 check_room_before_writing(prepared, archives, runtime_files)
-                save_backups(archives, runtime_files)
+                global _copy_meter
+                _copy_meter = CopyMeter(sum(path.stat().st_size for path in (*archives, *runtime_files) if Path(path).is_file()), report)
+                try:
+                    save_backups(archives, runtime_files)
+                finally:
+                    _copy_meter = None
                 if prepared is not None:
                     check_plan_unchanged(prepared, peds)  # the backups of several GB take a while: the avatars may have been touched meanwhile
                 MODS.mkdir(parents=True, exist_ok=True)

@@ -137,6 +137,32 @@ def _tex_entry(tex_envs: dict, prop_key: str):
     return (tex_path if tex_path and os.path.isfile(tex_path) else ""), entry
 
 
+def layers_signature(parsed_mat: dict) -> tuple:
+    """Everything the Main 2nd / 3rd bake reads from a parsed material, as a hashable value (empty when no layer is baked).
+
+    The atlas shares one tile between materials with the same main texture and tint; that is only right when these layers match too: a lilac
+    button and a green ribbon painted from one texture differ only in their `_Color2nd` / `_Main2nd*` settings, and sharing the tile gave the
+    button the colour of the ribbon."""
+    floats = parsed_mat.get("floats", {}) or {}
+    colors = parsed_mat.get("colors", {}) or {}
+    tex_envs = parsed_mat.get("tex_envs", {}) or {}
+    parts = []
+    for layer_name in LAYER_NAMES:
+        if not layer_is_bakeable(floats, layer_name):
+            continue
+        prefix = f"_Main{layer_name}"
+        float_items = tuple(sorted((key, round(float(value), 4)) for key, value in floats.items() if key.startswith(prefix)))
+        color_items = tuple(sorted((key, tuple(round(float(channel), 4) for channel in value))
+                                   for key, value in colors.items() if key.startswith(prefix) or key == f"_Color{layer_name}"))
+        texture_items = tuple(sorted(
+            (key, str((entry or {}).get("path") or "").lower(),
+             tuple(round(float(number), 4) for number in (entry or {}).get("scale", (1.0, 1.0))),
+             tuple(round(float(number), 4) for number in (entry or {}).get("offset", (0.0, 0.0))))
+            for key, entry in tex_envs.items() if key.startswith(prefix)))
+        parts.append((layer_name, float_items, color_items, texture_items))
+    return tuple(parts)
+
+
 def layer_is_bakeable(floats: dict, layer_name: str) -> bool:
     """True when lilToon draws this layer and the UV0 atlas can hold it."""
     if floats.get(f"_UseMain{layer_name}Tex", 0.0) < 0.5:

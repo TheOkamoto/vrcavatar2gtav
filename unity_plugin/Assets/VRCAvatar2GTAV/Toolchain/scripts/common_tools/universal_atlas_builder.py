@@ -1099,6 +1099,12 @@ def build_universal_avatar_atlas(
         raw_mat_path = str(mat_info.get("mat_path", "") or "").lower()
         if main_tex and Path(main_tex).is_file():
             dedup_key = (str(Path(main_tex).resolve()).lower(), tint_rgb, hsvg_sig, use_2nd, alpha_sig)
+            if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" and raw_mat_path and Path(mat_info.get("mat_path", "")).is_file():
+                # Enhanced (CS-15): the Main 2nd / 3rd layers decide the colour too, so materials with other layers get their own tile
+                import vtoon_main_layers
+                layers_anchor = project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir
+                dedup_key += (vtoon_main_layers.layers_signature(
+                    hair_bake_layer.parse_unity_material(Path(mat_info["mat_path"]), unity_assets_root=layers_anchor)),)
             resolved_main_tex = main_tex
         else:
             dedup_key = ("__solid_color__", tint_rgb, alpha_sig, raw_mat_path)

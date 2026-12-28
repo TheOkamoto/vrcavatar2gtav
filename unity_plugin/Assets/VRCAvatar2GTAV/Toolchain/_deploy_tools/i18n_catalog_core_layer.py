@@ -718,6 +718,11 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "pt": "{count} arquivos substituídos, {added} adicionados",
         "ja": "{count} ファイルを置換、{added} ファイルを追加",
     },
+    "enhanced.backup": {
+        "en": "Saving the backups: {done} of {total} MB",
+        "pt": "Salvando os backups: {done} de {total} MB",
+        "ja": "バックアップを保存中: {done} / {total} MB",
+    },
     "enhanced.write": {
         "en": "{size} MB written to {path}",
         "pt": "{size} MB gravados em {path}",

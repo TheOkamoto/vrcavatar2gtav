@@ -30,6 +30,35 @@ _OLD_FACE_ATTR = "vrc2gtav_face_before_sort"
 FAKE_SHADOW_SHADER_GUIDS = frozenset({"00795bf598b44dc4e9bd363348e77085", "5ab467a3a3d657b40836c4493ff3e51d"})
 
 
+FAKE_SHADOW_QUIET_DARKENING = 0.08  # a fake shadow that darkens the face by less than this (8 percent) is not worth an effect of its own
+
+
+def fake_shadow_darkening(material_text: str) -> float:
+    """How much a lilToon fake shadow darkens the skin it covers (0 to 1), from the text of its `.mat`: the shader multiplies the face by
+    `_Color` (`Blend DstColor Zero`) and the alpha of `_Color` is its share, so the darkest channel of `1 - _Color` times the alpha is the most the
+    face loses. The shadow of a white `_Color` costs nothing."""
+    import re
+    found = re.search(r"-\s*_Color:\s*\{r:\s*([-0-9.eE]+),\s*g:\s*([-0-9.eE]+),\s*b:\s*([-0-9.eE]+),\s*a:\s*([-0-9.eE]+)\}", material_text)
+    if found is None:
+        return 0.0
+    red, green, blue, alpha = (min(1.0, max(0.0, float(group))) for group in found.groups())
+    return max(1.0 - red, 1.0 - green, 1.0 - blue) * alpha
+
+
+def fake_shadow_report(material_name: str, material_path: str) -> str:
+    """The line the builder prints for a fake shadow it leaves out, with what the shadow would have done to the face."""
+    import os
+    try:
+        with open(material_path, "r", encoding="utf-8", errors="replace") as handle:
+            darkening = fake_shadow_darkening(handle.read())
+    except OSError:
+        return f"[FakeShadow] '{material_name}' is left out (its material file could not be read)."
+    if darkening < FAKE_SHADOW_QUIET_DARKENING:
+        return f"[FakeShadow] '{material_name}' is left out: it darkens the face by {darkening:.0%} at most, not noticeable."
+    return (f"[FakeShadow] '{material_name}' is left out but it darkens the face by up to {darkening:.0%} in Unity: the shadow under the bangs "
+            "is not reproduced in GTA V.")
+
+
 def is_overlay_only_material(info: Dict[str, Any]) -> bool:
     """True for materials whose faces must not be drawn in GTA: body alpha overlays and fake shadows."""
     return bool(info.get("is_body_alpha_overlay")) or str(info.get("shader_guid", "")).lower() in FAKE_SHADOW_SHADER_GUIDS
