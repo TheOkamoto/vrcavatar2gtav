@@ -385,16 +385,16 @@ class FormatTest(unittest.TestCase):
         sync.parse_draw_filter("12\n24\nvtoon-forward\n24 64 1280\n12 72 720\n")
 
     def test_the_limits_of_the_plugin_are_these_numbers(self):
-        """The limits are written here as numbers, not taken from the constants they test: 255 index counts, 1024 geometries, 16 avatars."""
-        counts = "\n".join(str(number) for number in range(1, 256)) + "\nvtoon-forward\n1 72 72\n"
-        sync.merge_draw_filters([counts])  # 255 fit
+        """The limits are written here as numbers, not taken from the constants they test: 256 index counts, 1024 geometries, 16 avatars."""
+        counts = "\n".join(str(number) for number in range(1, 257)) + "\nvtoon-forward\n1 72 72\n"
+        sync.merge_draw_filters([counts])  # 256 fit
         with self.assertRaises(sync.RuntimeRefused):
-            sync.merge_draw_filters([counts.replace("\nvtoon-forward", "\n256\nvtoon-forward")])  # 256 do not
+            sync.merge_draw_filters([counts.replace("\nvtoon-forward", "\n257\nvtoon-forward")])  # 257 do not
         rows = lambda amount: "1\nvtoon-forward\n" + "\n".join(f"1 72 {72 * (index + 1)}" for index in range(amount)) + "\n"
         sync.merge_draw_filters([rows(1024)])
         with self.assertRaises(sync.RuntimeRefused):
             sync.merge_draw_filters([rows(1025)])
-        self.assertEqual((sync.MAX_COUNTS, sync.MAX_GEOMETRIES, sync.MAX_AVATARS), (255, 1024, 16))
+        self.assertEqual((sync.MAX_COUNTS, sync.MAX_GEOMETRIES, sync.MAX_AVATARS), (256, 1024, 16))
 
     def test_manifest_that_is_not_object_is_refused_not_traceback(self):
         plugins = self.root / "plugins"
@@ -545,10 +545,10 @@ class HardeningTest(PlanFixture):
         with patch.object(replacement.subprocess, "run", return_value=result) as runner:
             replacement.find_dlc_overrides(["player_two"])
             replacement.find_dlc_overrides(["player_two"])
-            self.assertEqual(runner.call_count, 1)
+            self.assertEqual(runner.call_count, 2)  # one search for the folder and one for the loose fragment, made once
             pack.write_bytes(b"A LONGER VERSION")  # a pack changed during a long build
             replacement.find_dlc_overrides(["player_two"])
-            self.assertEqual(runner.call_count, 2)
+            self.assertEqual(runner.call_count, 4)
 
     def test_package_whose_fingerprint_cannot_get_made_is_refused_not_given_the_old_one(self):
         self.install("ig_denise")

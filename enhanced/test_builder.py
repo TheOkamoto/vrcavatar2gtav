@@ -154,7 +154,7 @@ class BuilderTest(unittest.TestCase):
         self.preflight().side_effect = lambda options, peds: seen.append(os.environ.get("VRC2GTAV_BUILD_GEN9"))
         os.environ.pop("VRC2GTAV_BUILD_GEN9", None)
         self.run_cli("--source", "scene.unity", "--target-ped", "player_zero")
-        self.assertEqual(seen, [str(builder.gen9.ENHANCED.resolve())])
+        self.assertEqual(seen, ["1"])
         self.assertNotIn("VRC2GTAV_BUILD_GEN9", os.environ)  # a Legacy operation of the same process is not an Enhanced one
         os.environ["VRC2GTAV_BUILD_GEN9"] = "E:\\Other"
         self.preflight().side_effect = RuntimeError("boom")  # even a run that fails
@@ -209,6 +209,31 @@ class BuilderTest(unittest.TestCase):
             self.assertTrue(restore.call_args.args[2])
             self.build.assert_not_called()
 
+    def test_edition_switch_restores_paths_and_budget_in_same_process(self):
+        import tempfile
+        import universal_gtav_rigging_layer as rigging
+        import vrc2gtav_paths as paths
+
+        self.addCleanup(paths.invalidate_config_cache)
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = Path(folder) / "edition.cfg"
+            cfg.write_text("[directories]\nproject_root = .\ngtav_root = old\n", encoding="utf8")
+            os.environ.update(VRC2GTAV_CFG=str(cfg), VRC2GTAV_ENHANCED_DIR="old", VRC2GTAV_GEN9_MAX_CUSTOM_BONES="42")
+            for value in ("0", "false", "", "1 ", "E:/Other"):
+                os.environ[builder.EDITION_VARIABLE] = value
+                previous = builder.enter_enhanced_mode()
+                try:
+                    self.assertEqual(os.environ[builder.EDITION_VARIABLE], "1")
+                    self.assertEqual(paths.get_gtav_root_dir(), builder.gen9.ENHANCED.resolve())
+                    self.assertEqual(paths.get_project_root(), Path(folder) / "enhanced_build")
+                    self.assertEqual(rigging.component_ped_custom_bone_budget(True), 42)
+                finally:
+                    builder.leave_enhanced_mode(previous)
+                self.assertEqual(os.environ[builder.EDITION_VARIABLE], value)
+                self.assertEqual(os.environ[builder.GAME_VARIABLE], "old")
+                self.assertEqual(paths.get_project_root(), Path(folder))
+                self.assertEqual(rigging.component_ped_custom_bone_budget(True), 128)
+
     def test_isolated_config(self):
         import tempfile
         import os
@@ -219,7 +244,7 @@ class BuilderTest(unittest.TestCase):
             cfg.write_text("[directories]\nproject_root = .\ngtav_root = old\n"
                            "gtav_mods = old/mods\nstaging = old/cache\n", encoding="utf8")
             game = Path(folder) / "Enhanced"
-            with patch.dict(os.environ, VRC2GTAV_BUILD_GEN9=str(game), VRC2GTAV_CFG=str(cfg)):
+            with patch.dict(os.environ, VRC2GTAV_BUILD_GEN9="1", VRC2GTAV_ENHANCED_DIR=str(game), VRC2GTAV_CFG=str(cfg)):
                 self.assertEqual(paths.get_gtav_root_dir(), game)
                 self.assertEqual(paths.get_project_root(), Path(folder) / "enhanced_build")
                 self.assertEqual(paths.get_staging_dir(), paths.get_project_root() / "staging")

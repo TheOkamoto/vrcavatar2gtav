@@ -558,16 +558,30 @@ class DlcSearchTest(PlanFixture):
         with self.fake_run(0, stdout="found 0\n"):
             self.assertEqual(replacement.find_dlc_overrides(["player_two"]), {})
 
-    def test_one_search_per_operation(self):
+    def test_each_search_runs_once_per_operation(self):
         line = "x:dlc.rpf:dlc.rpf/x64/models/cdimages/streamedpeds_players.rpf/player_two/uppr_000_u.ydd\n"
         with self.fake_run(0, stdout=line) as runner:
             first = replacement.find_dlc_overrides(["player_two"])
             second = replacement.find_dlc_overrides(["player_two"])
         self.assertEqual(first, second)
-        self.assertEqual(runner.call_count, 1)
+        self.assertEqual(runner.call_count, 2)
         first.clear()  # a caller changing the answer does not change what the next one gets
         with self.fake_run(0, stdout=line):
             self.assertTrue(replacement.find_dlc_overrides(["player_two"]))
+
+    def test_streamed_fragment_and_folder_preserve_case_and_restore_owner(self):
+        prefix = "x:dlc.rpf:dlc.rpf/x64/models/"
+        rows = ["Patch.RPF/CS_Denise.YFT", "Patch.RPF/CS_Denise/UPPR_000_U.YDD",
+                "Patch.RPF/wrong/cs_denise/other.ydd", "Patch.RPF/cs_denise_02.yft",
+                "wrong/cs_denise/other.ytd", "Patch.RPF/cs_denise.ydd", "pedprops.rpf/cs_denise.yft"]
+        with self.fake_run(0, stdout="\n".join(prefix + row for row in rows)) as runner:
+            found = replacement.find_dlc_overrides(["cs_denise"])
+        self.assertEqual([call.args[0][-1] for call in runner.call_args_list], ["cs_denise/", "cs_denise.yft"])
+        files = ["CS_Denise.YFT", "CS_Denise/UPPR_000_U.YDD"]
+        self.assertEqual(found, {self.pack: {"x64/models/Patch.RPF": files}})
+        for name in files:
+            self.assertTrue(replacement.owns_file("cs_denise", name))
+            self.assertFalse(replacement.owns_file("ig_denise", name))
 
     def test_cutscene_search_scans_dlc1_and_never_matches_numbered_variant(self):
         # Busca de cutscene também lê dlc1.rpf e nunca confunde cs_lamardavis com cs_lamardavis_02 nem ig_lamardavis.

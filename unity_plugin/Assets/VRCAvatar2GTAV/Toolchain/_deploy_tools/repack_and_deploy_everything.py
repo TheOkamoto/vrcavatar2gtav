@@ -478,7 +478,7 @@ def copy_file_with_progress(
 
 def preflight_protagonist_guard() -> None:
     """Stop before any repack work when the deploy would put the vanilla protagonists back (see deploy_safety_helper)."""
-    if os.environ.get("VRC2GTAV_BUILD_GEN9"):
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
         # The Enhanced build (same test as vrc2gtav_paths): there `gtav_mods` is enhanced_build\vanilla_input, not the folder of the installed
         # mods, so this guard would judge a file the Enhanced never installs, and its recovery text needs GTA5.exe. The Enhanced publisher
         # starts from the installed mods\x64v.rpf and replaces only the components it was asked for: the other protagonists stay.

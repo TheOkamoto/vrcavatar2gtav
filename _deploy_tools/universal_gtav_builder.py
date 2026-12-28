@@ -561,6 +561,8 @@ def run_in_blender_build(manifest_path: Path) -> None:
                 or parsed_mats.get(mat_name_check)
                 or {}
             )
+            if str(mat_meta.get("shader_guid", "")).lower() in blender_alpha_seam_layer.FAKE_SHADOW_SHADER_GUIDS:
+                print(blender_alpha_seam_layer.fake_shadow_report(mat_name_check, str(mat_meta.get("mat_path", "") or u_path_norm)), flush=True)
             if blender_alpha_seam_layer.is_overlay_only_material(mat_meta) or (
                 blendshape_helper.is_body_or_face_skin_mesh(src_obj)
                 and "alpha" in mat_name_check.lower()
@@ -995,6 +997,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
         constraint_plan, ped_name, src_armature, ped_armature, processed_objs, pb_bone_map_lower, physbone_chain_records,
         lambda bname: _resolve_universal_target_bone(bname, "", pb_bone_map_lower, verified_bones=verified_bones), target_bones, scale_factor, z_offset,
     )
+    u2r_constraints_layer.warn_sync_node_limit(ped_name, physbone_chain_records, blink_profiles_to_merge, constraint_records)
     if ped_format == "componentpeds" and not hand_skeleton_helper.bones_follow_yft_order(
         ped_armature, list(custom_physbones or ()) + list(custom_blink_bones) + list(custom_constraint_bones)
     ):
@@ -1103,6 +1106,13 @@ def run_in_blender_build(manifest_path: Path) -> None:
     fitted_garment_helper.separate_fitted_layers(
         bpy, mesh_objs, blendshape_helper.is_body_or_face_skin_mesh, _unity_layer_queue, tight_names=skin_tight_names,
     )
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+        # The Enhanced tells vertices apart by position: the chest conform and the layers above leave a copy of a mesh where its source is, so the copy
+        # goes half a millimetre out only now, when nothing else will move the cloth
+        import modular_avatar_helper
+        for proc_obj in processed_objs:
+            if getattr(proc_obj, "type", None) == "MESH" and proc_obj.get(u2r_morph_export.COPY_PROP):
+                modular_avatar_helper.lift_mesh_copy(proc_obj)
 
     if not processed_objs:
         raise RuntimeError(

@@ -6,24 +6,29 @@ The job maps Enhanced slots to gen8 build outputs and empty components. Conversi
 
 * .yft: szio drops the skeleton type, the shared matrix set, the class id and the bone default scale. They are restored.
 * .ydd: Sollumz writes an embedded skeleton in its own bone order, and the vertex bone indices follow that order. Rockstar
-  ships two layouts, chosen by the fragment's bone count (a vertex bone index is one byte):
-    - up to 256 bones (story NPCs): no embedded skeleton, indices in the fragment's order, matrix_count / palette cover the
+  ships two layouts, chosen by the fragment's bone count (ped shaders hold gBoneMtx[255] and m_SharedMatrixSet counts are uint8):
+    - up to 255 bones (story NPCs): no embedded skeleton, indices in the fragment's order, matrix_count / palette cover the
       whole skeleton. Indices are rewritten by name before dropping the embedded skeleton.
-    - more than 256 bones (protagonists): every component keeps its own embedded skeleton, the engine maps it to the
-      fragment by bone. Sollumz already writes that, so the files are kept and only checked.
+    - more than 255 bones (protagonists and cutscene peds): every component keeps its own embedded skeleton (at most 255
+      skinning bones), the engine maps it to the fragment by bone. Sollumz already writes that, so the files are kept and checked.
 * The drawable inside each component .ydd is keyed by joaat(file name), which is how the game finds it.
 """
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
 sys.path.insert(0, os.environ["VRC2GTAV_GEN9_SITE"])
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "common_tools"))
+import hand_skeleton_helper
+from ped_damage_helper import decode_rsc7_page_layout as decode_rsc7_pages, encode_rsc7_page_flags as encode_rsc7_pages
 
 import numpy  # noqa: E402
 import pymateria.gta5.gen8 as gen8  # noqa: E402
@@ -31,7 +36,14 @@ import pymateria.gta5.gen9 as gen9  # noqa: E402
 from szio.gta5 import AssetFormat, AssetTarget, AssetVersion, save_asset, try_load_asset  # noqa: E402
 from szio.gta5.shader import ShaderManager  # noqa: E402
 
-DIRECT_LIMIT = 256  # bones a one-byte vertex index can address
+HEAD_DRAWABLE_NAME = "head_000_r"  # the drawable of a flat componentped that carries the skeleton of its fragment in the files of the game
+DIRECT_LIMIT = 255  # ped shaders hold gBoneMtx[255] (indices 0..254) and m_SharedMatrixSet counts are uint8
+RSC7_MAGIC = b"RSC7"
+GEN9_FRAGMENT_VERSION = 171
+FRAG_SHARED_MATRIX_PTR_OFFSET = 0xA8
+FRAG_BONE_COUNT_OFFSET = 0x130
+MATRIX_SET_COUNT_OFFSET = 0x10
+MATRIX_SET_CAPACITY_OFFSET = 0x11
 
 
 def _lookup_ignoring_case(mappings, name, shader_name):
@@ -119,6 +131,48 @@ def shrink_oversized(path: Path, shrink: dict) -> None:
     print(f"{action} {path.name} ({side}px)", flush=True)
 
 
+def grow_shared_matrix_set(matrix_set, bone_count: int) -> bool:
+    """Expand a fragment's shared matrix set up to DIRECT_LIMIT (255) slots before export."""
+    if matrix_set is None:
+        return False
+    present = list(matrix_set.matrices)
+    if len(present) > DIRECT_LIMIT:
+        raise SystemExit(
+            f"fragment shared_matrix_set has {len(present)} matrices, exceeding the {DIRECT_LIMIT}-matrix uint8 limit"
+        )
+    wanted = min(int(bone_count), DIRECT_LIMIT)
+    if present and len(present) < wanted:
+        matrix_set.matrices = present + [present[-1]] * (wanted - len(present))
+        return True
+    return False
+
+
+def ensure_yft_shared_matrix_set(yft_path: Path, expected_bones: int = None) -> dict:
+    """Use the same physical checks as the common exporter, including for standalone conversions."""
+    try:
+        return hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(
+            yft_path, expected_bones=expected_bones, gen9_worker=True,
+        )
+    except (ValueError, zlib.error, struct.error) as error:
+        raise SystemExit(f"{Path(yft_path).name}: {error}") from error
+
+
+def fragment_signature(fragment, path):
+    if fragment is None or fragment.drawable is None or fragment.drawable.skeleton is None:
+        raise SystemExit(f"{path.name}: missing fragment skeleton")
+    bones = tuple((bone.name, int(bone.id)) for bone in fragment.drawable.skeleton.get_bones())
+    if not 1 <= len(bones) <= hand_skeleton_helper.GEN9_ANIMATOR_BONES:
+        raise SystemExit(f"{path.name}: expected 1..512 bones, got {len(bones)}")
+    matrices = None if fragment.shared_matrix_set is None else len(fragment.shared_matrix_set.matrices)
+    return bones, matrices
+
+
+def verify_fragment(path, expected):
+    actual = fragment_signature(gen9.Fragment.import_rsc(str(path)).result, path)
+    if actual != expected:
+        raise SystemExit(f"{path.name}: fragment round-trip changed bone names, tags, bone count or matrix count")
+
+
 def restore_fragment(source: Path, converted: Path) -> None:
     original = gen8.Fragment.import_rsc(str(source)).result
     fragment = gen9.Fragment.import_rsc(str(converted)).result
@@ -129,46 +183,173 @@ def restore_fragment(source: Path, converted: Path) -> None:
         bone.default_scale = source_bone.default_scale
     if original.shared_matrix_set is not None:
         fragment.shared_matrix_set = original.shared_matrix_set
+        grow_shared_matrix_set(fragment.shared_matrix_set, len(fragment.drawable.skeleton.get_bones()))
+    expected = fragment_signature(fragment, converted)
     gen9.Fragment.export_rsc(fragment, str(converted))
+    verify_fragment(converted, expected)
 
 
 def bone_names(fragment: Path) -> list:
     return [bone_item.name for bone_item in gen9.Fragment.import_rsc(str(fragment)).result.drawable.skeleton.get_bones()]
 
 
-def rebind(path: Path, new_position: dict, total: int, old_names: list) -> int:
-    """Rewrite the bone indices of one .ydd for the fragment skeleton described by new_position. Returns indices moved."""
+def prepare_fragment_skeleton(fragment_path: Path) -> tuple:
+    """Read the Gen9 fragment's bones and ensure its m_SharedMatrixSet (if present) fits the RSC7 page bounds."""
+    fragment = gen9.Fragment.import_rsc(str(fragment_path)).result
+    bones, matrices = fragment_signature(fragment, fragment_path)
+    names = [name for name, _tag in bones]
+    total = len(names)
+    if grow_shared_matrix_set(fragment.shared_matrix_set, total):
+        # PyMateria can move unrelated objects during export. Commit only a verified replacement.
+        with tempfile.TemporaryDirectory(dir=fragment_path.parent) as folder:
+            candidate = Path(folder) / fragment_path.name
+            gen9.Fragment.export_rsc(fragment, str(candidate))
+            expected = (bones, min(total, DIRECT_LIMIT))
+            verify_fragment(candidate, expected)
+            matrix_info = checked_matrix_set(candidate, expected)
+            candidate.replace(fragment_path)
+    else:
+        matrix_info = checked_matrix_set(fragment_path, (bones, matrices))
+    return names, matrix_info
+
+
+def checked_matrix_set(fragment_path, expected):
+    bones, matrices = expected
+    matrix_info = ensure_yft_shared_matrix_set(fragment_path, expected_bones=len(bones))
+    if (matrices is None) != (matrix_info["shared_matrix_offset"] == 0) or matrix_info["matrix_count"] != (matrices or 0):
+        raise SystemExit(f"{fragment_path.name}: PyMateria shared matrix set disagrees with the fragment header")
+    if matrix_info["rewritten"]:
+        verify_fragment(fragment_path, expected)
+    return matrix_info
+
+
+def skin_indices(buffer):
+    """Structured NumPy arrays raise ValueError for missing fields, mappings raise KeyError."""
+    try:
+        indices = numpy.asarray(buffer["BLEND_INDICES0"])
+    except (KeyError, ValueError):
+        return None, None
+    try:
+        weights = numpy.asarray(buffer["BLEND_WEIGHT0"])
+    except (KeyError, ValueError):
+        return indices, numpy.ones(indices.shape, dtype=bool)
+    if indices.shape != weights.shape:
+        raise SystemExit("BLEND_INDICES0 and BLEND_WEIGHT0 have different shapes")
+    return indices, weights != 0
+
+
+def validate_drawable_skinning(path_name: str, drawable, direct: bool, total: int, keep_skeleton: bool = False) -> None:
+    """Refuse any drawable that would exceed the 255-matrix ped skinning ceiling (gBoneMtx[255]) or index out of bounds.
+    `keep_skeleton`: a flat componentped keeps, in the drawable the game ships it in, the skeleton of its fragment."""
+    if direct:
+        if total > DIRECT_LIMIT:
+            raise SystemExit(f"{path_name}: direct skinning requires <= {DIRECT_LIMIT} fragment bones, got {total}")
+        if drawable.skeleton is not None:
+            if not keep_skeleton:
+                raise SystemExit(f"{path_name}: unexpected embedded skeleton in direct {total}-bone layout")
+            if len(list(drawable.skeleton.get_bones())) != total:
+                raise SystemExit(f"{path_name}: the kept embedded skeleton must hold the {total} bones of the fragment")
+        limit = total
+    else:
+        if drawable.skeleton is None:
+            raise SystemExit(f"{path_name}: a {total}-bone fragment needs the component's embedded skeleton")
+        limit = len(list(drawable.skeleton.get_bones()))
+        if limit == 0:
+            raise SystemExit(f"{path_name}: embedded skeleton has no bones")
+        if limit > DIRECT_LIMIT:
+            raise SystemExit(
+                f"{path_name}: embedded skeleton has {limit} bones, exceeding the {DIRECT_LIMIT}-matrix skinning limit (gBoneMtx[{DIRECT_LIMIT}])"
+            )
+    for lod in drawable.lods.values():
+        for model in lod.models:
+            matrix_count = int(getattr(model, "matrix_count", 0) or 0)
+            if matrix_count > DIRECT_LIMIT:
+                raise SystemExit(
+                    f"{path_name}: model matrix_count {matrix_count} exceeds the {DIRECT_LIMIT}-matrix skinning limit (gBoneMtx[{DIRECT_LIMIT}])"
+                )
+            if matrix_count > limit:
+                raise SystemExit(
+                    f"{path_name}: model matrix_count {matrix_count} exceeds the {limit}-bone skinning skeleton"
+                )
+            for geometry_item in model.geometries:
+                palette = getattr(geometry_item, "matrix_palette", None)
+                palette_list = list(palette) if palette is not None else []
+                if len(palette_list) > DIRECT_LIMIT:
+                    raise SystemExit(
+                        f"{path_name}: geometry matrix_palette has {len(palette_list)} entries, "
+                        f"exceeding the {DIRECT_LIMIT}-matrix skinning limit (gBoneMtx[{DIRECT_LIMIT}])"
+                    )
+                if palette_list:
+                    min_bone = min(int(entry) for entry in palette_list)
+                    max_bone = max(int(entry) for entry in palette_list)
+                    if min_bone < 0 or max_bone >= limit:
+                        bad_entry = max_bone if max_bone >= limit else min_bone
+                        raise SystemExit(
+                            f"{path_name}: geometry matrix_palette references bone {bad_entry} outside the {limit}-bone skeleton"
+                        )
+                if len(palette_list) > matrix_count:
+                    raise SystemExit(f"{path_name}: palette length {len(palette_list)} exceeds matrix_count {matrix_count}")
+                indices, active = skin_indices(geometry_item.vb.buffer)
+                if indices is not None and active.any():
+                    top = int(indices[active].max())
+                    index_limit = len(palette_list) or matrix_count
+                    if top >= index_limit or top >= DIRECT_LIMIT:
+                        raise SystemExit(
+                            f"{path_name}: bone index {top} outside the {index_limit}-matrix skinning table "
+                            f"(skeleton={limit}, limit={DIRECT_LIMIT})"
+                        )
+
+
+def rebind(path: Path, new_position: dict, total: int, old_names: list, *, component: bool = False, fragment_skeleton=None) -> int:
+    """Rewrite the bone indices of one .ydd for the fragment skeleton described by new_position. Returns indices moved.
+
+    The game ships every flat componentped (ig_maude, ig_tanisha, ig_chef) with the skeleton of its fragment inside ONE drawable of the .ydd, head_000_r,
+    and the others without one (the export of the avatar gives every drawable a copy). Dropping them all, as the streamed peds are converted, was
+    one of the tests of the crash that closes the game when such a ped is loaded (28/12/2026): a component ped passes `fragment_skeleton` and its
+    head_000_r keeps one: the skeleton of the converted fragment, in the order the rewritten bone indices use."""
+    if component and total > DIRECT_LIMIT:
+        raise SystemExit(f"{path.name}: componentped requires direct skinning with at most {DIRECT_LIMIT} bones, got {total}")
     dictionary = gen9.DrawableDictionary.import_rsc(str(path)).result
     moved = 0
     direct = total <= DIRECT_LIMIT
-    for drawable in dictionary.drawables.values():
+    head_key = joaat(HEAD_DRAWABLE_NAME)
+    for key, drawable in dictionary.drawables.items():
+        key_value = key if isinstance(key, int) else int((re.search(r"0x([0-9A-Fa-f]+)", str(key)) or [None, "-1"])[1], 16)  # HashString(0x...)
         names = [bone_item.name for bone_item in drawable.skeleton.get_bones()] if drawable.skeleton is not None else old_names
-        lost = [item_count for item_count in names if item_count not in new_position]
+        lost = [bone_name for bone_name in names if bone_name not in new_position]
         if lost:
             raise SystemExit(f"{path.name}: bones missing from the fragment skeleton: {lost[:5]}")
         if not direct:
-            if drawable.skeleton is None:
-                raise SystemExit(f"{path.name}: a {total}-bone fragment needs the component's embedded skeleton")
+            validate_drawable_skinning(path.name, drawable, direct=False, total=total)
             continue
-        table = numpy.array([new_position[item_count] for item_count in names] + [0] * (256 - len(names)), dtype=numpy.uint8)
         for lod in drawable.lods.values():
             for model in lod.models:
                 if not model.matrix_count:
                     continue  # not skinned
+                source_count = int(model.matrix_count)
                 model.matrix_count = total
                 for geometry in model.geometries:
                     buffer = geometry.vb.buffer
-                    try:
-                        indices, weights = numpy.array(buffer["BLEND_INDICES0"]), numpy.array(buffer["BLEND_WEIGHT0"])
-                    except KeyError:
-                        indices = None
-                    if indices is not None:
-                        rebound = table[indices]
-                        rebound[weights == 0] = 0
+                    palette = getattr(geometry, "matrix_palette", None)
+                    source = list(palette) if palette is not None else []
+                    if len(source) > source_count or any(not 0 <= int(entry) < len(names) for entry in source):
+                        raise SystemExit(f"{path.name}: invalid source matrix_palette for {len(names)} bones and {source_count} matrices")
+                    slots = source or range(min(source_count, len(names)))
+                    indices, active = skin_indices(buffer)
+                    if indices is not None and indices.size:
+                        if active.any() and int(indices[active].max()) >= len(slots):
+                            raise SystemExit(f"{path.name}: vertex bone index {indices[active].max()} outside the {len(slots)}-slot source palette")
+                        if not slots:
+                            raise SystemExit(f"{path.name}: empty source skeleton")
+                        table = numpy.array([new_position[names[int(entry)]] for entry in slots], dtype=numpy.uint8)
+                        rebound = table[numpy.where(active, indices, 0)]
+                        rebound[~active] = 0
                         moved += int((rebound != indices).sum())
                         buffer["BLEND_INDICES0"][...] = rebound.astype(buffer["BLEND_INDICES0"].dtype)
                     geometry.matrix_palette = list(range(total))
-        drawable.skeleton = None
+        keep = bool(component and fragment_skeleton is not None and key_value == head_key)
+        drawable.skeleton = fragment_skeleton if keep else None
+        validate_drawable_skinning(path.name, drawable, direct=True, total=total, keep_skeleton=keep)
     if direct:
         gen9.DrawableDictionary.export_rsc(dictionary, str(path))
     return moved
@@ -191,13 +372,14 @@ def blank_main(job: dict) -> None:
     upper_atlas = re.compile(r"^uppr_diff_\d+_[a-z]_[a-z]+\.ytd$", re.IGNORECASE)
     out = Path(job["out"])
     kept = emptied = 0
+    samples = {name.lower(): entry for name, entry in job["dummies"].items()}
     for rel in job["files"]:
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         rel_parts = Path(rel).parts
         flat_hit = len(rel_parts) == 1
         ped = target.stem if flat_hit else rel_parts[0]
-        entry = job["dummies"][ped]
+        entry = samples[ped.lower()]
         suffix = target.suffix.lower()
         name = target.name
         if flat_hit or entry.get("flat"):
@@ -259,7 +441,7 @@ def main(job_path: str) -> None:
     runtime_folders = set()  # the animator_runtime folders whose sidecar of vertices is written during the conversion
     yft_rel = f"{ped}.yft"
     with sources[yft_rel].open("rb") as stream:
-        native_fragment = stream.read(8) == struct.pack("<4sI", b"RSC7", 171)
+        native_fragment = stream.read(8) == struct.pack("<4sI", RSC7_MAGIC, GEN9_FRAGMENT_VERSION)
     for number, rel in enumerate(first_with.values(), 1):
         if native_fragment and rel == yft_rel:
             shutil.copyfile(sources[rel], out / rel)
@@ -276,13 +458,19 @@ def main(job_path: str) -> None:
 
     if not native_fragment:
         restore_fragment(sources[yft_rel], out / yft_rel)
-    old_names, new_names = bone_names(enhanced / yft_rel), bone_names(out / yft_rel)
+    old_names = bone_names(enhanced / yft_rel)
+    new_names, matrix_info = prepare_fragment_skeleton(out / yft_rel)
     position = {name: loop_number for loop_number, name in enumerate(new_names)}
     total = len(new_names)
-    print(f"skeleton: Enhanced original {len(old_names)} bones, replacement {total}", flush=True)
+    print(
+        f"skeleton: Enhanced original {len(old_names)} bones, replacement {total} "
+        f"(shared_matrix_set={matrix_info['matrix_count']})",
+        flush=True,
+    )
 
+    fragment_skeleton = gen9.Fragment.import_rsc(str(out / yft_rel)).result.drawable.skeleton if flat_ped else None
     for path in sorted(out.rglob("*.ydd")):
-        moved = rebind(path, position, total, old_names)
+        moved = rebind(path, position, total, old_names, component=flat_ped, fragment_skeleton=fragment_skeleton)
         print(f"rebound {path.name}: {moved} indices", flush=True)
 
     from animator_gen9 import write_mesh_keys  # the keys of every mesh of this avatar, for the avatars converted after it (the plugin finds a mesh by its key alone)
@@ -323,18 +511,7 @@ def main(job_path: str) -> None:
         else:
             assert drawable_key(path) == joaat(path.stem), f"{path.name}: wrong drawable key"
         for drawable in check.drawables.values():
-            direct = total <= DIRECT_LIMIT
-            assert (drawable.skeleton is None) == direct, f"{path.name}: unexpected embedded skeleton state"
-            limit = total if direct else len(list(drawable.skeleton.get_bones()))
-            top = 0
-            for lod in drawable.lods.values():
-                for match_item in lod.models:
-                    for geometry_item in match_item.geometries:
-                        try:
-                            top = max(top, int(numpy.array(geometry_item.vb.buffer["BLEND_INDICES0"]).max()))
-                        except KeyError:
-                            pass  # not skinned
-            assert top < limit, f"{path.name}: bone index {top} outside the {limit}-bone skeleton"
+            validate_drawable_skinning(path.name, drawable, direct=total <= DIRECT_LIMIT, total=total, keep_skeleton=flat_ped)
     print(f"worker done: {sum(1 for path_item in out.rglob('*') if path_item.is_file())} files", flush=True)
 
 

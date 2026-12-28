@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 import sys
 
-MAX_COUNTS = 255
+MAX_COUNTS = 256
 MAX_GEOMETRIES = 1024
 
 
@@ -22,7 +22,7 @@ def geometry(data):
                         row = (len(geom.ib.indices), stride, len(vertices) * stride)
                         rows.add(row)
                         # Single-piece componentpeds keep 3-vertex dummy drawables for unused slots:
-                        # exclude them from VToonTrace.txt so they do not consume the 255-count filter budget.
+                        # exclude them from VToonTrace.txt so they do not consume the 256-count filter budget.
                         if len(vertices) > 3:
                             real_rows.add(row)
     selected = real_rows or rows

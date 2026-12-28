@@ -26,6 +26,8 @@ import symtable
 import sys
 import tarfile
 import tempfile
+import unittest
+from unittest.mock import patch
 import zipfile
 import zlib
 from pathlib import Path
@@ -51,6 +53,124 @@ except ImportError:
 
 
 _SUITE_LANGUAGE: Optional[str] = None
+
+
+class PedBoneBudgetTest(unittest.TestCase):
+    def test_legacy_limits_ignore_enhanced_override(self):
+        import hand_skeleton_helper
+        import physbone_helper
+        import universal_gtav_rigging_layer as rigging
+
+        with patch.dict(os.environ, {"VRC2GTAV_GEN9_MAX_CUSTOM_BONES": "3"}):
+            os.environ.pop("VRC2GTAV_BUILD_GEN9", None)
+            self.assertEqual(physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED, 128)
+            for blink in (True, False):
+                self.assertEqual(rigging.component_ped_custom_bone_budget(blink), 128)
+                self.assertEqual(rigging.component_ped_custom_bone_budget(blink, Path("unused.yft")), 128)
+                for vanilla, matrices, expected in (
+                    (354, 0, 128), (105, 0, 128), (101, 101, 128), (0, 0, 128), (376, 108, 0),
+                    (227, 227, 109 if blink else 113), (239, 239, 97 if blink else 101),
+                    (241, 241, 95 if blink else 99), (246, 246, 90 if blink else 94),
+                    (248, 248, 88 if blink else 92), (254, 254, 82 if blink else 86),
+                ):
+                    with patch.object(hand_skeleton_helper, "read_yft_bone_and_matrix_counts", return_value=(vanilla, matrices)):
+                        self.assertEqual(rigging.streamed_ped_custom_bone_budget(Path("ped.yft"), blink), expected)
+
+    def test_legacy_page_repair_is_unchanged_after_gen9(self):
+        import hand_skeleton_helper
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VRC2GTAV_GEN9_ALLOW_PAGE_GROWTH="0"):
+            target = Path(folder) / "legacy.yft"
+            payload = bytearray(0xE000)
+            struct.pack_into("<Q", payload, 0xA8, 0x5000C000)
+            struct.pack_into("<Q", payload, 0x130, 175)
+            payload[0xC010:0xC012] = bytes((108, 108))
+            original = struct.pack("<4sIII", b"RSC7", 162, 0xA0021800, 0x20000000) + zlib.compress(payload)[2:-4]
+            target.write_bytes(original)
+            os.environ["VRC2GTAV_BUILD_GEN9"] = "1"
+            with self.assertRaises(ValueError):
+                hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(target)
+            self.assertEqual(target.read_bytes(), original)
+            for value in ("0", "false", ""):
+                os.environ["VRC2GTAV_BUILD_GEN9"] = value
+                target.write_bytes(original)
+                result = hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(target)
+                self.assertEqual(result["expanded"], 1)
+                self.assertEqual(result["new_raw_bytes"], 0x10000)
+                self.assertEqual(hand_skeleton_helper.read_yft_bone_and_matrix_counts(target), (175, 175))
+
+    @patch.dict(os.environ, VRC2GTAV_BUILD_GEN9="1", VRC2GTAV_GEN9_ALLOW_PAGE_GROWTH="1")
+    def test_enhanced_shared_page_before_worker(self):
+        import hand_skeleton_helper
+        import ped_damage_helper
+
+        # The seven native cutscene packages have three 32 KiB pages and one trailing 16 KiB page.
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "cutscene.yft"
+            payload = bytearray(0x1C000)
+            struct.pack_into("<Q", payload, 0xA8, 0x50018000)
+            payload[0x18010:0x18012] = bytes((255, 255))
+            for total in (340, 341, 446, 512):
+                struct.pack_into("<Q", payload, 0x130, total)
+                original = struct.pack("<4sIII", b"RSC7", 171, 0xA0000980, 0xB0000000) + zlib.compress(payload)[2:-4]
+                target.write_bytes(original)
+                if total > 340:
+                    with patch.dict(os.environ, VRC2GTAV_GEN9_ALLOW_PAGE_GROWTH="0"):
+                        with self.assertRaisesRegex(ValueError, "340"):
+                            hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(target, expected_bones=total)
+                        self.assertEqual(target.read_bytes(), original)
+                result = hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(target, expected_bones=total)
+                self.assertEqual(result["expanded"], int(total > 340))
+                self.assertEqual(hand_skeleton_helper.read_yft_bone_and_matrix_counts(target), (total, 255))
+                info = ped_damage_helper.validate_yft_rsc7_page_bounds(target)
+                self.assertEqual(info["system_flags"], 0xA0000200 if total > 340 else 0xA0000980)
+                if total == 340:
+                    self.assertEqual(target.read_bytes(), original)
+                self.assertFalse(hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(target, expected_bones=total)["expanded"])
+
+    @patch.dict(os.environ, VRC2GTAV_BUILD_GEN9="1", VRC2GTAV_GEN9_ALLOW_PAGE_GROWTH="1")
+    def test_unsafe_matrix_growth_leaves_resource_intact(self):
+        import hand_skeleton_helper
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "cutscene.yft"
+            payload = bytearray(0x1C000)
+            struct.pack_into("<Q", payload, 0x130, 400)
+            for pointer, occupied, expected in ((0x18000, False, 401), (0x18000, True, 400), (0x14000, False, 400)):
+                struct.pack_into("<Q", payload, 0xA8, 0x50000000 | pointer)
+                payload[pointer + 16:pointer + 18] = bytes((255, 255))
+                payload[pointer + 0x3000] = int(occupied)
+                original = struct.pack("<4sIII", b"RSC7", 171, 0xA0000980, 0xB0000000) + zlib.compress(payload)[2:-4]
+                target.write_bytes(original)
+                with self.assertRaises(ValueError):
+                    hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(target, expected_bones=expected)
+                self.assertEqual(target.read_bytes(), original)
+
+
+    def test_zero_filled_pointer_target_is_occupied_even_within_page(self):
+        import hand_skeleton_helper
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "occupied.yft"
+            payload = bytearray(0x1C000)
+            struct.pack_into("<Q", payload, 0x130, 340)
+            struct.pack_into("<Q", payload, 0xA8, 0x50018000)
+            struct.pack_into("<Q", payload, 0x6D48, 0x5001B040)
+            payload[0x18010:0x18012] = bytes((255, 255))
+            original = struct.pack("<4sIII", b"RSC7", 171, 0xA0000980, 0xB0000000) + zlib.compress(payload)[2:-4]
+            target.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "pointer target"):
+                hand_skeleton_helper.ensure_yft_shared_matrix_set_capacity(target, expected_bones=340)
+            self.assertEqual(target.read_bytes(), original)
+
+
+def run_ped_bone_budget_checks() -> bool:
+    tests = unittest.defaultTestLoader.loadTestsFromTestCase(PedBoneBudgetTest)
+    result = unittest.TestResult()
+    tests.run(result)
+    for _case, detail in result.errors + result.failures:
+        print(detail)
+    return print_status_result("Ped bone budgets and RSC7 pages", result.wasSuccessful() and result.testsRun > 0, str(result.testsRun))
 
 
 def remember_suite_language() -> None:
@@ -930,6 +1050,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "mod_manager_interactive_layer.py", deploy_dir / "mod_manager_interactive_layer.py"),
         (common_dir / "modular_avatar_yaml_layer.py", deploy_dir / "modular_avatar_yaml_layer.py"),
         (common_dir / "universal_gtav_rigging_layer.py", deploy_dir / "universal_gtav_rigging_layer.py"),
+        (common_dir / "u2r_constraints_layer.py", deploy_dir / "u2r_constraints_layer.py"),
         (common_dir / "test_suite_core_layer.py", deploy_dir / "test_suite_core_layer.py"),
         (common_dir / "test_suite_unity_physbones_layer.py", deploy_dir / "test_suite_unity_physbones_layer.py"),
         (common_dir / "test_suite_extensions_layer.py", deploy_dir / "test_suite_extensions_layer.py"),

@@ -129,7 +129,7 @@ class MergeTest(unittest.TestCase):
             sync.merge_draw_filters(["7116\n7116 72 1\n"])
 
     def test_draw_filters_over_the_plugin_limits_are_refused(self):
-        many_counts = "\n".join(str(number) for number in range(1, sync.MAX_COUNTS + 2)) + "\nvtoon-forward\n"
+        many_counts = "\n".join(str(number) for number in range(1, sync.MAX_COUNTS + 2)) + "\nvtoon-forward\n5 72 7200\n"
         with self.assertRaises(sync.RuntimeRefused) as caught:
             sync.merge_draw_filters([many_counts])
         self.assertEqual(caught.exception.key, "runtime_invalid")
@@ -165,6 +165,51 @@ class MergeTest(unittest.TestCase):
         mode_index = merged.index("vtoon-forward")
         self.assertEqual(mode_index, 45)
         self.assertEqual(len(merged) - mode_index - 1, 302)
+
+    def test_sync_nodes_per_model_include_stacked_and_manual_sections(self):
+        ped = "cs_denise"
+        package = "[General]\ntarget_ped_model=cs_denise,ig_denise\n"
+        package += "".join(f"[Chain_{index}]\nmodel={ped}\nbone_count=4\n" for index in range(47))
+        package += "[Blink_0]\nmodel=CS_DENISE\nbone_count=4\n[Chain_47]\nmodel=ig_denise\nbone_count=16\n"
+        package += "".join(f"[Constraint_{index}]\nmodel={ped}\ntag=500\n" for index in range(62))
+        installed = "[General]\n[Constraint_mine]\nmodel=ig_denise\nmodel=cs_denise\ntag=500\n"
+        self.assertIn("[Constraint_mine]", sync.merge_physbones([package], installed))
+        for extra in ("[Chain_mine]\nmodel=CS_DENISE\nbone_0_tag=4\n", "[Chain_global]\nbone_count=1\nbone_0_tag=900\n",
+                      "[Constraint_extra]\nmodel=cs_denise\n", "[Constraint_global]\n"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(sync.RuntimeRefused, "cs_denise needs 257.*256"):
+                sync.merge_physbones([package], installed + extra)
+        with self.assertRaisesRegex(sync.RuntimeRefused, "cs_denise needs 257"):
+            sync.merge_physbones([package + "[Constraint_62]\nmodel=cs_denise\n"], installed)
+
+    def _denise_package(self, extra):
+        """256 nodes for cs_denise (47 chains of 4 + 4 eyelids + 63 constraints + 1 mouth) plus the sections in `extra`."""
+        package = "[General]\ntarget_ped_model=cs_denise\n"
+        package += "".join(f"[Chain_{index}]\nmodel=cs_denise\nbone_count=4\nbone_0_tag={index}\n" for index in range(47))
+        package += "[Blink_0]\nmodel=cs_denise\nbone_count=4\n"
+        package += "".join(f"[Constraint_{index}]\nmodel=cs_denise\ntag=500\n" for index in range(63))
+        return package + extra
+
+    def test_sync_nodes_count_only_the_blink_profile_the_plugin_runs(self):
+        self.assertIn("[Blink_0]", sync.merge_physbones([self._denise_package("")]))
+        for extra in ("[Blink_1]\nmodel=all\nbone_count=8\n",  # the model's own profile wins over the global one
+                      "[Blink_2]\nmodel=cs_denise\nenabled=0\nbone_count=8\n",  # a disabled profile is skipped
+                      "[Blink_3]\nmodel=ig_denise\nbone_count=8\n"):  # another ped's profile is not this ped's
+            with self.subTest(extra=extra):
+                self.assertIn("[Blink_0]", sync.merge_physbones([self._denise_package(extra)]))
+        disabled_own = self._denise_package("").replace("[Blink_0]\nmodel=cs_denise", "[Blink_0]\nmodel=cs_denise\nenabled=0")
+        with self.assertRaisesRegex(sync.RuntimeRefused, "cs_denise needs 257.*5 eyelids"):
+            sync.merge_physbones([disabled_own + "[Blink_9]\nmodel=all\nbone_count=5\n"])  # then the global one runs: 188 + 5 + 63 + 1 = 257
+
+    def test_sync_nodes_read_last_model_even_when_empty(self):
+        self.assertEqual(sync.section_model("model=cs_denise\nmodel=\n"), None)
+        self.assertEqual(sync.section_model("model=\nmodel=cs_denise\n"), "cs_denise")
+        with self.assertRaisesRegex(sync.RuntimeRefused, "cs_denise needs 257"):
+            sync.merge_physbones([self._denise_package("[Constraint_late]\nmodel=cs_denise\nmodel=\n")])  # ownerless: applies to all
+
+    def test_sync_nodes_skip_global_chains_sharing_model_tags(self):
+        self.assertIn("[Chain_g]", sync.merge_physbones([self._denise_package("[Chain_g]\nbone_count=1\nbone_0_tag=3\n")]))
+        with self.assertRaisesRegex(sync.RuntimeRefused, "cs_denise needs 257"):
+            sync.merge_physbones([self._denise_package("[Chain_g]\nbone_count=1\nbone_0_tag=900\n")])
 
     def test_physbones_join_renumbers_and_lists_the_peds(self):
         merged = sync.merge_physbones([PHYSBONES_ONE, PHYSBONES_TWO])
@@ -440,6 +485,21 @@ class SyncTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.run_sync(generate=lambda entries, scratch: fake_generate(entries, scratch, with_fur=True), replace=replace)
         self.assertEqual({item.name: item.read_bytes() for item in self.game.iterdir()}, before)
+
+    def test_validation_includes_installed_manual_constraints_before_publication(self):
+        self.game.mkdir()
+        installed = self.game / "GTAVPhysBones.ini"
+        manual = "[General]\ntarget_ped_model=player_zero\n" + "".join(
+            f"[Constraint_user_{index}]\nmodel=player_zero\n" for index in range(255)
+        )
+        installed.write_text(manual, encoding="ascii")
+        sync.validate(self.game, self.entries, ids_of=ids_of)
+        installed.write_text(manual + "[Blink_user]\nmodel=player_zero\nbone_count=1\n", encoding="ascii")
+        before = installed.read_bytes()
+        with self.assertRaisesRegex(sync.RuntimeRefused, "player_zero needs 257.*256"):
+            sync.validate(self.game, self.entries, ids_of=ids_of, filters=False)
+        self.assertEqual(installed.read_bytes(), before)
+        self.assertEqual(list(self.game.iterdir()), [installed])
 
     def test_installed_chain_options_survive_build(self):
         self.game.mkdir()

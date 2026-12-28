@@ -4,8 +4,8 @@ physbone_helper.py
 ==================
 Layer 5 of 5 (Public Facade & Budget Packer / Blender Chain Builder).
 
-Provides high-level VRCPhysBone packing within RAGE engine bone budgets
-(`<= 128` custom / `<= 255` total per ped), Blender armature chain injection,
+Provides high-level VRCPhysBone packing within the caller's bone budget
+(128 by default, 255 skinning matrices per drawable), Blender armature chain injection,
 and unified backward-compatible re-exports of the four underlying PhysBone
 architectural layers:
   - `physbone_presets_layer`: constants, priority tiers, bone maps, tag hashes
@@ -356,7 +356,7 @@ def pack_physbone_chains_to_gtav_budget(
     marshmallow_only_chains: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Pack extracted VRChat Unity PhysBone chains safely within GTA V's `<= 128` custom-bone budget.
+    Pack extracted VRChat Unity PhysBone chains within the ped's custom-bone budget.
 
     When a curated template matches (`>= 4` matching active source bones), populates each chain's
     exact physics parameters directly from Unity (plus optional Marshmallow PB when enabled) while
@@ -902,7 +902,7 @@ def resolve_character_physbones(
     Resolve active character PhysBones from `physbones_source` (`auto | unity | cfg`).
 
     - `cfg`: load directly from `physbones_cfg` (or fallback built-in template).
-    - `unity`: extract directly from `unity_scene` + FBXs and pack <= 128 bones.
+    - `unity`: extract directly from `unity_scene` + FBXs and pack up to max_custom_bones.
     - `auto`: extract from `unity_scene` when configured and present on disk; else load `cfg`.
 
     Marshmallow PB breast overrides/additions are disabled by default and enabled only when
@@ -1153,6 +1153,13 @@ def resolve_character_physbones(
                     loaded_data["metadata"]["orphaned_physbones_removed"] = len(orphaned_physbones)
 
     chain_specs, parent_map, custom_bones, bone_mapping_lower = build_chain_specs_from_config(loaded_data)
+    if operating_system.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+        # Explicit configs and curated templates bypass the automatic packer. Never silently trim them.
+        if len(custom_bones) > max_custom_bones:
+            raise ValueError(f"Gen9 {avatar_id}: {len(custom_bones)} PhysBone bones exceed the budget of {max_custom_bones} ({source_used})")
+        for chain_key, _chain_name, _sources, chain_bones in chain_specs:
+            if len(chain_bones) > 16:  # kMaxBonesPerChain in gtav_physbones_math.hpp
+                raise ValueError(f"Gen9 {avatar_id}: chain {chain_key!r} exceeds the runtime limit of 16 bones")
     if loaded_data.get("metadata") is not None:
         loaded_data["metadata"]["marshmallow_pb"] = "true" if use_marshmallow or cfg_carries_marshmallow else "false"
         loaded_data["metadata"]["chain_count"] = len(chain_specs)

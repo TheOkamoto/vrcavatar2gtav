@@ -75,6 +75,22 @@ class RecoveryFixture(PlanFixture):
         return sync.installed_runtime(self.game)["ids"]
 
 
+class SharedBankRecoveryTest(RecoveryFixture):
+    def test_unwritten_cutscene_install_does_not_inherit_its_story_bank(self):
+        story, cutscene = "ig_amandatownley", "cs_amandatownley"
+        self.char_ids[story] = 6
+        self.install(story)
+        replacement.remember([cutscene], ids={cutscene: 6}, installing=True)
+        runtime = {"ids": [6], "models": [story, cutscene], "unreadable": False}
+        with patch.object(sync, "installed_runtime", return_value=runtime):
+            replacement.settle_registry()
+            self.assertTrue(replacement.registry_entries()[cutscene]["installing"])
+            runtime["models"].remove(cutscene)
+            replacement.settle_registry()
+            self.assertEqual(set(replacement.registry_entries()), {story})
+            self.assertEqual(replacement.registry_entries()[story]["runtime_id"], 6)
+
+
 class SyncHookTest(RecoveryFixture):
     def test_the_direct_script_says_the_runtime_stays_untouched(self):
         with contextlib.redirect_stdout(self.output):

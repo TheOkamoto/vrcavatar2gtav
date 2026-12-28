@@ -39,14 +39,16 @@ def apply_verbosity():
 
 
 EDITION_VARIABLE = "VRC2GTAV_BUILD_GEN9"
+GAME_VARIABLE = "VRC2GTAV_ENHANCED_DIR"
 BACKUP_VARIABLE = "VRC2GTAV_NO_BACKUP"  # `--no-backup` sets it for the process and the common code never puts it back
 
 
 def enter_enhanced_mode():
     """The common builder reads the edition from VRC2GTAV_BUILD_GEN9: it is set here, so an import of main() works like the script, and
     the processes the builder starts (parallel slots, Blender) inherit it. Returns what the variables of the run held, for `leave_enhanced_mode`."""
-    previous = (os.environ.get(EDITION_VARIABLE), os.environ.get(BACKUP_VARIABLE))
-    os.environ[EDITION_VARIABLE] = str(gen9.ENHANCED.resolve())
+    previous = {name: os.environ.get(name) for name in (EDITION_VARIABLE, GAME_VARIABLE, BACKUP_VARIABLE)}
+    os.environ[GAME_VARIABLE] = str(gen9.ENHANCED.resolve())
+    os.environ[EDITION_VARIABLE] = "1"
     import vrc2gtav_paths
     vrc2gtav_paths.invalidate_config_cache()
     return previous
@@ -56,8 +58,7 @@ def leave_enhanced_mode(previous):
     """Puts the edition (and the `--no-backup` switch) back as they were, so a Legacy operation, or another build, of the same process is not
     taken for an Enhanced one (the guard of the protagonists is skipped, and the project root is the Enhanced one, while the first is set) nor
     run without its backups."""
-    edition, no_backup = previous
-    for name, value in ((EDITION_VARIABLE, edition), (BACKUP_VARIABLE, no_backup)):
+    for name, value in previous.items():
         if value is None:
             os.environ.pop(name, None)
         else:

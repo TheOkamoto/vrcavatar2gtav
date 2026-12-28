@@ -44,6 +44,7 @@ _CONFIG_CACHE: Dict[str, object] = {
     "config_path": None,
     "parser": None,
     "mtime": None,
+    "enhanced_root": None,
 }
 
 
@@ -52,6 +53,7 @@ def invalidate_config_cache() -> None:
     _CONFIG_CACHE["config_path"] = None
     _CONFIG_CACHE["parser"] = None
     _CONFIG_CACHE["mtime"] = None
+    _CONFIG_CACHE["enhanced_root"] = None
 
 
 def is_windows_host() -> bool:
@@ -246,8 +248,12 @@ def load_project_config(
             translate("paths.config_stat_error", path=resolved_cfg_file, error=os_error)
         ) from os_error
 
+    enhanced_root = None
+    if operating_system.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+        enhanced_root = operating_system.environ.get("VRC2GTAV_ENHANCED_DIR") or r"E:\GTAVEnhanced"
     if (
         not force_reload
+        and _CONFIG_CACHE.get("enhanced_root") == enhanced_root
         and _CONFIG_CACHE["parser"] is not None
         and _CONFIG_CACHE["config_path"] == resolved_cfg_file
         and _CONFIG_CACHE["mtime"] == current_mtime
@@ -287,20 +293,20 @@ def load_project_config(
             raw_project_root, project_root_dir=resolved_cfg_file.parent.resolve()
         )
 
-    enhanced = operating_system.environ.get("VRC2GTAV_BUILD_GEN9")
-    if enhanced:
+    if enhanced_root:
         # Keep the source tools, but never reuse Gen8 staging, registry or modded skeletons.
         parser.set("directories", "project_root", effective_root.as_posix())
         for key in ("scripts_root", "common_tools", "deploy_tools", "unity_assets"):
             if parser.has_option("directories", key):
                 parser.set("directories", key, parser.get("directories", key))
         effective_root = effective_root / "enhanced_build"
-        parser.set("directories", "gtav_root", Path(enhanced).as_posix())
+        parser.set("directories", "gtav_root", Path(enhanced_root).as_posix())
         parser.set("directories", "gtav_mods", (effective_root / "vanilla_input").as_posix())
         parser.set("directories", "staging", (effective_root / "staging").as_posix())
     parser.set("directories", "project_root", effective_root.as_posix())
 
     _CONFIG_CACHE["config_path"] = resolved_cfg_file
+    _CONFIG_CACHE["enhanced_root"] = enhanced_root
     _CONFIG_CACHE["parser"] = parser
     _CONFIG_CACHE["mtime"] = current_mtime
     return parser

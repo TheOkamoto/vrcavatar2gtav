@@ -14,6 +14,7 @@ Ensures that:
      animation rotations.
 """
 
+import os
 import re
 import struct
 import sys
@@ -546,6 +547,8 @@ def bones_follow_yft_order(armature_obj, custom_bones: Sequence[Dict[str, object
     Street (component) peds skin by bone INDEX: the .ydd armature must list its bones in the order of the .yft
     skeleton, or every custom weight lands on another bone (eyelids on the breast springs, hair on the wrong chain...).
     """
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" and len(armature_obj.data.bones) > SHARED_MATRIX_SET_MAX:
+        raise ValueError("Gen9 component ped exceeds 255 bones after adding constraints and eyelids")
     custom_names = {str(item["name"]) for item in custom_bones}
     vanilla = [
         (bone.name, bone.parent.name if bone.parent else None)
@@ -575,6 +578,73 @@ def _build_bone_local_matrix(bone_node, translation_vec) -> "mathutils.Matrix":
 # The matrix set stores its count and capacity in one byte each, and the game's ped shaders take 255 bone matrices:
 # a skeleton with more bones (cutscene models start above 250 before any custom bone) still gets 255 slots, never more.
 SHARED_MATRIX_SET_MAX = 255
+GEN9_ANIMATOR_BONES = 512  # kAnimMaxSkelBones in u2r_animator_pose_pack.hpp
+GEN9_CUSTOM_LIMIT_VARIABLE = "VRC2GTAV_GEN9_MAX_CUSTOM_BONES"
+
+
+GEN9_PAGE_GROWTH = "VRC2GTAV_GEN9_ALLOW_PAGE_GROWTH"
+COMPONENT_PED_VANILLA_BONES = 104
+RAGE_SKINNED_BONE_LIMIT = SHARED_MATRIX_SET_MAX
+BLINK_BONE_COUNT = 4
+YFT_MATRIX_PAGE_BONES = (0x4000 - 0x20) // 0x30
+
+
+def component_ped_custom_bone_budget(eye_blink: bool, skeleton_yft: Optional[Path] = None, *, include_blink: bool = False) -> int:
+    """Flat peds retain all vanilla bones in their original order."""
+    import physbone_helper
+
+    blink_count = BLINK_BONE_COUNT if eye_blink else 0
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+        budget = gen9_custom_bone_budget(skeleton_yft, blink_count, component=True)
+        return budget + blink_count if include_blink else budget
+    free = RAGE_SKINNED_BONE_LIMIT - COMPONENT_PED_VANILLA_BONES - blink_count
+    return max(0, min(physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED, free))
+
+
+def streamed_ped_custom_bone_budget(skeleton_yft: Path, eye_blink: bool, *, include_blink: bool = False) -> int:
+    """Only the Gen9 constraint planner includes eyelids in both the used and available counts."""
+    import physbone_helper
+
+    blink_count = BLINK_BONE_COUNT if eye_blink else 0
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+        budget = gen9_custom_bone_budget(skeleton_yft, blink_count, component=False)
+        return budget + blink_count if include_blink else budget
+    vanilla, matrices = read_yft_bone_and_matrix_counts(skeleton_yft)
+    if not matrices:
+        return physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED
+    free = YFT_MATRIX_PAGE_BONES - vanilla - blink_count
+    return max(0, min(physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED, free))
+
+
+def gen9_custom_bone_budget(skeleton_yft: Optional[Path], blink_count: int, *, component: bool) -> int:
+    """Reserve the local drawable palette and the full Animator skeleton independently."""
+    setting = os.environ.get(GEN9_CUSTOM_LIMIT_VARIABLE, "").strip()
+    if setting and not (setting.isascii() and setting.isdecimal()):
+        raise ValueError(f"{GEN9_CUSTOM_LIMIT_VARIABLE} must be a non-negative integer, got {setting!r}")
+    requested = int(setting) if setting else SHARED_MATRIX_SET_MAX
+    if skeleton_yft is None:
+        # Keep the old ceiling for standalone callers without a path. Both build stages know the fragment.
+        import physbone_helper
+
+        return min(requested, physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED)
+    vanilla, matrices = read_yft_bone_and_matrix_counts(skeleton_yft)
+    if vanilla <= 0:
+        raise ValueError(f"Cannot determine Gen9 skeleton size from {skeleton_yft}")
+    if component:
+        # Flat drawables retain every vanilla bone and must stay in direct mode.
+        drawable_base = vanilla + blink_count
+    else:
+        # universal_gtav_builder's whitelist: 26 body/face, optional jaw, fingers and roll/hand helpers.
+        # With blinking enabled prepare_ydd_blink_bone_set replaces the four PH/IK leaves with four lids.
+        drawable_base = 26 + 1 + len(GTAV_FINGER_BONE_NAMES) + len(EXTRA_ARM_HELPER_BONES) + len(EXTRA_THIGH_HELPER_BONES)
+    available = min(SHARED_MATRIX_SET_MAX - drawable_base, GEN9_ANIMATOR_BONES - vanilla - blink_count)
+    # PyMateria repacks objects as the skeleton grows. Even 358 bones can overlap a referenced
+    # name in the matrix page. A larger page has not been proven safe in game.
+    if matrices and os.environ.get(GEN9_PAGE_GROWTH) != "1":
+        available = min(available, YFT_MATRIX_PAGE_BONES - vanilla - blink_count)
+    if available < 0:
+        raise ValueError(f"{skeleton_yft}: {vanilla} vanilla bones plus {blink_count} eyelids exceed Gen9 skeleton limits")
+    return min(requested, available)
 
 
 def read_yft_bone_and_matrix_counts(yft_file_path: Union[str, Path]) -> Tuple[int, int]:
@@ -607,6 +677,9 @@ def grow_shared_matrix_set(matrix_set, bone_count: int) -> None:
 
 def ensure_yft_shared_matrix_set_capacity(
     yft_file_path: Union[str, Path],
+    *,
+    expected_bones: Optional[int] = None,
+    gen9_worker: bool = False,
 ) -> Dict[str, int]:
     """
     Ensure an NPC/fragment `.yft`'s `fragType::m_SharedMatrixSet` (`+0xA8`) and
@@ -640,16 +713,30 @@ def ensure_yft_shared_matrix_set_capacity(
             f"{sys_layout['total_bytes'] + gfx_layout['total_bytes']} != {len(raw_bytes)}"
         )
 
+    strict = gen9_worker or expected_bones is not None or os.environ.get("VRC2GTAV_BUILD_GEN9") == "1"
+    if strict and sys_layout["total_bytes"] < 0x138:
+        raise ValueError(f"{resolved_yft_path.name}: truncated fragment header")
     frag_bone_count = struct.unpack_from("<Q", raw_bytes, 0x130)[0]
     shared_matrix_ptr = struct.unpack_from("<Q", raw_bytes, 0xA8)[0]
+    if expected_bones is not None and frag_bone_count != expected_bones:
+        raise ValueError(f"{resolved_yft_path.name}: fragment count {frag_bone_count} does not match skeleton bone count {expected_bones}")
+    if strict and not 1 <= frag_bone_count <= GEN9_ANIMATOR_BONES:
+        raise ValueError(f"{resolved_yft_path.name}: expected 1..512 bones, got {frag_bone_count}")
     if shared_matrix_ptr == 0:
-        return {
+        if expected_bones is not None and not gen9_worker:
+            raise ValueError(f"{resolved_yft_path.name}: exported shared matrix pointer is null")
+        result = {
             "shared_matrix_offset": 0,
             "bone_count": int(frag_bone_count),
             "expanded": 0,
             "old_raw_bytes": old_raw_bytes_len,
             "new_raw_bytes": old_raw_bytes_len,
         }
+        if gen9_worker:
+            result.update(matrix_count=0, matrix_capacity=0, required_end=0, page_end=0, rewritten=False)
+        return result
+    if strict and shared_matrix_ptr >> 28 != 5:
+        raise ValueError(f"{resolved_yft_path.name}: invalid shared matrix pointer {shared_matrix_ptr:#x}")
 
     matrix_set_off = int(shared_matrix_ptr) & 0x0FFFFFFF
     required_end = matrix_set_off + 0x20 + int(frag_bone_count) * 0x30
@@ -667,6 +754,22 @@ def ensure_yft_shared_matrix_set_capacity(
 
     containing_page = sys_pages[containing_idx]
     clamped_count = min(int(frag_bone_count), SHARED_MATRIX_SET_MAX)
+    if strict:
+        page_end = containing_page["end"]
+        stored_end = matrix_set_off + 0x20 + clamped_count * 0x30
+        if stored_end > page_end or raw_bytes[matrix_set_off + 0x10:matrix_set_off + 0x12] != bytes((clamped_count, clamped_count)):
+            raise ValueError(f"{resolved_yft_path.name}: invalid exported shared matrix count, capacity or allocation")
+        if frag_bone_count > SHARED_MATRIX_SET_MAX:
+            if matrix_set_off != containing_page["start"]:
+                raise ValueError(f"{resolved_yft_path.name}: shared matrix set is not at page start")
+            if any(raw_bytes[stored_end:min(required_end, page_end)]):
+                raise ValueError(f"{resolved_yft_path.name}: shared matrix growth would overwrite other data")
+            # Even zero-filled storage may belong to another object. RSC7 virtual references are 64-bit pointers.
+            for pointer, in struct.iter_unpack("<Q", raw_bytes):
+                if 0x50000000 + stored_end <= pointer < 0x50000000 + required_end:
+                    raise ValueError(f"{resolved_yft_path.name}: shared matrix growth overlaps pointer target {pointer:#x}")
+            if frag_bone_count > YFT_MATRIX_PAGE_BONES and os.environ.get(GEN9_PAGE_GROWTH) != "1":
+                raise ValueError(f"{resolved_yft_path.name}: m_SharedMatrixSet does not fit the default 340-bone limit")
     needs_rewrite = False
     if raw_bytes[matrix_set_off + 0x10] < clamped_count:
         raw_bytes[matrix_set_off + 0x10] = clamped_count
@@ -678,6 +781,8 @@ def ensure_yft_shared_matrix_set_capacity(
     new_sys_flags = sys_flags
     expanded_flag = 0
     if required_end > containing_page["end"]:
+        if strict and os.environ.get(GEN9_PAGE_GROWTH) != "1":
+            raise ValueError(f"{resolved_yft_path.name}: Gen9 matrix page growth is disabled")
         if containing_idx != len(sys_pages) - 1:
             raise ValueError(
                 f"Cannot expand non-trailing virtual page {containing_idx} "
@@ -734,9 +839,23 @@ def ensure_yft_shared_matrix_set_capacity(
         compressor_obj = zlib.compressobj(level=9, wbits=-15)
         compressed_payload = compressor_obj.compress(bytes(raw_bytes)) + compressor_obj.flush()
         header_bytes = struct.pack("<4sIII", magic_bytes, rsc_version, new_sys_flags, gfx_flags)
-        resolved_yft_path.write_bytes(header_bytes + compressed_payload)
-
-    ped_damage_helper.validate_yft_rsc7_page_bounds(resolved_yft_path)
+        # Write to a sibling, check its pages and only then swap it in: a refused page leaves the fragment as it was.
+        candidate_path = resolved_yft_path.with_name(resolved_yft_path.stem + ".page_tmp.yft")
+        try:
+            candidate_path.write_bytes(header_bytes + compressed_payload)
+            ped_damage_helper.validate_yft_rsc7_page_bounds(candidate_path)
+            os.replace(candidate_path, resolved_yft_path)
+        finally:
+            candidate_path.unlink(missing_ok=True)
+    else:
+        ped_damage_helper.validate_yft_rsc7_page_bounds(resolved_yft_path)
+    if gen9_worker:
+        return {
+            "shared_matrix_offset": matrix_set_off, "bone_count": frag_bone_count,
+            "matrix_count": clamped_count, "matrix_capacity": clamped_count,
+            "required_end": required_end, "page_end": new_page_end if expanded_flag else containing_page["end"],
+            "expanded": bool(expanded_flag), "rewritten": needs_rewrite,
+        }
     return {
         "shared_matrix_offset": matrix_set_off,
         "bone_count": int(frag_bone_count),
@@ -919,10 +1038,17 @@ def patch_yft_skeleton(
             updated_bones_count += 1
 
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
-    grow_shared_matrix_set(fragment_asset.shared_matrix_set, len(skeleton_obj.get_bones()))
+    bone_count = len(skeleton_obj.get_bones())
+    enhanced = os.environ.get("VRC2GTAV_BUILD_GEN9") == "1"
+    if enhanced and bone_count > GEN9_ANIMATOR_BONES:
+        raise ValueError(f"{resolved_output.name}: {bone_count} bones exceed the Gen9 Animator limit of {GEN9_ANIMATOR_BONES}")
+    grow_shared_matrix_set(fragment_asset.shared_matrix_set, bone_count)
     fragment_format.Fragment.export_rsc(fragment_asset, str(resolved_output))
-    # The raw offsets used by this fix are Gen8-specific.
-    if not native_gen9:
+    # Common RSC7 validation runs before the worker. The byte-sized matrix count stays at 255,
+    # but fragment initialization needs room for every bone, including those outside the drawable.
+    if enhanced and fragment_asset.shared_matrix_set is not None:
+        ensure_yft_shared_matrix_set_capacity(resolved_output, expected_bones=bone_count)
+    elif not native_gen9:
         ensure_yft_shared_matrix_set_capacity(resolved_output)
 
     # Round-trip validation after binary export

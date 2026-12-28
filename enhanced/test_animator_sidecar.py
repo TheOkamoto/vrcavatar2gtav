@@ -152,7 +152,7 @@ class RuntimeSidecarTest(unittest.TestCase):
 
     def test_worker_refreshes_the_sidecar_after_the_bones_are_rebound_and_not_before(self):
         text = (HERE / "gen9_worker.py").read_text(encoding="utf-8")
-        rebind_loop = text.index("moved = rebind(path, position, total, old_names)")
+        rebind_loop = text.index("moved = rebind(")
         refresh = text.index("refresh_runtime_sidecar(gen9, sorted(out.rglob(\"*.ydd\")), runtime_folder, ped)")
         self.assertLess(rebind_loop, refresh)
         self.assertLess(text.index("apply_startup_pose(gen9, out / rel, sources[rel], ped)"), rebind_loop)

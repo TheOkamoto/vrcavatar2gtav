@@ -1804,7 +1804,7 @@ def resolve_translucent_polygons_by_atlas_alpha(
         translucent_indices |= blender_alpha_seam_layer.grow_translucent_fringe(
             mesh_obj, poly_min_alphas, translucent_indices, fringe_candidates
         )
-    if hair_slots and os.environ.get("VRC2GTAV_BUILD_GEN9"):
+    if hair_slots and os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
         return _whole_hair_strands(mesh_data, translucent_indices, hair_slots & slot_set)
     return translucent_indices
 

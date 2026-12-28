@@ -33,6 +33,10 @@ if str(_MODULE_DIR / "animator") not in sys.path:
     sys.path.insert(0, str(_MODULE_DIR / "animator"))
 
 
+import hand_skeleton_helper
+from hand_skeleton_helper import BLINK_BONE_COUNT, COMPONENT_PED_VANILLA_BONES, RAGE_SKINNED_BONE_LIMIT, YFT_MATRIX_PAGE_BONES
+
+
 def _resolve_repo_root() -> Path:
     """Locate repository root cleanly in both scripts/common_tools and _deploy_tools."""
     parent_dir = _MODULE_DIR.parent
@@ -819,7 +823,7 @@ def prepare_universal_npc_build(
         override_marshmallow=physbones_marshmallow,
         save_cfg_path=saved_pb_cfg,
         header_comments=physbone_headers,
-        max_custom_bones=component_ped_custom_bone_budget(eye_blink is not False)
+        max_custom_bones=component_ped_custom_bone_budget(eye_blink is not False, skeleton_yft)
         if npc_location["ped_format"] == "componentpeds"
         else streamed_ped_custom_bone_budget(skeleton_yft, eye_blink is not False),
         override_excluded_meshes=disabled_meshes,
@@ -1090,7 +1094,6 @@ def _pose_avatar_legs_to_gtav_stance(
     straight swings that much further in and the feet cross while walking. Open the avatar's legs to the same
     angle before the mesh is bound, keeping the soles level. Returns the largest turn applied, in degrees.
     """
-    import hand_skeleton_helper
 
     if target_splay_deg is None:
         return 0.0
@@ -1311,7 +1314,6 @@ def _resolve_universal_target_bone(
     verified_bones: Optional[Set[str]] = None,
 ) -> str:
     """Resolve an arbitrary Unity bone weight name onto the GTA V + PhysBone skeleton."""
-    import hand_skeleton_helper
     import modular_avatar_helper
     import physbone_helper
 
@@ -1622,44 +1624,12 @@ def _inspect_componentped_drawable_keys(
     return all_keys, primary_keys
 
 
-COMPONENT_PED_VANILLA_BONES = 104  # ig_tanisha; the story peds' vanilla skeletons range from 98 to 108
-RAGE_SKINNED_BONE_LIMIT = 255  # `rage_bonemtx` holds gBoneMtx[255] in the game's ped shaders
-BLINK_BONE_COUNT = 4
+def component_ped_custom_bone_budget(eye_blink: bool, skeleton_yft: Optional[Path] = None, *, include_blink: bool = False) -> int:
+    return hand_skeleton_helper.component_ped_custom_bone_budget(eye_blink, skeleton_yft, include_blink=include_blink)
 
 
-def component_ped_custom_bone_budget(eye_blink: bool) -> int:
-    """
-    Custom bones a street (componentpeds) ped can carry.
-
-    The game applies the `.ydd` bone indices to the vanilla ped skeleton, so the exported skeleton must keep all
-    vanilla bones in their vanilla order. What is left under the skinning limit goes to the custom bones, up to the
-    same budget as the streamed peds.
-    """
-    import physbone_helper
-
-    free = RAGE_SKINNED_BONE_LIMIT - COMPONENT_PED_VANILLA_BONES - (BLINK_BONE_COUNT if eye_blink else 0)
-    return max(0, min(physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED, free))
-
-
-# A matrix set of up to 255 matrices is laid out in one 16 KiB page, which holds the matrices of 340 bones
-YFT_MATRIX_PAGE_BONES = (0x4000 - 0x20) // 0x30
-
-
-def streamed_ped_custom_bone_budget(skeleton_yft: Path, eye_blink: bool) -> int:
-    """
-    Custom bones a streamed ped (story characters, cutscene models, protagonists) can carry.
-
-    Its `.yft` keeps one skinning matrix per bone in a fixed page, so vanilla + custom bones must fit that page. A
-    skeleton whose matrix set is empty (the protagonists') has a page of its own big enough for any budget.
-    """
-    import hand_skeleton_helper
-    import physbone_helper
-
-    vanilla_bones, matrix_count = hand_skeleton_helper.read_yft_bone_and_matrix_counts(skeleton_yft)
-    if not matrix_count:
-        return physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED
-    free = YFT_MATRIX_PAGE_BONES - vanilla_bones - (BLINK_BONE_COUNT if eye_blink else 0)
-    return max(0, min(physbone_helper.MAX_CUSTOM_PHYSBONES_PER_PED, free))
+def streamed_ped_custom_bone_budget(skeleton_yft: Path, eye_blink: bool, *, include_blink: bool = False) -> int:
+    return hand_skeleton_helper.streamed_ped_custom_bone_budget(skeleton_yft, eye_blink, include_blink=include_blink)
 
 
 def vanilla_component_texture_stem(ped_name: str, primary_component: str, ytd_candidates: Sequence[Path]) -> str:
@@ -1862,8 +1832,6 @@ def _resolve_torso_bounds(armature_obj) -> tuple:
         chest_z_min = float((mtx @ spine_bone.head_local).z) - 0.060
     neck_bone = bones.get("SKEL_Neck_1") or bones.get("SKEL_Head")
     if neck_bone is not None:
-        import hand_skeleton_helper
-
         template_neck = hand_skeleton_helper.template_neck_world(armature_obj)
         chest_z_max = (template_neck[2] if template_neck else float((mtx @ neck_bone.head_local).z)) + 0.025
     return medial_limit, chest_z_min, max(chest_z_min + 0.150, chest_z_max)

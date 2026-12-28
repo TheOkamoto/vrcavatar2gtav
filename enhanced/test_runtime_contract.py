@@ -84,7 +84,7 @@ class DrawFilterTest(unittest.TestCase):
         filter_header = (Path(__file__).resolve().parent / "vtoon" / "vtoon_filter_table.hpp").read_text("utf-8")
         max_counts = int(re.search(r"kMaxCounts = (\d+)u", filter_header).group(1))
         max_geometries = int(re.search(r"kMaxGeometries = (\d+)u", filter_header).group(1))
-        self.assertEqual(sync.MAX_COUNTS, max_counts - 1)
+        self.assertEqual(sync.MAX_COUNTS, max_counts)
         self.assertEqual(sync.MAX_GEOMETRIES, max_geometries)
         self.assertEqual((geometry_module.MAX_COUNTS, geometry_module.MAX_GEOMETRIES), (sync.MAX_COUNTS, sync.MAX_GEOMETRIES))
         asi_source = (Path(__file__).resolve().parent / "vtoon" / "vtoon_asi.cpp").read_text("utf-8", errors="replace")

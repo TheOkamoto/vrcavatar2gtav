@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -1030,12 +1031,15 @@ def prepare_blender_constraint_plan(
         bone_item.name.lower(): bone_item.parent.name for bone_item in src_armature.data.bones if bone_item.parent is not None
     }
     pb_bone_count = sum(len(spec[3]) for spec in pb_chain_specs)
-    blink_count = 4 if str(eye_blink_mode).lower() != "off" else 0
+    blink_enabled = str(eye_blink_mode).lower() != "off"
+    blink_count = rig_layer.BLINK_BONE_COUNT if blink_enabled else 0
     if ped_format == "componentpeds":
-        budget = rig_layer.component_ped_custom_bone_budget(str(eye_blink_mode).lower() != "off")
+        # Legacy flat manifests never needed a skeleton path at this stage.
+        skel_yft = project_paths.to_host_path(manifest["skeleton_yft"]) if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" else None
+        budget = rig_layer.component_ped_custom_bone_budget(blink_enabled, skel_yft, include_blink=True)
     else:
         skel_yft = project_paths.to_host_path(manifest["skeleton_yft"])
-        budget = rig_layer.streamed_ped_custom_bone_budget(skel_yft, str(eye_blink_mode).lower() != "off")
+        budget = rig_layer.streamed_ped_custom_bone_budget(skel_yft, blink_enabled, include_blink=True)
     return {
         "extracted": extracted,
         **plan_constraints_for_rig(
@@ -1080,6 +1084,18 @@ def _close_over_custom_parents(needed_custom: Set[str], allocated_bones: Sequenc
         while parent_low in custom_parents and parent_low not in needed_custom:
             needed_custom.add(parent_low)
             parent_low = custom_parents[parent_low]
+
+
+def warn_sync_node_limit(ped_name, chains, blinks, constraints):
+    """Count records after pruning. Stacked constraints each need a snapshot entry."""
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") != "1":
+        return
+    nodes = sum(len(chain["bones"]) for chain in chains)
+    lids = sum(len(profile["bones"]) for profile in blinks)
+    total = nodes + lids + len(constraints) + 1
+    if total > 256:
+        print(f"[WARN] {ped_name}: {total} sync nodes exceed 256 ({nodes} chain bones, {lids} eyelids, "
+              f"{len(constraints)} constraints, 1 mouth). Enhanced runtime sync will refuse this INI.", flush=True)
 
 
 def finalize_in_blender_build(

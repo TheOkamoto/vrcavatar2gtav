@@ -46,7 +46,8 @@ PLUGINS = ("VToonTrace.asi", "GTAVPhysBones.asi")
 PLUGIN_BUILDERS = {"VToonTrace.asi": "enhanced\\vtoon\\build_trace.bat", "GTAVPhysBones.asi": "enhanced\\asi\\build_physbones.bat"}
 PROTAGONISTS = ("player_zero", "player_one", "player_two")  # Michael, Franklin, Trevor
 MAX_AVATARS = 16  # banks of the profile data (vtoon_gen9_profiles.MAX_PROFILE_BANKS)
-MAX_COUNTS = 255  # the plugin keeps 256 numbers and reads the trace mode right after them
+MAX_SYNC_NODES = 256  # kMaxSyncNodes in gtav_physbones_math.hpp
+MAX_COUNTS = 256  # the plugin keeps 256 numbers and reads the trace mode right after them
 MAX_GEOMETRIES = 1024
 # The format of VToonTrace_profiles.bin as the plugin checks it (ParseProfiles in vtoon_bump_gen9.hpp); the tests tie these numbers to the
 # generator and to that header, so a format change cannot go unnoticed here.
@@ -491,6 +492,8 @@ def parse_draw_filter(text, name="draw filter"):
         position += 1
     if not counts:
         refuse("no index counts")
+    if len(counts) > MAX_COUNTS:
+        refuse(f"{len(counts)} index counts (the plugin takes {MAX_COUNTS})")
     if position >= len(tokens):
         refuse("no trace mode line")
     mode = tokens[position]
@@ -571,15 +574,78 @@ def split_physbones(text):
 
 
 def section_model(section):
-    """The `model` of a section: the plugin reads the keys in order, so the last one wins."""
-    found = re.findall(r"(?m)^[ \t]*model[ \t]*=[ \t]*(\S+)", section)
-    return found[-1] if found else None
+    """The `model` of a section: the plugin reads the keys in order, so the last one wins, an empty one included."""
+    found = re.findall(r"(?m)^[ \t]*model[ \t]*=[ \t]*(\S*)", section)
+    return (found[-1] or None) if found else None
 
 
-def join_physbones(header, general, models, body):
+def section_enabled(section):
+    """The plugin's `enabled` flag of a section (atoi of the last value; on by default)."""
+    found = re.findall(r"(?m)^[ \t]*enabled[ \t]*=[ \t]*([+-]?[0-9]*)", section)
+    return True if not found else int(found[-1] or 0) != 0
+
+
+def section_tags(section):
+    """The custom bone tags a chain section names (`bone_N_tag`): a global chain that shares one with the model's own is dropped."""
+    return {int(tag) for tag in re.findall(r"(?m)^[ \t]*bone_[0-9]+_tag[ \t]*=[ \t]*([+-]?[0-9]+)", section)}
+
+
+def section_bone_count(section, limit):
+    """Mirror the plugin's ordered vector resizes, including manual bone_N_* without bone_count."""
+    count = 0
+    for line in section.splitlines():
+        key, separator, value = line.partition("=")
+        if not separator:
+            continue
+        key = key.strip()
+        if key == "bone_count":
+            number = re.match(r"\s*\+?([0-9]+)", value)
+            if number and 0 < int(number[1]) <= limit:
+                count = int(number[1])
+        elif key.startswith("bone_") and "_" in key[5:]:
+            number = re.match(r"\s*([+-]?[0-9]+)", key[5:])
+            index = int(number[1]) if number else 0
+            if 0 <= index < limit:
+                count = max(count, index + 1)
+    return count
+
+
+def validate_sync_nodes(models, body):
+    """Reserve one mouth node per model, counting what the plugin would run: its first enabled blink profile (its own, else the
+    global one), its own chains plus the global ones that take none of its tags, and every constraint that applies to it."""
+    chains, blinks, constraints = [], [], {}
+    for kind, limit in (("Chain", 16), ("Blink", 8), ("Constraint", None)):
+        for section in body[kind]:
+            owner = (section_model(section) or "all").lower()
+            if kind == "Chain":
+                chains.append((owner, section_bone_count(section, limit), section_tags(section)))
+            elif kind == "Blink":
+                bones = section_bone_count(section, limit)
+                if section_enabled(section) and bones:
+                    blinks.append((owner, bones))
+            else:
+                constraints[owner] = constraints.get(owner, 0) + 1
+    owners = {owner for owner, *_rest in chains} | {owner for owner, _bones in blinks} | set(constraints)
+    targets = (owners | {name.lower() for name in models}) - {"all"}
+    for ped in sorted(targets or {"all"}):
+        own_tags = set().union(*(tags for owner, _bones, tags in chains if owner == ped))
+        chain_bones = sum(bones for owner, bones, tags in chains if owner == ped or (owner == "all" and not tags & own_tags))
+        lids = next((bones for owner, bones in blinks if owner == ped), None)
+        lids = next((bones for owner, bones in blinks if owner == "all"), 0) if lids is None else lids
+        nodes = constraints.get(ped, 0) + constraints.get("all", 0)
+        total = chain_bones + lids + nodes + 1
+        if total > MAX_SYNC_NODES:
+            raise RuntimeRefused("runtime_invalid", reason=(
+                f"GTAVPhysBones.ini: {ped} needs {total} sync nodes (limit {MAX_SYNC_NODES}): "
+                f"{chain_bones} chain bones + {lids} eyelids + {nodes} constraints + 1 mouth"
+            ))
+
+
+def join_physbones(header, general, models, body, staying=()):
     """A GTAVPhysBones.ini of the sections of `body`, renumbered; the counts and the list of peds follow what is in it."""
     if general is None:
         raise RuntimeRefused("runtime_invalid", reason="no [General] section in any GTAVPhysBones.ini")
+    validate_sync_nodes((*models, *staying), body)
     general = general.rstrip("\n") + "\n"
     listed = "target_ped_model = " + ",".join(models)
     if re.search(r"(?m)^[ \t]*target_ped_model[ \t]*=", general):
@@ -607,6 +673,7 @@ def merge_physbones(texts, installed=None, staying=()):
 
     The options of the [General] section the user may have tuned (collisions, velocity, debug...) and the sections of their own come from
     the file that is installed; only the list of peds and the counts follow the new content."""
+    staying = tuple(staying)
     models, general, header = [], None, ""
     body = {kind: [] for kind in (*KINDS, OTHER)}
     for text in texts:
@@ -622,10 +689,10 @@ def merge_physbones(texts, installed=None, staying=()):
         general = installed_general or general
         header = header or installed_header
         body[OTHER] = installed_body[OTHER]
-        keep = {*models, *staying}  # `staying`: the avatars that are installed, even when their new package has no chains
+        keep = {name.lower() for name in (*models, *staying)} | {"all"}  # `staying`: the avatars that are installed, even when their new package has no chains
         for kind in KINDS:  # a chain, blink... of the user's own (`[Chain_custom]`) for an avatar that stays is theirs: the plugin reads it as any other
-            body[kind].extend(part for part in installed_body[kind] if not re.fullmatch(rf"{kind}_\d+", section_name(part)) and section_model(part) in keep)
-    return join_physbones(header, general, models, body)
+            body[kind].extend(part for part in installed_body[kind] if not re.fullmatch(rf"{kind}_\d+", section_name(part)) and (section_model(part) or "all").lower() in keep)
+    return join_physbones(header, general, models, body, staying)
 
 
 def strip_physbones(text, peds):
@@ -726,8 +793,10 @@ def validate(root, entries, ids_of=None, dropping=(), known_ids=None, filters=Tr
     drawing, chains, _views = read_package_texts(entries, filters)
     if filters:
         merge_draw_filters(drawing, [ped for ped, _folder in entries])
-    if chains:
-        merge_physbones(chains)
+    installed_path = Path(root) / "GTAVPhysBones.ini"
+    installed = read_text_tolerant(installed_path) if installed_path.is_file() else None
+    if chains or (installed and split_physbones(installed)[1] is not None):
+        merge_physbones(chains, installed, {ped for ped, _folder in entries})
     return ids
 
 
