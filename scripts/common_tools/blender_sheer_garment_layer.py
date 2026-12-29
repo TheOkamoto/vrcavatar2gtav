@@ -7,8 +7,12 @@ translucent triangle keeps at least SHEER_ALPHA_FLOOR alpha), the whole garment 
 what shows through it is baked into its atlas texels (`bake_see_through`): each translucent texel looks straight under
 the fabric, takes the colour of the surface there (skin, a tie, a harness) and mixes it in by (1 - alpha), the blend
 Unity does on screen. Garments with clear parts (lace windows, fishnet, glass) keep the split.
+
+Sheer garments that lie on top of each other (a bunny suit over mesh tights) are baked from the lowest Unity render queue up:
+the layer under another sheer layer is baked first, and the layer above then sees it (its net, already mixed over the skin) instead of
+looking straight through to the skin.
 """
-from typing import Any, Dict, List, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 # A translucent triangle under this alpha is a clear (see-through) part, not a veil.
 SHEER_ALPHA_FLOOR = 0.35
@@ -90,8 +94,31 @@ def _linear_to_srgb(lin_arr: Any) -> Any:
     return numpy_mod.where(lin_arr <= 0.0031308, lin_arr * 12.92, 1.055 * lin_arr ** (1.0 / 2.4) - 0.055)
 
 
-def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]) -> Tuple[int, Set[int]]:
+def bake_see_through(
+    mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int], slot_queues: Optional[Dict[int, int]] = None
+) -> Tuple[int, Set[int]]:
+    """Bake every sheer slot (see `_bake_group`), the ones with the lower render queue first so that a sheer layer sees the baked layer under it.
+
+    `slot_queues` maps a slot to the Unity render queue of its material. Without it (or with one queue) all slots are one group, as before.
+    A slot that could not be baked stays out of the surfaces the layers above look at, as before.
+    """
+    slots = sorted({int(slot_idx) for slot_idx in sheer_slots})
+    queues = slot_queues or {}
+    total_texels = 0
+    baked_slots: Set[int] = set()
+    for queue_value in sorted({int(queues.get(slot_idx, 0)) for slot_idx in slots}):
+        group = [slot_idx for slot_idx in slots if int(queues.get(slot_idx, 0)) == queue_value]
+        texels, group_baked = _bake_group(mesh_obj, atlas_image, group, set(slots) - baked_slots)
+        total_texels += texels
+        baked_slots |= group_baked
+    return total_texels, baked_slots
+
+
+def _bake_group(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int], unbaked_sheer_slots: Set[int]) -> Tuple[int, Set[int]]:
     """Mix what lies under each translucent texel of the sheer slots into its colour and make it opaque.
+
+    `unbaked_sheer_slots` are the sheer slots (these ones and the others) that no bake made opaque yet: their triangles are neither a surface
+    that shows through nor something to look at; the baked ones are surfaces like any other.
 
     Needs the atlas UVs packed and runs before the double-sided back faces are added. Returns the texels changed and
     the slots baked (at least SEE_THROUGH_MIN_COVER of their translucent texels lie on something within
@@ -122,7 +149,11 @@ def bake_see_through(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int]
     sheer_tris: List[Any] = []
     under_tris: List[Any] = []
     for tri_item in mesh_data.loop_triangles:
-        (sheer_tris if int(tri_item.material_index) in slot_set else under_tris).append(tri_item)
+        slot_num = int(tri_item.material_index)
+        if slot_num in slot_set:
+            sheer_tris.append(tri_item)
+        elif slot_num not in unbaked_sheer_slots:
+            under_tris.append(tri_item)
     if not sheer_tris or not under_tris:
         return 0, set()
     under_bvh = BVHTree.FromPolygons(world_cos, [tuple(tri_item.vertices) for tri_item in under_tris])
