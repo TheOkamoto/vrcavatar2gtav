@@ -3,6 +3,8 @@
 import contextlib
 import os
 import tempfile
+import threading
+import time
 import unittest
 from io import StringIO
 from pathlib import Path
@@ -625,3 +627,28 @@ class InstallBarTest(unittest.TestCase):
         self.assertGreaterEqual(reported[0][0], replacement.BACKUP_LOW)
         self.assertAlmostEqual(reported[-1][0], replacement.BACKUP_HIGH)
         self.assertLess(reported[0][0], reported[-1][0])
+
+    def test_the_meter_counts_only_the_files_the_backups_will_copy_and_its_reports_do_not_interleave(self):
+        # audit of 29/12/2026 (agy): the total counted the files already saved in the set, so the bar stopped short of its last percent;
+        # the thread that watches the temporary file and the one that ends a copy reported at the same time
+        self.assertIn("pending_backup(path, backups_dir(), ENHANCED)", Path(replacement.__file__).read_text(encoding="utf-8"))
+        inside, overlapped, reported = [0], [], []
+
+        def report(percent, text):
+            inside[0] += 1
+            overlapped.append(inside[0] > 1)
+            time.sleep(0.0005)
+            inside[0] -= 1
+            reported.append(percent)
+
+        meter = replacement.CopyMeter(100000, report)
+        threads = [threading.Thread(target=lambda: [meter.update(100000) for _ in range(40)]) for _ in range(4)]  # the whole file is there: every call reports (a bar that did not move reports nothing)
+        threads += [threading.Thread(target=lambda: [meter.finished(10) for _ in range(40)])]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertFalse(any(overlapped))
+        self.assertEqual(meter.done, 400)
+        meter.finished(100000 - 400)
+        self.assertAlmostEqual(reported[-1], replacement.BACKUP_HIGH)

@@ -585,9 +585,29 @@ def section_enabled(section):
     return True if not found else int(found[-1] or 0) != 0
 
 
-def section_tags(section):
-    """The custom bone tags a chain section names (`bone_N_tag`): a global chain that shares one with the model's own is dropped."""
-    return {int(tag) for tag in re.findall(r"(?m)^[ \t]*bone_[0-9]+_tag[ \t]*=[ \t]*([+-]?[0-9]+)", section)}
+def section_tags(section, limit=16):
+    """The custom bone tags of the bones a chain section ends with, read like the plugin does (a global chain that shares one with the model's own is dropped):
+    the vector of bones is resized by `bone_count` and by every `bone_N_*` in the order of the lines, a tag that is written again keeps the last value, a bone
+    that `bone_count` cuts off no longer counts, and a bone with no `bone_N_tag` carries the default tag 0, as the plugin's `BoneNodeCfg` does."""
+    tags = []
+    for line in section.splitlines():
+        key, separator, value = line.partition("=")
+        if not separator:
+            continue
+        key = key.strip()
+        if key == "bone_count":
+            number = re.match(r"\s*\+?([0-9]+)", value)
+            if number and 0 < int(number[1]) <= limit:
+                tags = (tags + [0] * limit)[:int(number[1])]
+        elif key.startswith("bone_") and "_" in key[5:]:
+            number = re.match(r"\s*([+-]?[0-9]+)", key[5:])
+            index = int(number[1]) if number else 0
+            if 0 <= index < limit:
+                tags += [0] * (index + 1 - len(tags))
+                if key[5:].partition("_")[2] == "tag":
+                    atoi = re.match(r"\s*([+-]?[0-9]+)", value)
+                    tags[index] = int(atoi[1]) if atoi else 0
+    return set(tags)
 
 
 def section_bone_count(section, limit):
@@ -618,7 +638,7 @@ def validate_sync_nodes(models, body):
         for section in body[kind]:
             owner = (section_model(section) or "all").lower()
             if kind == "Chain":
-                chains.append((owner, section_bone_count(section, limit), section_tags(section)))
+                chains.append((owner, section_bone_count(section, limit), section_tags(section, limit)))
             elif kind == "Blink":
                 bones = section_bone_count(section, limit)
                 if section_enabled(section) and bones:
@@ -632,7 +652,7 @@ def validate_sync_nodes(models, body):
         chain_bones = sum(bones for owner, bones, tags in chains if owner == ped or (owner == "all" and not tags & own_tags))
         lids = next((bones for owner, bones in blinks if owner == ped), None)
         lids = next((bones for owner, bones in blinks if owner == "all"), 0) if lids is None else lids
-        nodes = constraints.get(ped, 0) + constraints.get("all", 0)
+        nodes = constraints.get(ped, 0) + (constraints.get("all", 0) if ped != "all" else 0)  # the global ones count once when the ped is "all" itself
         total = chain_bones + lids + nodes + 1
         if total > MAX_SYNC_NODES:
             raise RuntimeRefused("runtime_invalid", reason=(

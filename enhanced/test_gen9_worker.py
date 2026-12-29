@@ -279,17 +279,54 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "kept embedded skeleton must hold the 198 bones"):
             self.worker.rebind(path, position, 198, names, component=True, fragment_skeleton=skeleton_of(100))
 
-    def test_flat_job_keeps_all_drawable_keys(self):
+    def test_the_head_drawable_is_found_by_hash_text_or_by_name_and_a_missing_head_is_refused(self):
+        # audits of 29/12/2026 (Codex, agy): a key that did not read as 0x... was taken for "not the head" and EVERY drawable lost the skeleton, and the checks accepted it
+        path = self.root / "ig_chef.ydd"
+        names = [f"bone_{index}" for index in range(198)]
+        position = {name: index for index, name in enumerate(names)}
+        head_hash = self.worker.joaat("head_000_r")
+        fragment_skeleton = types.SimpleNamespace(get_bones=lambda: [types.SimpleNamespace(name=name) for name in names])
+        self.assertEqual(self.worker.drawable_key_value(head_hash), head_hash)
+        self.assertEqual(self.worker.drawable_key_value(f"HashString(0x{head_hash:X})"), head_hash)
+        self.assertEqual(self.worker.drawable_key_value("head_000_r"), head_hash)  # the name, as some builds of the library print the key
+        self.assertEqual(self.worker.drawable_key_value("HashString(head_000_r)"), head_hash)
+        self.assertEqual(self.worker.drawable_key_value("HashString(???)"), -1)  # unreadable: -1, and the build stops further on
+        for spelling in ("head_000_r", f"HashString(0x{head_hash:x})"):
+            head = self.make_drawable(names, [(0, 1, 255, 0)] * 10, [(128, 127, 0, 0)] * 10, matrix_count=2, matrix_palette=[197, 17])
+            other = self.make_drawable(names, [(0, 1, 255, 0)] * 10, [(128, 127, 0, 0)] * 10, matrix_count=2, matrix_palette=[197, 17])
+            self.install_fake_drawable_io(types.SimpleNamespace(drawables={spelling: head, "uppr_000_r": other}))
+            self.worker.KEPT_SKELETONS.clear()
+            self.worker.rebind(path, position, 198, names, component=True, fragment_skeleton=fragment_skeleton)
+            self.assertIs(head.skeleton, fragment_skeleton, spelling)
+            self.assertIsNone(other.skeleton, spelling)
+            self.assertEqual(self.worker.KEPT_SKELETONS, ["ig_chef.ydd"], spelling)
+        # a dictionary where no key says head_000_r keeps nothing: the count is 0 and the guard of the build refuses it
+        only = self.make_drawable(names, [(0, 1, 255, 0)] * 10, [(128, 127, 0, 0)] * 10, matrix_count=2, matrix_palette=[197, 17])
+        self.install_fake_drawable_io(types.SimpleNamespace(drawables={"HashString(???)": only}))
+        self.worker.KEPT_SKELETONS.clear()
+        self.worker.rebind(path, position, 198, names, component=True, fragment_skeleton=fragment_skeleton)
+        self.assertEqual(self.worker.KEPT_SKELETONS, [])
+        with self.assertRaisesRegex(SystemExit, "exactly one drawable \\(head_000_r\\), this build kept it in 0"):
+            self.worker.require_one_flat_skeleton("ig_chef", True, 198, len(self.worker.KEPT_SKELETONS), "this build kept it in")
+        with self.assertRaisesRegex(SystemExit, "the files written, read back, hold it in 2"):
+            self.worker.require_one_flat_skeleton("ig_chef", True, 198, 2, "the files written, read back, hold it in")
+        self.worker.require_one_flat_skeleton("ig_chef", True, 198, 1, "x")  # exactly one: fine
+        self.worker.require_one_flat_skeleton("ig_wade", False, 198, 0, "x")  # a streamed ped has none and needs none
+        self.worker.require_one_flat_skeleton("ig_big", True, 300, 0, "x")  # above the direct limit the embedded skeletons are the ones of the component, another path
+
+    def run_flat_job(self, make_dictionary, after_export=None):
+        """The whole job of a flat ped over fakes: `make_dictionary(head_key)` is what the body .ydd holds; `after_export(dictionary)` changes what the next read of the written file gives."""
         names = ["root", "head"]
         self.install_fake_fragment_io(names)
         fragment = self.write_synthetic_yft(self.root / "ig_chef.yft", 2, matrix_offset=None)
         body = self.root / "ig_chef.ydd"
         body.write_bytes(b"dictionary")
-        dictionary = types.SimpleNamespace(drawables={
-            101: self.make_drawable(names, [(0, 0, 0, 0)] * 10),
-            102: self.make_drawable(names, [(1, 0, 0, 0)] * 3),
-        })
+        head_key = self.worker.joaat("head_000_r")  # a flat ped has its head drawable (it keeps the skeleton of the fragment: the build refuses one without)
+        dictionary = make_dictionary(names, head_key)
         exported = self.install_fake_drawable_io(dictionary)
+        if after_export is not None:
+            original = self.fake_gen9.DrawableDictionary.export_rsc
+            self.fake_gen9.DrawableDictionary.export_rsc = lambda asset, target: (original(asset, target), after_export(asset))
         job = self.root / "job.json"
         job.write_text(json.dumps({
             "ped": "ig_chef", "flat": True, "body_name": body.name, "enhanced_dir": str(self.root),
@@ -299,7 +336,33 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
         with patch.dict(sys.modules, animator_gen9=animator), patch.object(self.worker, "convert", self.worker.shutil.copyfile), \
                 patch.object(self.worker, "drawable_key", side_effect=AssertionError("single drawable lookup")), patch("builtins.print"):
             self.worker.main(str(job))
-        self.assertEqual(set(exported[0][0].drawables), {101, 102})
+        return exported, head_key
+
+    def test_flat_job_keeps_all_drawable_keys(self):
+        exported, head_key = self.run_flat_job(lambda names, head_key: types.SimpleNamespace(drawables={
+            head_key: self.make_drawable(names, [(0, 0, 0, 0)] * 10),
+            102: self.make_drawable(names, [(1, 0, 0, 0)] * 3),
+        }))
+        self.assertEqual(set(exported[0][0].drawables), {head_key, 102})
+
+    def test_flat_job_without_a_head_drawable_is_refused_by_the_guard_of_the_build(self):
+        # audits of 29/12/2026: no drawable carried the key of head_000_r, so every one lost the skeleton and the build went on; the first guard (right after the rebind) says it
+        with self.assertRaisesRegex(SystemExit, "exactly one drawable \\(head_000_r\\), this build kept it in 0"):
+            self.run_flat_job(lambda names, head_key: types.SimpleNamespace(drawables={
+                101: self.make_drawable(names, [(0, 0, 0, 0)] * 10),
+                102: self.make_drawable(names, [(1, 0, 0, 0)] * 3),
+            }))
+
+    def test_flat_job_whose_written_files_lost_the_skeleton_is_refused_by_the_read_back_guard(self):
+        # the build kept it (first guard passes) but the file that was written does not hold it when it is read again: the second guard says it
+        def lose_it(asset):
+            for drawable in asset.drawables.values():
+                drawable.skeleton = None
+        with self.assertRaisesRegex(SystemExit, "the files written, read back, hold it in 0"):
+            self.run_flat_job(lambda names, head_key: types.SimpleNamespace(drawables={
+                head_key: self.make_drawable(names, [(0, 0, 0, 0)] * 10),
+                102: self.make_drawable(names, [(1, 0, 0, 0)] * 3),
+            }), after_export=lose_it)
 
     def test_direct_rebind_refuses_active_slot_outside_compact_palette(self):
         names = ["head", "jaw", "root"]

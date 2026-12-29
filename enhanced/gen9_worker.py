@@ -300,6 +300,31 @@ def validate_drawable_skinning(path_name: str, drawable, direct: bool, total: in
                         )
 
 
+def drawable_key_value(key) -> int:
+    """The hash of a drawable key of the dictionary: an int, `HashString(0x...)`, or the NAME of the drawable (joaat of it). -1 when it cannot be told: a flat ped then refuses to go
+    on (the skeleton of its head would be dropped without a word)."""
+    if isinstance(key, int):
+        return key
+    text = str(key)
+    match = re.search(r"0x([0-9A-Fa-f]+)", text)
+    if match:
+        return int(match.group(1), 16)
+    inner = re.search(r"\(([^()]*)\)", text)
+    name = (inner.group(1) if inner else text).strip()
+    return joaat(name) if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) else -1
+
+
+# the drawables that kept the skeleton of the fragment in this run: a flat ped needs exactly one (head_000_r)
+KEPT_SKELETONS: list = []
+
+
+def require_one_flat_skeleton(ped: str, flat_ped: bool, total: int, count: int, where: str) -> None:
+    """The game closes when a flat ped is loaded without the skeleton of its fragment in head_000_r (28/12/2026): a key that is not found, or two heads, must stop the build,
+    not pass in silence (audits of 29/12/2026: Codex and agy)."""
+    if flat_ped and total <= DIRECT_LIMIT and count != 1:
+        raise SystemExit(f"{ped}: a flat ped keeps the skeleton of its fragment in exactly one drawable ({HEAD_DRAWABLE_NAME}), {where} {count}")
+
+
 def rebind(path: Path, new_position: dict, total: int, old_names: list, *, component: bool = False, fragment_skeleton=None) -> int:
     """Rewrite the bone indices of one .ydd for the fragment skeleton described by new_position. Returns indices moved.
 
@@ -314,7 +339,7 @@ def rebind(path: Path, new_position: dict, total: int, old_names: list, *, compo
     direct = total <= DIRECT_LIMIT
     head_key = joaat(HEAD_DRAWABLE_NAME)
     for key, drawable in dictionary.drawables.items():
-        key_value = key if isinstance(key, int) else int((re.search(r"0x([0-9A-Fa-f]+)", str(key)) or [None, "-1"])[1], 16)  # HashString(0x...)
+        key_value = drawable_key_value(key)
         names = [bone_item.name for bone_item in drawable.skeleton.get_bones()] if drawable.skeleton is not None else old_names
         lost = [bone_name for bone_name in names if bone_name not in new_position]
         if lost:
@@ -349,6 +374,8 @@ def rebind(path: Path, new_position: dict, total: int, old_names: list, *, compo
                     geometry.matrix_palette = list(range(total))
         keep = bool(component and fragment_skeleton is not None and key_value == head_key)
         drawable.skeleton = fragment_skeleton if keep else None
+        if keep:
+            KEPT_SKELETONS.append(path.name)
         validate_drawable_skinning(path.name, drawable, direct=True, total=total, keep_skeleton=keep)
     if direct:
         gen9.DrawableDictionary.export_rsc(dictionary, str(path))
@@ -469,9 +496,11 @@ def main(job_path: str) -> None:
     )
 
     fragment_skeleton = gen9.Fragment.import_rsc(str(out / yft_rel)).result.drawable.skeleton if flat_ped else None
+    KEPT_SKELETONS.clear()
     for path in sorted(out.rglob("*.ydd")):
         moved = rebind(path, position, total, old_names, component=flat_ped, fragment_skeleton=fragment_skeleton)
         print(f"rebound {path.name}: {moved} indices", flush=True)
+    require_one_flat_skeleton(ped, flat_ped, total, len(KEPT_SKELETONS), "this build kept it in")
 
     from animator_gen9 import write_mesh_keys  # the keys of every mesh of this avatar, for the avatars converted after it (the plugin finds a mesh by its key alone)
     write_mesh_keys(gen9, sorted(out.rglob("*.ydd")), sources[yft_rel].parent)
@@ -494,6 +523,7 @@ def main(job_path: str) -> None:
             if joaat(Path(rel).stem) != old_key:
                 copy_with_key(out / rel, out / rel, old_key)
 
+    reopened_skeletons = 0
     for path in sorted(out.rglob("*.ydd")):
         check = gen9.DrawableDictionary.import_rsc(str(path)).result
         if job.get("draw_filter") and path == out / body_rel:
@@ -512,6 +542,9 @@ def main(job_path: str) -> None:
             assert drawable_key(path) == joaat(path.stem), f"{path.name}: wrong drawable key"
         for drawable in check.drawables.values():
             validate_drawable_skinning(path.name, drawable, direct=total <= DIRECT_LIMIT, total=total, keep_skeleton=flat_ped)
+            if flat_ped and drawable.skeleton is not None:
+                reopened_skeletons += 1
+    require_one_flat_skeleton(ped, flat_ped, total, reopened_skeletons, "the files written, read back, hold it in")  # the proof that the head still carries it
     print(f"worker done: {sum(1 for path_item in out.rglob('*') if path_item.is_file())} files", flush=True)
 
 

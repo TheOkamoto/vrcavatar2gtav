@@ -345,13 +345,21 @@ class CopyMeter:
 
     def __init__(self, total, report):
         self.total, self.done, self.report, self.last = max(1, int(total)), 0, report, -1.0
+        self.lock = threading.Lock()  # the thread that watches the temporary file and the one that finishes a copy both report: their lines must not interleave
+
+    def finished(self, size):
+        """A file is copied: its bytes are done and the bar moves."""
+        with self.lock:
+            self.done += size
+        self.update()
 
     def update(self, extra=0):
-        fraction = min(1.0, (self.done + extra) / self.total)
-        percent = BACKUP_LOW + (BACKUP_HIGH - BACKUP_LOW) * fraction
-        if percent - self.last >= 0.005 or fraction >= 1.0:
-            self.last = percent
-            self.report(percent, message("backup", done=round((self.done + extra) / 1e6), total=round(self.total / 1e6)))
+        with self.lock:
+            fraction = min(1.0, (self.done + extra) / self.total)
+            percent = BACKUP_LOW + (BACKUP_HIGH - BACKUP_LOW) * fraction
+            if percent - self.last >= 0.005 or fraction >= 1.0:
+                self.last = percent
+                self.report(percent, message("backup", done=round((self.done + extra) / 1e6), total=round(self.total / 1e6)))
 
 
 _copy_meter = None  # the CopyMeter of the backups being made, or None
@@ -382,8 +390,7 @@ def copy_with_progress(source, copy, label):
     finally:
         stop.set()
         watcher.join(timeout=2)
-    meter.done += Path(source).stat().st_size
-    meter.update()
+    meter.finished(Path(source).stat().st_size)
 
 
 def replace_with_retry(temporary, target):
@@ -1983,7 +1990,9 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
                     check_plan_unchanged(prepared, peds)  # every avatar of the data, not only the batch
                 check_room_before_writing(prepared, archives, runtime_files)
                 global _copy_meter
-                _copy_meter = CopyMeter(sum(path.stat().st_size for path in (*archives, *runtime_files) if Path(path).is_file()), report)
+                # only what the backups will copy: a file already saved in this set is skipped, and counting it kept the bar short of its last percent
+                _copy_meter = CopyMeter(sum(Path(path).stat().st_size for path in (*archives, *runtime_files)
+                                            if Path(path).is_file() and pending_backup(path, backups_dir(), ENHANCED)), report)
                 try:
                     save_backups(archives, runtime_files)
                 finally:
