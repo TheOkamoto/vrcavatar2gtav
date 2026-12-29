@@ -424,7 +424,7 @@ def _write_vmc2_container(output_path, blobs):
 PROFILE_MAGIC = 0x31445056  # "VPD1"
 PROFILE_SLOTS = 16
 PROFILE_HEADER_WORDS = 16
-MAX_PROFILE_BANKS = 16
+MAX_PROFILE_BANKS = 24  # the panels of 24 avatars are 504 MB: the most one raw buffer view (2^27 words) holds
 DATA_FILES = ("vtoon_panels.bin", "vtoon_normal.bin", "vtoon_bump2nd.bin", "vtoon_emission.bin")
 
 

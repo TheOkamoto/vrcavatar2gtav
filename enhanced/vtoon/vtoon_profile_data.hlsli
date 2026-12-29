@@ -11,8 +11,9 @@ static const uint kProfileSlots = 16u;
 static const uint kProfileFields = 29;
 static const uint kProfileHeaderWords = 16u;
 static const uint kProfileBlockWords = 12u + kProfileFields * kProfileSlots * 4u;
+static const uint kProfileMaxBanks = 24u; // vtoon_bump_gen9.hpp kProfileMaxBanks
 
-uint VToonBankCount() { return min(profileBuf.Load(4u), 16u); }
+uint VToonBankCount() { return min(profileBuf.Load(4u), kProfileMaxBanks); }
 
 // the ASI refuses a file whose counts do not fit, so a bank below the count is always inside the buffer
 uint VToonBlockBase(uint bank) {

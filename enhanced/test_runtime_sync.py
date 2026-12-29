@@ -736,8 +736,8 @@ class SharedBanksSyncTest(unittest.TestCase):
         self.assertEqual(sync.installed_runtime(self.game)["ids"], {6})
         self.assertEqual(sync.installed_runtime(self.game)["models"], {"ig_amandatownley"})
 
-    def test_eighteen_peds_sharing_twelve_banks_succeed_while_seventeen_distinct_banks_fail(self):
-        # 12 personagens + 6 variantes de cutscene = 18 peds em 12 bancos devem passar; 17 bancos distintos devem falhar.
+    def test_eighteen_peds_sharing_twelve_banks_succeed_while_twentyfive_distinct_banks_fail(self):
+        # 12 personagens + 6 variantes de cutscene = 18 peds em 12 bancos devem passar; 25 bancos distintos (o limite agora é 24) devem falhar.
         base_peds = [
             "player_zero", "player_one", "player_two",
             "ig_amandatownley", "ig_lamardavis", "ig_davenorton",
@@ -779,12 +779,12 @@ class SharedBanksSyncTest(unittest.TestCase):
         )
         self.assertEqual(three_banks, [3])
 
-        # 17 bancos distintos continuam recusados com mensagem clara.
+        # 25 bancos distintos continuam recusados com mensagem clara (o limite é 24).
         too_many = [self.make_entry(f"ig_extra{index}", 5000 + index * 3) for index in range(sync.MAX_AVATARS + 1)]
         with self.assertRaises(sync.RuntimeRefused) as caught:
             sync.validate(self.root / "game_limit", too_many, ids_of=lambda items: {ped: index + 1 for index, (ped, _folder) in enumerate(items)})
         self.assertEqual(caught.exception.key, "runtime_invalid")
-        self.assertIn("17", caught.exception.values["reason"])
+        self.assertIn("25", caught.exception.values["reason"])
 
     def test_different_characters_sharing_one_id_are_refused(self):
         # Personagens diferentes nunca podem dividir o mesmo char_id.

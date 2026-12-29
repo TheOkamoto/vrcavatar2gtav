@@ -108,7 +108,7 @@ class ProfileHeaderTest(unittest.TestCase):
         for name, data in (
             ("the magic the first versions of the tests used", profile_bytes(magic=0x464F5250)),
             ("no banks", profile_bytes(ids=(), banks=0)),
-            ("too many banks", profile_bytes(ids=tuple(range(1, 18)))),
+            ("too many banks", profile_bytes(ids=tuple(range(1, 26)))),
             ("another number of fields", profile_bytes(fields=28)),
             ("another number of slots", profile_bytes(slots=8)),
             ("a size that is not the one the header describes", profile_bytes(size_delta=4)),

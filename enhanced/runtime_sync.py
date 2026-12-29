@@ -45,7 +45,7 @@ OWNED_DATA = ("VToonTrace.txt", "GTAVPhysBones.ini", "GTAVView.ini")  # what the
 PLUGINS = ("VToonTrace.asi", "GTAVPhysBones.asi")
 PLUGIN_BUILDERS = {"VToonTrace.asi": "enhanced\\vtoon\\build_trace.bat", "GTAVPhysBones.asi": "enhanced\\asi\\build_physbones.bat"}
 PROTAGONISTS = ("player_zero", "player_one", "player_two")  # Michael, Franklin, Trevor
-MAX_AVATARS = 16  # banks of the profile data (vtoon_gen9_profiles.MAX_PROFILE_BANKS)
+MAX_AVATARS = 24  # banks of the profile data (vtoon_gen9_profiles.MAX_PROFILE_BANKS); 24 avatars of panels are 504 MB, under the 512 MB of a raw buffer view
 MAX_SYNC_NODES = 256  # kMaxSyncNodes in gtav_physbones_math.hpp
 MAX_COUNTS = 256  # the plugin keeps 256 numbers and reads the trace mode right after them
 MAX_GEOMETRIES = 1024
@@ -1064,7 +1064,7 @@ def clear_scratch(root):
 
 # ---- generation and publication ---------------------------------------------------------------------------------------------------------------
 
-BYTES_PER_AVATAR = 24 << 20  # the panel data of one avatar is about 21 MB (16 avatars: 336 MB)
+BYTES_PER_AVATAR = 24 << 20  # the panel data of one avatar is about 21 MB (24 avatars: 504 MB)
 
 
 def estimate_data_bytes(count, root):

@@ -195,9 +195,9 @@ inline constexpr UINT kVmc2Magic = 0x32434D56u; // "VMC2" multi-character contai
 // VToonTrace_profiles.bin (vtoon_gen9_profiles.py, read by vtoon_profile_data.hlsli): 16 header words, one character id per avatar padded to
 // a multiple of 4, then one block per avatar. The shaders trust the counts, so a file that does not fit itself is refused here.
 inline constexpr uint32_t kProfileMagic = 0x31445056u; // "VPD1"
-inline constexpr uint32_t kProfileFields = 29u, kProfileSlots = 16u, kProfileHeaderWords = 16u, kProfileMaxBanks = 16u;
+inline constexpr uint32_t kProfileFields = 29u, kProfileSlots = 16u, kProfileHeaderWords = 16u, kProfileMaxBanks = 24u;
 inline constexpr uint32_t kProfileBlockWords = 12u + kProfileFields * kProfileSlots * 4u;
-inline constexpr uint32_t kProfileMaxBlobBytes = 512u << 20; // one panel / normal / bump2nd / emission file; 16 avatars of panels are 336 MB
+inline constexpr uint32_t kProfileMaxBlobBytes = 512u << 20; // one panel / normal / bump2nd / emission file; 24 avatars of panels are 504 MB (a raw buffer view holds at most 2^27 words)
 struct ProfileInfo {
     uint32_t banks{};
     uint32_t sizes[4]{};  // panels, normal, bump2nd, emission
@@ -297,7 +297,7 @@ inline std::vector<uint8_t> PackMultiCharBuffer(
     UINT magic = 0u, count = 0u;
     std::memcpy(&magic, rawData, 4u);
     std::memcpy(&count, rawData + 4u, 4u);
-    if (magic != kVmc2Magic || count == 0u || count > 16u || rawSize < 8ull + static_cast<SIZE_T>(count) * 8ull) {
+    if (magic != kVmc2Magic || count == 0u || count > kProfileMaxBanks || rawSize < 8ull + static_cast<SIZE_T>(count) * 8ull) {
         return isSecond ? BuildBump2ndBufferBytes(rawData, rawSize, outWidthOrSize, outHeightOrSlices, outHasReal)
                         : BuildNormalBufferBytes(rawData, rawSize, outWidthOrSize, outHeightOrSlices, outHasReal);
     }
