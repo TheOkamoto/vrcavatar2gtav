@@ -2,6 +2,7 @@
 the same texture differ only in those layers, and sharing the tile gave the button the colour of the ribbon."""
 
 from pathlib import Path
+import os
 import sys
 import unittest
 from unittest.mock import patch
@@ -110,9 +111,29 @@ class LayerSignatureTest(unittest.TestCase):
         second = dict(tone, tex_envs=dict(tone["tex_envs"], _MainColorAdjustMask={"path": "b.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}))
         self.assertNotEqual(layers.layers_signature(first), ())
         self.assertNotEqual(layers.layers_signature(first), layers.layers_signature(second))
+        edge = material(use_second=0.0)  # exactly 1e-4 away from neutral: the bake corrects the tone, so the signature has to carry the mask
+        edge["colors"]["_MainTexHSVG"] = (0.0001, 1.0, 1.0, 1.0)
+        edge["tex_envs"]["_MainColorAdjustMask"] = {"path": "a.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}
+        self.assertNotEqual(layers.layers_signature(edge), ())
         neutral = material(use_second=0.0)  # a mask with a neutral tone change does nothing: the tile is still shared
         neutral["tex_envs"]["_MainColorAdjustMask"] = {"path": "a.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}
         self.assertEqual(layers.layers_signature(neutral), ())
+
+
+    def test_the_layers_are_drawn_through_the_texture_the_base_colour_loaded(self):
+        # audit round 3 (Codex R7, agy 2): the base colour comes from the first of _MainTex, _BaseMap, _BaseColorMap that has a file; the masks use ITS tiling and offset on the Enhanced
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            real = os.path.join(folder, "base.png")
+            open(real, "wb").write(b"x")
+            tex = {"_MainTex": {"path": "", "scale": (9.0, 9.0), "offset": (0.0, 0.0)}, "_BaseColorMap": {"path": real, "scale": (2.0, 3.0), "offset": (0.5, 0.0)}}
+            with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
+                self.assertEqual(layers.main_texture_entry(tex)["scale"], (2.0, 3.0))  # _MainTex has no file: the loader went on to _BaseColorMap
+                tex["_MainTex"]["path"] = real
+                self.assertEqual(layers.main_texture_entry(tex)["scale"], (9.0, 9.0))  # a file in _MainTex: it comes first
+            with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "0"}):
+                tex["_MainTex"]["path"] = ""
+                self.assertEqual(layers.main_texture_entry(tex)["scale"], (9.0, 9.0))  # the Legacy: _MainTex whether it has a file or not, as it always was
 
 
 if __name__ == "__main__":

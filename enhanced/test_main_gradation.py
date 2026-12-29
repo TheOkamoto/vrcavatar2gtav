@@ -59,6 +59,10 @@ class GradationIsEnhancedOnlyTest(unittest.TestCase):
         parser = source[source.index("if prop_name not in _USED_MATERIAL_TEX_PROPS:"):]
         parser = parser[:parser.index("tex_guid = _extract_ref_guid")]
         self.assertIn('if prop_name == "_MainGradationTex" and os.environ.get("VRC2GTAV_BUILD_GEN9") != "1":', parser)
+        # the parse of a material is cached per file: the key tells the editions apart, or the second edition in a process would get the parse of the first (Codex R6, agy 1)
+        cache = source[source.index("root_sig = str(unity_assets_root.resolve())"):source.index("mat_cache_key = (mat_key,")]
+        self.assertIn('if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":', cache)
+        self.assertIn('root_sig += "|enhanced"', cache)
 
 
 if __name__ == "__main__":

@@ -183,7 +183,7 @@ def layers_signature(parsed_mat: dict) -> tuple:
         parts.append((layer_name, float_items, color_items, texture_items))
     # The colour adjust mask decides where the tone correction (HSVG) lands even with no layer and no gradation: with an active HSVG it belongs to the signature too (audit round 3, Codex N5)
     hsvg = colors.get("_MainTexHSVG") or (0.0, 1.0, 1.0, 1.0)
-    hsvg_active = any(abs(float(value) - neutral) > 1e-4 for value, neutral in zip(hsvg, (0.0, 1.0, 1.0, 1.0)))
+    hsvg_active = any(abs(float(value) - neutral) >= 1e-4 for value, neutral in zip(hsvg, (0.0, 1.0, 1.0, 1.0)))  # the bake calls it neutral only BELOW 1e-4 (unity_hair_bake_layer._apply_liltoon_hsvg)
     mask_in_play = bool(str(((tex_envs.get("_MainColorAdjustMask") or {}).get("path")) or "")) and hsvg_active
     if parts or mask_in_play:
         # The masks of the layers and the gradation are drawn through the tiling and the offset of the main texture, and the colour adjust mask (which also decides where the gradation
@@ -205,6 +205,19 @@ def layer_is_bakeable(floats: dict, layer_name: str) -> bool:
     return int(round(floats.get(f"_Main{layer_name}Tex_Cull", 0.0))) != 1
 
 
+def main_texture_entry(tex_envs: dict) -> dict:
+    """The texture entry whose tiling and offset the masks of the layers are drawn through. The Legacy: `_MainTex`, else `_BaseMap`. The Enhanced: the one the bake of the base
+    colour actually loaded, the first of `_MainTex`, `_BaseMap`, `_BaseColorMap` that has a file (audit round 3: Codex R7, agy 2)."""
+    first = tex_envs.get("_MainTex") or tex_envs.get("_BaseMap") or {}
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") != "1":
+        return first
+    for key in ("_MainTex", "_BaseMap", "_BaseColorMap"):
+        entry = tex_envs.get(key)
+        if isinstance(entry, dict) and entry.get("path") and os.path.isfile(entry["path"]):
+            return entry
+    return first
+
+
 def bake_main_layers(base_lin, alpha_255, mat_info: dict, preserve_alpha: bool, force_iris_normal_2nd: bool = False):
     """Blend Main Color 2nd and 3rd onto `base_lin` (H, W, 3 linear) and `alpha_255` (H, W, 1). Returns both."""
     floats = mat_info.get("floats", {}) or {}
@@ -213,7 +226,7 @@ def bake_main_layers(base_lin, alpha_255, mat_info: dict, preserve_alpha: bool, 
     tile_height, tile_width = base_lin.shape[:2]
     grid_v, grid_u = numpy.meshgrid(1.0 - (numpy.arange(tile_height, dtype=numpy.float32) + 0.5) / tile_height,
                                     (numpy.arange(tile_width, dtype=numpy.float32) + 0.5) / tile_width, indexing="ij")
-    main_entry = tex_envs.get("_MainTex") or tex_envs.get("_BaseMap") or {}
+    main_entry = main_texture_entry(tex_envs)
     main_scale = main_entry.get("scale", (1.0, 1.0))
     main_off = main_entry.get("offset", (0.0, 0.0))
     main_u = grid_u * float(main_scale[0]) + float(main_off[0])

@@ -220,22 +220,36 @@ class PullFloorEdgesTest(unittest.TestCase):
         self.assertIn("variant_1_pull = 0.05", legacy)
 
 
-    def test_a_variant_with_a_null_or_not_finite_parameter_does_not_stop_the_build(self):
-        # audit round 3 (Codex N6, agy 5): a null `spring` or a NaN `version` reached float()/int() before the rule's own checks
+    def test_a_variant_with_a_null_or_not_finite_parameter_does_not_stop_the_build_and_uses_the_chains_value(self):
+        # audit round 3 and 3b (Codex N6, R2, R5; agy 5): a null, a text, a NaN or an infinity in a variant is replaced by the value of the chain, for the pull floor AND for the ini
         import u2r_chain_variants
 
         def bones(item):
             return [{"local_pos": (0.0, 0.0, 0.0), "local_rot": (0.0, 0.0, 0.0, 1.0)}, {"local_pos": (0.0, 0.1, 0.0), "local_rot": (0.0, 0.0, 0.0, 1.0)}]
 
         record = {"config": {"pull": 0.2, "spring": 0.0, "gravity": 1.0, "gravity_falloff": 0.0, "immobile": 0.0, "version": 1}}
-        with mock.patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
+        with mock.patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}), mock.patch("builtins.print"):
             null_spring = u2r_chain_variants.ini_lines({"variants": [{"object": "Hair", "pull": 0.05, "spring": None}]}, record, bones)
-            # the helper alone (the writer below it refuses a NaN or a text for those keys, as it always did): the pull is returned as it was given, never an exception
-            nan_version = u2r_chain_variants._enhanced_pull({"version": float("nan")}, record, 0.05)
-            text_gravity = u2r_chain_variants._enhanced_pull({"gravity": "x"}, record, 0.05)
-            inf_version = u2r_chain_variants._enhanced_pull({"version": float("inf")}, record, 0.05)
-        self.assertIn("variant_0_pull = 0.35", null_spring)  # the null falls back to the chain's own spring (0): the floor applies
-        self.assertEqual((nan_version, text_gravity, inf_version), (0.05, 0.05, 0.05))
+            text_spring = u2r_chain_variants.ini_lines({"variants": [{"object": "Hair", "pull": 0.05, "spring": "abc"}]}, record, bones)
+            nan_version = u2r_chain_variants.ini_lines({"variants": [{"object": "Hair", "pull": 0.05, "version": float("nan")}]}, record, bones)
+            inf_gravity = u2r_chain_variants.ini_lines({"variants": [{"object": "Hair", "pull": 0.05, "gravity": float("inf")}]}, record, bones)
+        for lines in (null_spring, text_spring, nan_version, inf_gravity):
+            self.assertIn("variant_0_pull = 0.35", lines)  # the floor, decided with the chain's own spring 0, gravity 1, version 1
+        self.assertIn("variant_0_spring = 0.0", null_spring)  # and the chain's value is WRITTEN, so the plugin runs the physics the floor was decided for
+        self.assertIn("variant_0_spring = 0.0", text_spring)
+        self.assertIn("variant_0_version = 1", nan_version)
+        self.assertIn("variant_0_gravity = 1.0", inf_gravity)
+        # with a value neither the variant nor the chain has, the plugin starts the variant with its own default (version 0): the floor does not apply
+        bare = {"config": {"pull": 0.2, "spring": 0.0, "gravity": 1.0, "gravity_falloff": 0.0, "immobile": 0.0}}
+        with mock.patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
+            lines = u2r_chain_variants.ini_lines({"variants": [{"object": "Hair", "pull": 0.05}]}, bare, bones)
+        self.assertIn("variant_0_pull = 0.05", lines)
+        self.assertNotIn("variant_0_version", "\n".join(lines))
+        # the Legacy writes what it always wrote
+        with mock.patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "0"}):
+            legacy = u2r_chain_variants.ini_lines({"variants": [{"object": "Hair", "pull": 0.05, "spring": None}]}, record, bones)
+        self.assertIn("variant_0_pull = 0.05", legacy)
+        self.assertNotIn("variant_0_spring", "\n".join(legacy))
 
 
 if __name__ == "__main__":
