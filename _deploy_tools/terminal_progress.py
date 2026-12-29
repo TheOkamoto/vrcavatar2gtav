@@ -332,7 +332,7 @@ def step() -> int:
         # a run longer than the last one must not sit at the end of the bar for minutes: from 7/8 of the expected total on, the total keeps an eighth of itself ahead of the
         # steps, so the bar keeps moving (strictly) towards the end instead of freezing at a fixed share
         expected = max(_steps_expected, _steps_done + max(1, _steps_expected // 8))
-        _active.update(f"[PROGRESS pct={min(99.5, overall_percent(_steps_done / expected)):.2f}]")
+        _active.update(f"[PROGRESS pct={min(99.5, overall_percent(_steps_done / expected)):.3f}]")
     return _steps_done
 
 

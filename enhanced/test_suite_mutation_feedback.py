@@ -36,7 +36,7 @@ class MutationFeedbackTest(unittest.TestCase):
         text = re.sub(r"\s+", " ", LAYER_TEXT)
         self.assertIn("while not stop_beat.wait(HEARTBEAT_SECONDS):", text)
         self.assertIn("print(heartbeat_text(progress[\"done\"], progress[\"total\"], time.monotonic() - started), flush=True)", text)
-        self.assertIn("finally: stop_beat.set() beat.join(timeout=2.0)", text)
+        self.assertIn("finally: stop_beat.set() beat.join()", text)
         self.assertIn("print_lock = threading.Lock()", text)
 
     def test_the_suite_shows_each_case_of_the_mutation_check_when_the_case_ends(self):
@@ -73,6 +73,14 @@ class MutationFeedbackTest(unittest.TestCase):
             finally:
                 tempfile.tempdir = saved
 
+    def test_the_clean_up_of_old_copies_runs_in_main_and_never_in_check(self):
+        text = (REPO / "enhanced" / "mutation_check.py").read_text(encoding="utf-8")
+        check_part = text[text.index("def check("):text.index("def main(")]
+        main_part = text[text.index("def main("):]
+        self.assertIn("clear_old_copies()", main_part)
+        self.assertIn('if not os.environ.get("VRC2GTAV_MUTATIONS_RUNNING"):', main_part)  # a nested run started by a test of a worker never cleans
+        self.assertNotIn("clear_old_copies()", check_part)  # check() is also called inside the workers: it would find the live copies of its parent
+
     def test_the_mutation_check_has_its_own_longer_time_limit(self):
         self.assertEqual(layer.MUTATION_TIMEOUT_SECONDS, 5400)
         self.assertGreater(layer.MUTATION_TIMEOUT_SECONDS, layer.TEST_TIMEOUT_SECONDS)
@@ -85,14 +93,16 @@ class MutationFeedbackTest(unittest.TestCase):
         self.assertEqual(share.count("_quiet_repack("), 5)
 
     def test_the_bar_does_not_sit_at_the_end_when_the_run_is_longer_than_the_last_one(self):
-        bar, saved = FakeBar(), terminal_progress._active
+        bar, saved, saved_runs = FakeBar(), terminal_progress._active, terminal_progress._overall
         try:
             terminal_progress._active = bar
+            terminal_progress._overall = (0, 1)  # a single run: other tests may have left another position
             terminal_progress.expect_steps(10)
             for _ in range(60):
                 terminal_progress.step()
         finally:
             terminal_progress._active = saved
+            terminal_progress._overall = saved_runs
             terminal_progress.expect_steps(0)
         percents = [float(re.search(r"pct=([0-9.]+)", line).group(1)) for line in bar.lines]
         self.assertLess(percents[-1], 99.0)

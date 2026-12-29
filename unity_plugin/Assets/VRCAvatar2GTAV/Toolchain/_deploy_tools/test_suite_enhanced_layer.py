@@ -182,8 +182,8 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
     def heard(line):
         found = PROGRESS_OF_MUTATIONS.match(line.strip())
         if found:
-            progress["done"], progress["total"] = int(found.group(1)), int(found.group(2))
-            with print_lock:
+            with print_lock:  # the two numbers and the line together: the heartbeat never reads half of them
+                progress["done"], progress["total"] = int(found.group(1)), int(found.group(2))
                 print(f"      {line.strip()}", flush=True)  # the same line the check prints, [OK] / [PROBLEMA] / [ROTEIRO] and the test that noticed, as each case ends
             if steps is not None:
                 steps.reach(progress["done"] / max(1, progress["total"]))
@@ -202,7 +202,7 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
                                      environment, timeout, heard)  # the check proves its own copy first: the tests that just passed here say nothing of the copies
     finally:
         stop_beat.set()
-        beat.join(timeout=2.0)  # the heartbeat never prints after the check ended
+        beat.join()  # the heartbeat never prints after the check ended (it wakes up at once when the event is set)
     if code is None:
         return False, f"no result after {timeout} s (a test is stuck; {progress['done']}/{progress['total']} mutation cases had ended)", []
     completed = subprocess.CompletedProcess([], code, stdout="\n".join(output), stderr="")

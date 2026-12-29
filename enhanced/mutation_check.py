@@ -165,9 +165,9 @@ def worker(copy, jobs, modules, outcomes, total, words, log):
             result, detail = judge(case, control, copy, modules, words)
         except Exception as problem:  # a worker that dies must not make the check look finished
             result, detail = "infra", f"{words['infra_why']}: {type(problem).__name__}: {problem}"
-        outcomes.append((result, name))
-        line = f" [{len(outcomes):2d}/{total}] {words[result]}{name}" + (f"  -> {detail}" if detail else "")
-        with lock:
+        with lock:  # the count, the line and the print in one go: two workers never print [2/2] before [1/2]
+            outcomes.append((result, name))
+            line = f" [{len(outcomes):2d}/{total}] {words[result]}{name}" + (f"  -> {detail}" if detail else "")
             print(line, flush=True)
             report(15 + 85 * len(outcomes) / total)
             if log:
@@ -189,7 +189,6 @@ def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline
         return False, "no test module talks about the code the cases change", ["no tests"]
     started = time.time()
     workers = max(1, min(workers or max(2, (os.cpu_count() or 4) - 2), 12, len(cases) + 1))
-    clear_old_copies()
     base = Path(tempfile.mkdtemp(prefix="vrc2gtav_mutations_"))
     log = open(log_path, "a", encoding="utf8") if log_path else None
     jobs, outcomes = queue.Queue(), []
@@ -240,6 +239,8 @@ def main(argv=None):
     parser.add_argument("--no-baseline", action="store_true", help="do not run the tests once before the mutations (the caller has just done it)")
     parser.add_argument("--only", type=int, nargs="*", default=())
     options = parser.parse_args(argv)
+    if not os.environ.get("VRC2GTAV_MUTATIONS_RUNNING"):  # only the run of the user, never a nested one started by a test of a worker (it would find the live copies of its parent)
+        clear_old_copies()
     with bar(options.lang):
         fine, summary, wrong = check(options.mode, options.lang, options.workers, set(options.only), options.log, not options.no_baseline)
         report(100)
