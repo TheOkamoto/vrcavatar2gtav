@@ -3,20 +3,20 @@
     "magic": 826560598,
     "fields": 29,
     "slots": 16,
-    "max_banks": 16
+    "max_banks": 24
   },
   "files": {
     "VToonTrace.asi": {
-      "sha256": "b0a19f830ffcb5a721c72a963f31de2178e8186e987ec6daf1c334330e78aab7",
+      "sha256": "39a1e79c717cfd5bf7220ebeeb075c92c8297f299e7f72ba0aa362bb5a11aca8",
       "size": 1517568
     },
     "GTAVPhysBones.asi": {
-      "sha256": "e219db1e56a69af10b2b226e6489658ff3767acd305caf0a7f1ee1f8adb5057d",
+      "sha256": "ac748c3bf810d56b5a3edbb7a4654d9fb70f3d2b8f571613035a8d082371253d",
       "size": 5997056
     }
   },
   "sources": {
-    "enhanced/vtoon": "081a413adb5be93677f3e074db3d141d4989d2dd",
+    "enhanced/vtoon": "75a7d47807919c889975acdfdcb8b36224af3bed",
     "enhanced/asi": "e3b1180f6f1daeb39002b2586cee140616884ec3",
     "scripts/vtoon_asi": "393023c742d0dea8dd12f1b6ab4918ec78ee0e51",
     "scripts/physbones_asi": "0f93ccd12f260896e2b88b4eeef06cfcf06a39f6"
