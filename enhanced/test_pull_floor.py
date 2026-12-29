@@ -181,5 +181,44 @@ class PullForGravityRuleTest(unittest.TestCase):
         self.assertEqual(sorted(pulls), ["0.200000", "0.350000"])
 
 
+class PullFloorEdgesTest(unittest.TestCase):
+    """The edges the audits of 29/12/2026 found (Codex, agy)."""
+
+    def test_a_value_that_is_not_a_number_leaves_the_pull_alone(self):
+        rule = ini_layer.enhanced_pull_for_gravity
+        nan = float("nan")
+        self.assertEqual(rule(0.05, 0.0, nan, 0.0, 0.0), 0.05)  # min(1.0, nan) is 1.0 in Python: the gravity would have counted as full
+        self.assertEqual(rule(0.05, 0.0, 1.0, nan, 0.0), 0.05)
+        self.assertEqual(rule(0.05, nan, 1.0, 0.0, 0.0), 0.05)
+        self.assertEqual(rule(0.05, 0.0, float("inf"), 0.0, 0.0), 0.05)
+
+    def test_the_rule_gives_the_same_answer_for_the_value_and_for_the_value_read_back_from_the_ini(self):
+        # the ini keeps 6 decimals: 0.4999996 is written 0.500000, and the second export used to decide differently from the first
+        rule = ini_layer.enhanced_pull_for_gravity
+        first = rule(0.061, 0.0, 0.4999996, 0.0, 0.0)
+        again = rule(0.061, 0.0, round(0.4999996, 6), 0.0, 0.0)
+        self.assertEqual(first, again)
+        self.assertAlmostEqual(first, 0.35 * 0.5, places=6)
+        self.assertEqual(rule(first, 0.0, 0.4999996, 0.0, 0.0), first)  # and writing the result again does not move it
+
+    def test_the_variants_of_a_chain_follow_the_same_rule_with_their_own_parameters(self):
+        import u2r_chain_variants
+
+        def bones(item):
+            return [{"local_pos": (0.0, 0.0, 0.0), "local_rot": (0.0, 0.0, 0.0, 1.0)}, {"local_pos": (0.0, 0.1, 0.0), "local_rot": (0.0, 0.0, 0.0, 1.0)}]
+
+        chain = {"variants": [{"object": "Hair B", "pull": 0.05, "spring": 0.0, "gravity": 1.0, "immobile": 0.0},
+                              {"object": "Hair C", "pull": 0.05, "spring": 0.5, "gravity": 1.0, "immobile": 0.0}]}
+        record = {"config": {"pull": 0.2, "spring": 0.35, "gravity": 0.0, "gravity_falloff": 0.0, "immobile": 0.3, "version": 1}}
+        with mock.patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
+            enhanced = u2r_chain_variants.ini_lines(chain, record, bones)
+        with mock.patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "0"}):
+            legacy = u2r_chain_variants.ini_lines(chain, record, bones)
+        self.assertIn("variant_0_pull = 0.35", enhanced)  # almost no pull, no spring, gravity 1: the floor
+        self.assertIn("variant_1_pull = 0.05", enhanced)  # it has a spring of its own: left alone
+        self.assertIn("variant_0_pull = 0.05", legacy)  # the Legacy writes what it was given
+        self.assertIn("variant_1_pull = 0.05", legacy)
+
+
 if __name__ == "__main__":
     unittest.main()

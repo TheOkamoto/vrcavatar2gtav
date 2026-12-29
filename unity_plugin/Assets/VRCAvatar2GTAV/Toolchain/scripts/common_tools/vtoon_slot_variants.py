@@ -54,7 +54,12 @@ _NON_METAL_IN_METAL_SLOT_PENALTY = 40.0
 
 
 def _metal_state(slot_fields: Dict[str, Any]) -> int | None:
-    return _feature_toggle_state(slot_fields, "reflection_metallic", 0.5)
+    """1 when the material or the slot is metal IN EFFECT: the shader only darkens the diffuse colour by the metallic value when the reflection is on (alpha of reflection_color),
+    and a material with `_UseReflection` off keeps its raw `_Metallic` in the data (audit of 29/12/2026, agy: no avatar installed today has that, 0 of 246 slots)."""
+    metallic = _feature_toggle_state(slot_fields, "reflection_metallic", 0.5)
+    if metallic is not None and _feature_toggle_state(slot_fields, "reflection_color", 0.5) == 0:
+        return 0
+    return metallic
 
 
 def slot_settings_distance(slot_one: Dict[str, Any], slot_two: Dict[str, Any]) -> float:

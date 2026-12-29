@@ -414,7 +414,15 @@ GRAVITY_PULL_MAX_IMMOBILE = 0.5
 
 
 def enhanced_pull_for_gravity(pull: float, spring: float, gravity: float, gravity_falloff: float, immobile: float, version: int = 1) -> float:
-    """The `pull` to write for a chain on the Enhanced: raised to GRAVITY_PULL_FLOOR x the strength of its gravity when nothing else takes the chain to its gravity pose."""
+    """The `pull` to write for a chain on the Enhanced: raised to GRAVITY_PULL_FLOOR x the strength of its gravity when nothing else takes the chain to its gravity pose.
+
+    `immobile_type` is not an argument on purpose: a chain held by immobile >= 0.5, in the world sense too (the belts of ig_davenorton: immobile 0.94, type 1), does not trail
+    behind the avatar as it runs, so it is left as it is. The inputs are taken at the precision the ini keeps (6 decimals) so that writing the ini again and reading it back
+    gives the same answer, and a value that is not a finite number leaves the pull alone."""
+    values = (pull, spring, gravity, gravity_falloff, immobile)
+    if not all(math.isfinite(value) for value in values):
+        return pull
+    pull, spring, gravity, gravity_falloff, immobile = (round(float(value), 6) for value in values)
     amount = min(1.0, abs(gravity) * (1.0 - min(1.0, max(0.0, gravity_falloff))))
     if version < 1 or immobile >= GRAVITY_PULL_MAX_IMMOBILE or amount < GRAVITY_PULL_MIN_AMOUNT:
         return pull

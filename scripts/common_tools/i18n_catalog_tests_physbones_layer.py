@@ -293,6 +293,11 @@ TESTS_PHYSBONES_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "Python 構文",
         "pt": "Sintaxe Python",
     },
+    "tests.suite_bone_budgets": {
+        "en": "Ped Bone Budgets and RSC7 Pages",
+        "ja": "ペドのボーン予算とRSC7ページ",
+        "pt": "Orçamentos de ossos do ped e páginas RSC7",
+    },
     "tests.suite_templates": {
         "en": "Templates and Dummies",
         "ja": "テンプレートとダミー",

@@ -23,6 +23,48 @@ def material(second_color=(0.35, 0.33, 0.76, 0.686), use_second=1.0, mask="", us
     }
 
 
+class LayerSignatureTransformTest(unittest.TestCase):
+    """Audit of 29/12/2026 (Codex): the layers and the gradation are drawn through the tiling and the offset of the main texture, and the colour adjust mask has its own."""
+
+    def with_texture(self, key, **changes):
+        base = material()
+        entry = {"path": "x.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}
+        entry.update(changes)
+        base["tex_envs"][key] = entry
+        return base
+
+    def test_main_texture_tiling_and_offset_change_the_signature(self):
+        self.assertNotEqual(layers.layers_signature(material()), layers.layers_signature(self.tiled("scale", (2.0, 1.0))))
+        self.assertNotEqual(layers.layers_signature(material()), layers.layers_signature(self.tiled("offset", (0.25, 0.0))))
+
+    def tiled(self, field, value):
+        base = material()
+        base["tex_envs"]["_MainTex"] = dict(base["tex_envs"]["_MainTex"], **{field: value})
+        return base
+
+    def test_colour_adjust_mask_changes_the_signature_of_a_material_with_layers(self):
+        plain = layers.layers_signature(material())
+        self.assertNotEqual(plain, layers.layers_signature(self.with_texture("_MainColorAdjustMask")))
+        self.assertNotEqual(layers.layers_signature(self.with_texture("_MainColorAdjustMask")), layers.layers_signature(self.with_texture("_MainColorAdjustMask", offset=(0.5, 0.0))))
+
+    def test_a_material_without_layers_still_has_no_signature(self):
+        # the transforms and the mask only count when there is something to bake: plain materials keep sharing their tile
+        plain = material(use_second=0.0)
+        plain["tex_envs"]["_MainTex"]["scale"] = (3.0, 3.0)
+        plain["tex_envs"]["_MainColorAdjustMask"] = {"path": "m.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}
+        self.assertEqual(layers.layers_signature(plain), ())
+
+    def test_a_gradation_without_a_gradient_texture_does_not_split_the_tile(self):
+        # the bake does nothing without the texture: the strength alone must not fragment the atlas
+        no_gradient = material(use_second=0.0)
+        no_gradient["floats"]["_MainGradationStrength"] = 0.8
+        self.assertEqual(layers.layers_signature(no_gradient), ())
+        with_gradient = material(use_second=0.0)
+        with_gradient["floats"]["_MainGradationStrength"] = 0.8
+        with_gradient["tex_envs"]["_MainGradationTex"] = {"path": "gradient.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}
+        self.assertNotEqual(layers.layers_signature(with_gradient), ())
+
+
 class LayerSignatureTest(unittest.TestCase):
     def test_other_layer_color_changes_signature(self):
         button = material(second_color=(0.35, 0.33, 0.76, 0.686))

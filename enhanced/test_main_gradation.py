@@ -49,3 +49,13 @@ class MainGradationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GradationIsEnhancedOnlyTest(unittest.TestCase):
+    def test_the_bake_applies_the_gradation_only_when_the_build_is_the_enhanced_one(self):
+        # CS-16: layers_signature (the key that tells the tiles apart) only runs on the Enhanced, so the Legacy must not draw the gradation (audits of 29/12/2026: Codex, agy)
+        source = (COMMON / "unity_hair_bake_layer.py").read_text(encoding="utf-8")
+        gate = source[source.index("gradation_entry = tex_envs.get(\"_MainGradationTex\")"):source.index("adj_entry = tex_envs.get(\"_MainColorAdjustMask\")")]
+        self.assertIn('if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" and float(floats.get("_MainGradationStrength", 0.0)) > 0.0', gate)
+        self.assertIn("vtoon_main_layers.apply_gradation_map(", gate)
+

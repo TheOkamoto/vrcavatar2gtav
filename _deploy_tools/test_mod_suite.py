@@ -1813,7 +1813,7 @@ def run_source_only_validation_suite() -> bool:
 
     test_layers = [
         (i18n.translate("tests.suite_syntax"), test_python_syntax_compilation),
-        ("Ped Bone Budgets and RSC7 Pages", run_ped_bone_budget_checks),
+        (i18n.translate("tests.suite_bone_budgets"), run_ped_bone_budget_checks),
         (i18n.translate("tests.suite_templates"), test_source_templates_and_dummies),
         (i18n.translate("tests.suite_unity"), test_unity_scene_and_fallbacks),
         (i18n.translate("tests.suite_interchangeability"), test_avatar_interchangeability),
@@ -1846,7 +1846,7 @@ def run_full_validation_suite() -> bool:
 
     test_layers = [
         (i18n.translate("tests.suite_syntax"), test_python_syntax_compilation),
-        ("Ped Bone Budgets and RSC7 Pages", run_ped_bone_budget_checks),
+        (i18n.translate("tests.suite_bone_budgets"), run_ped_bone_budget_checks),
         (i18n.translate("tests.suite_paths"), test_path_resolution),
         (i18n.translate("tests.suite_dummies"), test_dummy_mesh_integrity),
         (i18n.translate("tests.suite_unity"), test_unity_scene_and_fallbacks),

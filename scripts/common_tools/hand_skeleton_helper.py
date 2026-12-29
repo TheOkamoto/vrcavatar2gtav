@@ -18,6 +18,7 @@ import os
 import re
 import struct
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -840,7 +841,10 @@ def ensure_yft_shared_matrix_set_capacity(
         compressed_payload = compressor_obj.compress(bytes(raw_bytes)) + compressor_obj.flush()
         header_bytes = struct.pack("<4sIII", magic_bytes, rsc_version, new_sys_flags, gfx_flags)
         # Write to a sibling, check its pages and only then swap it in: a refused page leaves the fragment as it was.
-        candidate_path = resolved_yft_path.with_name(resolved_yft_path.stem + ".page_tmp.yft")
+        # a name of its own (not a fixed `<name>.page_tmp.yft`): a file that already had that name was overwritten and then removed (audit of 29/12/2026, Codex)
+        descriptor, candidate_name = tempfile.mkstemp(prefix=resolved_yft_path.stem + ".", suffix=".page_tmp.yft", dir=str(resolved_yft_path.parent))
+        os.close(descriptor)
+        candidate_path = Path(candidate_name)
         try:
             candidate_path.write_bytes(header_bytes + compressed_payload)
             ped_damage_helper.validate_yft_rsc7_page_bounds(candidate_path)

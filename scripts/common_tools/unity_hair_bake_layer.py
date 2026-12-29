@@ -1092,7 +1092,8 @@ def composite_unity_material_textures(
     # lilToon Main Gradation (lilGradationMap): after the tone correction and under the same colour adjust mask
     import vtoon_main_layers
     gradation_entry = tex_envs.get("_MainGradationTex")
-    if float(floats.get("_MainGradationStrength", 0.0)) > 0.0 and gradation_entry and gradation_entry.get("path") and os.path.isfile(gradation_entry["path"]):
+    # Enhanced only (CS-16): the tile that shares the atlas square is told apart by layers_signature only there, so the Legacy keeps drawing without the gradation (audits of 29/12/2026)
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" and float(floats.get("_MainGradationStrength", 0.0)) > 0.0 and gradation_entry and gradation_entry.get("path") and os.path.isfile(gradation_entry["path"]):
         with pil_image.open(gradation_entry["path"]) as gradient_opened:
             gradient_pixels = numpy_mod.array(gradient_opened.convert("RGBA"), dtype=numpy_mod.float32)
         middle = gradient_pixels.shape[0] // 2

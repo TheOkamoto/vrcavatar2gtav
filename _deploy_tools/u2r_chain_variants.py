@@ -8,6 +8,7 @@ strand's own rest bones and physics, which GTAVPhysBones.asi puts on the shared 
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any, Callable, Dict, List, Sequence, Tuple
 
@@ -82,6 +83,22 @@ def _plain(name: str) -> str:
     return str(name).split("$", 1)[0].strip().lower()
 
 
+def _enhanced_pull(item: Dict[str, Any], record: Dict[str, Any], value: Any) -> Any:
+    """The pull of a variant on the Enhanced (CS-18): the same rule as the chain that is shown, with the parameters the variant itself will have (the plugin replaces the pull of the
+    chain by the one of the variant when it is chosen). The Legacy (no VRC2GTAV_BUILD_GEN9) keeps the value it was given."""
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") != "1":
+        return value
+    try:
+        from physbone_cfg_ini_layer import enhanced_pull_for_gravity
+    except ImportError:
+        from common_tools.physbone_cfg_ini_layer import enhanced_pull_for_gravity
+
+    def param(key: str, default: float) -> float:
+        return float(item.get(key, record["config"].get(key, default)))
+
+    return enhanced_pull_for_gravity(float(value), param("spring", 0.35), param("gravity", 0.0), param("gravity_falloff", 0.0), param("immobile", 0.3), int(param("version", 1)))
+
+
 def ini_lines(chain: Dict[str, Any], record: Dict[str, Any], build_bones: Callable[[Dict[str, Any]], List[Dict[str, Any]]]) -> List[str]:
     """Extra keys of the [Chain_*] section: what hides the shown hair, and each variant's rest bones and physics."""
     placed = [(item, build_bones(item)) for item in chain.get("variants", ())]
@@ -95,6 +112,8 @@ def ini_lines(chain: Dict[str, Any], record: Dict[str, Any], build_bones: Callab
         lines.append(f"{prefix}object = {_plain(item['object'])}")
         for key in PARAM_KEYS:
             value = item.get(key, record["config"].get(key))
+            if key == "pull" and value is not None:
+                value = _enhanced_pull(item, record, value)
             if value is not None:
                 lines.append(f"{prefix}{key} = {int(value) if key in ('immobile_type', 'integration_type', 'limit_type', 'version') else round(float(value), 6)}")
         lines.append(f"{prefix}bone_count = {len(bones)}")

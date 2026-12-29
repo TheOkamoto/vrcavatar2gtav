@@ -165,8 +165,8 @@ def layers_signature(parsed_mat: dict) -> tuple:
     tex_envs = parsed_mat.get("tex_envs", {}) or {}
     parts = []
     gradation = float(floats.get("_MainGradationStrength", 0.0))
-    if gradation > 0.0:  # Main Gradation changes the base colour too
-        gradient_path = str(((tex_envs.get("_MainGradationTex") or {}).get("path")) or "").lower()
+    gradient_path = str(((tex_envs.get("_MainGradationTex") or {}).get("path")) or "").lower()
+    if gradation > 0.0 and gradient_path:  # Main Gradation changes the base colour too (without a gradient texture the bake does nothing: no reason to split the tile)
         parts.append(("gradation", round(gradation, 4), gradient_path))
     for layer_name in LAYER_NAMES:
         if not layer_is_bakeable(floats, layer_name):
@@ -181,6 +181,14 @@ def layers_signature(parsed_mat: dict) -> tuple:
              tuple(round(float(number), 4) for number in (entry or {}).get("offset", (0.0, 0.0))))
             for key, entry in tex_envs.items() if key.startswith(prefix)))
         parts.append((layer_name, float_items, color_items, texture_items))
+    if parts:
+        # The masks of the layers and the gradation are drawn through the tiling and the offset of the main texture, and the colour adjust mask (which also decides where the gradation
+        # lands) has its own: two materials that differ only in them must not share a tile (audit of 29/12/2026, Codex)
+        for texture_key in ("_MainTex", "_BaseMap", "_MainColorAdjustMask"):
+            entry = tex_envs.get(texture_key) or {}
+            parts.append((texture_key, str(entry.get("path") or "").lower(),
+                          tuple(round(float(number), 4) for number in entry.get("scale", (1.0, 1.0))),
+                          tuple(round(float(number), 4) for number in entry.get("offset", (0.0, 0.0)))))
     return tuple(parts)
 
 

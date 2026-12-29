@@ -45,5 +45,29 @@ class SlotMetallicTest(unittest.TestCase):
         self.assertEqual(enhanced, legacy)
 
 
+    def test_metal_only_counts_with_the_reflection_on(self):
+        # the shader applies the metallic darkening only when the reflection is on: a material with the reflection off is a plain one whatever its raw `_Metallic` says
+        metal_slot = entry(100.0, 1.0, 0.85, 1.0)["fields"]
+        reflection_off_metal = entry(50.0, 1.0, 0.85, 0.0)["fields"]
+        plain = entry(50.0, 0.0, 0.85, 1.0)["fields"]
+        self.assertEqual(variants._metal_state(metal_slot), 1)
+        self.assertEqual(variants._metal_state(reflection_off_metal), 0)
+        self.assertEqual(variants._metal_state(plain), 0)
+        with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
+            to_metal = variants.slot_settings_distance(metal_slot, reflection_off_metal)  # it would turn black in the metal slot
+            to_plain_slot = variants.slot_settings_distance(entry(100.0, 0.0, 0.85, 1.0)["fields"], reflection_off_metal)
+        with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "0"}):
+            legacy = variants.slot_settings_distance(metal_slot, reflection_off_metal)
+        self.assertGreaterEqual(to_metal - legacy, 40.0)  # the penalty of CS-17 applies to it
+        self.assertLess(to_plain_slot, to_metal)
+        # a slot whose reflection is off is not a metal slot: a plain material joining it pays nothing extra
+        off_slot = entry(100.0, 1.0, 0.85, 0.0)["fields"]
+        with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
+            enhanced = variants.slot_settings_distance(off_slot, plain)
+        with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "0"}):
+            legacy = variants.slot_settings_distance(off_slot, plain)
+        self.assertEqual(enhanced, legacy)
+
+
 if __name__ == "__main__":
     unittest.main()
