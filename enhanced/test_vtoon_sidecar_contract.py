@@ -66,7 +66,7 @@ class ProfileFileTest(unittest.TestCase):
 
     def test_directory_padding_at_every_boundary(self):
         block = self.profiles.profile_block_words()
-        for count, directory in ((1, 4), (4, 4), (5, 8), (8, 8), (9, 12), (16, 16)):
+        for count, directory in ((1, 4), (4, 4), (5, 8), (8, 8), (9, 12), (16, 16), (17, 20), (24, 24)):
             blob = self.blob(list(range(1, count + 1)))
             words = struct.unpack(f"<{len(blob) // 4}I", blob)
             self.assertEqual(len(words), 16 + directory + count * block, count)
@@ -77,7 +77,7 @@ class ProfileFileTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.profiles.profiles_blob([], self.data)
         with self.assertRaises(ValueError):
-            self.profiles.profiles_blob([fake_block(self.profiles, count + 1, 0) for count in range(17)], self.data)
+            self.profiles.profiles_blob([fake_block(self.profiles, count + 1, 0) for count in range(25)], self.data)
         with self.assertRaises(ValueError):
             self.profiles.profiles_blob([fake_block(self.profiles, 1, 0)], self.data[:3])
         for ids in ([0], [32], [1, 1], [3, 5, 3]):
@@ -121,9 +121,9 @@ class ProfileFileTest(unittest.TestCase):
         self.assertIn("kProfileHeaderWords = 16u", header)
         self.assertIn("kProfileBlockWords = 12u + kProfileFields * kProfileSlots * 4u", header)
         self.assertIn("kProfileMagic = 0x31445056u", header)
-        self.assertIn("kProfileMaxBanks = 16u", header)
+        self.assertIn("kProfileMaxBanks = 24u", header)  # 24 avatars: the panels of the banks (21 MB each) fill the 512 MB of one raw buffer view
         self.assertEqual(self.profiles.PROFILE_MAGIC, 0x31445056)
-        self.assertEqual(self.profiles.MAX_PROFILE_BANKS, 16)
+        self.assertEqual(self.profiles.MAX_PROFILE_BANKS, 24)
         self.assertEqual(self.profiles.PROFILE_SLOTS, 16)
         self.assertEqual(self.profiles.PROFILE_HEADER_WORDS, 16)
 
