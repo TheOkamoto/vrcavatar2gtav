@@ -224,7 +224,8 @@ class BuilderTest(unittest.TestCase):
                 previous = builder.enter_enhanced_mode()
                 try:
                     self.assertEqual(os.environ[builder.EDITION_VARIABLE], "1")
-                    self.assertEqual(paths.get_gtav_root_dir(), builder.gen9.ENHANCED.resolve())
+                    # the same folder, whatever the separator: on Linux the default `E:\\GTAVEnhanced` keeps its backslash in one place and gets a slash in the other
+                    self.assertEqual(Path(str(paths.get_gtav_root_dir()).replace("\\", "/")), Path(str(builder.gen9.ENHANCED.resolve()).replace("\\", "/")))
                     self.assertEqual(paths.get_project_root(), Path(folder) / "enhanced_build")
                     self.assertEqual(rigging.component_ped_custom_bone_budget(True), 42)
                 finally:
