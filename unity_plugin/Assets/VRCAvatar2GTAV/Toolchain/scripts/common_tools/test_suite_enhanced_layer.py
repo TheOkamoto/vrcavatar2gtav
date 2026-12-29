@@ -32,7 +32,7 @@ TEST_TIMEOUT_SECONDS = 1800  # a test that hangs must not hang the whole suite
 MUTATION_TIMEOUT_SECONDS = 5400  # the full mutation check breaks about 370 protections one at a time in copies (about 27 minutes with the machine free): it has its own limit
 MUTATION_MODES = ("off", "reduced", "full")
 UNIT_STEPS = 10   # the bar of the suite moves when a step finishes: the unit tests are cut into ten, whatever their number
-GUARD_STEPS = 100  # the mutation check is the longest part of a full run (minutes): its share of the bar is cut finer so that the bar visibly moves with it
+GUARD_STEPS = 500  # the mutation check is the longest part of a full run (about 27 minutes): its share of the bar is cut finer so that the bar visibly moves with it
 HEARTBEAT_SECONDS = 20  # while the mutation check runs the suite says that it is alive and how far it is, even when no case ends in that time
 STATUS_END = re.compile(r"\.\.\. (ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)$")
 PROGRESS_OF_MUTATIONS = re.compile(r"^\[ *(\d+)/(\d+)\] ")
@@ -204,7 +204,7 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
         stop_beat.set()
         beat.join(timeout=2.0)  # the heartbeat never prints after the check ended
     if code is None:
-        return False, f"no result after {timeout} s (a test is stuck)", []
+        return False, f"no result after {timeout} s (a test is stuck; {progress['done']}/{progress['total']} mutation cases had ended)", []
     completed = subprocess.CompletedProcess([], code, stdout="\n".join(output), stderr="")
     lines = [line.strip() for line in output if line.strip()]
     summary = next((line for line in reversed(lines) if line.startswith(("RESULT", "RESULTADO", "the tests do not pass", "the tests did not end"))), "")

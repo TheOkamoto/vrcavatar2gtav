@@ -25,7 +25,7 @@ class FakeBar:
 
 class MutationFeedbackTest(unittest.TestCase):
     def test_the_mutation_check_has_the_finest_share_of_the_bar(self):
-        self.assertEqual(layer.GUARD_STEPS, 100)
+        self.assertEqual(layer.GUARD_STEPS, 500)
         self.assertGreater(layer.GUARD_STEPS, layer.UNIT_STEPS)
 
     def test_the_heartbeat_says_how_far_the_check_is_and_how_long_the_run_is(self):
@@ -45,6 +45,33 @@ class MutationFeedbackTest(unittest.TestCase):
         found = layer.PROGRESS_OF_MUTATIONS.match("[ 3/27] [OK]       o teste percebeu  -> test_x")
         self.assertIsNotNone(found)
         self.assertEqual((found.group(1), found.group(2)), ("3", "27"))
+
+    def test_old_copies_of_the_mutation_check_are_cleared_and_recent_ones_stay(self):
+        import os
+        import tempfile
+        import time
+
+        sys.path.insert(0, str(REPO / "enhanced"))
+        import mutation_check
+
+        with tempfile.TemporaryDirectory() as fake_temp:
+            saved = tempfile.tempdir
+            tempfile.tempdir = fake_temp
+            try:
+                old = Path(fake_temp) / "vrc2gtav_mutations_old"
+                recent = Path(fake_temp) / "vrc2gtav_mutations_recent"
+                other = Path(fake_temp) / "someone_elses_folder"
+                for folder in (old, recent, other):
+                    folder.mkdir()
+                long_ago = time.time() - 4 * 3600
+                os.utime(old, (long_ago, long_ago))
+                os.utime(other, (long_ago, long_ago))
+                mutation_check.clear_old_copies()
+                self.assertFalse(old.exists())
+                self.assertTrue(recent.exists())  # a run that is still alive
+                self.assertTrue(other.exists())  # only the folders of this tool
+            finally:
+                tempfile.tempdir = saved
 
     def test_the_mutation_check_has_its_own_longer_time_limit(self):
         self.assertEqual(layer.MUTATION_TIMEOUT_SECONDS, 5400)

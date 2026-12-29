@@ -920,7 +920,7 @@ ROWS = [
         'the mutation check gets a coarse share of the bar again',
         'a checagem de mutacoes volta a ter uma fatia grossa da barra',
         'scripts/common_tools/test_suite_enhanced_layer.py',
-        'GUARD_STEPS = 100',
+        'GUARD_STEPS = 500',
         'GUARD_STEPS = 10',
         True,
     ),
@@ -970,6 +970,14 @@ ROWS = [
         'scripts/common_tools/test_suite_rpf7_share_layer.py',
         '    with contextlib.redirect_stdout(io.StringIO()):\n        return restore_vanilla_helper.repack_and_deploy_built_peds(peds)',
         '    if True:\n        return restore_vanilla_helper.repack_and_deploy_built_peds(peds)',
+        True,
+    ),
+    (
+        'the mutation check clears the copies of runs that are still alive',
+        'a checagem de mutacoes apaga as copias de execucoes ainda vivas',
+        'enhanced/mutation_check.py',
+        'def clear_old_copies(max_age_seconds=10800):',
+        'def clear_old_copies(max_age_seconds=0):',
         True,
     ),
 ]

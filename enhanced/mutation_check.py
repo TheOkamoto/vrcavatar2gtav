@@ -94,9 +94,9 @@ def related_modules():
     return found
 
 
-def clear_old_copies(max_age_seconds=3600):
-    """The copies of a run that ran out of time stay in the temp folder (about 350 MB each): the ones of runs older than an hour go before a new run starts."""
-    import time
+def clear_old_copies(max_age_seconds=10800):
+    """The copies of a run that ran out of time stay in the temp folder (about 350 MB each): the ones of runs older than three hours (longer than the limit of a run, 90 minutes,
+    so that a run that is still alive is never touched) go before a new run starts."""
     for folder in Path(tempfile.gettempdir()).glob("vrc2gtav_mutations_*"):
         try:
             if folder.is_dir() and time.time() - folder.stat().st_mtime > max_age_seconds:
