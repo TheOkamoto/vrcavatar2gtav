@@ -1,13 +1,15 @@
 ﻿// Marshmallow PB (wataameya) is a Modular Avatar / NDMF plugin whose component only works after its inspector initialised it: the version
 // ("2.0"), the lists of avatar and PhysBone presets and the breast bones come from opening the inspector once. An avatar nobody opened for a
 // long time keeps the empty component and the NDMF build stops with "An internal error has occurred" (marshmallow_PB_MA, `_Error_NotInitialized`).
-// The exporter does what the inspector does, on the throw-away clone it bakes, so the avatar of the user is never touched and nobody has to
-// remember to open the component first. The asset is reached by reflection: without it nothing happens.
-// Only what is missing is filled: a component that is already initialised is left exactly as it is, and one saved by the old 1.x asset (it
-// carries a `_lang_number` other than 100) is only migrated when `migrateOldVersion` is set, with the same reset the "Re-initialize" button of the
-// inspector does (it keeps the language, preset, breast blendshape, breast bones and scale, and sets everything else back to the defaults): that is for
-// the throw-away copy of the export; the avatar of the user is never reset behind their back. `markDirty` is for the avatar of the user (not the throw-away copy): it records an Undo step and marks the scene as changed, so
-// saving the scene keeps the initialisation and the NDMF Console stops showing the error.
+// The exporter does what the inspector does, so nobody has to remember to open the component first. The asset is reached by reflection: without
+// it nothing happens.
+// Only what is missing is filled: a component that is already initialised is left exactly as it is.
+// - The throw-away copy the export bakes (`PrepareClone`): initialised, and a component saved by the old 1.x asset (it carries a `_lang_number`
+//   other than 100) is migrated with the same reset the "Re-initialize" button of the inspector does (it keeps the language, preset, breast
+//   blendshape, breast bones and scale, and sets everything else back to the defaults).
+// - The avatar of the user (`PrepareSource`, `markDirty`): it only receives what is missing, with an Undo step, a prefab override record when
+//   the component belongs to a prefab instance, and the scene marked as changed, so that saving it keeps the set-up and the NDMF Console stops
+//   showing the error. It is never reset behind the user's back: a 1.x component there is only reported.
 using System;
 using System.Reflection;
 using UnityEditor;
@@ -49,6 +51,7 @@ namespace Vrc2Gtav.Editor
             int changed = 0;
             foreach (Component component in avatarRoot.GetComponentsInChildren(componentType, true))
             {
+                string versionBefore = componentType.GetField("_version")?.GetValue(component) as string;
                 try
                 {
                     if (markDirty) Undo.RecordObject(component, "VRC2GTAV: initialise Marshmallow PB");
@@ -56,20 +59,27 @@ namespace Vrc2Gtav.Editor
                     if (didChange)
                     {
                         changed++;
-                        if (markDirty)
-                        {
-                            EditorUtility.SetDirty(component);
-                            if (component.gameObject.scene.IsValid()) UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(component.gameObject.scene);
-                        }
+                        if (markDirty) MarkChanged(component);
                     }
                     if (!string.IsNullOrEmpty(missing)) message += (message.Length > 0 ? "; " : string.Empty) + missing;
                 }
                 catch (Exception error)
                 {
-                    message += (message.Length > 0 ? "; " : string.Empty) + "Marshmallow PB: " + error.Message;
+                    // a step by reflection failed half way: the component must not stay stamped with the new version and no preset (it would never be initialised again);
+                    // what was filled is still recorded for the avatar of the user, and the message is the one of the asset, not the generic TargetInvocationException
+                    componentType.GetField("_version")?.SetValue(component, versionBefore);
+                    if (markDirty) MarkChanged(component);
+                    message += (message.Length > 0 ? "; " : string.Empty) + "Marshmallow PB: " + (error.InnerException ?? error).Message;
                 }
             }
             return changed;
+        }
+
+        private static void MarkChanged(Component component)
+        {
+            EditorUtility.SetDirty(component);
+            if (PrefabUtility.IsPartOfPrefabInstance(component)) PrefabUtility.RecordPrefabInstancePropertyModifications(component);  // without it the override is not saved with the scene
+            if (component.gameObject.scene.IsValid()) UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(component.gameObject.scene);
         }
 
         private static bool InitializeOne(GameObject avatarRoot, Component component, Type componentType, Type editorType, bool migrateOldVersion, out string missing)
@@ -101,7 +111,7 @@ namespace Vrc2Gtav.Editor
                 UnityEditor.Editor editor = UnityEditor.Editor.CreateEditor(component, editorType);
                 try
                 {
-                    editorType.GetField("marshmallow")?.SetValue(editor, component);
+                    editorType.GetField("marshmallow", AnyMember)?.SetValue(editor, component);
                     editorType.GetMethod("InitializeAvatarPreset", AnyMember)?.Invoke(editor, null);
                     editorType.GetMethod("InitializePhysbonePreset", AnyMember)?.Invoke(editor, null);
                 }
@@ -109,7 +119,7 @@ namespace Vrc2Gtav.Editor
                 {
                     UnityEngine.Object.DestroyImmediate(editor);
                 }
-                changed = true;
+                if (PresetAt(presetsField, indexField, component) != null) changed = true;  // the lists were filled; otherwise the message below says the preset is missing
             }
             UnityEngine.Object preset = PresetAt(presetsField, indexField, component);
             if (preset == null) { missing = "Marshmallow PB: no avatar preset " + indexField.GetValue(component) + " in the asset"; return changed; }
@@ -157,7 +167,7 @@ namespace Vrc2Gtav.Editor
             if (colliders == null || paths == null) return changed;
             for (int slot = 0; slot < colliders.Length && slot < paths.Length; slot++)
             {
-                if (string.IsNullOrEmpty(paths[slot]) || colliders.GetValue(slot) != null) continue; // a collider already chosen stays
+                if (string.IsNullOrEmpty(paths[slot]) || (colliders.GetValue(slot) as UnityEngine.Object) != null) continue; // a collider already chosen stays (a destroyed or lost one is "fake null" for Unity: compared as UnityEngine.Object)
                 Transform holder = avatarRoot.transform.Find(paths[slot]);
                 Component collider = holder != null && holder != avatarRoot.transform ? holder.GetComponent(colliders.GetType().GetElementType()) : null;
                 if (collider != null) { colliders.SetValue(collider, slot); changed = true; }
