@@ -1636,6 +1636,12 @@ HAIR_TRANSLUCENT_ALPHA = 0.995
 GARMENT_TRANSLUCENT_ALPHA = 0.75
 
 
+def _render_queue_of(region: Any) -> int:
+    """The Unity render queue of an atlas region; Transparent (3000) when the region has none (or None)."""
+    raw_queue = (region or {}).get("render_queue")
+    return 3000 if raw_queue is None else int(raw_queue)
+
+
 def extract_atlas_alpha_grid(atlas_image: Any) -> Tuple[Any, int, int]:
     """Read an atlas image's alpha channel into a float32 `(height, width)` array via `foreach_get`."""
     import numpy as numpy_mod
@@ -1847,7 +1853,7 @@ def apply_atlas_uv_and_alpha_routing(
                 joined_mesh_obj, atlas_img, garment_slots, alpha_grid=cached_alpha_grid
             )
         )
-        sheer_queues = {sheer_slot: int((slot_regions.get(sheer_slot) or {}).get("render_queue") or 3000) for sheer_slot in sheer_slots}
+        sheer_queues = {sheer_slot: _render_queue_of(slot_regions.get(sheer_slot)) for sheer_slot in sheer_slots}
         baked_texels, baked_slots = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots, slot_queues=sheer_queues)
         if baked_slots:
             atlas_img.save()

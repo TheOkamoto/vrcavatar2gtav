@@ -19,12 +19,10 @@ class Recorder:
 
     def __init__(self, baked_by_group=None):
         self.calls = []
-        self.shared = []
         self.baked_by_group = baked_by_group or {}
 
-    def __call__(self, mesh_obj, atlas_image, group, unbaked, shared=None):
+    def __call__(self, mesh_obj, atlas_image, group, unbaked):
         self.calls.append((list(group), set(unbaked)))
-        self.shared.append(shared)
         baked = self.baked_by_group.get(tuple(group), set(group))
         return 10 * len(baked), set(baked)
 
@@ -72,12 +70,6 @@ class BakeOrderTest(unittest.TestCase):
         calls, _result = self.run_bake([1, 2, 3], {1: None, 2: 4000, 3: 2000})
         self.assertEqual([group for group, _unbaked in calls], [[3], [1], [2]])  # 2000, then 3000 for the slot with none (and for None), then 4000
 
-    def test_groups_share_the_texels_baked_without_background(self):
-        calls, _result = self.run_bake([1, 2], {1: 3000, 2: 4000})
-        self.assertEqual(len(calls), 2)
-        self.assertIs(self.recorder.shared[0], self.recorder.shared[1])
-        self.assertIsNotNone(self.recorder.shared[0])
-
     def test_the_texels_and_the_baked_slots_add_up(self):
         _calls, result = self.run_bake([1, 2], {1: 3000, 2: 4000})
         self.assertEqual(result, (20, {1, 2}))
@@ -85,16 +77,13 @@ class BakeOrderTest(unittest.TestCase):
 
 class WiringTest(unittest.TestCase):
     def test_the_routing_passes_the_render_queue_of_each_sheer_slot(self):
-        self.assertIn('sheer_queues = {sheer_slot: int((slot_regions.get(sheer_slot) or {}).get("render_queue") or 3000) for sheer_slot in sheer_slots}', HELPER)
+        self.assertIn("sheer_queues = {sheer_slot: _render_queue_of(slot_regions.get(sheer_slot)) for sheer_slot in sheer_slots}", HELPER)
+        self.assertIn("return 3000 if raw_queue is None else int(raw_queue)", HELPER)
         self.assertIn("bake_see_through(joined_mesh_obj, atlas_img, sheer_slots, slot_queues=sheer_queues)", HELPER)
 
     def test_triangle_of_sheer_slot_not_baked_yet_is_not_surface(self):
         self.assertIn("elif slot_num not in unbaked_sheer_slots:", LAYER)
         self.assertIn("under_tris.append(tri_item)", LAYER)
-
-    def test_a_texel_baked_with_nothing_under_it_is_no_background_for_the_layer_above(self):
-        self.assertIn("if invalid_texels[hit_row, hit_col]:", LAYER)
-        self.assertIn("invalid_texels[row_idx[~has_under], col_idx[~has_under]] = True", LAYER)
 
     def test_the_old_call_without_queues_still_works(self):
         self.assertIn("slot_queues: Optional[Dict[int, int]] = None", LAYER)

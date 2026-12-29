@@ -149,9 +149,10 @@ private:
             }
             std::string name = argument.substr(0, space);
             while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+            while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.erase(name.begin());
             char* numberEnd = nullptr;
             const double parsed = std::strtod(argument.c_str() + space + 1, &numberEnd);
-            if (name.empty() || numberEnd == argument.c_str() + space + 1 || *numberEnd != '\0' || !std::isfinite(parsed)) {
+            if (name.empty() || numberEnd == argument.c_str() + space + 1 || *numberEnd != '\0' || !std::isfinite(parsed) || !std::isfinite(static_cast<float>(parsed))) {
                 Fail(bridge, "set needs `<parameter> <number>`: " + argument);
                 return;
             }

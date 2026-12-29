@@ -113,18 +113,15 @@ def bake_see_through(
 
     total_texels = 0
     baked_slots: Set[int] = set()
-    shared: Dict[str, Any] = {}  # what the groups share: the texels that were baked with nothing under them (see `_bake_group`)
     for queue_value in sorted({queue_of(slot_idx) for slot_idx in slots}):
         group = [slot_idx for slot_idx in slots if queue_of(slot_idx) == queue_value]
-        texels, group_baked = _bake_group(mesh_obj, atlas_image, group, set(slots) - baked_slots, shared)
+        texels, group_baked = _bake_group(mesh_obj, atlas_image, group, set(slots) - baked_slots)
         total_texels += texels
         baked_slots |= group_baked
     return total_texels, baked_slots
 
 
-def _bake_group(
-    mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int], unbaked_sheer_slots: Set[int], shared: Optional[Dict[str, Any]] = None
-) -> Tuple[int, Set[int]]:
+def _bake_group(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int], unbaked_sheer_slots: Set[int]) -> Tuple[int, Set[int]]:
     """Mix what lies under each translucent texel of the sheer slots into its colour and make it opaque.
 
     `unbaked_sheer_slots` are the sheer slots (these ones and the others) that no bake made opaque yet: their triangles are neither a surface
@@ -133,7 +130,7 @@ def _bake_group(
     Needs the atlas UVs packed and runs before the double-sided back faces are added. Returns the texels changed and
     the slots baked (at least SEE_THROUGH_MIN_COVER of their translucent texels lie on something within
     SEE_THROUGH_DEPTH_M); other slots are left untouched. The caller saves the atlas image. A baked texel gets
-    alpha 1, so a second run over the same atlas changes nothing.
+    alpha 1, so it is not picked again; the bake is made once per atlas (a second run over a baked atlas would see its layers as surfaces).
     """
     import numpy as numpy_mod
     from mathutils import Vector
@@ -150,9 +147,6 @@ def _bake_group(
     pixel_arr = numpy_mod.empty(img_width * img_height * 4, dtype=numpy_mod.float32)
     atlas_image.pixels.foreach_get(pixel_arr)
     pixel_arr = pixel_arr.reshape((img_height, img_width, 4))
-    if shared is None:
-        shared = {}
-    invalid_texels = shared.setdefault("invalid", numpy_mod.zeros((img_height, img_width), dtype=bool))
 
     mesh_data.calc_loop_triangles()
     world_mtx = mesh_obj.matrix_world
@@ -232,9 +226,6 @@ def _bake_group(
             hit_uv = barycentric_transform(hit_pos, *under_tri_cos[hit_idx], *under_tri_uvs[hit_idx])
             hit_col = min(img_width - 1, max(0, int(hit_uv.x * img_width)))
             hit_row = min(img_height - 1, max(0, int(hit_uv.y * img_height)))
-            if invalid_texels[hit_row, hit_col]:  # a texel of a baked layer that had nothing under it (made opaque all the same): not a background for the layer above
-                under_colours.append(None)
-                continue
             under_colours.append(pixel_arr[hit_row, hit_col, :3].copy())
     if not texel_rows:
         return 0, set()
@@ -263,7 +254,6 @@ def _bake_group(
         fabric_lin = _srgb_to_linear(pixel_arr[sel_rows, sel_cols, :3])
         mixed_lin = fabric_lin * texel_alpha + _srgb_to_linear(under_arr) * (1.0 - texel_alpha)
         pixel_arr[sel_rows, sel_cols, :3] = _linear_to_srgb(mixed_lin)
-    invalid_texels[row_idx[~has_under], col_idx[~has_under]] = True
     pixel_arr[row_idx, col_idx, 3] = 1.0
     atlas_image.pixels.foreach_set(pixel_arr.ravel())
     atlas_image.update()

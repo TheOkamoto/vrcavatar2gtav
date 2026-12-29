@@ -329,7 +329,9 @@ def step() -> int:
     global _steps_done
     _steps_done += 1
     if _active is not None and _steps_expected > 0:
-        _active.update(f"[PROGRESS pct={min(99.5, overall_percent(_steps_done / _steps_expected)):.2f}]")
+        # a run longer than the last one must not sit at the end of the bar for minutes: past the expected total the total grows with the steps
+        expected = max(_steps_expected, int(_steps_done * 1.15) + 1)
+        _active.update(f"[PROGRESS pct={min(99.5, overall_percent(_steps_done / expected)):.2f}]")
     return _steps_done
 
 

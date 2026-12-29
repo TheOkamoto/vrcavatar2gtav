@@ -20,7 +20,7 @@ bool Contains(const std::vector<std::string>& lines, const std::string& part) {
 }
 
 struct FakeWheel {
-    std::map<std::string, float> parameters{{"HairSwitch", 0.0f}, {"Smile", 0.0f}};
+    std::map<std::string, float> parameters{{"HairSwitch", 0.0f}, {"Smile", 0.0f}, {"Ready", 0.0f}, {"GestureLeft", 0.0f}, {"Magic", 0.0f}};
     bool isOpen = false;
     int opened = 0, closed = 0, selected = -2;
     float puppetValue = -1.0f;
@@ -110,6 +110,13 @@ int main() {
         noWriter.LoadText("set Ready 1\n");
         noWriter.Tick(0, bareBridge);
         Expect(noWriter.Failed() == 1, "without a writer the set is a failure, not a crash");
+        FakeWheel refuse;
+        const auto refuseBridge = refuse.Make();
+        vtoon_u2r_menu::MenuScript refused;
+        refused.LoadText("set Ghost 1\nset Ready abc\nset Ready 1e300\nset Ready nan\nset Ready 1x\n");
+        refused.Tick(0, refuseBridge);
+        Expect(refused.Failed() == 5 && refused.Passed() == 0, "an unknown parameter, text, a number too big for a float, nan and a tail after the number are five failures");
+        Expect(refuse.parameters.count("Ghost") == 0 && refuse.parameters["Ready"] == 0.0f, "a refused set writes nothing (no ghost parameter)");
     }
     // 4. the tree check refuses an internal name and an empty label
     {

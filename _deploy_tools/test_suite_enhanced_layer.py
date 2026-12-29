@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 try:
@@ -29,7 +30,9 @@ SUITE_LABEL = "Enhanced edition unit tests"
 FAILURE_LINES_SHOWN = 24
 TEST_TIMEOUT_SECONDS = 1800  # a test that hangs must not hang the whole suite
 MUTATION_MODES = ("off", "reduced", "full")
-UNIT_STEPS = GUARD_STEPS = 10  # the bar of the suite moves when a step finishes: each of these long checks is cut into ten, whatever its size
+UNIT_STEPS = 10   # the bar of the suite moves when a step finishes: the unit tests are cut into ten, whatever their number
+GUARD_STEPS = 100  # the mutation check is the longest part of a full run (minutes): its share of the bar is cut finer so that the bar visibly moves with it
+HEARTBEAT_SECONDS = 20  # while the mutation check runs the suite says that it is alive and how far it is, even when no case ends in that time
 STATUS_END = re.compile(r"\.\.\. (ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)$")
 PROGRESS_OF_MUTATIONS = re.compile(r"^\[ *(\d+)/(\d+)\] ")
 GUESS_OF_TESTS = 650
@@ -157,6 +160,12 @@ def mutation_mode(environment=None) -> str:
     return "reduced"
 
 
+def heartbeat_text(done: int, total: int, seconds: float) -> str:
+    """The line the suite prints now and then while the mutation check runs (it ends no case for a while at the start: it proves its own copy first)."""
+    where = f"{done}/{total} cases done" if total else "starting (it proves its own copy first)"
+    return f"      mutations: still running, {where}, {int(seconds // 60)} min {int(seconds % 60):02d} s"
+
+
 def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: int = TEST_TIMEOUT_SECONDS, steps: "Steps" = None):
     """Breaks, one at a time and in copies, the protections the audits asked for (`enhanced/mutation_check.py`) and checks that the unit tests
     notice. Returns (passed, summary line, the lines of what is wrong)."""
@@ -165,13 +174,29 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
         return True, "no mutation check in this checkout", []
     language = "pt" if getattr(core_layer, "_SUITE_LANGUAGE", None) == "pt" else "en"
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    progress = {"done": 0, "total": 0}
+    started = time.monotonic()
+
     def heard(line):
         found = PROGRESS_OF_MUTATIONS.match(line.strip())
-        if steps is not None and found:
-            steps.reach(int(found.group(1)) / max(1, int(found.group(2))))
+        if found:
+            progress["done"], progress["total"] = int(found.group(1)), int(found.group(2))
+            if steps is not None:
+                steps.reach(progress["done"] / max(1, progress["total"]))
 
-    code, output = run_streaming([sys.executable, "-u", "-X", "utf8", "-B", str(script), "--mode", mode, "--lang", language], str(project_root),
-                                 environment, timeout, heard)  # the check proves its own copy first: the tests that just passed here say nothing of the copies
+    stop_beat = threading.Event()
+
+    def heartbeat():
+        while not stop_beat.wait(HEARTBEAT_SECONDS):
+            print(heartbeat_text(progress["done"], progress["total"], time.monotonic() - started), flush=True)
+
+    beat = threading.Thread(target=heartbeat, daemon=True)
+    beat.start()
+    try:
+        code, output = run_streaming([sys.executable, "-u", "-X", "utf8", "-B", str(script), "--mode", mode, "--lang", language], str(project_root),
+                                     environment, timeout, heard)  # the check proves its own copy first: the tests that just passed here say nothing of the copies
+    finally:
+        stop_beat.set()
     if code is None:
         return False, f"no result after {timeout} s (a test is stuck)", []
     completed = subprocess.CompletedProcess([], code, stdout="\n".join(output), stderr="")

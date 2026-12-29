@@ -45,7 +45,7 @@ class MetalEnvironmentTest(unittest.TestCase):
         self.assertIn("min(metallicVal * reflColor.w, 1.0).xxx, 1.0);", text)
         self.assertNotIn("float envBlend", text)
 
-    def test_the_set_verb_wants_a_real_number_and_a_parameter_that_exists(self):
+    def test_the_set_verb_wants_real_number_and_parameter_that_exists(self):
         text = squeeze(MENU)
         self.assertIn("!std::isfinite(parsed)", text)
         self.assertIn("*numberEnd != '\\0'", text)

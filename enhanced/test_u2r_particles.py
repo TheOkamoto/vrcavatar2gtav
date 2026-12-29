@@ -82,13 +82,13 @@ class OverlayTest(unittest.TestCase):
         self.assertIn("set->pictures.size() + (dotIndex < 0 ? 1u : 0u) < kMaxPictures", OVERLAY)  # a place of the heap is kept for the soft dot
         self.assertIn("if (picture >= kMaxPictures || picture >= textures_.size()) continue;", OVERLAY)
 
-    def test_the_decoding_thread_starts_com_and_a_bad_emitter_skips_only_its_sprite(self):
+    def test_the_decoding_thread_starts_com_and_bad_emitter_skips_only_its_sprite(self):
         self.assertIn("CoInitializeEx(nullptr, COINIT_MULTITHREADED)", OVERLAY)
         self.assertIn("if (SUCCEEDED(com)) CoUninitialize();", OVERLAY)
         self.assertIn("if (verts_.size() + 6u > kMaxVertices) break;", OVERLAY)
         self.assertIn("emitter >= pictures->pictureOfEmitter.size()) continue;", OVERLAY)
 
-    def test_a_fault_in_the_particles_does_not_stop_the_wheel_and_a_failure_is_logged(self):
+    def test_fault_in_the_particles_does_not_stop_the_wheel_and_the_failure_is_logged(self):
         text = re.sub(r"\s+", " ", PLUGIN)
         self.assertIn("__try { u2r_particle12::OnPresent(chain, queue); } __except (EXCEPTION_EXECUTE_HANDLER) {", text)
         self.assertIn("ParticlesGuarded(chain, queue); u2r_radial12::OnGamePresent(chain, queue);", text)
@@ -97,8 +97,11 @@ class OverlayTest(unittest.TestCase):
 
     def test_the_particles_are_off_without_the_m2_that_draws_them(self):
         text = re.sub(r"\s+", " ", PLUGIN)
-        self.assertIn("if (vtoon_u2r_host::g_particlesOn.load() && !vtoon_live::g_m2) {", text)
-        self.assertIn("vtoon_u2r_host::g_particlesOn.store(false);", text)
+        self.assertIn("if (particlesWanted && vtoon_live::g_m2) {", text)
+        self.assertIn("} else if (particlesWanted) {", text)
+        self.assertIn("particlesWanted = true;", text)
+        self.assertNotIn("g_particlesOn.store(true);\n            u2r_particle12::g_frameSource", PLUGIN)  # not turned on before the M2 is known
+        self.assertIn("vtoon_u2r_host::g_particlesOn.store(false);  // the renderer will not draw again", PLUGIN)
 
     def test_the_pictures_keep_their_mip_chain(self):
         self.assertIn("U2RHalveImage(picture.levels.back()", OVERLAY)
