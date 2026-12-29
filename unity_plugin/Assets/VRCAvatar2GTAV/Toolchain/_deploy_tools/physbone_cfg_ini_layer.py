@@ -401,6 +401,28 @@ def _parse_quat_string(raw_val: str) -> Tuple[float, float, float, float]:
     return (0.0, 0.0, 0.0, 1.0)
 
 
+# Enhanced only (VRC2GTAV_BUILD_GEN9 == "1"; the Legacy writes the value it was given). The solver of the PhysBones ASI turns `gravity` into the rest pose a chain is pulled
+# to (BendPoseTowardGravity) and `pull` is the force that takes it there. A chain with almost no pull and no spring (the shawl of the Airi: pull 0.061, spring 0, gravity 1,
+# immobile 0) has nothing that brings it back to that pose, so the swing of the arm and the run left its last bone thrown to the side, a thin cord stretched to the tassel
+# (29/12/2026, `PB_Auto_shawl_L/R` of player_zero). With pull 0.35 the tassels hang as in Unity. Narrow on purpose: only the free chains (immobile < 0.5) with pull < 0.1,
+# spring < 0.1 and a strong gravity (>= 0.5 after the falloff); of the 1353 chains of the game today that is these two.
+GRAVITY_PULL_FLOOR = 0.35
+GRAVITY_PULL_BELOW = 0.1
+GRAVITY_SPRING_BELOW = 0.1
+GRAVITY_PULL_MIN_AMOUNT = 0.5
+GRAVITY_PULL_MAX_IMMOBILE = 0.5
+
+
+def enhanced_pull_for_gravity(pull: float, spring: float, gravity: float, gravity_falloff: float, immobile: float, version: int = 1) -> float:
+    """The `pull` to write for a chain on the Enhanced: raised to GRAVITY_PULL_FLOOR x the strength of its gravity when nothing else takes the chain to its gravity pose."""
+    amount = min(1.0, abs(gravity) * (1.0 - min(1.0, max(0.0, gravity_falloff))))
+    if version < 1 or immobile >= GRAVITY_PULL_MAX_IMMOBILE or amount < GRAVITY_PULL_MIN_AMOUNT:
+        return pull
+    if pull >= GRAVITY_PULL_BELOW or spring >= GRAVITY_SPRING_BELOW:
+        return pull
+    return max(pull, GRAVITY_PULL_FLOOR * amount)
+
+
 def _load_ini_collision(sec: Any) -> Dict[str, object]:
     """`collision_*` / `collider_*` keys of a [Chain_*] section (empty dict: the chain collides with nothing)."""
     count = sec.getint("collider_count", 0)
@@ -930,7 +952,11 @@ def export_physbone_asi_ini(
         lines.append(f"bone_count = {len(bone_list)}")
         lines.append(f"version = {int(cfg_data.get('version', 1))}")
         lines.append(f"integration_type = {int(cfg_data.get('integration_type', 0))}")
-        lines.append(f"pull = {float(cfg_data.get('pull', 0.2)):.6f}")
+        pull_value = float(cfg_data.get('pull', 0.2))
+        if operating_system.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+            pull_value = enhanced_pull_for_gravity(pull_value, float(cfg_data.get('spring', 0.35)), float(cfg_data.get('gravity', 0.0)),
+                                                   float(cfg_data.get('gravity_falloff', 0.0)), float(cfg_data.get('immobile', 0.3)), int(cfg_data.get('version', 1)))
+        lines.append(f"pull = {pull_value:.6f}")
         lines.append(f"spring = {float(cfg_data.get('spring', 0.35)):.6f}")
         lines.append(f"stiffness = {float(cfg_data.get('stiffness', 0.2)):.6f}")
         lines.append(f"gravity = {float(cfg_data.get('gravity', 0.0)):.6f}")
