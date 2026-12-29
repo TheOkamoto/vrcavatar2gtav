@@ -171,6 +171,18 @@ inline bool AttachM2Present(ID3D12CommandQueue* queue, Method& presentSlot, Meth
     DestroyWindow(window);
     return attached;
 }
+// The hidden swap chain of AttachM2Present must not be created while Streamline starts its plugins (vtoon_sl_gate.hpp): with Streamline loaded the attach is deferred to a
+// thread (DeferredPresentAttach in vtoon_live.hpp) and M2Execute only stamps the first list the game executes, for the builds of the interposer whose state cannot be read.
+inline std::atomic<bool> m2SlGateActive{false};    // the attach of the present waits for Streamline
+inline std::atomic<bool> m2SlGateCancel{false};    // Stop(): the waiting thread leaves
+inline std::atomic<uint64_t> m2FirstListTick{0};   // GetTickCount64 of the first list executed while the attach waited
+inline ComPtr<ID3D12CommandQueue> m2GateQueue;     // the queue the hidden swap chain is created on, alive until the deferred attach ends
+inline void NoteFirstList() {
+    if (m2FirstListTick.load(std::memory_order_relaxed) != 0) return;
+    uint64_t none = 0;
+    m2FirstListTick.compare_exchange_strong(none, GetTickCount64(), std::memory_order_acq_rel);
+}
+inline bool StreamlineLoaded() { return GetModuleHandleW(L"sl.interposer.dll") != nullptr; }
 // The main direct queue is the queue of the game's own swap chain (IsGameSwapChain); until it is known nothing is injected. Only when the present hook could not be attached
 // is it the direct queue that executes the most lists in the first stretch of calls (the old rule, which could pick the queue of the Social Club overlay).
 inline std::atomic<bool> m2MainRefused{false};            // the queue found belongs to another device: said once, nothing is injected
@@ -236,6 +248,7 @@ inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
 }
 inline void STDMETHODCALLTYPE M2Execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
     if (g_m2 && count) {
+        if (m2SlGateActive.load(std::memory_order_relaxed)) NoteFirstList();  // only while the hidden swap chain waits for Streamline: one relaxed load
         NoteExecuteSeen(queue, GetCurrentThreadId());
         ID3D12CommandQueue* const main = m2Main.load(std::memory_order_acquire);
         if (queue == main) {  // the hot path of every list the game executes: one atomic read and one comparison

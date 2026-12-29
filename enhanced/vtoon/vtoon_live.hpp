@@ -10,6 +10,7 @@
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include "u2r_morph_gen9_runtime.hpp"
+#include "vtoon_sl_gate.hpp"
 #include "vtoon_stream.hpp"
 #include "vtoon_preview.inc"
 #include "vtoon_atlas.inc"
@@ -858,7 +859,42 @@ struct Method {
 inline Method methods[22];
 inline void Stop() {
     enabled.store(false);
+    m2SlGateCancel.store(true, std::memory_order_release);  // the deferred attach of the present, if it still waits, leaves
     for (auto& method : methods) method.Detach();
+}
+// The deferred attach of the present hook of the M2 (vtoon_sl_gate.hpp): waits until Streamline has started its plugins, then creates the hidden swap chain, so the DXGI call
+// never runs inside the interposer while the game's own thread is in it (the crash in sl.pcl.dll of 26/12 and 28-29/12/2026). Runs on a thread of its own, never inside a hook.
+inline DWORD WINAPI DeferredPresentAttach(void*) {
+    const uint64_t began = GetTickCount64();
+    vtoon_sl::GateInput last{};
+    const auto probe = [&]() {
+        vtoon_sl::GateInput input{};
+        const HMODULE interposer = GetModuleHandleW(L"sl.interposer.dll");
+        const uint64_t now = GetTickCount64();
+        const uint64_t first = m2FirstListTick.load(std::memory_order_acquire);
+        input.interposerLoaded = interposer != nullptr;
+        input.stateKnown = interposer && vtoon_sl::ReadState(interposer, &input.state);
+        input.listSeen = first != 0;
+        input.msSinceFirstList = first ? now - first : 0;
+        input.msWaited = now - began;
+        return input;
+    };
+    const vtoon_sl::Verdict verdict = vtoon_sl::WaitUntilSafe(probe, [] { Sleep(vtoon_sl::kPollMs); }, m2SlGateCancel, &last);
+    char note[224]{};
+    if (verdict == vtoon_sl::Verdict::AttachNow) {
+        const bool attached = AttachM2Present(m2GateQueue.Get(), methods[20], methods[21]);
+        m2PresentHooked.store(attached, std::memory_order_release);
+        std::snprintf(note, sizeof(note), "present hook %s after %llu ms waiting for Streamline (%s, state %u)", attached ? "attached" : "NOT attached",
+                      static_cast<unsigned long long>(GetTickCount64() - began), last.stateKnown ? "interposer state read" : "first list of the game", last.state);
+    } else if (verdict == vtoon_sl::Verdict::GiveUp) {
+        std::snprintf(note, sizeof(note), "present hook NOT attached: Streamline did not finish starting in %llu ms (%s, state %u): the count of executed lists chooses the queue",
+                      static_cast<unsigned long long>(vtoon_sl::kGiveUpMs), last.stateKnown ? "interposer state read" : "no list from the game", last.state);
+    }
+    m2PresentAttachDone.store(true, std::memory_order_release);  // ChooseMainQueue waits for this: the queue is only chosen once the present can tell (or could not be hooked)
+    m2SlGateActive.store(false, std::memory_order_release);
+    m2GateQueue.Reset();
+    if (note[0] && g_m2) g_m2->NoteQueueNote(note);
+    return 0;
 }
 inline bool Start(Device* device, bool commands = true, bool libraryTrace = false) {
     if (commands) {
@@ -901,10 +937,27 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
         D3D12_COMMAND_QUEUE_DESC queueDesc{};
         queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         if (SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&dummyQueue)))) {
-            // the present first, the execute hook after it: the queue is only ever chosen once the present of the game window can tell (audit 66, Opus 11)
-            m2PresentHooked.store(AttachM2Present(dummyQueue.Get(), methods[20], methods[21]), std::memory_order_release);
-            m2PresentAttachDone.store(true, std::memory_order_release);
-            methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
+            if (!StreamlineLoaded()) {
+                // the present first, the execute hook after it: the queue is only ever chosen once the present of the game window can tell (audit 66, Opus 11)
+                m2PresentHooked.store(AttachM2Present(dummyQueue.Get(), methods[20], methods[21]), std::memory_order_release);
+                m2PresentAttachDone.store(true, std::memory_order_release);
+                methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
+            } else {
+                // Streamline is loaded: its interposer hooks the DXGI factory of every caller, and starting its plugins is not safe to enter twice (vtoon_sl_gate.hpp). The execute
+                // hook has no DXGI call, so it goes first; the present waits on a thread, and ChooseMainQueue waits for m2PresentAttachDone meanwhile.
+                m2GateQueue = dummyQueue;
+                m2SlGateCancel.store(false, std::memory_order_release);
+                m2SlGateActive.store(true, std::memory_order_release);
+                methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
+                const HANDLE gate = CreateThread(nullptr, 0, DeferredPresentAttach, nullptr, 0, nullptr);
+                if (gate) {
+                    CloseHandle(gate);
+                } else {  // no thread: no present hook, the count of executed lists chooses the queue
+                    m2SlGateActive.store(false, std::memory_order_release);
+                    m2PresentAttachDone.store(true, std::memory_order_release);
+                    m2GateQueue.Reset();
+                }
+            }
         } else {
             m2PresentAttachDone.store(true, std::memory_order_release);
         }
