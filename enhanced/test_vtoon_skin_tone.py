@@ -54,14 +54,14 @@ class SkinToneTest(unittest.TestCase):
             self.assertTrue(all(abs(value - kept[0]) < 1e-9 for value in kept))
             self.assertAlmostEqual(kept[0], min(level, -math.log(1.0 - 0.995) / RATE) if level > 0.0 else 0.0, places=6)
 
-    def test_what_is_shown_never_clips_a_channel_that_was_below_the_peak(self):
+    def test_what_is_shown_never_clips_channels_that_were_below_the_peak(self):
         for written in ([60.0, 40.0, 30.0], [64.0, 10.0, 2.0], [20.0, 20.0, 1.0]):
             kept = keep_hue(written)
             self.assertLessEqual(max(kept), 64.0)
             self.assertTrue(all(value >= 0.0 for value in kept))
             self.assertEqual(max(range(3), key=lambda index: kept[index]), max(range(3), key=lambda index: written[index]))  # the same channel stays the peak
 
-    def test_the_shader_applies_it_to_skin_and_face_with_the_light_of_the_game_and_not_in_probe_18(self):
+    def test_the_shader_applies_the_mapping_to_skin_and_face_with_the_light_of_the_game_and_not_in_probe_18(self):
         end = SHADER[SHADER.index("float3 written = clamp("):]
         self.assertIn("if (hasRealG9Light && (isSkin || isFace) && overlayProbe != 18u) {", end)
         self.assertIn("const float shown = 1.0 - exp(-kToneRate * peak);", end)
@@ -70,7 +70,7 @@ class SkinToneTest(unittest.TestCase):
         self.assertIn("return float4(written, 0.0);", end)
         self.assertAlmostEqual(RATE, 0.17, places=6)
 
-    def test_the_probes_17_and_18_can_be_selected_from_the_ini(self):
+    def test_the_probes_17_and_18_are_selectable_from_the_ini(self):
         self.assertIn("else if (overlayProbe == 17u) {", SHADER)  # the grey ramp that measures the curve
         self.assertIn("GetPrivateProfileIntW(L\"Global\", L\"overlay_probe\", 0, ini.c_str())), 0, 31))", OPACITY)  # 5 bits: the old limit of 16 hid them
 
