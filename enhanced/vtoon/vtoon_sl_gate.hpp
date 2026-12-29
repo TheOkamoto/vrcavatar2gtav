@@ -9,9 +9,13 @@
 // plugin started, and `initializePlugins` then returns at once for every caller. So the hidden swap chain waits for state 2.
 //
 // Rules (audits of 29/12/2026: Opus, Codex and agy found the holes of the first version):
-// - Streamline not loaded: nothing to race, attach now (the old behaviour).
-// - The interposer is the known build (its PE time stamp and image size): ONLY state 2, held for kSettleAfterReadyMs, lets the attach through. State 0 (slInit not called yet)
-//   does not: if our call went in then, ours would start the plugins first and the `slSetD3DDevice` of the game would find them started (the inverse order).
+// - Streamline is not in this installation (no sl.interposer.dll beside the game): nothing to race, attach now (the old behaviour).
+// - The file is there but the module is not loaded (the game has not loaded it yet, or the reference could not be taken): the order of the game's start is not ours, so it waits
+//   like another build (below) until the module shows up, or the game renders and it never does (round 3 of the audits: Opus 1 and Codex N1).
+// - The interposer is the known build (its PE time stamp and image size): state 2, held for kSettleAfterReadyMs, lets the attach through. State 0 (slInit not called yet) does
+//   not, at first: if our call went in then, ours would start the plugins first and the `slSetD3DDevice` of the game would find them started (the inverse order). Only when the
+//   game has rendered for kGraceStateZeroMs after kListsBeforeAttach direct lists and the state is STILL 0 (a machine where Streamline never starts: no NVIDIA adapter) does it
+//   attach: slInit comes before the first frame, so by then it is not coming (Opus 2). State 1 (starting) never lets it through.
 // - Another build: the state cannot be read, so the attach waits for kListsBeforeAttach lists executed on a DIRECT queue (the game's render queue; a copy queue or the overlay of
 //   the Social Club may execute lists early) plus kGraceAfterListsMs.
 // - A read that fails (the module is going away) is never a permission. The module is held with a reference while it is read.
@@ -32,6 +36,7 @@ constexpr uint32_t kStateReady = 2u;
 constexpr uint64_t kSettleAfterReadyMs = 1500;     // known build: how long the state has to be 2 (the hooks of the plugins settle a moment after the flip)
 constexpr uint32_t kListsBeforeAttach = 100;       // another build: lists executed on a direct queue
 constexpr uint64_t kGraceAfterListsMs = 10000;     // another build: time after the last of those lists
+constexpr uint64_t kGraceStateZeroMs = 60000;      // known build whose state is STILL 0: time after those lists (Streamline never started in this session)
 constexpr uint64_t kReportWaitMs = 60000;          // the log says once that it still waits
 constexpr uint32_t kPollMs = 20;
 
@@ -40,6 +45,7 @@ enum class Verdict { Wait, AttachNow, Cancelled };
 
 struct GateInput {
     bool interposerLoaded{};
+    bool interposerOnDisk{};   // sl.interposer.dll is in the folder of the game: a module that is not loaded may still be loaded by the game
     StateRead read{StateRead::Failed};
     uint32_t state{};
     uint64_t msSinceReady{};   // known build: how long the state has been kStateReady (0 when it is not)
@@ -49,10 +55,15 @@ struct GateInput {
 };
 
 inline Verdict Decide(const GateInput& in) {
-    if (!in.interposerLoaded) return Verdict::AttachNow;
+    if (!in.interposerLoaded) {
+        if (!in.interposerOnDisk) return Verdict::AttachNow;
+        return (in.listsSeen && in.msSinceLists >= kGraceAfterListsMs) ? Verdict::AttachNow : Verdict::Wait;  // not loaded yet, or the reference failed: never a permission by itself
+    }
     switch (in.read) {
         case StateRead::Known:
-            return (in.state == kStateReady && in.msSinceReady >= kSettleAfterReadyMs) ? Verdict::AttachNow : Verdict::Wait;
+            if (in.state == kStateReady) return in.msSinceReady >= kSettleAfterReadyMs ? Verdict::AttachNow : Verdict::Wait;
+            if (in.state == 0u) return (in.listsSeen && in.msSinceLists >= kGraceStateZeroMs) ? Verdict::AttachNow : Verdict::Wait;
+            return Verdict::Wait;
         case StateRead::Unknown:
             return (in.listsSeen && in.msSinceLists >= kGraceAfterListsMs) ? Verdict::AttachNow : Verdict::Wait;
         default:

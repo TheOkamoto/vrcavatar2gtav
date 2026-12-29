@@ -1,4 +1,4 @@
-// Offline test (no GPU) of ValidateFur (vtoon_fur_gen9.hpp): the limit of banks. The limit was 16 while the profile data went to 24 avatars, so with 17 or more avatars the file
+// Offline test (no GPU) of ValidateFur (vtoon_fur_validate.hpp): the limit of banks. The limit was 16 while the profile data went to 24 avatars, so with 17 or more avatars the file
 // of fur was refused as a whole and nobody had fur (audit of 29/12/2026). A bank without fur costs 16 bytes of the header; the bank that has fur carries 5 slices of 1 MB.
 #include "vtoon_fur_validate.hpp"
 

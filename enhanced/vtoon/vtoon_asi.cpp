@@ -220,7 +220,8 @@ DWORD WINAPI RunBody(void* module) {
     // Pinned before anything starts: the hooks and the thread of the deferred attach of the present (vtoon_live.hpp) run code of this module for the whole session, and a
     // FreeLibrary must never unmap it under them (audits of 29/12/2026: Opus, Codex and agy). The reloader pins it again later: a second pin changes nothing.
     HMODULE pinnedAtStart{};
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&RunBody), &pinnedAtStart);
+    // A plugin that cannot be pinned does not start: nothing has been hooked yet, and hooks or a thread over a module that can be unmapped are worse than no plugin (Codex #6).
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&RunBody), &pinnedAtStart) || !pinnedAtStart) return 0;
     wchar_t path[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(module), path, MAX_PATH);
     if (!length || length >= MAX_PATH) return 0;

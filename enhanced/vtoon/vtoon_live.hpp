@@ -861,12 +861,19 @@ inline HANDLE m2GateThread{};  // the thread of the deferred attach of the prese
 inline void Stop() {
     enabled.store(false);
     m2SlGateCancel.store(true, std::memory_order_release);  // the deferred attach of the present, if it still waits, leaves
+    bool workerGone = true;
     if (m2GateThread) {  // the thread is over before the hooks are detached: it never installs a hook after Stop() (Stop() never runs on that thread)
-        WaitForSingleObject(m2GateThread, 5000);
-        CloseHandle(m2GateThread);
-        m2GateThread = nullptr;
+        workerGone = WaitForSingleObject(m2GateThread, 5000) == WAIT_OBJECT_0;
+        if (workerGone) {
+            CloseHandle(m2GateThread);
+            m2GateThread = nullptr;
+        }  // else the handle stays open: the worker may still be making the swap chain and it alone takes the two hooks of the present down when it ends (Codex #5)
     }
-    for (auto& method : methods) method.Detach();
+    m2PresentHooked.store(false, std::memory_order_release);  // the present is not there to count on from now on, whatever the hooks do next (Codex N3)
+    for (size_t index = 0; index < sizeof(methods) / sizeof(methods[0]); ++index) {
+        if (!workerGone && (index == 20 || index == 21)) continue;
+        methods[index].Detach();
+    }
 }
 #include "vtoon_live_attach.hpp"  // DeferredPresentAttach: the thread that waits for Streamline before the hidden swap chain is made
 inline bool Start(Device* device, bool commands = true, bool libraryTrace = false) {
@@ -910,8 +917,8 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
         D3D12_COMMAND_QUEUE_DESC queueDesc{};
         queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         if (SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&dummyQueue)))) {
-            if (!StreamlineLoaded()) {
-                // the present first, the execute hook after it: the queue is only ever chosen once the present of the game window can tell (audit 66, Opus 11)
+            if (!StreamlineLoaded() && !StreamlineOnDisk()) {
+                // no Streamline in this installation: the present first, the execute hook after it: the queue is only ever chosen once the present of the game window can tell (audit 66, Opus 11)
                 m2PresentHooked.store(AttachM2Present(dummyQueue.Get(), methods[20], methods[21]), std::memory_order_release);
                 m2PresentAttachDone.store(true, std::memory_order_release);
                 methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
@@ -922,9 +929,10 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
                 m2GateQueue.store(dummyQueue.Get(), std::memory_order_release);
                 m2SlGateCancel.store(false, std::memory_order_release);
                 m2SlGateActive.store(true, std::memory_order_release);
-                methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
-                m2GateThread = CreateThread(nullptr, 0, DeferredPresentAttach, nullptr, 0, nullptr);
-                if (!m2GateThread) {  // no thread: no present hook, the count of executed lists chooses the queue
+                const bool executeHooked = methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
+                // without the execute hook nothing counts the lists the unknown builds wait for and no queue is ever chosen: no thread to wait for nothing (Codex N4)
+                if (executeHooked) m2GateThread = CreateThread(nullptr, 0, DeferredPresentAttach, nullptr, 0, nullptr);
+                if (!m2GateThread) {  // no hook or no thread: no present hook, the count of executed lists chooses the queue
                     m2SlGateActive.store(false, std::memory_order_release);
                     m2PresentAttachDone.store(true, std::memory_order_release);
                     if (ID3D12CommandQueue* const queue = m2GateQueue.exchange(nullptr, std::memory_order_acq_rel)) queue->Release();

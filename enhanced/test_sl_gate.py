@@ -48,15 +48,23 @@ class GateWiringTest(unittest.TestCase):
     def test_the_decision_only_lets_state_two_through_and_never_gives_up(self):
         text = squeeze(GATE)
         decide = text[text.index("inline Verdict Decide("):text.index("// The state of the interposer loaded at")]
-        self.assertIn("if (!in.interposerLoaded) return Verdict::AttachNow;", decide)  # no Streamline, nothing to race
-        self.assertIn("(in.state == kStateReady && in.msSinceReady >= kSettleAfterReadyMs) ? Verdict::AttachNow : Verdict::Wait", decide)
-        self.assertIn("(in.listsSeen && in.msSinceLists >= kGraceAfterListsMs) ? Verdict::AttachNow : Verdict::Wait", decide)
+        # no Streamline file in the installation: nothing to race; the file is there but the module is not loaded: it waits like another build (never a permission by itself)
+        self.assertIn("if (!in.interposerLoaded) { if (!in.interposerOnDisk) return Verdict::AttachNow;", decide)
+        self.assertIn("return (in.listsSeen && in.msSinceLists >= kGraceAfterListsMs) ? Verdict::AttachNow : Verdict::Wait; // not loaded yet", decide)
+        self.assertIn("if (in.state == kStateReady) return in.msSinceReady >= kSettleAfterReadyMs ? Verdict::AttachNow : Verdict::Wait;", decide)
+        # a state that stays 0 (Streamline never starts here) only after the game has rendered for a long time; state 1 and the unknown ones never
+        self.assertIn("if (in.state == 0u) return (in.listsSeen && in.msSinceLists >= kGraceStateZeroMs) ? Verdict::AttachNow : Verdict::Wait;", decide)
+        self.assertIn("case StateRead::Unknown: return (in.listsSeen && in.msSinceLists >= kGraceAfterListsMs) ? Verdict::AttachNow : Verdict::Wait;", decide)  # another build: lists + grace
+        self.assertEqual(decide.count("(in.listsSeen && in.msSinceLists >= kGraceAfterListsMs) ? Verdict::AttachNow : Verdict::Wait"), 2)  # and the same rule for a module that is on disk but not loaded
         self.assertIn("default: return Verdict::Wait;", decide)  # a failed read is never a permission
         self.assertNotIn("GiveUp", text)  # a queue chosen by the count of lists elected the overlay of the Social Club: while Streamline has not finished, nothing is injected
         self.assertNotIn("kIdleStateMs", text)  # state 0 is not a permission: our call would start the plugins before the `slSetD3DDevice` of the game (the inverse order)
         self.assertIn("kSettleAfterReadyMs = 1500;", text)
         self.assertIn("kListsBeforeAttach = 100;", text)
         self.assertIn("kGraceAfterListsMs = 10000;", text)
+        self.assertIn("kGraceStateZeroMs = 60000;", text)
+        # the build this was measured on (sl.interposer.dll 2.9.1.0): without the game installed these constants are what the real-DLL test cannot check
+        self.assertEqual((constant("kStateRva"), constant("kBuildStamp"), constant("kBuildImageSize")), (0x82ED8, 0x68CA9706, 0x89000))
         self.assertIn("kStateStarting = 1u;", text)
         self.assertIn("kStateReady = 2u;", text)
 
@@ -80,15 +88,17 @@ class GateWiringTest(unittest.TestCase):
 
     def test_with_streamline_loaded_the_attach_is_deferred_and_the_execute_hook_goes_first(self):
         start = squeeze(LIVE[LIVE.index("inline bool Start("):])
-        self.assertIn("if (!StreamlineLoaded()) {", start)
+        self.assertIn("if (!StreamlineLoaded() && !StreamlineOnDisk()) {", start)  # the file in the folder is enough to defer: the module may be loaded by the game a moment later
         branch = start[start.index("Streamline is loaded: its interposer"):]
         branch = branch[:branch.index("} else { m2PresentAttachDone.store(true, std::memory_order_release); } }")]
         self.assertIn("dummyQueue->AddRef();", branch)  # the thread owns a reference: no ComPtr global that Releases at the detach of the process
         self.assertIn("m2GateQueue.store(dummyQueue.Get(), std::memory_order_release);", branch)
         self.assertIn("m2SlGateActive.store(true, std::memory_order_release);", branch)
         self.assertLess(branch.index("methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);"), branch.index("m2GateThread = CreateThread(nullptr, 0, DeferredPresentAttach"))
-        self.assertIn("if (!m2GateThread) {", branch)  # no thread: no present hook, the count chooses the queue
-        old_path = start[start.index("if (!StreamlineLoaded()) {"):start.index("Streamline is loaded: its interposer")]
+        self.assertIn("const bool executeHooked = methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);", branch)
+        self.assertIn("if (executeHooked) m2GateThread = CreateThread(nullptr, 0, DeferredPresentAttach", branch)  # no execute hook, no lists to wait for: no thread (Codex N4)
+        self.assertIn("if (!m2GateThread) {", branch)  # no hook or no thread: no present hook, the count chooses the queue
+        old_path = start[start.index("if (!StreamlineLoaded() && !StreamlineOnDisk()) {"):start.index("Streamline is loaded: its interposer")]
         self.assertLess(old_path.index("AttachM2Present(dummyQueue.Get(), methods[20], methods[21])"), old_path.index("methods[19].Attach(dummyQueue.Get(), 10, M2Execute"))  # the old order is kept without Streamline
 
     def test_the_hidden_swap_chain_is_only_created_by_the_old_path_and_by_the_waiting_thread(self):
@@ -102,10 +112,17 @@ class GateWiringTest(unittest.TestCase):
     def test_the_waiting_thread_reads_the_module_held_and_ends_every_way_with_the_attach_marked_done(self):
         thread = thread_text()
         self.assertIn("vtoon_sl::RunDeferredAttach(probe, [] { Sleep(vtoon_sl::kPollMs); }, attach, report, m2SlGateCancel)", thread)
-        self.assertIn('GetModuleHandleExW(0, L"sl.interposer.dll", &interposer)', thread)  # a reference: the module cannot go away while the state is read
-        self.assertIn("FreeLibrary(interposer);", thread)
-        self.assertIn("vtoon_sl::ReadState(interposer, &input.state)", thread)
+        # ONE reference from the first sight of the module to the end of the thread (the state is read, the decision made and the swap chain created with it mapped)
+        self.assertIn('if (!held) GetModuleHandleExW(0, L"sl.interposer.dll", &held);', thread)
+        self.assertIn("input.interposerLoaded = held != nullptr;", thread)
+        self.assertIn("input.interposerOnDisk = onDisk;", thread)
+        self.assertIn("vtoon_sl::ReadState(held, &input.state)", thread)
+        self.assertEqual(thread.count("FreeLibrary(held);"), 1)
+        self.assertLess(thread.index("vtoon_sl::RunResult result"), thread.index("FreeLibrary(held);"))  # after the verdict and the attach
         self.assertLess(thread.index("m2ListsTick.load(std::memory_order_acquire)"), thread.index("const uint64_t now = GetTickCount64();"))  # the lists tick is read before the clock
+        # the clock for the settle time is read AFTER the state: a pause between the two cannot make state 2 look older than it was seen (Codex N2)
+        self.assertLess(thread.index("vtoon_sl::ReadState(held, &input.state)"), thread.index("const uint64_t now = GetTickCount64();"))
+        self.assertIn("attempt < 3", thread)  # a failed attempt leaves no hook: a few tries before the old rule stands
         self.assertIn("(listsAt != 0 && now >= listsAt) ? now - listsAt : 0", thread)  # never an unsigned subtraction that wraps
         end = thread[thread.index("vtoon_sl::RunResult result"):]
         # the same lines run after the verdict (attached, or cancelled): ChooseMainQueue waits for the attach to be done, so it must always end
@@ -113,20 +130,27 @@ class GateWiringTest(unittest.TestCase):
         self.assertIn("m2SlGateActive.store(false, std::memory_order_release);", end)
         self.assertIn("m2GateQueue.exchange(nullptr, std::memory_order_acq_rel)) queue->Release();", end)  # only this thread releases the queue
         self.assertLess(end.index("methods[20].Detach();"), end.index("m2PresentAttachDone.store(true"))
-        self.assertIn("m2SlGateCancel.load(std::memory_order_acquire)) { methods[20].Detach();", end)  # Stop() came while the swap chain was made: its hooks do not stay
+        cancelled = end[end.index("m2SlGateCancel.load(std::memory_order_acquire)) {"):end.index("if (held) FreeLibrary(held);")]  # Stop() came while the swap chain was made: its hooks do not stay
+        self.assertLess(cancelled.index("m2PresentHooked.store(false, std::memory_order_release);"), cancelled.index("methods[20].Detach();"))  # and the present is not "hooked" while they come down
+        self.assertIn("methods[21].Detach();", cancelled)
         self.assertEqual(thread.count("NoteQueueNote"), 2)  # the line "still waiting" and the line of the attach: nothing per poll
         self.assertNotIn("GiveUp", thread)
 
     def test_stop_cancels_waits_for_the_thread_and_only_then_detaches(self):
         stop = squeeze(LIVE[LIVE.index("inline void Stop() {"):LIVE.index('#include "vtoon_live_attach.hpp"')])
         self.assertIn("m2SlGateCancel.store(true, std::memory_order_release);", stop)
-        self.assertIn("WaitForSingleObject(m2GateThread, 5000);", stop)
-        self.assertLess(stop.index("WaitForSingleObject(m2GateThread, 5000);"), stop.index("method.Detach();"))
+        self.assertIn("workerGone = WaitForSingleObject(m2GateThread, 5000) == WAIT_OBJECT_0;", stop)
+        self.assertLess(stop.index("WaitForSingleObject(m2GateThread, 5000)"), stop.index("methods[index].Detach();"))
+        # a worker that did not end in time keeps its handle and its two hooks of the present: it alone takes them down (Codex #5)
+        self.assertIn("if (!workerGone && (index == 20 || index == 21)) continue;", stop)
+        self.assertIn("if (workerGone) { CloseHandle(m2GateThread);", stop)
+        self.assertLess(stop.index("m2PresentHooked.store(false, std::memory_order_release);"), stop.index("methods[index].Detach();"))
         self.assertIn("inline HANDLE m2GateThread{};", LIVE)
 
     def test_the_plugin_is_pinned_before_anything_starts(self):
         body = ASI[ASI.index("DWORD WINAPI RunBody(void* module) {"):]
         pin = body.index("GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&RunBody)")
+        self.assertIn("&pinnedAtStart) || !pinnedAtStart) return 0;", body[pin:pin + 400])  # a plugin that cannot be pinned does not start (Codex #6)
         self.assertLess(pin, body.index("wchar_t path[MAX_PATH]{};"))
         self.assertLess(pin, body.index("Start(device.Get(), true, true)"))  # the hooks and the thread of the deferred attach run code of this module for the whole session
 

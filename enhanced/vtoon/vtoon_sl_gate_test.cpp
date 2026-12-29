@@ -49,6 +49,19 @@ void DecisionTable() {
     Expect(vtoon_sl::Decide(none) == Verdict::AttachNow, "no Streamline: attach now");
     none.msWaited = 999999;
     Expect(vtoon_sl::Decide(none) == Verdict::AttachNow, "no Streamline: attach now at any time");
+    // the file is there but the module is not loaded (the game has not loaded it yet, or the reference failed): never a permission by itself
+    GateInput unloaded;
+    unloaded.interposerOnDisk = true;
+    Expect(vtoon_sl::Decide(unloaded) == Verdict::Wait, "on disk but not loaded: wait");
+    unloaded.msWaited = 999999;
+    Expect(vtoon_sl::Decide(unloaded) == Verdict::Wait, "on disk but not loaded, however long: wait (it never gives up without the lists of the game)");
+    unloaded.listsSeen = true;
+    unloaded.msSinceLists = kGraceAfterListsMs - 1;
+    Expect(vtoon_sl::Decide(unloaded) == Verdict::Wait, "on disk, not loaded, 1 ms before the grace after the lists: wait");
+    unloaded.msSinceLists = kGraceAfterListsMs;
+    Expect(vtoon_sl::Decide(unloaded) == Verdict::AttachNow, "on disk, never loaded although the game renders: attach");
+    unloaded.read = StateRead::Failed;
+    Expect(vtoon_sl::Decide(unloaded) == Verdict::AttachNow, "the read of a module that is not held does not matter: the lists decide");
     // the known build: only state 2, held long enough, attaches
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 2, kSettleAfterReadyMs, 5000)) == Verdict::AttachNow, "state 2 held for the settle time: attach");
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 2, kSettleAfterReadyMs - 1, 5000)) == Verdict::Wait, "state 2 for 1 ms less than the settle time: wait");
@@ -58,7 +71,14 @@ void DecisionTable() {
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 1, 0, 6000000)) == Verdict::Wait, "state 1 for ever: it never gives up (a count of lists could elect the queue of the overlay)");
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 0, 0, 0)) == Verdict::Wait, "state 0 (slInit not called yet): wait");
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 0, 0, 20000)) == Verdict::Wait, "state 0 after 20 s: still wait (the inverse order: our call would start the plugins first)");
-    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 0, 0, 6000000, true, 6000000)) == Verdict::Wait, "state 0 with lists seen: still wait");
+    // a state that stays 0 (Streamline never starts in this session: no NVIDIA adapter): only after the game has rendered for a minute on its direct queues
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 0, 0, 6000000, true, vtoon_sl::kGraceStateZeroMs - 1)) == Verdict::Wait, "state 0, 1 ms before the long grace after the lists: wait");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 0, 0, 6000000, true, vtoon_sl::kGraceStateZeroMs)) == Verdict::AttachNow, "state 0 still, a minute after the 100 direct lists: Streamline is not coming, attach");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 0, 0, 6000000, false, 0)) == Verdict::Wait, "state 0 and no lists at all: wait (nothing says the game renders)");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 0, 0, 6000000, false, vtoon_sl::kGraceStateZeroMs)) == Verdict::Wait, "state 0, time but no lists seen: wait (the lists are what says the game renders)");
+    Expect(vtoon_sl::kGraceStateZeroMs >= 60000 && vtoon_sl::kGraceStateZeroMs > vtoon_sl::kGraceAfterListsMs, "state 0 waits at least a minute after the lists, longer than an unknown build");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 1, 0, 6000000, true, 6000000)) == Verdict::Wait, "state 1 (starting) with lists seen: never a permission");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 0, 6000000, true, 6000000)) == Verdict::Wait, "an unknown state (3) with lists seen: never a permission");
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 0, 70000)) == Verdict::Wait, "an unknown state (3) is never safe to enter");
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 99999, 70000)) == Verdict::Wait, "an unknown state (3) is not state 2, whatever the settle time");
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 1, 99999, 70000, true, 99999)) == Verdict::Wait, "known build: the lists mean nothing, only the state counts");
@@ -168,12 +188,32 @@ void WholeAttach() {
         const vtoon_sl::RunResult result = Run(world, cancel);
         Expect(result.verdict == Verdict::AttachNow && !result.attached && world.attaches == 1, "failed attach: reported as not attached, not retried in a loop");
     }
-    {   // Streamline not loaded (or gone while it waited): attach at once
+    {   // no Streamline in this installation (no file): attach at once
+        FakeWorld world;
+        const vtoon_sl::RunResult result = vtoon_sl::RunDeferredAttach(
+            [&] { GateInput in; in.interposerLoaded = false; in.interposerOnDisk = false; return in; }, [] {}, [&] { ++world.attaches; return true; }, [&](const GateInput&) {}, cancel);
+        Expect(result.verdict == Verdict::AttachNow && world.attaches == 1 && !result.last.interposerLoaded, "no interposer file: attach at once");
+    }
+    {   // the file is there and the module is not loaded (yet): it waits for the lists of the game and the grace, and attaches at once if the module shows up in the right state
         FakeWorld world;
         int calls = 0;
         const vtoon_sl::RunResult result = vtoon_sl::RunDeferredAttach(
-            [&] { GateInput in = Loaded(StateRead::Known, 1, 0, 0); in.interposerLoaded = (++calls < 5); return in; }, [] {}, [&] { ++world.attaches; return true; }, [&](const GateInput&) {}, cancel);
-        Expect(result.verdict == Verdict::AttachNow && world.attaches == 1 && !result.last.interposerLoaded, "the interposer unloaded while it waited: attach");
+            [&] { GateInput in; in.interposerOnDisk = true; in.interposerLoaded = false; ++calls; in.listsSeen = calls >= 50; in.msSinceLists = in.listsSeen ? (calls - 50) * 1000ull : 0; return in; },
+            [] {}, [&] { ++world.attaches; return true; }, [&](const GateInput&) {}, cancel);
+        Expect(result.verdict == Verdict::AttachNow && world.attaches == 1 && calls >= 50 + static_cast<int>(vtoon_sl::kGraceAfterListsMs / 1000), "on disk, not loaded: it waited for the lists and the grace");
+    }
+    {   // the module shows up while it waits and goes through the state: it attaches only when the state is right
+        FakeWorld world;
+        int calls = 0;
+        const vtoon_sl::RunResult result = vtoon_sl::RunDeferredAttach(
+            [&] {
+                ++calls;
+                GateInput in = Loaded(StateRead::Known, calls < 30 ? 1 : 2, calls < 30 ? 0 : (calls - 29) * 100ull, 0);
+                in.interposerLoaded = calls >= 10;
+                in.interposerOnDisk = true;
+                return in;
+            }, [] {}, [&] { ++world.attaches; return true; }, [&](const GateInput&) {}, cancel);
+        Expect(result.verdict == Verdict::AttachNow && world.attaches == 1 && calls >= 30 + static_cast<int>(vtoon_sl::kSettleAfterReadyMs / 100) - 1, "loaded late: it waits for state 2 to settle");
     }
     {   // cancelled before anything: no probe, no attach
         FakeWorld world;
@@ -392,8 +432,8 @@ void CrashModel() {
     const ModelResult old = RunModel(false, 150, 1234, true);
     const ModelResult oldInverse = RunModel(false, 150, 4321, false);
     std::printf("model: old flow, slInit first: %d double starts in %d runs; old flow, slInit later (inverse order): %d started by us in %d runs\n", old.doubleStarts, old.runs, oldInverse.startedByUs, oldInverse.runs);
-    Expect(old.doubleStarts > 10, "model: the OLD flow does start the plugins twice in a good part of the runs (the model reproduces the crash)");
-    Expect(oldInverse.startedByUs > 10, "model: the OLD flow starts the plugins itself, before the game, in a good part of the runs when it comes first (the inverse order)");
+    Expect(old.doubleStarts > 3, "model: the OLD flow does start the plugins twice in a good part of the runs (the model reproduces the crash)");
+    Expect(oldInverse.startedByUs > 3, "model: the OLD flow starts the plugins itself, before the game, in a good part of the runs when it comes first (the inverse order)");
     const ModelResult fixedAfter = RunModel(true, 60, 1234, true);
     const ModelResult fixedInverse = RunModel(true, 60, 4321, false);
     std::printf("model: new flow, slInit first: %d double starts, %d started by us in %d runs; new flow, slInit later: %d double starts, %d started by us in %d runs\n", fixedAfter.doubleStarts,

@@ -188,6 +188,19 @@ inline void NoteDirectLists(ID3D12CommandQueue* queue, UINT count) {
     m2ListsTick.compare_exchange_strong(none, GetTickCount64(), std::memory_order_acq_rel);
 }
 inline bool StreamlineLoaded() { return GetModuleHandleW(L"sl.interposer.dll") != nullptr; }
+// sl.interposer.dll is in the folder of the game: a module that is not loaded YET may still be loaded by the game, and our hidden swap chain must not race that (audit round 3:
+// Opus 1, Codex N1). When the path cannot be read it says yes: waiting is the safe side.
+inline bool StreamlineOnDisk() {
+    wchar_t path[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!length || length >= MAX_PATH) return true;
+    wchar_t* slash = path + length;
+    while (slash > path && slash[-1] != L'\\' && slash[-1] != L'/') --slash;
+    constexpr wchar_t kName[] = L"sl.interposer.dll";
+    if (static_cast<size_t>(slash - path) + sizeof(kName) / sizeof(wchar_t) > MAX_PATH) return true;
+    for (size_t index = 0; index < sizeof(kName) / sizeof(wchar_t); ++index) slash[index] = kName[index];
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
 // The main direct queue is the queue of the game's own swap chain (IsGameSwapChain); until it is known nothing is injected. Only when the present hook could not be attached
 // is it the direct queue that executes the most lists in the first stretch of calls (the old rule, which could pick the queue of the Social Club overlay).
 inline std::atomic<bool> m2MainRefused{false};            // the queue found belongs to another device: said once, nothing is injected
