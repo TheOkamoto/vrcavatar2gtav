@@ -1,0 +1,88 @@
+"""M4 of the parity plan: the particle effects of the avatar (the staff of the Milltina) drawn in D3D12 over the game, wired as the Legacy does (off until its natives ran in the Enhanced)."""
+
+from pathlib import Path
+import re
+import unittest
+
+REPO = Path(__file__).resolve().parent.parent
+HOST = (REPO / "enhanced" / "vtoon" / "u2r_host_gen9.hpp").read_text(encoding="utf-8")
+PLUGIN = (REPO / "enhanced" / "vtoon" / "vtoon_asi.cpp").read_text(encoding="utf-8")
+BUILD = (REPO / "enhanced" / "vtoon" / "build_trace.bat").read_text(encoding="utf-8")
+INI = (REPO / "enhanced" / "asi" / "VToonTrace.ini").read_text(encoding="utf-8")
+OVERLAY = (REPO / "enhanced" / "vtoon" / "u2r_particle_overlay_gen9.hpp").read_text(encoding="utf-8")
+SHADER = (REPO / "enhanced" / "vtoon" / "vtoon_particle_overlay.hlsl").read_text(encoding="utf-8")
+RUNTIME = (REPO / "scripts" / "vtoon_asi" / "u2r" / "u2r_particle_runtime.hpp").read_text(encoding="utf-8")
+
+# The natives of the particle runtime. PLAYER_PED_ID ran in the Enhanced already (test_u2r_host.py); the other four are the bone of the hand and the camera of the game, from the Legacy's
+# code, and were never run in the Enhanced: ScriptHookV ends the game on a hash its build does not know. While this set is not empty the ini key stays off by default; prove them in the
+# game (one short opening with u2r_particles = 1 and the log line "[Particles] first sprite"), move them to the proved set and only then turn the key on.
+NATIVES_PROVED_IN_THE_ENHANCED = {"0xD80958FC74E988A6"}
+NATIVES_NOT_PROVED_YET = {"0x17C07FC640E86B4E", "0xA200EB1EE790F448", "0x5B4E4C817FCC2DFB", "0x80EC114669DAEFF4"}
+
+
+class WiringTest(unittest.TestCase):
+    def test_the_key_is_off_by_default_in_the_ini_and_in_the_plugin(self):
+        self.assertRegex(INI, r"(?m)^u2r_particles = 0\s*$")
+        self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_particles", 0,', PLUGIN)
+
+    def test_while_a_native_is_not_proved_the_key_stays_off(self):
+        used = {value.upper().replace("0X", "0x") for value in re.findall(r"kNative\w+ = (0x[0-9A-Fa-f]{16})ull", RUNTIME)}
+        known = {value.upper().replace("0X", "0x") for value in NATIVES_PROVED_IN_THE_ENHANCED | NATIVES_NOT_PROVED_YET}
+        self.assertEqual(used - known, set(), "the particle runtime uses a native that this test does not know")
+        self.assertEqual(known - used, set(), "this test lists a native the particle runtime stopped using")
+        if NATIVES_NOT_PROVED_YET:
+            self.assertRegex(INI, r"(?m)^u2r_particles = 0\s*$")
+
+    def test_the_host_ticks_the_particles_only_when_the_flag_is_on(self):
+        self.assertIn("if (g_particlesOn.load(std::memory_order_relaxed)) gtav_vtoon::U2RParticleRuntime::Instance().Tick(g_natives, seconds);", HOST)
+        self.assertIn("inline std::atomic<bool> g_particlesOn{false};", HOST)
+
+    def test_the_particles_are_drawn_before_the_wheel_in_the_present_hook(self):
+        self.assertLess(PLUGIN.index("u2r_particle12::OnPresent(chain, queue);"), PLUGIN.index("u2r_radial12::OnGamePresent(chain, queue);"))
+        self.assertEqual(PLUGIN.count("g_overlayPresent.store(&OnOverlayPresent, std::memory_order_release);"), 2)
+        self.assertIn("u2r_particle12::g_frameSource.store(&ParticleFrameSource, std::memory_order_release);", PLUGIN)
+
+    def test_the_shaders_and_the_offline_test_are_built_with_the_plugin(self):
+        self.assertIn("-E MainParticleVs", BUILD)
+        self.assertIn("-E MainParticlePs", BUILD)
+        self.assertIn("u2r_particle_overlay_gen9_test.exe", BUILD)
+        self.assertIn("MainParticleVs", SHADER)
+        self.assertIn("MainParticlePs", SHADER)
+
+
+class OverlayTest(unittest.TestCase):
+    def test_the_thread_that_presents_never_calls_a_native_or_opens_a_file(self):
+        for forbidden in ("CallInt(", "CallVec3(", "CallFloat(", "fopen", "ifstream", "CreateFile"):
+            self.assertNotIn(forbidden, OVERLAY)
+        # the pictures are decoded by a worker thread, never by the one that presents
+        self.assertEqual(OVERLAY.count("LoadPng("), 1)
+        self.assertLess(OVERLAY.index("std::thread([state = state_"), OVERLAY.index("class Renderer"))
+
+    def test_the_back_buffer_is_left_in_the_state_the_game_had_it(self):
+        self.assertIn("D3D12_RESOURCE_STATE_RENDER_TARGET};", OVERLAY)
+        self.assertIn("back.Transition.StateAfter = state;", OVERLAY)
+
+    def test_the_alpha_channel_of_the_game_is_kept(self):
+        self.assertIn("SrcBlendAlpha = D3D12_BLEND_ZERO;", OVERLAY)
+        self.assertIn("DestBlendAlpha = D3D12_BLEND_ONE;", OVERLAY)
+        self.assertIn("DestBlend = additive ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA;", OVERLAY)
+
+    def test_there_is_no_depth_test_as_in_the_legacy(self):
+        self.assertNotIn("DepthEnable = TRUE", OVERLAY)
+        self.assertIn("OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr)", OVERLAY)
+
+    def test_a_slot_the_gpu_still_reads_skips_the_frame_and_never_waits(self):
+        self.assertIn("if (completed < slot.fenceValue) { ++skipped_; return false; }", OVERLAY)
+        self.assertNotIn("WaitForSingleObject(event_, INFINITE)", OVERLAY)
+
+    def test_the_sprites_are_cut_to_the_ring_and_the_pictures_to_the_descriptors(self):
+        self.assertIn("verts_.size() + 6u > kMaxVertices", OVERLAY)
+        self.assertIn("set->pictures.size() < kMaxPictures", OVERLAY)
+
+    def test_the_pictures_keep_their_mip_chain(self):
+        self.assertIn("U2RHalveImage(picture.levels.back()", OVERLAY)
+        self.assertIn("view.Texture2D.MipLevels = UINT_MAX;", OVERLAY)
+
+
+if __name__ == "__main__":
+    unittest.main()

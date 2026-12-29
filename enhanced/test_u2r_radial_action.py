@@ -98,7 +98,9 @@ class WheelWiringTest(unittest.TestCase):
         self.assertIn('#include "u2r_radial_overlay_gen9.hpp"', PLUGIN)
         self.assertIn("if (vtoon_u2r_host::g_menuOn.load()) {", text)
         self.assertIn("u2r_radial12::g_enabled.store(true);", text)
-        self.assertIn("vtoon_live::g_overlayPresent.store(&u2r_radial12::OnGamePresent, std::memory_order_release);", text)
+        # the hook of Present draws the particles of the avatar and then the wheel (M4): the wheel is still the last thing drawn
+        self.assertIn("vtoon_live::g_overlayPresent.store(&OnOverlayPresent, std::memory_order_release);", text)
+        self.assertIn("u2r_radial12::OnGamePresent(chain, queue);", text)
         self.assertIn("vtoon_u2r_host::g_overlayStatus = &u2r_radial12::Status;", text)
         self.assertIn('Log("wheel overlay: %s", overlay.c_str());', HOST)  # the state change of the overlay goes to the log
 

@@ -14,7 +14,26 @@
 #include "vtoon_pipeline.hpp"
 #include "u2r_host_gen9.hpp"
 #include "u2r_radial_overlay_gen9.hpp"
+#include "u2r_particle_overlay_gen9.hpp"
 #include "vtoon_crash_recorder.hpp"
+
+namespace {
+// M4: the sprites of the particle runtime of the host, for the particle overlay (render thread; null frame when there is nothing to draw)
+bool ParticleFrameSource(u2r_particle12::Frame& out) {
+    gtav_vtoon::U2RParticleFrame frame;
+    if (!gtav_vtoon::U2RParticleRuntime::Instance().CopyFrame(frame) || !frame.defs) return false;
+    out.defs = std::move(frame.defs);
+    out.bundleDir = std::move(frame.bundleDir);
+    out.sprites = std::move(frame.sprites);
+    out.view = frame.view;
+    return true;
+}
+// What the hook of Present draws over the game, in this order: the particles of the avatar, then the wheel of the menu on top of them
+void OnOverlayPresent(IDXGISwapChain* chain, ID3D12CommandQueue* queue) {
+    u2r_particle12::OnPresent(chain, queue);
+    u2r_radial12::OnGamePresent(chain, queue);
+}
+}  // namespace
 
 namespace vtoon_live {
 void ReportRoot(FILE* log, uintptr_t id) {
@@ -312,12 +331,19 @@ DWORD WINAPI RunBody(void* module) {
             // the wheel is drawn by the hook of Present (the same one that drives the M2), so it needs the M2 to be on: m2_morph=1 and an avatar with a morph file
             u2r_radial12::g_enabled.store(true);
             vtoon_u2r_host::g_overlayStatus = &u2r_radial12::Status;
-            vtoon_live::g_overlayPresent.store(&u2r_radial12::OnGamePresent, std::memory_order_release);
+            vtoon_live::g_overlayPresent.store(&OnOverlayPresent, std::memory_order_release);
             vtoon_u2r_host::g_overlayUsable.store(+[]() -> bool {
                 return vtoon_live::g_m2Ready.load(std::memory_order_acquire) && vtoon_live::g_overlayPresent.load(std::memory_order_acquire) && vtoon_live::m2PresentHooked.load(std::memory_order_acquire) &&
                        vtoon_live::m2Main.load(std::memory_order_acquire) && !vtoon_live::m2MainRefused.load(std::memory_order_acquire) && u2r_radial12::Usable();
             }, std::memory_order_release);
             std::fprintf(log, "u2r_menu=1: the wheel is drawn over the game in the hook of Present (needs m2_morph=1)\n");
+        }
+        if (GetPrivateProfileIntW(L"Global", L"u2r_particles", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
+            // the particle effects of the avatar: simulated on the script thread of the host, drawn by the hook of Present (the same one that draws the wheel and drives the M2)
+            vtoon_u2r_host::g_particlesOn.store(true);
+            u2r_particle12::g_frameSource.store(&ParticleFrameSource, std::memory_order_release);
+            vtoon_live::g_overlayPresent.store(&OnOverlayPresent, std::memory_order_release);
+            std::fprintf(log, "u2r_particles=1: the particle effects of the avatar are drawn over the game in the hook of Present (needs m2_morph=1)\n");
         }
         hostRegistered = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
         std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hostRegistered ? "registered" : "NOT registered: ScriptHookV has no script API");

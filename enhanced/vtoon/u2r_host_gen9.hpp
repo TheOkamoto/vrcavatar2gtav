@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../../scripts/vtoon_asi/u2r/u2r_animator_runtime.hpp"
+#include "../../scripts/vtoon_asi/u2r/u2r_particle_runtime.hpp"
 #include "../../scripts/vtoon_asi/u2r/u2r_radial_menu.hpp"
 #include "../../scripts/physbones_asi/u2r_skeleton_share.hpp"
 #include "u2r_action_gen9.hpp"
@@ -41,6 +42,7 @@ inline std::atomic<bool> g_menuOn{false};  // M3: the radial menu of the Legacy 
 // Says whether the wheel can be seen right now (the plugin sets it: M2 on, hook of Present attached, main queue known, renderer not failed). Null = no overlay to wait for.
 inline std::atomic<bool (*)()> g_overlayUsable{nullptr};
 inline std::atomic<bool> g_vanillaEmotes{false};  // VToonTrace.ini `u2r_emote_fallback`: the animations of the game for the proxy emotes (natives never run in the Enhanced)
+inline std::atomic<bool> g_particlesOn{false};  // M4: the particle effects of the avatar (VToonTrace.ini `u2r_particles`): the script thread ticks their simulation, the hook of Present draws them
 inline std::atomic<bool> g_poseOn{false};  // M3: the body pose of the animations (VToonTrace.ini `u2r_pose`)
 inline std::string (*g_overlayStatus)() = nullptr;  // what the wheel overlay (u2r_radial_overlay_gen9.hpp, drawn in the hook of Present) is doing, for the log: set by the plugin before Register
 inline std::wstring g_menuTestPath;       // the script that drives it without a screen (`u2r_menu_test`), empty when there is none
@@ -162,6 +164,7 @@ inline void ScriptMain() {
         lastCounter = nowCounter;
         if (seconds > 0.25f) seconds = 1.0f / 60.0f;
         runtime.Tick(g_natives, seconds);
+        if (g_particlesOn.load(std::memory_order_relaxed)) gtav_vtoon::U2RParticleRuntime::Instance().Tick(g_natives, seconds);
         if (poseOn) {
             if (now - lastSkeletonPoll >= 250) {  // the player's matrices, as GTAVPhysBones.asi publishes them: the hook of the pass recognises the player's job by them
                 lastSkeletonPoll = now;

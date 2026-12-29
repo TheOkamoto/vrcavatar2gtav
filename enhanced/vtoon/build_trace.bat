@@ -82,6 +82,11 @@ dxc.exe -T vs_6_0 -E MainRadialVs -WX "%src%vtoon_radial_overlay.hlsl" -Fh vtoon
 dxc.exe -T ps_6_0 -E MainRadialPs -WX "%src%vtoon_radial_overlay.hlsl" -Fh vtoon_radial_ps.inc -Vn g_radialPs || goto failed
 cl.exe %flags% "%src%u2r_radial_overlay_gen9_test.cpp" d3d12.lib dxgi.lib user32.lib gdi32.lib ole32.lib windowscodecs.lib || goto failed
 u2r_radial_overlay_gen9_test.exe "%out%\u2r_radial_overlay_gen9_test.png" || goto failed
+rem The particle sprites of the avatar (M4): their two shaders, and the test that draws them on WARP (alpha, additive, mip chain, stretched, the ring of slots) before the plugin that carries them is built.
+dxc.exe -T vs_6_0 -E MainParticleVs -WX "%src%vtoon_particle_overlay.hlsl" -Fh vtoon_particle_vs.inc -Vn g_particleVs || goto failed
+dxc.exe -T ps_6_0 -E MainParticlePs -WX "%src%vtoon_particle_overlay.hlsl" -Fh vtoon_particle_ps.inc -Vn g_particlePs || goto failed
+cl.exe %flags% "%src%u2r_particle_overlay_gen9_test.cpp" d3d12.lib dxgi.lib user32.lib gdi32.lib ole32.lib windowscodecs.lib || goto failed
+u2r_particle_overlay_gen9_test.exe "%out%\u2r_particle_overlay_gen9_test.png" || goto failed
 rem The gate that keeps the hidden swap chain of the M2 out of the start of Streamline (the crash in sl.pcl.dll of 26/12 and 28-29/12/2026): its test, with the model of the crash, runs first.
 cl.exe %flags% "%src%vtoon_sl_gate_test.cpp" user32.lib || goto failed
 vtoon_sl_gate_test.exe || goto failed
