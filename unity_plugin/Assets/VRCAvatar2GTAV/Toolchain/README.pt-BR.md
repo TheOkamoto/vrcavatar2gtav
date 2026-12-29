@@ -140,7 +140,7 @@ Qualquer avatar humanoide do VRChat / BOOTH (ex.: *Shinano*, *Miltina*, *Airi*, 
 
 - **O avatar precisa usar VRC PhysBones. Dynamic Bone não é suportado:** o VRChat descontinuou esse asset, e um avatar que ainda tenha um componente `DynamicBone` é recusado pela janela do exportador e pelo builder. Converta antes em `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`.
 - **NDMF (`nadena.dev.ndmf`) e Modular Avatar (`nadena.dev.modular-avatar`) instalados no projeto Unity** (VRChat Creator Companion / pasta `Packages`, ou soltos em `Assets/`): necessários para gerar a partir de uma scene, de um prefab ou de uma pasta de projeto. O exportador bloqueia a build com uma mensagem que diz qual pacote falta. Avatares que vêm dentro de um `.zip` / `.unitypackage` / outro arquivo compactado não precisam de nenhum dos dois.
-- **Grand Theft Auto V (Legacy)** instalado localmente
+- **Grand Theft Auto V** instalado localmente, em uma versão testada (veja [Versões do jogo compatíveis](#versões-do-jogo-compatíveis) abaixo): **Legacy `1.0.3889.0`** ou **Enhanced `1.0.1158.16`**
 - **BattlEye desligado no modo história:** o GTA V Legacy inicia com o BattlEye, que impede os plugins `.asi` (e portanto a `mods/`) de carregar: o jogo mostra os personagens originais ou não abre. Desligue nas configurações do GTA V no Rockstar Games Launcher, ou ponha `-nobattleye` nas opções de inicialização da Steam / Epic (ou uma linha no `commandline.txt` da pasta do jogo). O GTA Online exige ligá-lo de novo, e nunca entre nele com mods instalados. O exportador avisa quando não consegue confirmar.
 - **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)** (ou `OpenIV.asi`) na pasta do GTA V para carregar a pasta `mods/`
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll`, recomendado para hooks de frame/tecla `F10` do `GTAVVToon.asi` e rastreamento de peds no `GTAVPhysBones.asi`)
@@ -149,6 +149,17 @@ Qualquer avatar humanoide do VRChat / BOOTH (ex.: *Shinano*, *Miltina*, *Airi*, 
 - Ambiente **Python 3.10+** com [`requirements.txt`](requirements.txt) (`numpy`, `Pillow`) — serve o do python.org ou o da Microsoft Store (Python 3.x ou o Python Install Manager); o plugin do Unity acha a instalação da Store sozinho e instala o `requirements.txt` pelo botão Download & Setup
 - *(Opcional, para fluxo visual no Unity)* **Unity Editor 2022.3+** (projeto VRChat Creator Companion com pasta `Assets/`)
 - Seus **arquivos de avatar e roupas da BOOTH** legalmente adquiridos
+
+### Versões do jogo compatíveis
+
+A versão é a do executável do jogo (clique com o botão direito no arquivo, *Propriedades*, *Detalhes*, *Versão do arquivo*).
+
+| Edição | Executável | Versão do jogo | ScriptHookV | Pipeline |
+|---|---|---|---|---|
+| **GTA V Legacy** | `GTA5.exe` | **1.0.3889.0** | `3889.0` | este README (DirectX 11) |
+| **GTA V Enhanced** | `GTA5_Enhanced.exe` | **1.0.1158.16** | `1158.13` | a pasta `enhanced/` (DirectX 12) |
+
+Estas são as únicas versões em que o projeto foi construído e testado. Os plugins se prendem ao executável do jogo, então uma atualização do jogo pode mudar o que eles interceptam: teste de novo antes de confiar em um mod depois de uma atualização, e espere que o mod pare de funcionar, ou que o jogo feche, numa versão que não está nesta lista.
 
 ---
 

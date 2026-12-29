@@ -140,7 +140,7 @@
 
 - **アバターは VRC PhysBones が必須です。Dynamic Bone には対応していません:** VRChat で非推奨となったアセットのため、`DynamicBone` コンポーネントが残っているアバターはエクスポーター画面とビルダーの両方で拒否されます。先に `VRChat SDK > Utilities > Convert DynamicBones To PhysBones` で変換してください。
 - **Unity プロジェクトに NDMF (`nadena.dev.ndmf`) と Modular Avatar (`nadena.dev.modular-avatar`) を導入**（VRChat Creator Companion / `Packages` フォルダ、または `Assets/` 直下）: シーン・Prefab・プロジェクトフォルダからビルドするときに必要です。不足しているパッケージ名を示すメッセージでビルドを停止します。`.zip` / `.unitypackage` などの圧縮ファイルに入ったアバターはどちらも不要です。
-- **Grand Theft Auto V (Legacy)** のローカル環境
+- **Grand Theft Auto V** のローカル環境（動作確認済みバージョン。下の [対応するゲームバージョン](#対応するゲームバージョン) を参照）: **Legacy `1.0.3889.0`** または **Enhanced `1.0.1158.16`**
 - **ストーリーモードでは BattlEye を無効にする:** GTA V Legacy は BattlEye 付きで起動し、そのままでは `.asi` プラグイン（つまり `mods/`）が読み込まれません（元のキャラクターのまま、または起動しません）。Rockstar Games Launcher の GTA V 設定で無効にするか、Steam / Epic の起動オプション（またはゲームフォルダの `commandline.txt` の 1 行）に `-nobattleye` を指定してください。GTA Online では有効に戻す必要があり、mod を入れたまま接続してはいけません。確認できない場合はエクスポーターが警告します。
 - GTA V フォルダに **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)**（または `OpenIV.asi`）を導入済みであること（`mods/` 読み込みに必要）
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll` — `GTAVVToon.asi` のフレーム/`F10` フックおよび `GTAVPhysBones.asi` の Ped 追跡に推奨)
@@ -149,6 +149,17 @@
 - [`requirements.txt`](requirements.txt)（`numpy`, `Pillow`）を導入した **Python 3.10+** 環境 — python.org 版・Microsoft Store 版（Python 3.x / Python Install Manager）のどちらでも動作し、Unity プラグインは Store 版を自動検出して Download & Setup ボタンから `requirements.txt` を導入します
 - *(GUI フロー利用時)* **Unity Editor 2022.3+**（VRChat Creator Companion プロジェクト）
 - 正当に入手したご自身の **BOOTH アバター／衣装ファイル**
+
+### 対応するゲームバージョン
+
+バージョンはゲーム本体の実行ファイルのものです（ファイルを右クリック → *プロパティ* → *詳細* → *ファイル バージョン*）。
+
+| エディション | 実行ファイル | ゲームバージョン | ScriptHookV | パイプライン |
+|---|---|---|---|---|
+| **GTA V Legacy** | `GTA5.exe` | **1.0.3889.0** | `3889.0` | この README（DirectX 11） |
+| **GTA V Enhanced** | `GTA5_Enhanced.exe` | **1.0.1158.16** | `1158.13` | `enhanced/` フォルダ（DirectX 12） |
+
+本プロジェクトは上記のビルドでのみ作成・動作確認しています。プラグインはゲーム本体の実行ファイルにフックするため、ゲームのアップデートでフック先が変わることがあります。アップデート後は Mod を使う前に再度テストしてください。リストにないビルドでは、Mod が動作しなくなる、またはゲームが終了する可能性があります。
 
 ---
 

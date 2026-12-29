@@ -141,7 +141,7 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
 
 - **Avatars must use VRC PhysBones. Dynamic Bone is not supported:** VRChat deprecated that asset, and an avatar that still carries a `DynamicBone` component is refused by the exporter window and by the builder. Convert it first with `VRChat SDK > Utilities > Convert DynamicBones To PhysBones`.
 - **NDMF (`nadena.dev.ndmf`) and Modular Avatar (`nadena.dev.modular-avatar`) installed in the Unity project** (VRChat Creator Companion / the `Packages` folder, or loose in `Assets/`): required to build from a scene, a prefab or a project folder. The exporter blocks the build with a message that names the missing package. Avatars that come inside a `.zip` / `.unitypackage` / other compressed file need neither.
-- **Grand Theft Auto V (Legacy)** installed locally
+- **Grand Theft Auto V** installed locally, in a tested version (see [Supported game versions](#supported-game-versions) below): **Legacy `1.0.3889.0`** or **Enhanced `1.0.1158.16`**
 - **BattlEye off for story mode:** GTA V Legacy starts with BattlEye, which keeps `.asi` plugins (and so `mods/`) from loading: the game shows its original characters or does not start. Turn it off in the Rockstar Games Launcher settings for GTA V, or add `-nobattleye` to the Steam / Epic launch options (or as a line in `commandline.txt` in the game folder). GTA Online needs it on again and must never be entered with mods installed. The exporter warns when it cannot confirm this.
 - **[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader)** (`dinput8.dll`) + **[RageOpenV](https://github.com/Chiheb-Bacha/RageOpenV)** (or `OpenIV.asi`) in the GTA V directory to load `mods/`
 - **[ScriptHookV](https://www.dev-c.com/gtav/scripthookv/)** (`ScriptHookV.dll`, recommended for overlay-safe frame/hotkey hooks in `GTAVVToon.asi` and ped tracking in `GTAVPhysBones.asi`)
@@ -150,6 +150,17 @@ By default each protagonist starts with the preset below, and any VRChat avatar 
 - **Python 3.10+** with dependencies from [`requirements.txt`](requirements.txt) (`numpy`, `Pillow`) — python.org or the Microsoft Store (Python 3.x or the Python Install Manager) both work; the Unity plugin finds the Store install on its own and installs `requirements.txt` from its Download & Setup button
 - *(Optional, for GUI workflow)* **Unity Editor 2022.3+** (VRChat Creator Companion project with `Assets/`)
 - Your legally obtained **BOOTH avatar/outfit files**
+
+### Supported game versions
+
+The version is the one of the game executable (right-click the file, *Properties*, *Details*, *File version*).
+
+| Edition | Executable | Game version | ScriptHookV | Pipeline |
+|---|---|---|---|---|
+| **GTA V Legacy** | `GTA5.exe` | **1.0.3889.0** | `3889.0` | this README (DirectX 11) |
+| **GTA V Enhanced** | `GTA5_Enhanced.exe` | **1.0.1158.16** | `1158.13` | the `enhanced/` folder (DirectX 12) |
+
+These are the only builds the project was built and tested on. The plugins hook the game's executable, so an update of the game can change what they hook: test again before relying on a mod after an update, and expect a mod to stop working, or the game to close, on a build that is not listed here.
 
 ---
 
