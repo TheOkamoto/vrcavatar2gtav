@@ -43,19 +43,19 @@ class LayerSignatureTransformTest(unittest.TestCase):
         base["tex_envs"]["_MainTex"] = dict(base["tex_envs"]["_MainTex"], **{field: value})
         return base
 
-    def test_colour_adjust_mask_changes_the_signature_of_a_material_with_layers(self):
+    def test_colour_adjust_mask_changes_the_signature_of_material_with_layers(self):
         plain = layers.layers_signature(material())
         self.assertNotEqual(plain, layers.layers_signature(self.with_texture("_MainColorAdjustMask")))
         self.assertNotEqual(layers.layers_signature(self.with_texture("_MainColorAdjustMask")), layers.layers_signature(self.with_texture("_MainColorAdjustMask", offset=(0.5, 0.0))))
 
-    def test_a_material_without_layers_still_has_no_signature(self):
+    def test_material_without_layers_still_has_no_signature(self):
         # the transforms and the mask only count when there is something to bake: plain materials keep sharing their tile
         plain = material(use_second=0.0)
         plain["tex_envs"]["_MainTex"]["scale"] = (3.0, 3.0)
         plain["tex_envs"]["_MainColorAdjustMask"] = {"path": "m.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}
         self.assertEqual(layers.layers_signature(plain), ())
 
-    def test_a_gradation_without_a_gradient_texture_does_not_split_the_tile(self):
+    def test_gradation_without_gradient_texture_does_not_split_the_tile(self):
         # the bake does nothing without the texture: the strength alone must not fragment the atlas
         no_gradient = material(use_second=0.0)
         no_gradient["floats"]["_MainGradationStrength"] = 0.8
@@ -95,7 +95,7 @@ class LayerSignatureTest(unittest.TestCase):
         self.assertIn('os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" and raw_mat_path', source)
 
 
-    def test_the_base_colour_map_and_an_adjust_mask_with_an_active_tone_change_count_too(self):
+    def test_the_base_colour_map_and_adjust_mask_with_active_tone_change_count_too(self):
         # audit round 3 (Codex N5): the bake takes the main texture from _MainTex, _BaseMap or _BaseColorMap, and the colour adjust mask decides where the HSVG lands even with no layer
         def with_texture(**changes):
             item = material()

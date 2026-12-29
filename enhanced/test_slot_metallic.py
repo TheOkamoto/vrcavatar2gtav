@@ -24,7 +24,7 @@ class SlotMetallicTest(unittest.TestCase):
         self.entries = [entry(100.0, 1.0, 0.85, 1.0), entry(50.0, 0.0, 0.20, 0.0), entry(10.0, 0.0, 0.85, 1.0)]
         self.reserved = tuple(range(10, 16))
 
-    def test_enhanced_keeps_a_plain_material_out_of_the_metal_slot(self):
+    def test_enhanced_keeps_plain_material_out_of_the_metal_slot(self):
         with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
             slots = variants.assign_variant_slots(self.entries, self.reserved)
         self.assertNotEqual(slots[2], slots[0], "the non-metal material took the slot of the metal one")
@@ -35,7 +35,7 @@ class SlotMetallicTest(unittest.TestCase):
             slots = variants.assign_variant_slots(self.entries, self.reserved)
         self.assertEqual(slots[2], slots[0])
 
-    def test_metal_material_is_not_pushed_into_a_metal_slot(self):
+    def test_metal_material_is_not_pushed_into_metal_slot(self):
         # one way only: a metal material joining a plain slot costs nothing extra (the tights of Wade turned glossy when it was pushed the other way)
         plain, metal = entry(100.0, 0.0, 0.40, 0.0), entry(50.0, 1.0, 0.40, 0.0)
         with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):

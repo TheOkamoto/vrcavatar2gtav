@@ -134,7 +134,7 @@ def written_pull(ini_text, chain_name, enhanced):
 
 
 class PullForGravityRuleTest(unittest.TestCase):
-    def test_the_airi_shawl_gets_the_floor_and_the_cases_around_it_do_not(self):
+    def test_the_airi_shawl_gets_the_floor_and_the_cases_around_do_not(self):
         rule = ini_layer.enhanced_pull_for_gravity
         self.assertAlmostEqual(rule(0.061, 0.0, 1.0, 0.0, 0.0), 0.35)  # PB_Auto_shawl_L/R of player_zero
         self.assertAlmostEqual(rule(0.05, 0.0, 0.6, 0.0, 0.0), 0.35 * 0.6)  # the floor follows the strength of the gravity
@@ -151,7 +151,7 @@ class PullForGravityRuleTest(unittest.TestCase):
         self.assertEqual(rule(0.9, 0.0, 1.0, 0.0, 0.0), 0.9)  # a pull above the floor is never lowered
         self.assertEqual(rule(rule(0.061, 0.0, 1.0, 0.0, 0.0), 0.0, 1.0, 0.0, 0.0), 0.35)  # written again from an ini already fixed: the same value
 
-    def test_the_writer_applies_it_only_on_the_enhanced(self):
+    def test_the_writer_applies_only_on_the_enhanced(self):
         self.assertAlmostEqual(written_pull(FIXTURE, "PB_Auto_shawl_L", enhanced=True), 0.35, places=5)
         self.assertAlmostEqual(written_pull(FIXTURE, "PB_Auto_shawl_L", enhanced=False), 0.061, places=5)  # the Legacy: the value it was given
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -168,7 +168,7 @@ class PullForGravityRuleTest(unittest.TestCase):
         self.assertAlmostEqual(written_pull(FIXTURE, "PB_Auto_HipsTassel_L", enhanced=True), 0.2, places=5)
         self.assertAlmostEqual(written_pull(FIXTURE, "PB_Auto_HipsTassel_L", enhanced=False), 0.2, places=5)
 
-    def test_it_is_stable_when_the_ini_is_merged_again(self):
+    def test_is_stable_when_the_ini_is_merged_again(self):
         # the writer reads every chain of the ini and writes them back each time a ped is built: the value must not drift
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
             source = Path(folder) / "source.ini"
@@ -184,7 +184,7 @@ class PullForGravityRuleTest(unittest.TestCase):
 class PullFloorEdgesTest(unittest.TestCase):
     """The edges the audits of 29/12/2026 found (Codex, agy)."""
 
-    def test_a_value_that_is_not_a_number_leaves_the_pull_alone(self):
+    def test_value_that_is_not_number_leaves_the_pull_alone(self):
         rule = ini_layer.enhanced_pull_for_gravity
         nan = float("nan")
         self.assertEqual(rule(0.05, 0.0, nan, 0.0, 0.0), 0.05)  # min(1.0, nan) is 1.0 in Python: the gravity would have counted as full
@@ -201,7 +201,7 @@ class PullFloorEdgesTest(unittest.TestCase):
         self.assertAlmostEqual(first, 0.35 * 0.5, places=6)
         self.assertEqual(rule(first, 0.0, 0.4999996, 0.0, 0.0), first)  # and writing the result again does not move it
 
-    def test_the_variants_of_a_chain_follow_the_same_rule_with_their_own_parameters(self):
+    def test_the_variants_of_chain_follow_the_same_rule_with_their_own_parameters(self):
         import u2r_chain_variants
 
         def bones(item):
@@ -220,7 +220,7 @@ class PullFloorEdgesTest(unittest.TestCase):
         self.assertIn("variant_1_pull = 0.05", legacy)
 
 
-    def test_a_variant_with_a_null_or_not_finite_parameter_does_not_stop_the_build_and_uses_the_chains_value(self):
+    def test_variant_with_null_or_not_finite_parameter_does_not_stop_the_build_and_uses_the_chains_value(self):
         # audit round 3 and 3b (Codex N6, R2, R5; agy 5): a null, a text, a NaN or an infinity in a variant is replaced by the value of the chain, for the pull floor AND for the ini
         import u2r_chain_variants
 

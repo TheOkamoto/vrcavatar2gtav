@@ -279,7 +279,7 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "kept embedded skeleton must hold the 198 bones"):
             self.worker.rebind(path, position, 198, names, component=True, fragment_skeleton=skeleton_of(100))
 
-    def test_the_head_drawable_is_found_by_hash_text_or_by_name_and_a_missing_head_is_refused(self):
+    def test_the_head_drawable_is_found_by_hash_text_or_by_name_and_missing_head_is_refused(self):
         # audits of 29/12/2026 (Codex, agy): a key that did not read as 0x... was taken for "not the head" and EVERY drawable lost the skeleton, and the checks accepted it
         path = self.root / "ig_chef.ydd"
         names = [f"bone_{index}" for index in range(198)]
@@ -355,7 +355,7 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
         }))
         self.assertEqual(set(exported[0][0].drawables), {head_key, 102})
 
-    def test_flat_job_without_a_head_drawable_is_refused_by_the_guard_of_the_build(self):
+    def test_flat_job_without_head_drawable_is_refused_by_the_guard_of_the_build(self):
         # audits of 29/12/2026: no drawable carried the key of head_000_r, so every one lost the skeleton and the build went on; the first guard (right after the rebind) says it
         with self.assertRaisesRegex(SystemExit, "exactly one drawable \\(head_000_r\\), this build kept it in 0"):
             self.run_flat_job(lambda names, head_key: types.SimpleNamespace(drawables={
@@ -365,14 +365,14 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
 
     def test_flat_job_whose_written_files_lost_the_skeleton_is_refused_by_the_read_back_guard(self):
         # the build kept it (first guard passes) but the file that was written does not hold it when it is read again: the second guard says it
-        def lose_it(asset):
+        def lose_skeleton(asset):
             for drawable in asset.drawables.values():
                 drawable.skeleton = None
         with self.assertRaisesRegex(SystemExit, "the files written, read back, hold it in 0"):
             self.run_flat_job(lambda names, head_key: types.SimpleNamespace(drawables={
                 head_key: self.make_drawable(names, [(0, 0, 0, 0)] * 10),
                 102: self.make_drawable(names, [(1, 0, 0, 0)] * 3),
-            }), after_export=lose_it)
+            }), after_export=lose_skeleton)
 
     def test_flat_job_whose_written_skeleton_has_other_bones_or_sits_in_another_drawable_is_refused(self):
         # audit round 3 (Codex #7): the count of skeletons passed a file whose head carried the bones of something else, or a skeleton that moved to another drawable

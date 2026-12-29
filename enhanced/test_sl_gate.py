@@ -71,7 +71,7 @@ class GateWiringTest(unittest.TestCase):
         self.assertIn("kStateStarting = 1u;", text)
         self.assertIn("kStateReady = 2u;", text)
 
-    def test_the_reader_tells_the_known_build_from_another_and_from_a_failed_read(self):
+    def test_the_reader_tells_the_known_build_from_another_and_from_failed_read(self):
         text = squeeze(GATE)
         reader = text[text.index("inline StateRead ReadState("):text.index("struct RunResult")]
         self.assertIn("enum class StateRead { Known, Unknown, Failed };", text)
@@ -231,11 +231,11 @@ class RealInterposerTest(unittest.TestCase):
         if not self.path.is_file():
             self.skipTest("the game is not installed here")
         self.data = self.path.read_bytes()
-        pe = struct.unpack_from("<I", self.data, 0x3C)[0]
-        self.pe = pe
-        sections = struct.unpack_from("<H", self.data, pe + 6)[0]
-        optional = struct.unpack_from("<H", self.data, pe + 20)[0]
-        first = pe + 24 + optional
+        header_offset = struct.unpack_from("<I", self.data, 0x3C)[0]
+        self.header_offset = header_offset
+        sections = struct.unpack_from("<H", self.data, header_offset + 6)[0]
+        optional = struct.unpack_from("<H", self.data, header_offset + 20)[0]
+        first = header_offset + 24 + optional
         self.sections = [struct.unpack_from("<IIII", self.data, first + 40 * index + 8) for index in range(sections)]
 
     def offset(self, rva):
@@ -245,8 +245,8 @@ class RealInterposerTest(unittest.TestCase):
         self.fail(f"RVA {rva:#x} is in no section")
 
     def test_the_build_is_the_one_the_gate_knows(self):
-        stamp = struct.unpack_from("<I", self.data, self.pe + 8)[0]
-        image_size = struct.unpack_from("<I", self.data, self.pe + 24 + 56)[0]
+        stamp = struct.unpack_from("<I", self.data, self.header_offset + 8)[0]
+        image_size = struct.unpack_from("<I", self.data, self.header_offset + 24 + 56)[0]
         self.assertEqual(stamp, constant("kBuildStamp"), "the game ships another Streamline: update vtoon_sl_gate.hpp (the state address changes too)")
         self.assertEqual(image_size, constant("kBuildImageSize"))
 

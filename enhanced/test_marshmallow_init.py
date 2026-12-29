@@ -14,12 +14,12 @@ def squeeze(text):
 
 
 class MarshmallowInitContractTest(unittest.TestCase):
-    def test_a_collider_is_compared_as_a_unity_object(self):
+    def test_collider_is_compared_as_unity_object(self):
         text = squeeze(SOURCE)
         self.assertIn("(colliders.GetValue(slot) as UnityEngine.Object) != null", text)
         self.assertNotIn("colliders.GetValue(slot) != null", text)
 
-    def test_a_failed_step_restores_the_version_and_tells_the_real_error(self):
+    def test_failed_step_restores_the_version_and_tells_the_real_error(self):
         text = squeeze(SOURCE)
         self.assertIn('string versionBefore = componentType.GetField("_version")?.GetValue(component) as string;', text)
         catch = text[text.index("catch (Exception error)"):]
@@ -32,7 +32,7 @@ class MarshmallowInitContractTest(unittest.TestCase):
         self.assertIn("if (PrefabUtility.IsPartOfPrefabInstance(component)) PrefabUtility.RecordPrefabInstancePropertyModifications(component);", mark)
         self.assertIn("EditorSceneManager.MarkSceneDirty(component.gameObject.scene)", mark)
 
-    def test_the_editor_field_is_found_whatever_its_visibility_and_a_preset_that_did_not_appear_is_not_a_change(self):
+    def test_the_editor_field_is_found_whatever_its_visibility_and_preset_that_did_not_appear_is_not_change(self):
         text = squeeze(SOURCE)
         self.assertIn('editorType.GetField("marshmallow", AnyMember)?.SetValue(editor, component);', text)
         self.assertIn("if (PresetAt(presetsField, indexField, component) != null) changed = true;", text)
@@ -43,7 +43,7 @@ class MarshmallowInitContractTest(unittest.TestCase):
         self.assertIn("It is never reset behind the user's back", head)
 
 
-    def test_a_fresh_component_with_no_preset_goes_back_to_its_version(self):
+    def test_fresh_component_with_no_preset_goes_back_to_its_version(self):
         # audit of 29/12/2026 (agy): the version was stamped "2.0" before the presets, and a component without a preset stayed stamped (and was never initialised again)
         text = squeeze(SOURCE)
         self.assertIn("stampedFresh = freshComponent;", text)
