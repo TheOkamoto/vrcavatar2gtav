@@ -6,7 +6,7 @@
 inline DWORD WINAPI DeferredPresentAttach(void*) {
     const uint64_t began = GetTickCount64();
     uint64_t readySince = 0;
-    const bool onDisk = StreamlineOnDisk();
+    const bool onDisk = StreamlineOnDisk() || m2SlOnDiskAtStart.load(std::memory_order_acquire);  // the evidence of Start() is kept: a failed query later does not take it back
     // The module is held with ONE reference from the moment it is seen until the thread ends: the reading of its state, the decision and the swap chain all happen with it mapped,
     // and a reference that could not be taken is not "unloaded" while the file is there (audit round 3: Codex #8 and N1)
     HMODULE held{};
@@ -30,40 +30,38 @@ inline DWORD WINAPI DeferredPresentAttach(void*) {
         return input;
     };
     const auto attach = [&]() {
+        // ONE try: a failed one leaves no hook behind, and RunDeferredAttach makes the next one only after the whole decision was taken again (the pause between two tries is a stretch
+        // in which the game can load the interposer or start Streamline: audit round 3b, Codex R1)
         ID3D12CommandQueue* const queue = m2GateQueue.load(std::memory_order_acquire);
-        bool attached = false;
-        // a failed attempt leaves no hook behind (both slots failed), so it can be tried again; a few tries, then the old rule stands (the queue is chosen by the count of lists)
-        for (int attempt = 0; attempt < 3 && queue && !attached && !m2SlGateCancel.load(std::memory_order_acquire); ++attempt) {
-            if (attempt) Sleep(300);
-            attached = AttachM2Present(queue, methods[20], methods[21]);
-        }
+        const bool attached = queue && AttachM2Present(queue, methods[20], methods[21]);
         m2PresentHooked.store(attached, std::memory_order_release);
         return attached;
     };
     const auto report = [&](const vtoon_sl::GateInput& input) {
         char text[160]{};
-        std::snprintf(text, sizeof(text), "still waiting for Streamline after %llu ms (state %u): the queue is not chosen and nothing is injected until it has started",
-                      static_cast<unsigned long long>(input.msWaited), input.state);
+        std::snprintf(text, sizeof(text), "still waiting for Streamline after %llu ms (module %s, state %s%u, direct lists %s): the queue is not chosen and nothing is injected until it has started",
+                      static_cast<unsigned long long>(input.msWaited), input.interposerLoaded ? "loaded" : "not loaded", input.read == vtoon_sl::StateRead::Known ? "" : "unreadable, last ", input.state,
+                      input.listsSeen ? "seen" : "not yet");
         if (g_m2) g_m2->NoteQueueNote(text);
     };
     const vtoon_sl::RunResult result = vtoon_sl::RunDeferredAttach(probe, [] { Sleep(vtoon_sl::kPollMs); }, attach, report, m2SlGateCancel);
-    bool cancelledDuringAttach = false;
-    if (result.verdict == vtoon_sl::Verdict::AttachNow && m2SlGateCancel.load(std::memory_order_acquire)) {
-        cancelledDuringAttach = true;
-        m2PresentHooked.store(false, std::memory_order_release);  // first: nothing counts on the present while its hooks come down (Codex N3)
-        methods[20].Detach();  // Stop() came while the swap chain was made: its hooks do not stay (Stop() waits for this thread before it detaches the rest)
-        methods[21].Detach();
-    }
     if (held) FreeLibrary(held);  // the reference of the whole wait
     m2PresentAttachDone.store(true, std::memory_order_release);  // ChooseMainQueue waits for this: the queue is only chosen once the present can tell
     m2SlGateActive.store(false, std::memory_order_release);
     if (ID3D12CommandQueue* const queue = m2GateQueue.exchange(nullptr, std::memory_order_acq_rel)) queue->Release();
     if (result.verdict == vtoon_sl::Verdict::AttachNow && g_m2) {
         char text[160]{};
-        std::snprintf(text, sizeof(text), "present hook %s after %llu ms waiting for Streamline (%s)",
-                      cancelledDuringAttach ? "removed (the plugin was stopping)" : (result.attached ? "attached" : "NOT attached"), static_cast<unsigned long long>(result.waitedMs),
+        std::snprintf(text, sizeof(text), "present hook %s after %llu ms waiting for Streamline, %u try(ies) (%s)",
+                      result.attached ? "attached" : "NOT attached", static_cast<unsigned long long>(result.waitedMs), static_cast<unsigned>(result.tries),
                       !result.last.interposerLoaded ? (onDisk ? "interposer never loaded: lists of the game" : "no interposer") : (result.last.read == vtoon_sl::StateRead::Known ? "interposer state read" : "lists of the game"));
         g_m2->NoteQueueNote(text);
+    }
+    // The LAST thing the thread does: if Stop() asked for the end while the swap chain was made, or while the lines above ran, the hooks of the present come down here, by the only
+    // owner they have. Stop() skips them when this thread did not end in 5 s, and a cancel that came after this line finds the thread over (audit round 3b: Codex R3).
+    if (result.attached && m2SlGateCancel.load(std::memory_order_acquire)) {
+        m2PresentHooked.store(false, std::memory_order_release);  // first: nothing counts on the present while its hooks come down
+        methods[20].Detach();
+        methods[21].Detach();
     }
     return 0;
 }

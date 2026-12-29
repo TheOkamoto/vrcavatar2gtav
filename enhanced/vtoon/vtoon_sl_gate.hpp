@@ -19,8 +19,11 @@
 // - Another build: the state cannot be read, so the attach waits for kListsBeforeAttach lists executed on a DIRECT queue (the game's render queue; a copy queue or the overlay of
 //   the Social Club may execute lists early) plus kGraceAfterListsMs.
 // - A read that fails (the module is going away) is never a permission. The module is held with a reference while it is read.
-// - It never gives up: a queue chosen by the count of executed lists is the way that elected the queue of the Social Club overlay (crash of 26/12), so while Streamline has not
-//   finished nothing is injected; the log says once, after kReportWaitMs, that it still waits. The attach is made as soon as the state is right, however late.
+// - The wait itself has no time limit: while the rules above say wait, nothing is injected (a queue chosen by the count of executed lists is the way that elected the queue of the
+//   Social Club overlay, crash of 26/12, and the count no longer chooses anything); the log says once, after kReportWaitMs, that it still waits. A try of the hidden swap chain that
+//   FAILS is repeated up to kMaxAttachTries times, each one only after the whole decision was taken again (the pause between two tries is a stretch in which the game can start
+//   Streamline); after the last one the present hook is not there and the M2 stays off.
+// - State 3 (`unloadPlugins` ran) is like state 0: nothing is going to start the plugins.
 // The decision is a pure function and the whole wait is a template (RunDeferredAttach), so vtoon_sl_gate_test.cpp drives the real flow with a fake clock, a fake interposer and
 // real threads.
 #include <atomic>
@@ -33,6 +36,9 @@ constexpr uint32_t kBuildImageSize = 0x89000u;     // and IMAGE_OPTIONAL_HEADER.
 constexpr uint32_t kStateRva = 0x82ED8u;           // the DWORD `initializePlugins` compares with 1: 0 not started, 1 starting, 2 every plugin started
 constexpr uint32_t kStateStarting = 1u;
 constexpr uint32_t kStateReady = 2u;
+constexpr uint32_t kStateUnloaded = 3u;            // `unloadPlugins` ran (slShutdown): no plugin start is coming, as in state 0 (Opus, round 3b)
+constexpr uint32_t kMaxAttachTries = 3;            // the hidden swap chain is tried this many times, each through the gate again
+constexpr uint64_t kRetryWaitMs = 300;             // the pause between two tries
 constexpr uint64_t kSettleAfterReadyMs = 1500;     // known build: how long the state has to be 2 (the hooks of the plugins settle a moment after the flip)
 constexpr uint32_t kListsBeforeAttach = 100;       // another build: lists executed on a direct queue
 constexpr uint64_t kGraceAfterListsMs = 10000;     // another build: time after the last of those lists
@@ -62,7 +68,7 @@ inline Verdict Decide(const GateInput& in) {
     switch (in.read) {
         case StateRead::Known:
             if (in.state == kStateReady) return in.msSinceReady >= kSettleAfterReadyMs ? Verdict::AttachNow : Verdict::Wait;
-            if (in.state == 0u) return (in.listsSeen && in.msSinceLists >= kGraceStateZeroMs) ? Verdict::AttachNow : Verdict::Wait;
+            if (in.state == 0u || in.state == kStateUnloaded) return (in.listsSeen && in.msSinceLists >= kGraceStateZeroMs) ? Verdict::AttachNow : Verdict::Wait;
             return Verdict::Wait;
         case StateRead::Unknown:
             return (in.listsSeen && in.msSinceLists >= kGraceAfterListsMs) ? Verdict::AttachNow : Verdict::Wait;
@@ -91,8 +97,9 @@ inline StateRead ReadState(const void* module, uint32_t* state) {
 
 struct RunResult {
     Verdict verdict{Verdict::Wait};   // AttachNow: `attach` was called; Cancelled: it was not
-    bool attached{};                  // what `attach` answered
-    uint64_t waitedMs{};
+    bool attached{};                  // what the last `attach` answered
+    uint32_t tries{};                 // how many times `attach` was called (each one after the gate said yes AGAIN)
+    uint64_t waitedMs{};              // until the first try
     GateInput last{};
     bool reported{};                  // `report` was called (it waited kReportWaitMs and more)
 };
@@ -115,9 +122,14 @@ inline RunResult RunDeferredAttach(Probe&& probe, Pause&& pause, Attach&& attach
             result.last = again;
             if (Decide(again) == Verdict::AttachNow && !cancel.load(std::memory_order_acquire)) {
                 result.verdict = Verdict::AttachNow;
-                result.waitedMs = again.msWaited;
+                if (result.tries == 0) result.waitedMs = again.msWaited;
+                ++result.tries;
                 result.attached = attach();
-                return result;
+                if (result.attached || result.tries >= kMaxAttachTries) return result;
+                // a failed try left no hook behind, so it can be tried again, but never on the old permission: the pause is a stretch in which the game can load the interposer or
+                // start Streamline, so the loop reads everything again before the next try (audit round 3b: Codex R1)
+                for (uint64_t waited = 0; waited < kRetryWaitMs && !cancel.load(std::memory_order_acquire); waited += kPollMs) pause();
+                continue;
             }
         } else if (!result.reported && input.msWaited >= kReportWaitMs) {
             result.reported = true;

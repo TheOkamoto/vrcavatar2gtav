@@ -174,6 +174,7 @@ inline bool AttachM2Present(ID3D12CommandQueue* queue, Method& presentSlot, Meth
 // The hidden swap chain of AttachM2Present must not be created while Streamline starts its plugins (vtoon_sl_gate.hpp): with Streamline loaded the attach is deferred to a
 // thread (DeferredPresentAttach in vtoon_live.hpp) and M2Execute only counts the lists executed on a DIRECT queue, for the builds of the interposer whose state cannot be read.
 inline std::atomic<bool> m2SlGateActive{false};    // the attach of the present waits for Streamline
+inline std::atomic<bool> m2SlOnDiskAtStart{false}; // Start() found sl.interposer.dll in the folder of the game: the thread keeps that evidence (Codex R4)
 inline std::atomic<bool> m2SlGateCancel{false};    // Stop(): the waiting thread leaves
 inline std::atomic<uint32_t> m2DirectLists{0};     // lists executed on direct queues while the attach waited
 inline std::atomic<uint64_t> m2ListsTick{0};       // GetTickCount64 of the moment they reached vtoon_sl::kListsBeforeAttach (0 = not yet)
@@ -199,7 +200,9 @@ inline bool StreamlineOnDisk() {
     constexpr wchar_t kName[] = L"sl.interposer.dll";
     if (static_cast<size_t>(slash - path) + sizeof(kName) / sizeof(wchar_t) > MAX_PATH) return true;
     for (size_t index = 0; index < sizeof(kName) / sizeof(wchar_t); ++index) slash[index] = kName[index];
-    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return true;
+    const DWORD error = GetLastError();  // only "there is no such file or folder" says the interposer is not there: any other error (access, a transient one) is not an answer
+    return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
 }
 // The main direct queue is the queue of the game's own swap chain (IsGameSwapChain); until it is known nothing is injected. Only when the present hook could not be attached
 // is it the direct queue that executes the most lists in the first stretch of calls (the old rule, which could pick the queue of the Social Club overlay).
@@ -208,7 +211,6 @@ inline std::mutex m2ChooseMutex;                          // one thread at a tim
 inline ID3D12CommandQueue* m2Seen[4]{};
 inline unsigned m2Counts[4]{};
 inline unsigned m2Calls{};
-inline unsigned m2LeaderWaits{};  // lists executed after the count, while the leader of it had not executed one
 inline unsigned m2SwapWaits{};  // lists executed while the queue the swap chain gave had not executed one yet
 // Who executes lists on which queue, said once per pair (thread, queue), the first sixteen: the log that shows which queue is the game's and which is the overlay's.
 // The pairs below `known` never change again, so they are read without the mutex.
@@ -258,10 +260,15 @@ inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
             if (m2Seen[slot] == queue) { ++m2Counts[slot]; break; }
         }
     } else {
+        // The count of executed lists has NO authority any more (audit round 3b: Codex #4): on 26/12 it elected the queue of the Social Club overlay, and nothing says that the busiest
+        // direct queue is the game's. Without the present of the game window nothing identifies the queue, so nothing is injected; the count only names its leader in the log.
         unsigned best = 0;
         for (unsigned slot = 1; slot < 4; ++slot) if (m2Counts[slot] > m2Counts[best]) best = slot;
-        if (m2Seen[best] == queue) settle(m2Seen[best], "the count of executed lists");  // else it waits for the leader to execute a list (and so be alive)
-        else if (++m2LeaderWaits == 3000u) g_m2->NoteQueueNote("the leader of the count of executed lists never executed again: no main queue, nothing is injected");
+        char text[220]{};
+        std::snprintf(text, sizeof(text), "the present hook of the game window is not attached and nothing identified the queue of the game: no main queue, nothing is injected (the busiest direct queue, %p with %u lists, is not trusted)",
+                      static_cast<void*>(m2Seen[best]), m2Counts[best]);
+        g_m2->NoteQueueNote(text);
+        m2MainRefused.store(true, std::memory_order_release);
     }
 }
 inline void STDMETHODCALLTYPE M2Execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {

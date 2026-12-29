@@ -917,11 +917,13 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
         D3D12_COMMAND_QUEUE_DESC queueDesc{};
         queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         if (SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&dummyQueue)))) {
-            if (!StreamlineLoaded() && !StreamlineOnDisk()) {
+            const bool streamlineOnDisk = StreamlineOnDisk();
+            m2SlOnDiskAtStart.store(streamlineOnDisk, std::memory_order_release);
+            if (!StreamlineLoaded() && !streamlineOnDisk) {
                 // no Streamline in this installation: the present first, the execute hook after it: the queue is only ever chosen once the present of the game window can tell (audit 66, Opus 11)
                 m2PresentHooked.store(AttachM2Present(dummyQueue.Get(), methods[20], methods[21]), std::memory_order_release);
                 m2PresentAttachDone.store(true, std::memory_order_release);
-                methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
+                if (!methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute)) g_m2->NoteQueueNote("the execute hook could not be attached: no queue is chosen and nothing is injected");
             } else {
                 // Streamline is loaded: its interposer hooks the DXGI factory of every caller, and starting its plugins is not safe to enter twice (vtoon_sl_gate.hpp). The execute
                 // hook has no DXGI call, so it goes first; the present waits on a thread, and ChooseMainQueue waits for m2PresentAttachDone meanwhile.
@@ -931,8 +933,9 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
                 m2SlGateActive.store(true, std::memory_order_release);
                 const bool executeHooked = methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
                 // without the execute hook nothing counts the lists the unknown builds wait for and no queue is ever chosen: no thread to wait for nothing (Codex N4)
+                if (!executeHooked) g_m2->NoteQueueNote("the execute hook could not be attached: no queue is chosen and nothing is injected");
                 if (executeHooked) m2GateThread = CreateThread(nullptr, 0, DeferredPresentAttach, nullptr, 0, nullptr);
-                if (!m2GateThread) {  // no hook or no thread: no present hook, the count of executed lists chooses the queue
+                if (!m2GateThread) {  // no hook or no thread: no present hook, so no queue is chosen and nothing is injected (the count of lists only names a leader in the log)
                     m2SlGateActive.store(false, std::memory_order_release);
                     m2PresentAttachDone.store(true, std::memory_order_release);
                     if (ID3D12CommandQueue* const queue = m2GateQueue.exchange(nullptr, std::memory_order_acq_rel)) queue->Release();

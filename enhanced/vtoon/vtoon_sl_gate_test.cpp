@@ -78,9 +78,12 @@ void DecisionTable() {
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 0, 0, 6000000, false, vtoon_sl::kGraceStateZeroMs)) == Verdict::Wait, "state 0, time but no lists seen: wait (the lists are what says the game renders)");
     Expect(vtoon_sl::kGraceStateZeroMs >= 60000 && vtoon_sl::kGraceStateZeroMs > vtoon_sl::kGraceAfterListsMs, "state 0 waits at least a minute after the lists, longer than an unknown build");
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 1, 0, 6000000, true, 6000000)) == Verdict::Wait, "state 1 (starting) with lists seen: never a permission");
-    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 0, 6000000, true, 6000000)) == Verdict::Wait, "an unknown state (3) with lists seen: never a permission");
-    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 0, 70000)) == Verdict::Wait, "an unknown state (3) is never safe to enter");
-    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 99999, 70000)) == Verdict::Wait, "an unknown state (3) is not state 2, whatever the settle time");
+    // state 3: `unloadPlugins` ran, nothing is going to start the plugins: like state 0, only after the lists and the long grace
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 0, 6000000, true, vtoon_sl::kGraceStateZeroMs - 1)) == Verdict::Wait, "state 3, 1 ms before the long grace: wait");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 0, 6000000, true, vtoon_sl::kGraceStateZeroMs)) == Verdict::AttachNow, "state 3 (plugins unloaded), the long grace after the lists: attach");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 0, 70000)) == Verdict::Wait, "state 3 and no lists: wait");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 3, 99999, 70000)) == Verdict::Wait, "state 3 is not state 2, whatever the settle time");
+    Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 4, 0, 6000000, true, 6000000)) == Verdict::Wait, "an unknown state (4) with lists seen: never a permission");
     Expect(vtoon_sl::Decide(Loaded(StateRead::Known, 1, 99999, 70000, true, 99999)) == Verdict::Wait, "known build: the lists mean nothing, only the state counts");
     // a read that failed is never a permission
     Expect(vtoon_sl::Decide(Loaded(StateRead::Failed, 2, 99999, 70000, true, 99999)) == Verdict::Wait, "a failed read: wait, however many lists were seen");
@@ -99,6 +102,7 @@ struct FakeWorld {
     uint64_t readySince = 0;
     bool known = true;
     uint64_t listsAt = 0;             // another build: when the 100th direct list was executed (0 = never)
+    uint64_t blockUntil = 0;          // the known build: the state is forced back to 1 until this time (the game starts Streamline between two tries)
     int polls = 0, pauses = 0, attaches = 0, reports = 0;
     bool attachResult = true;
     GateInput Probe() {
@@ -108,7 +112,7 @@ struct FakeWorld {
         in.msWaited = now;
         if (known) {
             in.read = StateRead::Known;
-            in.state = now >= stateTwoAt ? 2u : 1u;
+            in.state = (now >= stateTwoAt && now >= blockUntil) ? 2u : 1u;
             if (in.state == 2u) {
                 if (!readySince) readySince = now;
                 in.msSinceReady = now - readySince;
@@ -186,7 +190,35 @@ void WholeAttach() {
         FakeWorld world;
         world.attachResult = false;
         const vtoon_sl::RunResult result = Run(world, cancel);
-        Expect(result.verdict == Verdict::AttachNow && !result.attached && world.attaches == 1, "failed attach: reported as not attached, not retried in a loop");
+        Expect(result.verdict == Verdict::AttachNow && !result.attached && world.attaches == static_cast<int>(vtoon_sl::kMaxAttachTries) && result.tries == vtoon_sl::kMaxAttachTries,
+               "failed attach: tried kMaxAttachTries times and then reported as not attached");
+    }
+    {   // a try that fails and then works: two tries, attached
+        FakeWorld world;
+        int calls = 0;
+        const vtoon_sl::RunResult result = vtoon_sl::RunDeferredAttach([&] { return world.Probe(); }, [&] { ++world.pauses; }, [&] { ++world.attaches; return ++calls == 2; }, [&](const GateInput&) {}, cancel);
+        Expect(result.attached && result.tries == 2 && world.attaches == 2, "a failed try is repeated and the second one works");
+    }
+    {   // between two tries the game starts Streamline: the second try must wait for state 2 to settle again, not reuse the permission of the first
+        FakeWorld world;
+        uint64_t firstTry = 0, secondTry = 0;
+        int calls = 0;
+        const vtoon_sl::RunResult result = vtoon_sl::RunDeferredAttach([&] { return world.Probe(); }, [&] { ++world.pauses; },
+            [&] {
+                if (++calls == 1) { firstTry = world.now; world.blockUntil = world.now + 4000; return false; }  // the state goes back to 1 for 4 s
+                secondTry = world.now;
+                return true;
+            }, [&](const GateInput&) {}, cancel);
+        Expect(result.attached && calls == 2, "the second try works once the gate lets it through");
+        Expect(secondTry >= firstTry + 4000 + vtoon_sl::kSettleAfterReadyMs, "the second try waited for the state to be 2 again for the settle time: the first permission is not reused");
+    }
+    {   // a cancel during the pause between two tries: no second try
+        FakeWorld world;
+        std::atomic<bool> stop{false};
+        int pausesAtTheTry = -1;
+        const vtoon_sl::RunResult result = vtoon_sl::RunDeferredAttach([&] { return world.Probe(); }, [&] { ++world.pauses; }, [&] { pausesAtTheTry = world.pauses; stop.store(true); return false; }, [&](const GateInput&) {}, stop);
+        Expect(result.verdict == Verdict::Cancelled && !result.attached && result.tries == 1, "cancelled between two tries: the second does not happen");
+        Expect(pausesAtTheTry >= 0 && world.pauses == pausesAtTheTry, "cancelled between two tries: the pause between them is not even slept");
     }
     {   // no Streamline in this installation (no file): attach at once
         FakeWorld world;

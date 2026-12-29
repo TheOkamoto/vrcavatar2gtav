@@ -134,7 +134,12 @@ class PoolLifetimeTest(unittest.TestCase):
     def test_final_round_queue_candidate_is_only_used_while_executing_now(self):
         live = squeeze((VTOON / "vtoon_live_m2.hpp").read_text(encoding="utf-8"))
         self.assertIn("if (gameQueue && queue == gameQueue) {", live)  # the queue the swap chain gave may be gone: it is trusted when it runs a list now (Codex 5)
-        self.assertIn('if (m2Seen[best] == queue) settle(m2Seen[best], "the count of executed lists");', live)
+        # the count of executed lists has no authority any more (audit round 3b: Codex #4): it only names its leader in the log, and nothing is injected without a positive identification
+        choose = live[live.index("inline void ChooseMainQueue"):live.index("inline void STDMETHODCALLTYPE M2Execute")]
+        self.assertNotIn('settle(m2Seen[best]', choose)
+        self.assertNotIn("the count of executed lists\")", choose)
+        self.assertIn("nothing identified the queue of the game: no main queue, nothing is injected", choose)
+        self.assertIn("m2MainRefused.store(true, std::memory_order_release);", choose[choose.index("nothing identified the queue"):])
 
     def test_confirmation_mesh_that_is_not_written_still_frees_the_bytes_where_the_mesh_is_drawn(self):
         text = squeeze(RUNTIME)
@@ -151,8 +156,6 @@ class PoolLifetimeTest(unittest.TestCase):
     def test_confirmation_swap_chain_queue_gets_time_before_another_direct_queue_may_win(self):
         live = squeeze((VTOON / "vtoon_live_m2.hpp").read_text(encoding="utf-8"))
         self.assertIn("} else if (gameQueue && m2SwapWaits++ < 600u) {", live)  # Codex 6, Opus 3
-        self.assertIn("++m2LeaderWaits == 3000u", live)  # a count leader that never executes again is said once in the log
-        self.assertIn("the leader of the count of executed lists never executed again", squeeze(RUNTIME) + live)
 
     def test_confirmation_cloth_of_the_avatar_that_stops_being_active_is_restarted(self):
         text = squeeze(RUNTIME)

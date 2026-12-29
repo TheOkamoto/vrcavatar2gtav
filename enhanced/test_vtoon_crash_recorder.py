@@ -75,7 +75,7 @@ class QueueChoiceTest(unittest.TestCase):
         choose = text[text.index("inline void ChooseMainQueue"):text.index("inline void STDMETHODCALLTYPE M2Execute")]
         self.assertIn('settle(gameQueue, "the swap chain of the game window");', choose)
         self.assertIn("m2PresentHooked.load(std::memory_order_acquire) || !m2PresentAttachDone.load(std::memory_order_acquire)", choose)
-        self.assertLess(choose.index("m2PresentHooked.load"), choose.index("m2Calls++ < 900"))  # the count is only the way when there is no present hook (and the attach is over)
+        self.assertLess(choose.index("m2PresentHooked.load"), choose.index("m2Calls++ < 900"))  # the count only runs when there is no present hook (and the attach is over): it names a leader, it elects nothing
         self.assertIn("else m2MainRefused.store(true, std::memory_order_release);", choose)  # a queue of another device is refused, once
         self.assertIn("std::lock_guard<std::mutex> hold(m2ChooseMutex);", choose)  # one thread at a time chooses
         self.assertIn("if (m2Main.load(std::memory_order_acquire) || m2MainRefused.load(std::memory_order_acquire)) return;", choose)
