@@ -181,6 +181,7 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
         found = PROGRESS_OF_MUTATIONS.match(line.strip())
         if found:
             progress["done"], progress["total"] = int(found.group(1)), int(found.group(2))
+            print(f"      {line.strip()}", flush=True)  # the same line the check prints, [OK] / [PROBLEMA] / [ROTEIRO] and the test that noticed, as each case ends
             if steps is not None:
                 steps.reach(progress["done"] / max(1, progress["total"]))
 

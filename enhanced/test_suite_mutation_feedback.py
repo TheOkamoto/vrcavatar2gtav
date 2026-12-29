@@ -38,6 +38,13 @@ class MutationFeedbackTest(unittest.TestCase):
         self.assertIn("print(heartbeat_text(progress[\"done\"], progress[\"total\"], time.monotonic() - started), flush=True)", text)
         self.assertIn("finally: stop_beat.set()", text)
 
+    def test_the_suite_shows_each_case_of_the_mutation_check_when_the_case_ends(self):
+        text = re.sub(r"\s+", " ", LAYER_TEXT)
+        self.assertIn('print(f" {line.strip()}", flush=True) # the same line the check prints', text.replace("      ", " "))
+        found = layer.PROGRESS_OF_MUTATIONS.match("[ 3/27] [OK]       o teste percebeu  -> test_x")
+        self.assertIsNotNone(found)
+        self.assertEqual((found.group(1), found.group(2)), ("3", "27"))
+
     def test_the_bar_does_not_sit_at_the_end_when_the_run_is_longer_than_the_last_one(self):
         bar, saved = FakeBar(), terminal_progress._active
         try:
