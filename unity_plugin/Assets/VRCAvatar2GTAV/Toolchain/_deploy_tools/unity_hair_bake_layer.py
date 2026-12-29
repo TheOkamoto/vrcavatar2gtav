@@ -610,6 +610,8 @@ def parse_unity_material(
         try:
             mat_stat = resolved_mat.stat()
             root_sig = str(unity_assets_root.resolve()).lower() if unity_assets_root else ""
+            if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+                root_sig += "|enhanced"  # the parse depends on the edition (the gradient texture is only looked up there): one cache entry per edition (audit round 3b: Codex R6, agy 1)
             mat_cache_key = (mat_key, int(mat_stat.st_mtime_ns), int(mat_stat.st_size), root_sig)
             with _PARSED_UNITY_MAT_LOCK:
                 cached_mat = _PARSED_UNITY_MAT_CACHE.get(mat_cache_key)

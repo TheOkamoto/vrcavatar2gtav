@@ -84,6 +84,29 @@ def _plain(name: str) -> str:
     return str(name).split("$", 1)[0].strip().lower()
 
 
+def _number(value: Any) -> float | None:
+    """A finite float, or None (a null, a text, NaN or infinity)."""
+    if isinstance(value, bool):
+        value = int(value)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _variant_value(item: Dict[str, Any], record: Dict[str, Any], key: str, report: bool = False) -> Any:
+    """The value a variant writes for `key`. The Legacy: as it always was (the variant's own, else the chain's). The Enhanced (audit round 3b: Codex R2, R5): only a finite number
+    counts, a null or a value that is not a number falls back to the chain's own, so the same value is used to decide the pull floor and to write the ini."""
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") != "1":
+        return item.get(key, record["config"].get(key))
+    own = item.get(key)
+    number = _number(own)
+    if own is not None and number is None and report:
+        print(f"[WARN] variant '{item.get('object', '?')}': '{key}' is not a finite number ({own!r}); the value of the chain is used", flush=True)
+    return number if number is not None else _number(record["config"].get(key))
+
+
 def _enhanced_pull(item: Dict[str, Any], record: Dict[str, Any], value: Any) -> Any:
     """The pull of a variant on the Enhanced (CS-18): the same rule as the chain that is shown, with the parameters the variant itself will have (the plugin replaces the pull of the
     chain by the one of the variant when it is chosen). The Legacy (no VRC2GTAV_BUILD_GEN9) keeps the value it was given."""
@@ -95,18 +118,14 @@ def _enhanced_pull(item: Dict[str, Any], record: Dict[str, Any], value: Any) -> 
         from common_tools.physbone_cfg_ini_layer import enhanced_pull_for_gravity
 
     def param(key: str, default: float) -> float:
-        raw = item.get(key)  # a key that is there with a null is as good as a key that is not (the writer below leaves a null out of the ini)
-        if raw is None:
-            raw = record["config"].get(key)
-        return default if raw is None else float(raw)
+        # what the variant writes, else what the plugin's ChainVariant starts with when the ini says nothing (spring 0.35, immobile 0.3, version 0: gtav_physbones_config.hpp)
+        number = _variant_value(item, record, key)
+        return default if number is None else float(number)
 
     try:
-        version = param("version", 1.0)
-        if not math.isfinite(version):
-            return value
-        return enhanced_pull_for_gravity(float(value), param("spring", 0.35), param("gravity", 0.0), param("gravity_falloff", 0.0), param("immobile", 0.3), int(version))
+        return enhanced_pull_for_gravity(float(value), param("spring", 0.35), param("gravity", 0.0), param("gravity_falloff", 0.0), param("immobile", 0.3), int(param("version", 0.0)))
     except (TypeError, ValueError, OverflowError):
-        return value  # a parameter that is not a number: the pull is written as it was given, and the rest of the build goes on
+        return value  # the rule itself refuses what it cannot read: the pull is written as it was given
 
 
 def ini_lines(chain: Dict[str, Any], record: Dict[str, Any], build_bones: Callable[[Dict[str, Any]], List[Dict[str, Any]]]) -> List[str]:
@@ -121,7 +140,7 @@ def ini_lines(chain: Dict[str, Any], record: Dict[str, Any], build_bones: Callab
         prefix = f"variant_{number}_"
         lines.append(f"{prefix}object = {_plain(item['object'])}")
         for key in PARAM_KEYS:
-            value = item.get(key, record["config"].get(key))
+            value = _variant_value(item, record, key, report=True)
             if key == "pull" and value is not None:
                 value = _enhanced_pull(item, record, value)
             if value is not None:
