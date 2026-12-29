@@ -650,6 +650,7 @@ class InstallBarTest(unittest.TestCase):
             with patch.object(replacement.deploy_safety_helper, "backup_enabled", return_value=False), patch.object(replacement, "pending_backup", side_effect=only_the_runtime_file):
                 self.assertEqual(replacement.pending_backup_total([archive], [runtime]), 0)  # backups off: nothing counted and no backup set looked at
             self.assertEqual(asked, [])
+        self.assertIn("CopyMeter(pending_backup_total(archives, runtime_files), report)", Path(replacement.__file__).read_text(encoding="utf-8"))  # replace_peds feeds the meter with it (agy 3)
         inside, overlapped, reported = [0], [], []
 
         def report(percent, text):

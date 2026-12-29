@@ -296,6 +296,9 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
         self.assertEqual(self.worker.drawable_key_value('HashString("head_000_r")'), head_hash)
         self.assertEqual(self.worker.drawable_key_value(types.SimpleNamespace(hash=head_hash)), head_hash)
         self.assertEqual(self.worker.drawable_key_value("junk 0x1234 junk"), -1)
+        self.assertEqual(self.worker.drawable_key_value("Other(0x1234)"), -1)  # only the wrapper the library prints
+        self.assertEqual(self.worker.drawable_key_value("HashString('head_000_r)"), -1)  # a quote without its pair
+        self.assertEqual(self.worker.drawable_key_value("HashString(''head_000_r'')"), -1)
         self.assertEqual(self.worker.drawable_key_value("HashString(0x12G4)"), -1)
         self.assertEqual(self.worker.drawable_key_value(True), -1)
         for spelling in ("head_000_r", f"HashString(0x{head_hash:x})"):
@@ -381,8 +384,17 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
         def other_bones(asset):
             asset.drawables[head_hash].skeleton = self.make_skeleton(["head", "root"])
 
-        with self.assertRaisesRegex(SystemExit, "does not hold the bones of the fragment in its order"):
+        with self.assertRaisesRegex(SystemExit, "does not hold the bones of the fragment, with their ids, in its order"):
             self.run_flat_job(dictionary, after_export=other_bones)
+
+        def other_ids(asset):
+            skeleton = self.make_skeleton(["root", "head"])
+            for bone in skeleton.get_bones():
+                bone.id = 77  # same names in the same order, other ids
+            asset.drawables[head_hash].skeleton = skeleton
+
+        with self.assertRaisesRegex(SystemExit, "does not hold the bones of the fragment, with their ids, in its order"):
+            self.run_flat_job(dictionary, after_export=other_ids)
 
         def moved(asset):
             asset.drawables[102].skeleton = asset.drawables[head_hash].skeleton
