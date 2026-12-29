@@ -303,15 +303,21 @@ def validate_drawable_skinning(path_name: str, drawable, direct: bool, total: in
 def drawable_key_value(key) -> int:
     """The hash of a drawable key of the dictionary: an int, `HashString(0x...)`, or the NAME of the drawable (joaat of it). -1 when it cannot be told: a flat ped then refuses to go
     on (the skeleton of its head would be dropped without a word)."""
+    if isinstance(key, bool):
+        return -1
     if isinstance(key, int):
         return key
-    text = str(key)
-    match = re.search(r"0x([0-9A-Fa-f]+)", text)
-    if match:
-        return int(match.group(1), 16)
-    inner = re.search(r"\(([^()]*)\)", text)
-    name = (inner.group(1) if inner else text).strip()
-    return joaat(name) if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) else -1
+    numeric = getattr(key, "hash", None)  # the number of the API, when the key object has one
+    if isinstance(numeric, int) and not isinstance(numeric, bool):
+        return numeric
+    # the whole text, not any piece of it (audit round 3: Codex N9 and agy 6): one optional wrapper `Name(...)`, then a hash `0x...` or the name of the drawable, quoted or not
+    text = str(key).strip()
+    wrapped = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\((.*)\)", text)
+    inner = (wrapped.group(1) if wrapped else text).strip().strip("'\"").strip()
+    hexadecimal = re.fullmatch(r"0[xX]([0-9A-Fa-f]+)", inner)
+    if hexadecimal:
+        return int(hexadecimal.group(1), 16)
+    return joaat(inner) if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner) else -1
 
 
 # the drawables that kept the skeleton of the fragment in this run: a flat ped needs exactly one (head_000_r)
@@ -523,7 +529,8 @@ def main(job_path: str) -> None:
             if joaat(Path(rel).stem) != old_key:
                 copy_with_key(out / rel, out / rel, old_key)
 
-    reopened_skeletons = 0
+    reopened_skeletons = reopened_heads = 0
+    head_hash = joaat(HEAD_DRAWABLE_NAME)
     for path in sorted(out.rglob("*.ydd")):
         check = gen9.DrawableDictionary.import_rsc(str(path)).result
         if job.get("draw_filter") and path == out / body_rel:
@@ -540,11 +547,17 @@ def main(job_path: str) -> None:
             assert check.drawables, f"{path.name}: empty drawable dictionary"
         else:
             assert drawable_key(path) == joaat(path.stem), f"{path.name}: wrong drawable key"
-        for drawable in check.drawables.values():
+        for key, drawable in check.drawables.items():
             validate_drawable_skinning(path.name, drawable, direct=total <= DIRECT_LIMIT, total=total, keep_skeleton=flat_ped)
             if flat_ped and drawable.skeleton is not None:
                 reopened_skeletons += 1
+                reopened_heads += drawable_key_value(key) == head_hash
+                # the skeleton read back is the one of the fragment, bone by bone and in its order (the count alone passed a skeleton of other bones: Codex #7)
+                if [bone.name for bone in drawable.skeleton.get_bones()] != list(new_names):
+                    raise SystemExit(f"{ped}: {path.name}: the skeleton read back from the written file does not hold the bones of the fragment in its order")
     require_one_flat_skeleton(ped, flat_ped, total, reopened_skeletons, "the files written, read back, hold it in")  # the proof that the head still carries it
+    if flat_ped and total <= DIRECT_LIMIT and reopened_heads != 1:
+        raise SystemExit(f"{ped}: the skeleton read back from the written files is not in the {HEAD_DRAWABLE_NAME} drawable")
     print(f"worker done: {sum(1 for path_item in out.rglob('*') if path_item.is_file())} files", flush=True)
 
 

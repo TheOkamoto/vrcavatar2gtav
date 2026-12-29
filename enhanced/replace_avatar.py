@@ -519,6 +519,21 @@ def pending_backup(path, base, game_root):
                 or deploy_safety_helper._already_saved(Path(path), base, game_root))
 
 
+def pending_backup_total(archives, runtime=()):
+    """The bytes `save_backups` will really copy: each archive and run-time file not saved yet in this set, asked against the folder and the root its own copy uses (the run-time
+    files have a backup folder of their own). Nothing when the backups are off, and then no backup set is even looked at (audit round 3: Codex N7 and N8, Opus 7, agy 3)."""
+    if not deploy_safety_helper.backup_enabled():
+        return 0
+    total = 0
+    for path in dict.fromkeys(archives):
+        if Path(path).is_file() and pending_backup(path, backups_dir(), ENHANCED):
+            total += Path(path).stat().st_size
+    for path in dict.fromkeys(runtime):
+        if Path(path).is_file() and pending_backup(path, runtime_backups_dir(), runtime_root()):
+            total += Path(path).stat().st_size
+    return total
+
+
 def kind_of(ped):
     return next((KINDS[prefix] for prefix in KINDS if ped.startswith(prefix)), None)
 
@@ -1991,8 +2006,7 @@ def replace_peds(peds, *, dry=False, packages=None, loose=False):
                 check_room_before_writing(prepared, archives, runtime_files)
                 global _copy_meter
                 # only what the backups will copy: a file already saved in this set is skipped, and counting it kept the bar short of its last percent
-                _copy_meter = CopyMeter(sum(Path(path).stat().st_size for path in (*archives, *runtime_files)
-                                            if Path(path).is_file() and pending_backup(path, backups_dir(), ENHANCED)), report)
+                _copy_meter = CopyMeter(pending_backup_total(archives, runtime_files), report)
                 try:
                     save_backups(archives, runtime_files)
                 finally:

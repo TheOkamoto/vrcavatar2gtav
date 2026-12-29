@@ -291,6 +291,13 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
         self.assertEqual(self.worker.drawable_key_value("head_000_r"), head_hash)  # the name, as some builds of the library print the key
         self.assertEqual(self.worker.drawable_key_value("HashString(head_000_r)"), head_hash)
         self.assertEqual(self.worker.drawable_key_value("HashString(???)"), -1)  # unreadable: -1, and the build stops further on
+        # the whole text, not any piece of it (audit round 3): a quoted name, the number of the API, and text that only CONTAINS a hash is not a key
+        self.assertEqual(self.worker.drawable_key_value("HashString('head_000_r')"), head_hash)
+        self.assertEqual(self.worker.drawable_key_value('HashString("head_000_r")'), head_hash)
+        self.assertEqual(self.worker.drawable_key_value(types.SimpleNamespace(hash=head_hash)), head_hash)
+        self.assertEqual(self.worker.drawable_key_value("junk 0x1234 junk"), -1)
+        self.assertEqual(self.worker.drawable_key_value("HashString(0x12G4)"), -1)
+        self.assertEqual(self.worker.drawable_key_value(True), -1)
         for spelling in ("head_000_r", f"HashString(0x{head_hash:x})"):
             head = self.make_drawable(names, [(0, 1, 255, 0)] * 10, [(128, 127, 0, 0)] * 10, matrix_count=2, matrix_palette=[197, 17])
             other = self.make_drawable(names, [(0, 1, 255, 0)] * 10, [(128, 127, 0, 0)] * 10, matrix_count=2, matrix_palette=[197, 17])
@@ -363,6 +370,26 @@ class Gen9SkeletonAndMatrixSetTest(unittest.TestCase):
                 head_key: self.make_drawable(names, [(0, 0, 0, 0)] * 10),
                 102: self.make_drawable(names, [(1, 0, 0, 0)] * 3),
             }), after_export=lose_it)
+
+    def test_flat_job_whose_written_skeleton_has_other_bones_or_sits_in_another_drawable_is_refused(self):
+        # audit round 3 (Codex #7): the count of skeletons passed a file whose head carried the bones of something else, or a skeleton that moved to another drawable
+        def dictionary(names, head_key):
+            return types.SimpleNamespace(drawables={head_key: self.make_drawable(names, [(0, 0, 0, 0)] * 10), 102: self.make_drawable(names, [(1, 0, 0, 0)] * 3)})
+
+        head_hash = self.worker.joaat("head_000_r")
+
+        def other_bones(asset):
+            asset.drawables[head_hash].skeleton = self.make_skeleton(["head", "root"])
+
+        with self.assertRaisesRegex(SystemExit, "does not hold the bones of the fragment in its order"):
+            self.run_flat_job(dictionary, after_export=other_bones)
+
+        def moved(asset):
+            asset.drawables[102].skeleton = asset.drawables[head_hash].skeleton
+            asset.drawables[head_hash].skeleton = None
+
+        with self.assertRaisesRegex(SystemExit, "is not in the head_000_r drawable"):
+            self.run_flat_job(dictionary, after_export=moved)
 
     def test_direct_rebind_refuses_active_slot_outside_compact_palette(self):
         names = ["head", "jaw", "root"]

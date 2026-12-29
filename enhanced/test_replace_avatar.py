@@ -631,7 +631,25 @@ class InstallBarTest(unittest.TestCase):
     def test_the_meter_counts_only_the_files_the_backups_will_copy_and_its_reports_do_not_interleave(self):
         # audit of 29/12/2026 (agy): the total counted the files already saved in the set, so the bar stopped short of its last percent;
         # the thread that watches the temporary file and the one that ends a copy reported at the same time
-        self.assertIn("pending_backup(path, backups_dir(), ENHANCED)", Path(replacement.__file__).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            archive, runtime = Path(folder) / "a.rpf", Path(folder) / "r.bin"
+            archive.write_bytes(b"x" * 100)
+            runtime.write_bytes(b"y" * 40)
+            asked = []
+
+            def only_the_runtime_file(path, base, root):
+                asked.append((Path(path).name, base, root))
+                return Path(path).name == "r.bin"
+
+            with patch.object(replacement.deploy_safety_helper, "backup_enabled", return_value=True), patch.object(replacement, "pending_backup", side_effect=only_the_runtime_file):
+                self.assertEqual(replacement.pending_backup_total([archive, archive], [runtime]), 40)  # the saved archive is not counted, nor twice
+            # every file is asked against the folder and the root of ITS OWN copy: the archives of the mods, and the run-time files with theirs
+            self.assertEqual(asked[0][1:], (replacement.backups_dir(), replacement.ENHANCED))
+            self.assertEqual(asked[1][1:], (replacement.runtime_backups_dir(), replacement.runtime_root()))
+            asked.clear()
+            with patch.object(replacement.deploy_safety_helper, "backup_enabled", return_value=False), patch.object(replacement, "pending_backup", side_effect=only_the_runtime_file):
+                self.assertEqual(replacement.pending_backup_total([archive], [runtime]), 0)  # backups off: nothing counted and no backup set looked at
+            self.assertEqual(asked, [])
         inside, overlapped, reported = [0], [], []
 
         def report(percent, text):
