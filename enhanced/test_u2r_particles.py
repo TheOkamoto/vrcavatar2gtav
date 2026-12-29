@@ -13,17 +13,18 @@ OVERLAY = (REPO / "enhanced" / "vtoon" / "u2r_particle_overlay_gen9.hpp").read_t
 SHADER = (REPO / "enhanced" / "vtoon" / "vtoon_particle_overlay.hlsl").read_text(encoding="utf-8")
 RUNTIME = (REPO / "scripts" / "vtoon_asi" / "u2r" / "u2r_particle_runtime.hpp").read_text(encoding="utf-8")
 
-# The natives of the particle runtime. PLAYER_PED_ID ran in the Enhanced already (test_u2r_host.py); the other four are the bone of the hand and the camera of the game, from the Legacy's
-# code, and were never run in the Enhanced: ScriptHookV ends the game on a hash its build does not know. While this set is not empty the ini key stays off by default; prove them in the
-# game (one short opening with u2r_particles = 1 and the log line "[Particles] first sprite"), move them to the proved set and only then turn the key on.
-NATIVES_PROVED_IN_THE_ENHANCED = {"0xD80958FC74E988A6"}
-NATIVES_NOT_PROVED_YET = {"0x17C07FC640E86B4E", "0xA200EB1EE790F448", "0x5B4E4C817FCC2DFB", "0x80EC114669DAEFF4"}
+# The natives of the particle runtime. PLAYER_PED_ID ran in the Enhanced already (test_u2r_host.py); the other four (the bone of the hand and the camera of the game, from the Legacy's code)
+# ran on 29/12/2026 with the staff of the Miltina (log "[Particles] first sprite"). ScriptHookV ends the game on a hash its build does not know: a native that is added later goes in
+# NATIVES_NOT_PROVED_YET and, while that set is not empty, the ini key must be off by default.
+NATIVES_PROVED_IN_THE_ENHANCED = {"0xD80958FC74E988A6", "0x17C07FC640E86B4E", "0xA200EB1EE790F448", "0x5B4E4C817FCC2DFB", "0x80EC114669DAEFF4"}  # the four of 29/12/2026: [Particles] first sprite 0.69 m from its bone, 4.86 m from the camera
+NATIVES_NOT_PROVED_YET = set()
 
 
 class WiringTest(unittest.TestCase):
-    def test_the_key_is_off_by_default_in_the_ini_and_in_the_plugin(self):
-        self.assertRegex(INI, r"(?m)^u2r_particles = 0\s*$")
-        self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_particles", 0,', PLUGIN)
+    def test_the_key_is_on_by_default_in_the_ini_and_in_the_plugin_once_the_natives_ran(self):
+        self.assertEqual(NATIVES_NOT_PROVED_YET, set())
+        self.assertRegex(INI, r"(?m)^u2r_particles = 1\s*$")
+        self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_particles", 1,', PLUGIN)
 
     def test_while_a_native_is_not_proved_the_key_stays_off(self):
         used = {value.upper().replace("0X", "0x") for value in re.findall(r"kNative\w+ = (0x[0-9A-Fa-f]{16})ull", RUNTIME)}
@@ -32,6 +33,7 @@ class WiringTest(unittest.TestCase):
         self.assertEqual(known - used, set(), "this test lists a native the particle runtime stopped using")
         if NATIVES_NOT_PROVED_YET:
             self.assertRegex(INI, r"(?m)^u2r_particles = 0\s*$")
+            self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_particles", 0,', PLUGIN)
 
     def test_the_host_ticks_the_particles_only_when_the_flag_is_on(self):
         self.assertIn("if (g_particlesOn.load(std::memory_order_relaxed)) gtav_vtoon::U2RParticleRuntime::Instance().Tick(g_natives, seconds);", HOST)

@@ -338,7 +338,7 @@ DWORD WINAPI RunBody(void* module) {
             }, std::memory_order_release);
             std::fprintf(log, "u2r_menu=1: the wheel is drawn over the game in the hook of Present (needs m2_morph=1)\n");
         }
-        if (GetPrivateProfileIntW(L"Global", L"u2r_particles", 0, (folder + L"VToonTrace.ini").c_str()) != 0) {
+        if (GetPrivateProfileIntW(L"Global", L"u2r_particles", 1, (folder + L"VToonTrace.ini").c_str()) != 0) {
             // the particle effects of the avatar: simulated on the script thread of the host, drawn by the hook of Present (the same one that draws the wheel and drives the M2)
             vtoon_u2r_host::g_particlesOn.store(true);
             u2r_particle12::g_frameSource.store(&ParticleFrameSource, std::memory_order_release);

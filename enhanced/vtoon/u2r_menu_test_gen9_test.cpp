@@ -33,6 +33,7 @@ struct FakeWheel {
         bridge.open = [this]() { isOpen = true; ++opened; };
         bridge.sector = [this](int index) { selected = index; if (index == 0) parameters["HairSwitch"] = parameters["HairSwitch"] > 0.5f ? 0.0f : 1.0f; };
         bridge.puppet = [this](float value) { puppetValue = value; };
+        bridge.setParameter = [this](const std::string& name, float value) { parameters[name] = value; };
         bridge.close = [this]() { isOpen = false; ++closed; };
         bridge.wheelState = [this]() { return isOpen ? std::string("wheel=open mode=1 page=Main sector=0 depth=1") : std::string("wheel=closed"); };
         bridge.sectorCount = []() { return 2; };
@@ -86,6 +87,29 @@ int main() {
         Expect(Contains(wheel.log, "FAIL sectors is 2, expected 3"), "a sector count failure says both numbers");
         Expect(Contains(wheel.log, "FAIL label 0 is `Hair`, expected `Face`"), "a label failure says both labels");
         Expect(Contains(wheel.log, "FAIL unknown step `rubbish`"), "an unknown step is a failure");
+    }
+    // 3b. `set` writes a parameter (what a hand gesture or the menu would write) and `expect` reads it back; a bad `set` is a failure
+    {
+        FakeWheel wheel;
+        const auto bridge = wheel.Make();
+        vtoon_u2r_menu::MenuScript script;
+        script.LoadText("set Ready 1\nexpect Ready 1\nset GestureLeft 7\nexpect GestureLeft 7\nset Magic 0.5\nexpect Magic 0.5\n");
+        script.Tick(0, bridge);
+        Expect(script.Passed() == 6 && script.Failed() == 0, "set then expect: six steps, all pass");
+        Expect(Contains(wheel.log, "Ready set to 1.000000"), "a set says what it wrote");
+        FakeWheel strange;
+        const auto strangeBridge = strange.Make();
+        vtoon_u2r_menu::MenuScript bad;
+        bad.LoadText("set OnlyName\n");
+        bad.Tick(0, strangeBridge);
+        Expect(bad.Failed() == 1 && Contains(strange.log, "FAIL set needs"), "a set without a value is a failure");
+        FakeWheel bare;
+        auto bareBridge = bare.Make();
+        bareBridge.setParameter = nullptr;
+        vtoon_u2r_menu::MenuScript noWriter;
+        noWriter.LoadText("set Ready 1\n");
+        noWriter.Tick(0, bareBridge);
+        Expect(noWriter.Failed() == 1, "without a writer the set is a failure, not a crash");
     }
     // 4. the tree check refuses an internal name and an empty label
     {

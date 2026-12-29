@@ -105,6 +105,7 @@ inline std::vector<std::string> MenuTree(const gtav_vtoon::VToonAnimatorRuntime&
 inline vtoon_u2r_menu::Bridge MenuBridge(gtav_vtoon::VToonAnimatorRuntime& runtime, gtav_vtoon::VToonRadialMenu& radial) {
     vtoon_u2r_menu::Bridge bridge;
     bridge.parameter = [&runtime](const std::string& name, float fallback) { return runtime.GetParamFloat(name, fallback); };
+    bridge.setParameter = [&runtime](const std::string& name, float value) { runtime.SetParameter(name, value); };
     bridge.open = [&radial]() { radial.AutotestOpenWheel(g_natives); };
     bridge.sector = [&radial](int index) { radial.AutotestSelectSector(g_natives, index); };
     bridge.puppet = [&radial](float value) { radial.AutotestSetPuppetValue(value); };

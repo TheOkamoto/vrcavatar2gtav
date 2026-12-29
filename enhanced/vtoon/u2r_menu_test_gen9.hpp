@@ -14,6 +14,7 @@
 //   sector <n>                       activates sector n of the page that is open; -1 goes back (or closes the wheel on the first page)
 //   puppet <0..1>                    turns the radial puppet that is open
 //   close                            closes the wheel
+//   set <parameter> <value>          sets a parameter of the animator (what a hand gesture or the menu would write: the staff of the Miltina fires with Ready 1 and GestureLeft 1)
 //   expect <parameter> <value>       the parameter has this value (within 0.01)
 //   wheel <text>                     the description of the wheel (`wheel=open mode=1 page=...`) contains the text
 //   sectors <n>                      the page that is open shows n sectors
@@ -36,6 +37,7 @@ namespace vtoon_u2r_menu {
 
 struct Bridge {
     std::function<float(const std::string&, float)> parameter;  // value of a parameter of the animator (the fallback when it does not exist)
+    std::function<void(const std::string&, float)> setParameter;  // writes one (the verb `set`)
     std::function<void()> open;
     std::function<void(int)> sector;
     std::function<void(float)> puppet;
@@ -139,6 +141,16 @@ private:
         } else if (verb == "close") {
             if (bridge.close) bridge.close();
             Say(bridge, "close: " + (bridge.wheelState ? bridge.wheelState() : std::string()));
+        } else if (verb == "set") {
+            const size_t space = argument.rfind(' ');
+            if (space == std::string::npos || !bridge.setParameter) {
+                Fail(bridge, "set needs `<parameter> <value>`: " + argument);
+                return;
+            }
+            const std::string name = argument.substr(0, space);
+            const float value = static_cast<float>(std::strtod(argument.c_str() + space + 1, nullptr));
+            bridge.setParameter(name, value);
+            Pass(bridge, name + " set to " + std::to_string(value));
         } else if (verb == "expect") {
             const size_t space = argument.rfind(' ');
             if (space == std::string::npos || !bridge.parameter) {
