@@ -41,8 +41,7 @@ float3 ApplyLilMetalEnv(float3 outCol, float3 albedo, float3 worldNorm, float3 v
     float grazingTerm = saturate(smoothVal + lerp(saturate(reflParams.z), 1.0, metallicVal));
     float fresnel = pow(saturate(1.0 - dotNV), 4.0);
     float3 envReflect = (lightColor * envScalar) * reflColor.rgb * (surfaceReduction * lerp(albedo, float3(grazingTerm, grazingTerm, grazingTerm), fresnel));
-    float envBlend = (reflParams.w > 2.5) ? 1.0 : reflParams.w;  // the Multiply mode would zero a black metallic base
-    return BlendLilColor(outCol, min(envReflect, lightColor * 4.0), min(metallicVal * reflColor.w, 1.0).xxx, envBlend);
+    return BlendLilColor(outCol, min(envReflect, lightColor * 4.0), min(metallicVal * reflColor.w, 1.0).xxx, 1.0);  // always added: the other blend modes would count the diffuse twice (Normal) or zero a black base (Screen, Multiply)
 }
 )HLSL";
     const std::string reflDecl = "float3 ApplyLilReflection(";

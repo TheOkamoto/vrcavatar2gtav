@@ -147,8 +147,20 @@ private:
                 Fail(bridge, "set needs `<parameter> <value>`: " + argument);
                 return;
             }
-            const std::string name = argument.substr(0, space);
-            const float value = static_cast<float>(std::strtod(argument.c_str() + space + 1, nullptr));
+            std::string name = argument.substr(0, space);
+            while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+            char* numberEnd = nullptr;
+            const double parsed = std::strtod(argument.c_str() + space + 1, &numberEnd);
+            if (name.empty() || numberEnd == argument.c_str() + space + 1 || *numberEnd != '\0' || !std::isfinite(parsed)) {
+                Fail(bridge, "set needs `<parameter> <number>`: " + argument);
+                return;
+            }
+            const float missing = -1.0e9f;
+            if (bridge.parameter && bridge.parameter(name, missing) == missing) {  // an avatar that is not loaded yet, or a name that is not one of its parameters: no ghost parameter
+                Fail(bridge, "set: parameter " + name + " does not exist");
+                return;
+            }
+            const float value = static_cast<float>(parsed);
             bridge.setParameter(name, value);
             Pass(bridge, name + " set to " + std::to_string(value));
         } else if (verb == "expect") {

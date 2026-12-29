@@ -1847,7 +1847,7 @@ def apply_atlas_uv_and_alpha_routing(
                 joined_mesh_obj, atlas_img, garment_slots, alpha_grid=cached_alpha_grid
             )
         )
-        sheer_queues = {sheer_slot: int((slot_regions.get(sheer_slot) or {}).get("render_queue", 3000)) for sheer_slot in sheer_slots}
+        sheer_queues = {sheer_slot: int((slot_regions.get(sheer_slot) or {}).get("render_queue") or 3000) for sheer_slot in sheer_slots}
         baked_texels, baked_slots = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots, slot_queues=sheer_queues)
         if baked_slots:
             atlas_img.save()

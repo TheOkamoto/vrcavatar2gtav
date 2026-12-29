@@ -1,4 +1,4 @@
-"""M4 of the parity plan: the particle effects of the avatar (the staff of the Milltina) drawn in D3D12 over the game, wired as the Legacy does (off until its natives ran in the Enhanced)."""
+"""M4 of the parity plan: the particle effects of the avatar (the staff of the Milltina) drawn in D3D12 over the game, wired as the Legacy does (on by default since the natives ran in the Enhanced, 29/12/2026)."""
 
 from pathlib import Path
 import re
@@ -26,7 +26,7 @@ class WiringTest(unittest.TestCase):
         self.assertRegex(INI, r"(?m)^u2r_particles = 1\s*$")
         self.assertIn('GetPrivateProfileIntW(L"Global", L"u2r_particles", 1,', PLUGIN)
 
-    def test_while_a_native_is_not_proved_the_key_stays_off(self):
+    def test_while_any_native_is_not_proved_the_key_stays_off(self):
         used = {value.upper().replace("0X", "0x") for value in re.findall(r"kNative\w+ = (0x[0-9A-Fa-f]{16})ull", RUNTIME)}
         known = {value.upper().replace("0X", "0x") for value in NATIVES_PROVED_IN_THE_ENHANCED | NATIVES_NOT_PROVED_YET}
         self.assertEqual(used - known, set(), "the particle runtime uses a native that this test does not know")
@@ -53,14 +53,14 @@ class WiringTest(unittest.TestCase):
 
 
 class OverlayTest(unittest.TestCase):
-    def test_the_thread_that_presents_never_calls_a_native_or_opens_a_file(self):
+    def test_the_thread_that_presents_never_calls_natives_or_opens_files(self):
         for forbidden in ("CallInt(", "CallVec3(", "CallFloat(", "fopen", "ifstream", "CreateFile"):
             self.assertNotIn(forbidden, OVERLAY)
         # the pictures are decoded by a worker thread, never by the one that presents
         self.assertEqual(OVERLAY.count("LoadPng("), 1)
         self.assertLess(OVERLAY.index("std::thread([state = state_"), OVERLAY.index("class Renderer"))
 
-    def test_the_back_buffer_is_left_in_the_state_the_game_had_it(self):
+    def test_the_back_buffer_is_left_in_the_state_the_game_gave(self):
         self.assertIn("D3D12_RESOURCE_STATE_RENDER_TARGET};", OVERLAY)
         self.assertIn("back.Transition.StateAfter = state;", OVERLAY)
 
@@ -73,13 +73,32 @@ class OverlayTest(unittest.TestCase):
         self.assertNotIn("DepthEnable = TRUE", OVERLAY)
         self.assertIn("OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr)", OVERLAY)
 
-    def test_a_slot_the_gpu_still_reads_skips_the_frame_and_never_waits(self):
+    def test_busy_slot_skips_the_frame_and_never_waits(self):
         self.assertIn("if (completed < slot.fenceValue) { ++skipped_; return false; }", OVERLAY)
         self.assertNotIn("WaitForSingleObject(event_, INFINITE)", OVERLAY)
 
     def test_the_sprites_are_cut_to_the_ring_and_the_pictures_to_the_descriptors(self):
         self.assertIn("verts_.size() + 6u > kMaxVertices", OVERLAY)
-        self.assertIn("set->pictures.size() < kMaxPictures", OVERLAY)
+        self.assertIn("set->pictures.size() + (dotIndex < 0 ? 1u : 0u) < kMaxPictures", OVERLAY)  # a place of the heap is kept for the soft dot
+        self.assertIn("if (picture >= kMaxPictures || picture >= textures_.size()) continue;", OVERLAY)
+
+    def test_the_decoding_thread_starts_com_and_a_bad_emitter_skips_only_its_sprite(self):
+        self.assertIn("CoInitializeEx(nullptr, COINIT_MULTITHREADED)", OVERLAY)
+        self.assertIn("if (SUCCEEDED(com)) CoUninitialize();", OVERLAY)
+        self.assertIn("if (verts_.size() + 6u > kMaxVertices) break;", OVERLAY)
+        self.assertIn("emitter >= pictures->pictureOfEmitter.size()) continue;", OVERLAY)
+
+    def test_a_fault_in_the_particles_does_not_stop_the_wheel_and_a_failure_is_logged(self):
+        text = re.sub(r"\s+", " ", PLUGIN)
+        self.assertIn("__try { u2r_particle12::OnPresent(chain, queue); } __except (EXCEPTION_EXECUTE_HANDLER) {", text)
+        self.assertIn("ParticlesGuarded(chain, queue); u2r_radial12::OnGamePresent(chain, queue);", text)
+        self.assertIn("u2r_particle12::g_failureSink.store(&ParticleFailure, std::memory_order_release);", text)
+        self.assertIn('particle overlay gave up: %s', text)
+
+    def test_the_particles_are_off_without_the_m2_that_draws_them(self):
+        text = re.sub(r"\s+", " ", PLUGIN)
+        self.assertIn("if (vtoon_u2r_host::g_particlesOn.load() && !vtoon_live::g_m2) {", text)
+        self.assertIn("vtoon_u2r_host::g_particlesOn.store(false);", text)
 
     def test_the_pictures_keep_their_mip_chain(self):
         self.assertIn("U2RHalveImage(picture.levels.back()", OVERLAY)

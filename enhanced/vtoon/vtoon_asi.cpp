@@ -28,11 +28,20 @@ bool ParticleFrameSource(u2r_particle12::Frame& out) {
     out.view = frame.view;
     return true;
 }
+// The particles run alone inside a guard (no C++ object with a destructor in this function): a fault in them stops the particles, not the wheel of the menu
+void ParticlesGuarded(IDXGISwapChain* chain, ID3D12CommandQueue* queue) {
+    __try {
+        u2r_particle12::OnPresent(chain, queue);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        u2r_particle12::g_frameSource.store(nullptr, std::memory_order_release);
+    }
+}
 // What the hook of Present draws over the game, in this order: the particles of the avatar, then the wheel of the menu on top of them
 void OnOverlayPresent(IDXGISwapChain* chain, ID3D12CommandQueue* queue) {
-    u2r_particle12::OnPresent(chain, queue);
+    ParticlesGuarded(chain, queue);
     u2r_radial12::OnGamePresent(chain, queue);
 }
+void ParticleFailure(const char* why) { vtoon_u2r_host::Log("particle overlay gave up: %s", why); }
 }  // namespace
 
 namespace vtoon_live {
@@ -342,6 +351,7 @@ DWORD WINAPI RunBody(void* module) {
             // the particle effects of the avatar: simulated on the script thread of the host, drawn by the hook of Present (the same one that draws the wheel and drives the M2)
             vtoon_u2r_host::g_particlesOn.store(true);
             u2r_particle12::g_frameSource.store(&ParticleFrameSource, std::memory_order_release);
+            u2r_particle12::g_failureSink.store(&ParticleFailure, std::memory_order_release);
             vtoon_live::g_overlayPresent.store(&OnOverlayPresent, std::memory_order_release);
             std::fprintf(log, "u2r_particles=1: the particle effects of the avatar are drawn over the game in the hook of Present (needs m2_morph=1)\n");
         }
@@ -372,6 +382,13 @@ DWORD WINAPI RunBody(void* module) {
                 vtoon_live::g_m2Ready.store(true, std::memory_order_release);  // the whole M2 is wired: the wheel may be drawn
             }
         }
+    }
+    if (vtoon_u2r_host::g_particlesOn.load() && !vtoon_live::g_m2) {
+        // the sprites are drawn by the hook of Present that the M2 attaches: without it the simulation (and its natives) would run for nothing
+        std::fprintf(log, "u2r_particles: no M2 to draw the sprites (m2_morph=0, or no avatar with a morph file): the particles are off\n");
+        vtoon_u2r_host::g_particlesOn.store(false);
+        u2r_particle12::g_frameSource.store(nullptr, std::memory_order_release);
+        if (!vtoon_u2r_host::g_menuOn.load()) vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);
     }
     if (vtoon_u2r_host::g_menuOn.load() && !vtoon_live::g_m2) {
         // the wheel is drawn in the hook of Present that the M2 attaches: without it F7 would open an invisible wheel (slow motion, controls taken). The script of the test

@@ -29,7 +29,7 @@ class SheerClothLightTest(unittest.TestCase):
         self.assertIn("if (xferValid && m.flagsMisc.x <= 7.5 && sheerXferWeight > 0.001) {", text)
         self.assertIn("lit = lerp(lit, xfer.rgb, xfer.a * sheerXferWeight);", text)
 
-    def test_the_translucent_hair_is_lit_like_the_opaque_hair_beside_it(self):
+    def test_the_translucent_hair_is_lit_like_the_opaque_hair_beside(self):
         text = squeeze(MATERIAL)
         self.assertIn("const bool hairAlign = hair;", text)
         self.assertIn("if (SheerCloth(m.flagsMisc.x) || hairAlign) {", text)  # the ambient of the opaque overlay

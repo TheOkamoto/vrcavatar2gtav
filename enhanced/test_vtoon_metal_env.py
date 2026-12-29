@@ -28,7 +28,7 @@ class MetalEnvironmentTest(unittest.TestCase):
         self.assertIn("if (declPos == std::string::npos) return 8;", text)
         self.assertIn("if (metalPos == std::string::npos) return 9;", text)
 
-    def test_a_surface_that_is_not_metal_gets_nothing(self):
+    def test_non_metal_surface_gets_nothing(self):
         self.assertIn("if (metallicVal <= 0.001) return outCol;", squeeze(EXPORT))
 
     def test_the_reflection_is_scaled_by_the_metallic_value_and_capped(self):
@@ -40,7 +40,18 @@ class MetalEnvironmentTest(unittest.TestCase):
         text = squeeze(EXPORT)
         self.assertIn("float3 envReflect = (lightColor * envScalar) * reflColor.rgb", text)  # lightColor carries the sun, the ambient and the exposure: dark at night, never glowing
 
-    def test_the_menu_script_can_set_a_parameter_for_the_game_tests(self):
+    def test_the_environment_is_always_added_whatever_the_blend_mode_of_the_material(self):
+        text = squeeze(EXPORT)
+        self.assertIn("min(metallicVal * reflColor.w, 1.0).xxx, 1.0);", text)
+        self.assertNotIn("float envBlend", text)
+
+    def test_the_set_verb_wants_a_real_number_and_a_parameter_that_exists(self):
+        text = squeeze(MENU)
+        self.assertIn("!std::isfinite(parsed)", text)
+        self.assertIn("*numberEnd != '\\0'", text)
+        self.assertIn("bridge.parameter(name, missing) == missing", text)
+
+    def test_the_menu_script_can_set_parameter_for_the_game_tests(self):
         self.assertIn('verb == "set"', MENU)
         self.assertIn("bridge.setParameter(name, value);", MENU)
         self.assertIn("bridge.setParameter = [&runtime](const std::string& name, float value) { runtime.SetParameter(name, value); };", HOST)

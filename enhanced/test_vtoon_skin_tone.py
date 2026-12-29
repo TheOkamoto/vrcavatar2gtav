@@ -63,7 +63,7 @@ class SkinToneTest(unittest.TestCase):
 
     def test_the_shader_applies_the_mapping_to_skin_and_face_with_the_light_of_the_game_and_not_in_probe_18(self):
         end = SHADER[SHADER.index("float3 written = clamp("):]
-        self.assertIn("if (hasRealG9Light && (isSkin || isFace) && overlayProbe != 18u) {", end)
+        self.assertIn("if (hasRealG9Light && (isSkin || isFace) && overlayProbe != 17u && overlayProbe != 18u) {", end)  # not on the grey ramp of the probe 17 (audit 67)
         self.assertIn("const float shown = 1.0 - exp(-kToneRate * peak);", end)
         self.assertIn("const float3 want = min(shown * (written / peak), 0.995);", end)
         self.assertIn("written = min(-log(1.0 - want) * (1.0 / kToneRate), 64.0);", end)

@@ -109,7 +109,7 @@ inline std::shared_ptr<const PictureSet> BuildPictures(const std::vector<std::st
         int found = -1;
         for (size_t index = 0; index < paths.size() && found < 0; ++index)
             if (!path.empty() && paths[index] == path) found = static_cast<int>(index);
-        if (found < 0 && !path.empty() && set->pictures.size() < kMaxPictures) {
+        if (found < 0 && !path.empty() && set->pictures.size() + (dotIndex < 0 ? 1u : 0u) < kMaxPictures) {  // one place of the heap is kept for the soft dot: it never goes past the descriptors
             Picture picture = MakePicture(u2r_radial12::LoadPng(path));
             if (!picture.Empty()) {
                 found = static_cast<int>(set->pictures.size());
@@ -136,7 +136,9 @@ public:
             std::vector<std::string> paths;
             for (const U2REmitterDef& def : *frame.defs) paths.push_back(def.texture.empty() ? std::string() : frame.bundleDir + def.texture);
             std::thread([state = state_, generation, paths]() {
+                const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC needs COM on this thread; the thread that presents never decodes
                 std::shared_ptr<const PictureSet> made = BuildPictures(paths);
+                if (SUCCEEDED(com)) CoUninitialize();
                 std::lock_guard<std::mutex> lock(state->mutex);
                 if (state->generation == generation) state->ready = made;
             }).detach();
@@ -198,7 +200,8 @@ public:
         runs_.clear();
         for (const U2RSprite& sprite : frame.sprites) {
             const size_t emitter = static_cast<size_t>(sprite.emitter);
-            if (sprite.emitter < 0 || emitter >= frame.defs->size() || emitter >= pictures->pictureOfEmitter.size() || verts_.size() + 6u > kMaxVertices) break;
+            if (verts_.size() + 6u > kMaxVertices) break;
+            if (sprite.emitter < 0 || emitter >= frame.defs->size() || emitter >= pictures->pictureOfEmitter.size()) continue;  // a sprite of an emitter that does not exist: only that one is skipped
             const size_t first = verts_.size();
             if (!gtav_vtoon::U2RAppendQuad((*frame.defs)[emitter], sprite, frame.view, aspect, verts_)) continue;
             if (runs_.empty() || runs_.back().emitter != emitter) runs_.push_back({emitter, first, 0u});
@@ -274,6 +277,7 @@ public:
             const D3D12_VERTEX_BUFFER_VIEW view{ringBase + run.first * sizeof(U2RParticleVert), static_cast<UINT>(run.count * sizeof(U2RParticleVert)), sizeof(U2RParticleVert)};
             list_->IASetVertexBuffers(0, 1, &view);
             const UINT picture = static_cast<UINT>(pictures->pictureOfEmitter[run.emitter]);
+            if (picture >= kMaxPictures || picture >= textures_.size()) continue;  // never an address past the descriptors of the slot
             list_->SetGraphicsRootDescriptorTable(0, D3D12_GPU_DESCRIPTOR_HANDLE{gpu.ptr + static_cast<UINT64>(picture) * increment});
             list_->DrawInstanced(static_cast<UINT>(run.count), 1, 0, 0);
         }
@@ -540,6 +544,7 @@ private:
 // ---- the entry of the plugin: the hook of Present calls OnPresent once per presented frame of the game window ----
 using FrameSource = bool (*)(Frame& out);  // the plugin: the frame of the particle runtime of the host, false when there is nothing to draw
 inline std::atomic<FrameSource> g_frameSource{nullptr};
+inline std::atomic<void (*)(const char*)> g_failureSink{nullptr};  // the plugin: says in the log why the overlay gave up (the wheel has its own line)
 // never destroyed: when the process ends the loader lock is held and the drivers and the other threads are gone
 inline Renderer& g_renderer = *new Renderer;
 inline Assets& g_assets = *new Assets;
@@ -571,7 +576,10 @@ inline void OnPresent(IDXGISwapChain* chain, ID3D12CommandQueue* queue) {
         return;
     }
     if (DrawOnChain(g_renderer, chain, queue, frame, g_assets.Get(frame))) g_state.store(1, std::memory_order_release);
-    else if (g_renderer.Error()[0]) g_state.store(3, std::memory_order_release);
+    else if (g_renderer.Error()[0]) {
+        g_state.store(3, std::memory_order_release);
+        if (const auto sink = g_failureSink.load(std::memory_order_acquire)) sink(g_renderer.Error());
+    }
 }
 
 }  // namespace u2r_particle12

@@ -494,7 +494,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     // shows for its PEAK channel, and each channel is written with the inverse of the curve for that target: the peak channel is the same value as before, the others come down to
     // where the display puts the ratio back. Dim light is in the linear stretch of the curve, where this changes nothing. Only with the game's own light (the probe harness has none)
     // and not with overlay_probe 18 (the old output, for the A/B).
-    if (hasRealG9Light && (isSkin || isFace) && overlayProbe != 18u) {
+    if (hasRealG9Light && (isSkin || isFace) && overlayProbe != 17u && overlayProbe != 18u) {
         const float kToneRate = 0.17;
         const float peak = max(max(written.r, written.g), max(written.b, 1e-4));
         const float shown = 1.0 - exp(-kToneRate * peak);
