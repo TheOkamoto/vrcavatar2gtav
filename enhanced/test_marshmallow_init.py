@@ -43,5 +43,13 @@ class MarshmallowInitContractTest(unittest.TestCase):
         self.assertIn("It is never reset behind the user's back", head)
 
 
+    def test_a_fresh_component_with_no_preset_goes_back_to_its_version(self):
+        # audit of 29/12/2026 (agy): the version was stamped "2.0" before the presets, and a component without a preset stayed stamped (and was never initialised again)
+        text = squeeze(SOURCE)
+        self.assertIn("stampedFresh = freshComponent;", text)
+        body = text[text.index("if (preset == null) {"):]
+        self.assertLess(body.index("if (stampedFresh) { version.SetValue(component, savedVersion); changed = avatarSet; }"), body.index("return changed;"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -85,7 +85,7 @@ namespace Vrc2Gtav.Editor
         private static bool InitializeOne(GameObject avatarRoot, Component component, Type componentType, Type editorType, bool migrateOldVersion, out string missing)
         {
             missing = string.Empty;
-            bool changed = false;
+            bool changed = false, stampedFresh = false, avatarSet = false;
             FieldInfo version = componentType.GetField("_version");
             FieldInfo avatarField = componentType.GetField("_avatar");
             FieldInfo presetsField = componentType.GetField("_presets");
@@ -103,8 +103,9 @@ namespace Vrc2Gtav.Editor
                 }
                 version.SetValue(component, CurrentVersion);
                 changed = true;
+                stampedFresh = freshComponent;
             }
-            if (avatarField.GetValue(component) as GameObject == null) { avatarField.SetValue(component, avatarRoot); changed = true; }
+            if (avatarField.GetValue(component) as GameObject == null) { avatarField.SetValue(component, avatarRoot); changed = true; avatarSet = true; }
             if (PresetAt(presetsField, indexField, component) == null && editorType != null)
             {
                 // the inspector fills the lists in its own two methods; they only need the component
@@ -122,7 +123,13 @@ namespace Vrc2Gtav.Editor
                 if (PresetAt(presetsField, indexField, component) != null) changed = true;  // the lists were filled; otherwise the message below says the preset is missing
             }
             UnityEngine.Object preset = PresetAt(presetsField, indexField, component);
-            if (preset == null) { missing = "Marshmallow PB: no avatar preset " + indexField.GetValue(component) + " in the asset"; return changed; }
+            if (preset == null)
+            {
+                missing = "Marshmallow PB: no avatar preset " + indexField.GetValue(component) + " in the asset";
+                // a component stamped "2.0" with no preset would never be initialised again: a fresh one goes back to what it was (the next export tries again) and that is no change (audit of 29/12/2026, agy)
+                if (stampedFresh) { version.SetValue(component, savedVersion); changed = avatarSet; }
+                return changed;
+            }
             if ((int)indexField.GetValue(component) != 0) changed |= FillBonesFromPreset(avatarRoot, component, componentType, preset);
             foreach (string boneField in new[] { "_Breast_L", "_Breast_R" })
             {
