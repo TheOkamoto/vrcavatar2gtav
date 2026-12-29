@@ -94,5 +94,26 @@ class LayerSignatureTest(unittest.TestCase):
         self.assertIn('os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" and raw_mat_path', source)
 
 
+    def test_the_base_colour_map_and_an_adjust_mask_with_an_active_tone_change_count_too(self):
+        # audit round 3 (Codex N5): the bake takes the main texture from _MainTex, _BaseMap or _BaseColorMap, and the colour adjust mask decides where the HSVG lands even with no layer
+        def with_texture(**changes):
+            item = material()
+            item["tex_envs"]["_BaseColorMap"] = dict({"path": "x.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}, **changes)
+            return item
+
+        base = with_texture()
+        moved = with_texture(offset=(0.5, 0.0))
+        self.assertNotEqual(layers.layers_signature(base), layers.layers_signature(moved))
+        tone = material(use_second=0.0)
+        tone["colors"]["_MainTexHSVG"] = (0.1, 1.0, 1.0, 1.0)
+        first = dict(tone, tex_envs=dict(tone["tex_envs"], _MainColorAdjustMask={"path": "a.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}))
+        second = dict(tone, tex_envs=dict(tone["tex_envs"], _MainColorAdjustMask={"path": "b.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}))
+        self.assertNotEqual(layers.layers_signature(first), ())
+        self.assertNotEqual(layers.layers_signature(first), layers.layers_signature(second))
+        neutral = material(use_second=0.0)  # a mask with a neutral tone change does nothing: the tile is still shared
+        neutral["tex_envs"]["_MainColorAdjustMask"] = {"path": "a.png", "scale": (1.0, 1.0), "offset": (0.0, 0.0)}
+        self.assertEqual(layers.layers_signature(neutral), ())
+
+
 if __name__ == "__main__":
     unittest.main()

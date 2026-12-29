@@ -47,9 +47,6 @@ class MainGradationTest(unittest.TestCase):
         self.assertNotEqual(layers.layers_signature(graded), layers.layers_signature(plain))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class GradationIsEnhancedOnlyTest(unittest.TestCase):
     def test_the_bake_applies_the_gradation_only_when_the_build_is_the_enhanced_one(self):
@@ -58,4 +55,11 @@ class GradationIsEnhancedOnlyTest(unittest.TestCase):
         gate = source[source.index("gradation_entry = tex_envs.get(\"_MainGradationTex\")"):source.index("adj_entry = tex_envs.get(\"_MainColorAdjustMask\")")]
         self.assertIn('if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" and float(floats.get("_MainGradationStrength", 0.0)) > 0.0', gate)
         self.assertIn("vtoon_main_layers.apply_gradation_map(", gate)
+        # and the parser does not even look the gradient texture up there (audit round 3, Codex #11)
+        parser = source[source.index("if prop_name not in _USED_MATERIAL_TEX_PROPS:"):]
+        parser = parser[:parser.index("tex_guid = _extract_ref_guid")]
+        self.assertIn('if prop_name == "_MainGradationTex" and os.environ.get("VRC2GTAV_BUILD_GEN9") != "1":', parser)
 
+
+if __name__ == "__main__":
+    unittest.main()

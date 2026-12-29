@@ -220,5 +220,23 @@ class PullFloorEdgesTest(unittest.TestCase):
         self.assertIn("variant_1_pull = 0.05", legacy)
 
 
+    def test_a_variant_with_a_null_or_not_finite_parameter_does_not_stop_the_build(self):
+        # audit round 3 (Codex N6, agy 5): a null `spring` or a NaN `version` reached float()/int() before the rule's own checks
+        import u2r_chain_variants
+
+        def bones(item):
+            return [{"local_pos": (0.0, 0.0, 0.0), "local_rot": (0.0, 0.0, 0.0, 1.0)}, {"local_pos": (0.0, 0.1, 0.0), "local_rot": (0.0, 0.0, 0.0, 1.0)}]
+
+        record = {"config": {"pull": 0.2, "spring": 0.0, "gravity": 1.0, "gravity_falloff": 0.0, "immobile": 0.0, "version": 1}}
+        with mock.patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "1"}):
+            null_spring = u2r_chain_variants.ini_lines({"variants": [{"object": "Hair", "pull": 0.05, "spring": None}]}, record, bones)
+            # the helper alone (the writer below it refuses a NaN or a text for those keys, as it always did): the pull is returned as it was given, never an exception
+            nan_version = u2r_chain_variants._enhanced_pull({"version": float("nan")}, record, 0.05)
+            text_gravity = u2r_chain_variants._enhanced_pull({"gravity": "x"}, record, 0.05)
+            inf_version = u2r_chain_variants._enhanced_pull({"version": float("inf")}, record, 0.05)
+        self.assertIn("variant_0_pull = 0.35", null_spring)  # the null falls back to the chain's own spring (0): the floor applies
+        self.assertEqual((nan_version, text_gravity, inf_version), (0.05, 0.05, 0.05))
+
+
 if __name__ == "__main__":
     unittest.main()

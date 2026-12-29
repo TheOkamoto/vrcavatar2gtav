@@ -181,10 +181,14 @@ def layers_signature(parsed_mat: dict) -> tuple:
              tuple(round(float(number), 4) for number in (entry or {}).get("offset", (0.0, 0.0))))
             for key, entry in tex_envs.items() if key.startswith(prefix)))
         parts.append((layer_name, float_items, color_items, texture_items))
-    if parts:
+    # The colour adjust mask decides where the tone correction (HSVG) lands even with no layer and no gradation: with an active HSVG it belongs to the signature too (audit round 3, Codex N5)
+    hsvg = colors.get("_MainTexHSVG") or (0.0, 1.0, 1.0, 1.0)
+    hsvg_active = any(abs(float(value) - neutral) > 1e-4 for value, neutral in zip(hsvg, (0.0, 1.0, 1.0, 1.0)))
+    mask_in_play = bool(str(((tex_envs.get("_MainColorAdjustMask") or {}).get("path")) or "")) and hsvg_active
+    if parts or mask_in_play:
         # The masks of the layers and the gradation are drawn through the tiling and the offset of the main texture, and the colour adjust mask (which also decides where the gradation
-        # lands) has its own: two materials that differ only in them must not share a tile (audit of 29/12/2026, Codex)
-        for texture_key in ("_MainTex", "_BaseMap", "_MainColorAdjustMask"):
+        # lands) has its own: two materials that differ only in them must not share a tile (audit of 29/12/2026, Codex). The bake takes the main texture from the first of these three.
+        for texture_key in ("_MainTex", "_BaseMap", "_BaseColorMap", "_MainColorAdjustMask"):
             entry = tex_envs.get(texture_key) or {}
             parts.append((texture_key, str(entry.get("path") or "").lower(),
                           tuple(round(float(number), 4) for number in entry.get("scale", (1.0, 1.0))),

@@ -665,6 +665,8 @@ def parse_unity_material(
             prop_name = tex_match.group(1)
             if prop_name not in _USED_MATERIAL_TEX_PROPS:
                 continue
+            if prop_name == "_MainGradationTex" and os.environ.get("VRC2GTAV_BUILD_GEN9") != "1":
+                continue  # the gradient is drawn on the Enhanced only (CS-16): the Legacy does not even look the texture up (audit round 3, Codex #11)
             tex_guid = _extract_ref_guid(tex_match.group(2))
             scale_match = _VEC2_XY_PATTERN.search("{" + tex_match.group(3) + "}")
             offset_match = _VEC2_XY_PATTERN.search("{" + tex_match.group(4) + "}")

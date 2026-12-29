@@ -8,6 +8,7 @@ strand's own rest bones and physics, which GTAVPhysBones.asi puts on the shared 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from typing import Any, Callable, Dict, List, Sequence, Tuple
@@ -94,9 +95,18 @@ def _enhanced_pull(item: Dict[str, Any], record: Dict[str, Any], value: Any) -> 
         from common_tools.physbone_cfg_ini_layer import enhanced_pull_for_gravity
 
     def param(key: str, default: float) -> float:
-        return float(item.get(key, record["config"].get(key, default)))
+        raw = item.get(key)  # a key that is there with a null is as good as a key that is not (the writer below leaves a null out of the ini)
+        if raw is None:
+            raw = record["config"].get(key)
+        return default if raw is None else float(raw)
 
-    return enhanced_pull_for_gravity(float(value), param("spring", 0.35), param("gravity", 0.0), param("gravity_falloff", 0.0), param("immobile", 0.3), int(param("version", 1)))
+    try:
+        version = param("version", 1.0)
+        if not math.isfinite(version):
+            return value
+        return enhanced_pull_for_gravity(float(value), param("spring", 0.35), param("gravity", 0.0), param("gravity_falloff", 0.0), param("immobile", 0.3), int(version))
+    except (TypeError, ValueError, OverflowError):
+        return value  # a parameter that is not a number: the pull is written as it was given, and the rest of the build goes on
 
 
 def ini_lines(chain: Dict[str, Any], record: Dict[str, Any], build_bones: Callable[[Dict[str, Any]], List[Dict[str, Any]]]) -> List[str]:
