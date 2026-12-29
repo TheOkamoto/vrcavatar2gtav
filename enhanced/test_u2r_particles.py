@@ -98,6 +98,8 @@ class OverlayTest(unittest.TestCase):
     def test_the_particles_are_off_without_the_m2_that_draws_them(self):
         text = re.sub(r"\s+", " ", PLUGIN)
         self.assertIn("if (particlesWanted && vtoon_live::g_m2) {", text)
+        self.assertIn("vtoon_u2r_host::g_particlesOn.store(true); } else if (particlesWanted) {", text)  # turned on only inside the branch with the M2
+        self.assertIn("vtoon_u2r_host::g_particlesOn.store(false); // the simulation (and its natives) stops too", text)  # and off by a fault
         self.assertIn("} else if (particlesWanted) {", text)
         self.assertIn("particlesWanted = true;", text)
         self.assertNotIn("g_particlesOn.store(true);\n            u2r_particle12::g_frameSource", PLUGIN)  # not turned on before the M2 is known

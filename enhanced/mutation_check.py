@@ -94,6 +94,17 @@ def related_modules():
     return found
 
 
+def clear_old_copies(max_age_seconds=3600):
+    """The copies of a run that ran out of time stay in the temp folder (about 350 MB each): the ones of runs older than an hour go before a new run starts."""
+    import time
+    for folder in Path(tempfile.gettempdir()).glob("vrc2gtav_mutations_*"):
+        try:
+            if folder.is_dir() and time.time() - folder.stat().st_mtime > max_age_seconds:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def make_copy(base, index):
     target = base / f"worker_{index}"
     for directory in DIRECTORIES:
@@ -178,6 +189,7 @@ def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline
         return False, "no test module talks about the code the cases change", ["no tests"]
     started = time.time()
     workers = max(1, min(workers or max(2, (os.cpu_count() or 4) - 2), 12, len(cases) + 1))
+    clear_old_copies()
     base = Path(tempfile.mkdtemp(prefix="vrc2gtav_mutations_"))
     log = open(log_path, "a", encoding="utf8") if log_path else None
     jobs, outcomes = queue.Queue(), []

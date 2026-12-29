@@ -29,6 +29,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent if SCRIPT_DIR.name == "_deploy_tools" else SCRI
 SUITE_LABEL = "Enhanced edition unit tests"
 FAILURE_LINES_SHOWN = 24
 TEST_TIMEOUT_SECONDS = 1800  # a test that hangs must not hang the whole suite
+MUTATION_TIMEOUT_SECONDS = 5400  # the full mutation check breaks about 370 protections one at a time in copies (about 27 minutes with the machine free): it has its own limit
 MUTATION_MODES = ("off", "reduced", "full")
 UNIT_STEPS = 10   # the bar of the suite moves when a step finishes: the unit tests are cut into ten, whatever their number
 GUARD_STEPS = 100  # the mutation check is the longest part of a full run (minutes): its share of the bar is cut finer so that the bar visibly moves with it
@@ -166,7 +167,7 @@ def heartbeat_text(done: int, total: int, seconds: float) -> str:
     return f"      mutations: still running, {where}, {int(seconds // 60)} min {int(seconds % 60):02d} s"
 
 
-def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: int = TEST_TIMEOUT_SECONDS, steps: "Steps" = None):
+def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: int = MUTATION_TIMEOUT_SECONDS, steps: "Steps" = None):
     """Breaks, one at a time and in copies, the protections the audits asked for (`enhanced/mutation_check.py`) and checks that the unit tests
     notice. Returns (passed, summary line, the lines of what is wrong)."""
     script = Path(project_root) / "enhanced" / "mutation_check.py"
@@ -175,13 +176,15 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
     language = "pt" if getattr(core_layer, "_SUITE_LANGUAGE", None) == "pt" else "en"
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
     progress = {"done": 0, "total": 0}
+    print_lock = threading.Lock()  # the line of a case and the heartbeat come from two threads: one line at a time
     started = time.monotonic()
 
     def heard(line):
         found = PROGRESS_OF_MUTATIONS.match(line.strip())
         if found:
             progress["done"], progress["total"] = int(found.group(1)), int(found.group(2))
-            print(f"      {line.strip()}", flush=True)  # the same line the check prints, [OK] / [PROBLEMA] / [ROTEIRO] and the test that noticed, as each case ends
+            with print_lock:
+                print(f"      {line.strip()}", flush=True)  # the same line the check prints, [OK] / [PROBLEMA] / [ROTEIRO] and the test that noticed, as each case ends
             if steps is not None:
                 steps.reach(progress["done"] / max(1, progress["total"]))
 
@@ -189,7 +192,8 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
 
     def heartbeat():
         while not stop_beat.wait(HEARTBEAT_SECONDS):
-            print(heartbeat_text(progress["done"], progress["total"], time.monotonic() - started), flush=True)
+            with print_lock:
+                print(heartbeat_text(progress["done"], progress["total"], time.monotonic() - started), flush=True)
 
     beat = threading.Thread(target=heartbeat, daemon=True)
     beat.start()
@@ -198,6 +202,7 @@ def run_mutation_guard(mode: str, project_root: Path = PROJECT_ROOT, timeout: in
                                      environment, timeout, heard)  # the check proves its own copy first: the tests that just passed here say nothing of the copies
     finally:
         stop_beat.set()
+        beat.join(timeout=2.0)  # the heartbeat never prints after the check ended
     if code is None:
         return False, f"no result after {timeout} s (a test is stuck)", []
     completed = subprocess.CompletedProcess([], code, stdout="\n".join(output), stderr="")

@@ -36,7 +36,8 @@ class MutationFeedbackTest(unittest.TestCase):
         text = re.sub(r"\s+", " ", LAYER_TEXT)
         self.assertIn("while not stop_beat.wait(HEARTBEAT_SECONDS):", text)
         self.assertIn("print(heartbeat_text(progress[\"done\"], progress[\"total\"], time.monotonic() - started), flush=True)", text)
-        self.assertIn("finally: stop_beat.set()", text)
+        self.assertIn("finally: stop_beat.set() beat.join(timeout=2.0)", text)
+        self.assertIn("print_lock = threading.Lock()", text)
 
     def test_the_suite_shows_each_case_of_the_mutation_check_when_the_case_ends(self):
         text = re.sub(r"\s+", " ", LAYER_TEXT)
@@ -44,6 +45,17 @@ class MutationFeedbackTest(unittest.TestCase):
         found = layer.PROGRESS_OF_MUTATIONS.match("[ 3/27] [OK]       o teste percebeu  -> test_x")
         self.assertIsNotNone(found)
         self.assertEqual((found.group(1), found.group(2)), ("3", "27"))
+
+    def test_the_mutation_check_has_its_own_longer_time_limit(self):
+        self.assertEqual(layer.MUTATION_TIMEOUT_SECONDS, 5400)
+        self.assertGreater(layer.MUTATION_TIMEOUT_SECONDS, layer.TEST_TIMEOUT_SECONDS)
+        self.assertIn("timeout: int = MUTATION_TIMEOUT_SECONDS", LAYER_TEXT)
+
+    def test_the_progress_label_of_the_deploy_test_stays_out_of_the_bar_of_the_suite(self):
+        share = (TOOLS / "test_suite_rpf7_share_layer.py").read_text(encoding="utf-8")
+        self.assertEqual(share.count("restore_vanilla_helper.repack_and_deploy_built_peds("), 1)  # only inside the quiet wrapper
+        self.assertIn("with contextlib.redirect_stdout(io.StringIO()):", share)
+        self.assertEqual(share.count("_quiet_repack("), 5)
 
     def test_the_bar_does_not_sit_at_the_end_when_the_run_is_longer_than_the_last_one(self):
         bar, saved = FakeBar(), terminal_progress._active
@@ -55,8 +67,9 @@ class MutationFeedbackTest(unittest.TestCase):
         finally:
             terminal_progress._active = saved
             terminal_progress.expect_steps(0)
-        last = float(re.search(r"pct=([0-9.]+)", bar.lines[-1]).group(1))
-        self.assertLess(last, 99.0)
+        percents = [float(re.search(r"pct=([0-9.]+)", line).group(1)) for line in bar.lines]
+        self.assertLess(percents[-1], 99.0)
+        self.assertTrue(all(later > earlier for earlier, later in zip(percents[10:], percents[11:])), "the bar must keep moving with every step, never freeze at a fixed share")
 
 
 if __name__ == "__main__":

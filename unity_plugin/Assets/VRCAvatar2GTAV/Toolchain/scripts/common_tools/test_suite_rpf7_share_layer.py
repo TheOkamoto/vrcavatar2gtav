@@ -10,6 +10,8 @@ Called by the extensions suite.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -24,6 +26,15 @@ import ped_damage_helper
 import repack_and_deploy_everything as repack_helper
 import vrc2gtav_i18n as i18n
 from test_suite_core_layer import print_status_result
+
+
+def _quiet_repack(peds):
+    """`repack_and_deploy_built_peds` reports its own progress ("[PROGRESS pct=99.5]") on the standard output: inside the suite that line would move the pinned bar of the
+    suite to 99.5 for good (29/12/2026, "1/2 99%"), so the output of these calls is kept out of the suite's bar."""
+    import restore_vanilla_helper
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        return restore_vanilla_helper.repack_and_deploy_built_peds(peds)
 
 PAYLOAD_BYTES = 900_000
 DIRECTORY_ENTRY_MARK = 0x7FFFFF00
@@ -1145,12 +1156,12 @@ def check_props_batch_and_whole_folder(tmp_root: Path) -> bool:
     ])
     try:
         for batch in (["ig_props", "ig_plain"], ["ig_plain", "ig_props"], ["ig_plain", "ig_other"]):
-            restore_vanilla_helper.repack_and_deploy_built_peds(batch)
+            _quiet_repack(batch)
         props_flag_follows_the_batch = flags == [True, True, False]
         (x64v_dir / players_rel).unlink()  # an interrupted extraction: nothing of a batch with a ped inside the x64v is installed
         batch_refused = False
         try:
-            restore_vanilla_helper.repack_and_deploy_built_peds(["ig_inside", "ig_plain"])
+            _quiet_repack(["ig_inside", "ig_plain"])
         except deploy_safety_helper.IncompleteStagingError:
             batch_refused = True
         batch_refused = batch_refused and flags == [True, True, False]  # the deploy of the last ped never started
@@ -1161,7 +1172,7 @@ def check_props_batch_and_whole_folder(tmp_root: Path) -> bool:
         infos["ig_inside"] = dict(inside_info, outer_extracted_dir=other_dir)
         later_ped_refused = False
         try:
-            restore_vanilla_helper.repack_and_deploy_built_peds(["ig_props", "ig_inside", "ig_plain"])
+            _quiet_repack(["ig_props", "ig_inside", "ig_plain"])
         except deploy_safety_helper.IncompleteStagingError:
             later_ped_refused = True
         later_ped_refused = later_ped_refused and flags == [True, True, False]
@@ -1169,7 +1180,7 @@ def check_props_batch_and_whole_folder(tmp_root: Path) -> bool:
         shutil.rmtree(props_dir)  # the batch needs props that are not there
         props_gone_refused = False
         try:
-            restore_vanilla_helper.repack_and_deploy_built_peds(["ig_props", "ig_plain"])
+            _quiet_repack(["ig_props", "ig_plain"])
         except deploy_safety_helper.IncompleteStagingError:
             props_gone_refused = True
         props_gone_refused = props_gone_refused and flags == [True, True, False]
