@@ -11,7 +11,7 @@ static const uint kFurHeaderBytes = 512u;
 // the header entry of the avatar whose id was read from the atlas: x = byte offset of its slices, y = how many slices, z = its id, w = byte
 // offset of the mip chains of its noise slices (0 = none); all zero = this avatar has no fur
 uint4 FurBank(uint charId) {
-    uint banks = min(furBuf.Load(4u), 16u);
+    uint banks = min(furBuf.Load(4u), 24u);  // kFurMaxBanks of vtoon_fur_gen9.hpp = kProfileMaxBanks: the contract test keeps the three together
     for (uint bank = 0u; bank < banks; ++bank) {
         uint4 entry = furBuf.Load4(64u + 16u * bank);
         if (entry.z == charId && entry.y != 0u) return entry;

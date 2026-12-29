@@ -93,9 +93,11 @@ class FurBlobTest(unittest.TestCase):
 class FurWiringTest(unittest.TestCase):
     def test_loader_checks_header_before_trusting_data(self):
         source = read_source("vtoon_fur_gen9.hpp")
+        checks = read_source("vtoon_fur_validate.hpp")  # the checks of the file live in a header of their own (pure C++: its test runs without the game)
+        self.assertIn('#include "vtoon_fur_validate.hpp"', source)
         for needle in ("kFurMagic", "head[1] != banks", "head[2] != kFurSliceSize", "entry[2] < 1u || entry[2] > 31u",
                        "uint64_t(entry[0]) + uint64_t(entry[1]) * sliceBytes > size"):
-            self.assertIn(needle, source)
+            self.assertIn(needle, checks)
         self.assertIn("UploadBytesBuffer(", source)
 
     def test_geometry_shader_grows_fins_only_and_bounds_its_output(self):
