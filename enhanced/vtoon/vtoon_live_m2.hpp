@@ -172,15 +172,20 @@ inline bool AttachM2Present(ID3D12CommandQueue* queue, Method& presentSlot, Meth
     return attached;
 }
 // The hidden swap chain of AttachM2Present must not be created while Streamline starts its plugins (vtoon_sl_gate.hpp): with Streamline loaded the attach is deferred to a
-// thread (DeferredPresentAttach in vtoon_live.hpp) and M2Execute only stamps the first list the game executes, for the builds of the interposer whose state cannot be read.
+// thread (DeferredPresentAttach in vtoon_live.hpp) and M2Execute only counts the lists executed on a DIRECT queue, for the builds of the interposer whose state cannot be read.
 inline std::atomic<bool> m2SlGateActive{false};    // the attach of the present waits for Streamline
 inline std::atomic<bool> m2SlGateCancel{false};    // Stop(): the waiting thread leaves
-inline std::atomic<uint64_t> m2FirstListTick{0};   // GetTickCount64 of the first list executed while the attach waited
-inline ComPtr<ID3D12CommandQueue> m2GateQueue;     // the queue the hidden swap chain is created on, alive until the deferred attach ends
-inline void NoteFirstList() {
-    if (m2FirstListTick.load(std::memory_order_relaxed) != 0) return;
+inline std::atomic<uint32_t> m2DirectLists{0};     // lists executed on direct queues while the attach waited
+inline std::atomic<uint64_t> m2ListsTick{0};       // GetTickCount64 of the moment they reached vtoon_sl::kListsBeforeAttach (0 = not yet)
+// The queue the hidden swap chain is created on: a raw pointer with its own reference (a ComPtr global would Release at the detach of the process, on a queue whose D3D12 may be gone);
+// only the waiting thread releases it.
+inline std::atomic<ID3D12CommandQueue*> m2GateQueue{nullptr};
+// Only a direct queue counts: a copy queue, or the overlay of the Social Club, may execute lists long before the game finished starting Streamline.
+inline void NoteDirectLists(ID3D12CommandQueue* queue, UINT count) {
+    if (m2ListsTick.load(std::memory_order_relaxed) != 0 || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+    if (m2DirectLists.fetch_add(count, std::memory_order_relaxed) + count < vtoon_sl::kListsBeforeAttach) return;
     uint64_t none = 0;
-    m2FirstListTick.compare_exchange_strong(none, GetTickCount64(), std::memory_order_acq_rel);
+    m2ListsTick.compare_exchange_strong(none, GetTickCount64(), std::memory_order_acq_rel);
 }
 inline bool StreamlineLoaded() { return GetModuleHandleW(L"sl.interposer.dll") != nullptr; }
 // The main direct queue is the queue of the game's own swap chain (IsGameSwapChain); until it is known nothing is injected. Only when the present hook could not be attached
@@ -248,7 +253,7 @@ inline void ChooseMainQueue(ID3D12CommandQueue* queue, DWORD thread) {
 }
 inline void STDMETHODCALLTYPE M2Execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
     if (g_m2 && count) {
-        if (m2SlGateActive.load(std::memory_order_relaxed)) NoteFirstList();  // only while the hidden swap chain waits for Streamline: one relaxed load
+        if (m2SlGateActive.load(std::memory_order_relaxed)) NoteDirectLists(queue, count);  // only while the hidden swap chain waits for Streamline: one relaxed load
         NoteExecuteSeen(queue, GetCurrentThreadId());
         ID3D12CommandQueue* const main = m2Main.load(std::memory_order_acquire);
         if (queue == main) {  // the hot path of every list the game executes: one atomic read and one comparison
@@ -260,7 +265,7 @@ inline void STDMETHODCALLTYPE M2Execute(ID3D12CommandQueue* queue, UINT count, I
                     g_m2->Cancelled();  // a bind took the range of one of its meshes while this thread was stopped: the list is not executed
                 }
             }
-        } else if (!main && !m2MainRefused.load(std::memory_order_acquire)) {
+        } else if (!main && !m2MainRefused.load(std::memory_order_acquire) && !m2SlGateActive.load(std::memory_order_relaxed)) {  // not while the present attach waits: nothing can be chosen yet
             ChooseMainQueue(queue, GetCurrentThreadId());
         }
     }

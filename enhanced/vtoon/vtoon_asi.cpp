@@ -217,6 +217,10 @@ std::vector<uint8_t> ReadSidecar(const std::wstring& path, long long limit = 1ll
 }
 
 DWORD WINAPI RunBody(void* module) {
+    // Pinned before anything starts: the hooks and the thread of the deferred attach of the present (vtoon_live.hpp) run code of this module for the whole session, and a
+    // FreeLibrary must never unmap it under them (audits of 29/12/2026: Opus, Codex and agy). The reloader pins it again later: a second pin changes nothing.
+    HMODULE pinnedAtStart{};
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&RunBody), &pinnedAtStart);
     wchar_t path[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(static_cast<HMODULE>(module), path, MAX_PATH);
     if (!length || length >= MAX_PATH) return 0;
@@ -435,7 +439,7 @@ DWORD WINAPI RunBody(void* module) {
         ComPtr<ID3D12RootSignature> signature;
         HRESULT rootStatus = vtoon_dx12::CreateRoot(device.Get(), &signature);
         std::fprintf(log, "trace started, VToon root HRESULT=%08lX\n", rootStatus);
-        if (vtoon_live::g_m2) std::fprintf(log, "m2_morph: hook of IDXGISwapChain::Present %s\n", vtoon_live::m2PresentHooked.load() ? "attached (the cloth steps once per presented frame)" : "NOT attached: the ScriptHookV callback or the script thread drives it");
+        if (vtoon_live::g_m2) std::fprintf(log, "m2_morph: hook of IDXGISwapChain::Present %s\n", vtoon_live::m2PresentHooked.load() ? "attached (the cloth steps once per presented frame)" : (!vtoon_live::m2PresentAttachDone.load() ? "waiting for Streamline to finish starting (the line of the attach is in VToonTrace_u2r.log)" : "NOT attached: the ScriptHookV callback or the script thread drives it"));
         if (forwardEnabled) {
             // Started only now that the hooks are in, and pinned so FreeLibrary can never unmap the code under the polling thread.
             HMODULE pinned{};

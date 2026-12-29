@@ -85,6 +85,9 @@ u2r_radial_overlay_gen9_test.exe "%out%\u2r_radial_overlay_gen9_test.png" || got
 rem The gate that keeps the hidden swap chain of the M2 out of the start of Streamline (the crash in sl.pcl.dll of 26/12 and 28-29/12/2026): its test, with the model of the crash, runs first.
 cl.exe %flags% "%src%vtoon_sl_gate_test.cpp" user32.lib || goto failed
 vtoon_sl_gate_test.exe || goto failed
+rem The limit of avatars of the fur file (the 16 left behind when the profiles went to 24 took the fur of every avatar away): the test of ValidateFur.
+cl.exe %flags% "%src%vtoon_fur_validate_test.cpp" || goto failed
+vtoon_fur_validate_test.exe || goto failed
 cl.exe %flags% /LD "%src%vtoon_asi.cpp" /Fe:VToonTrace.asi d3d12.lib dxgi.lib user32.lib winmm.lib gdi32.lib ole32.lib windowscodecs.lib || goto failed
 rem The ASI reads these four files from its own folder (see ReadSidecar), so they ship beside it and the ASI stays small.
 copy /y vtoon_panels.bin VToonTrace_panels.bin >nul || goto failed
