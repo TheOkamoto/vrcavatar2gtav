@@ -561,7 +561,11 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     // Pass raw EvaluateLilToonSurface HDR `lit` (NOT ApplyParityGbufScale 0.50^2) so
     // TransferDeferredLightGen9 matches MainDeferredOverlay luminance 1:1 without crushing bangs.
     // like the Legacy MainForwardAlpha, glass (slot type 8) takes no light from the opaque neighbours: its own emission would be wiped out
-    if (xferValid && m.flagsMisc.x <= 7.5 && !SheerCloth(m.flagsMisc.x)) {
+    // A sheer garment takes the light transfer only when the sun is low or gone (night, dusk, a room): then the light of the opaque cloth next to it is mostly ambient and local lamps, which the
+    // translucent pass does not have, and without the transfer the cups of the Miltina came out dark grey with a jagged edge at 22h (F10 A/B of 29/12/2026: transfer on = clean veil). With the sun up
+    // (9h 24, 13h 55, 18h 14 in the units of g9DirColour) the weight is 0 and the 13h tuning above stays exactly as it was.
+    const float sheerXferWeight = SheerCloth(m.flagsMisc.x) ? (1.0 - smoothstep(1.0, 6.0, dot(sunRgb, lumaWeights) / kFwdSunScale)) : 1.0;
+    if (xferValid && m.flagsMisc.x <= 7.5 && sheerXferWeight > 0.001) {
         // read only here: without the buffers nothing is bound to opaqueMask
         const uint xferTag = MaskTagOf(opaqueMask.Load(kMaskLitFrame));
         int2 pxPos = clamp(int2(pos.xy), int2(0, 0), int2(int(xferW) - 1, int(xferH) - 1));
@@ -574,7 +578,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
             return result;
         }
         if (xfer.a > 0.001) {
-            lit = lerp(lit, xfer.rgb, xfer.a);
+            lit = lerp(lit, xfer.rgb, xfer.a * sheerXferWeight);
         }
     }
     float refLum = max(dot(ambRgb, lumaWeights) + 0.25 * dot(sunRgb, lumaWeights), 0.05);
