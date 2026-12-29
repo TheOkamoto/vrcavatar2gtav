@@ -34,6 +34,6 @@ def compile_and_run(name, libs=("user32.lib",), timeout=300):
                           f'{" ".join(libs)} /Fe:"{folder}\\test.exe" /Fo:"{folder}\\\\"\r\n', encoding="utf-8")
         built = subprocess.run(["cmd", "/c", str(script)], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=timeout)
         if built.returncode != 0:
-            return built.stdout, "", built.returncode or 1
+            return built.stdout + built.stderr, "", built.returncode or 1
         done = subprocess.run([str(Path(folder) / "test.exe")], capture_output=True, text=True, errors="replace", timeout=timeout)
-    return built.stdout, done.stdout, done.returncode
+    return built.stdout + built.stderr, done.stdout + done.stderr, done.returncode

@@ -65,7 +65,7 @@ NEUTRAL_TAIL_BAT = "\r\nrem neutral control: a comment at the end of the file ch
 def neutral_tail(path):
     if str(path).endswith(".bat"):
         return NEUTRAL_TAIL_BAT
-    return NEUTRAL_TAIL_CPP if str(path).endswith((".hpp", ".cpp", ".h", ".hlsl", ".hlsli")) else NEUTRAL_TAIL
+    return NEUTRAL_TAIL_CPP if str(path).endswith((".hpp", ".cpp", ".h", ".hlsl", ".hlsli", ".cs")) else NEUTRAL_TAIL
 
 
 def controls(cases):
