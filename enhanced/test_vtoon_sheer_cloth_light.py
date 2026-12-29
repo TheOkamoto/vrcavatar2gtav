@@ -21,13 +21,20 @@ class SheerClothLightTest(unittest.TestCase):
     def test_only_cloth_takes_the_sun_factor_the_overlay_ambient_and_the_transfer_only_at_low_sun(self):
         text = squeeze(MATERIAL)
         self.assertIn("static bool SheerCloth(float slotKind) { return slotKind < 0.5; }", text)  # slot kind 0: cloth; hair is 4..5, glass above 7.5
-        self.assertIn("sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain * (SheerCloth(m.flagsMisc.x) ? kFwdSunScale : 1.0));", text)
-        self.assertIn("if (SheerCloth(m.flagsMisc.x)) {", text)
+        self.assertIn("sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain * ((SheerCloth(m.flagsMisc.x) || hairAlign) ? kFwdSunScale : 1.0));", text)
+        self.assertIn("if (SheerCloth(m.flagsMisc.x) || hairAlign) {", text)
         self.assertIn("skyAmb * lerp(natScale, natScale * natScale, isIndoors), 0.001);", text)  # the natural ambient of MainDeferredOverlay
         # the transfer: never for the sheer cloth with the sun up (13h), fully at night (the grey cups of the Miltina at 22h, 29/12/2026)
         self.assertIn("const float sheerXferWeight = SheerCloth(m.flagsMisc.x) ? (1.0 - smoothstep(1.0, 6.0, dot(sunRgb, lumaWeights) / kFwdSunScale)) : 1.0;", text)
         self.assertIn("if (xferValid && m.flagsMisc.x <= 7.5 && sheerXferWeight > 0.001) {", text)
         self.assertIn("lit = lerp(lit, xfer.rgb, xfer.a * sheerXferWeight);", text)
+
+    def test_the_translucent_hair_is_lit_like_the_opaque_hair_beside_it(self):
+        text = squeeze(MATERIAL)
+        self.assertIn("const bool hairAlign = hair;", text)
+        self.assertIn("if (SheerCloth(m.flagsMisc.x) || hairAlign) {", text)  # the ambient of the opaque overlay
+        self.assertIn("((SheerCloth(m.flagsMisc.x) || hairAlign) ? kFwdSunScale : 1.0)", text)  # the sun of the Legacy forward pass
+        self.assertIn("if (hairAlign) sunShadowFwd = lerp(1.0, sunShadowFwd, 0.65);", text)  # the weight of the overlay shadow on the hair
 
     def test_the_bangs_the_face_and_the_skin_keep_their_own_lighting_and_the_transfer(self):
         text = squeeze(MATERIAL)

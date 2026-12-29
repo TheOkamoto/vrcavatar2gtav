@@ -404,6 +404,10 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
 #ifdef VTOON_PARITY
     // Same up-facing hair normal bias used by Legacy MainForwardAlpha.
     bool hair = m.flagsMisc.x > 3.5 && m.flagsMisc.x < 5.5;
+    // The translucent hair (the bangs) is lit like the opaque hair beside it: the sun of the Legacy forward pass (x2.077), the ambient of the opaque overlay and the softened sun shadow with the
+    // weight 0.65 the overlay gives the hair. Without them the bangs came out much darker than the rest of the hair in the shade, a hard shadow over the face (Shinano and Mafuyu, 13h and 18h,
+    // F10 A/B of 29/12/2026: the bangs match the hair now). Found by agy.
+    const bool hairAlign = hair;
     if (hair) n = normalize(float3(n.xy,lerp(n.z,max(n.z,0.20),0.80)));
 #endif
 #ifdef VTOON_FORWARD
@@ -460,14 +464,14 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         direct = 1.0 - intWeight;
         naturalAoFwd = natRaw * natRaw;
         ambRgb = max(lerp(extAmb, intAmb, intWeight) * (artRaw * artRaw * occlusionMod) + skyAmb * (naturalAoFwd * occlusionMod), 0.001);
-        if (SheerCloth(m.flagsMisc.x)) {  // the ambient of the opaque overlay: natScale outdoors (its square indoors), no squared occlusion, no occlusion factor
+        if (SheerCloth(m.flagsMisc.x) || hairAlign) {  // the ambient of the opaque overlay: natScale outdoors (its square indoors), no squared occlusion, no occlusion factor
             naturalAoFwd = 1.0;
             ambRgb = max(lerp(extAmb, intAmb, intWeight) * (artRaw * artRaw) + skyAmb * lerp(natScale, natScale * natScale, isIndoors), 0.001);
         }
         rawAmbLum = dot(ambRgb, lumaWeights);
         float sunGate = direct * saturate(natRaw * 3.0);
         float fwdGain = (bumpiness > 0.01 && bumpiness <= 4.0) ? bumpiness : 1.0;
-        sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain * (SheerCloth(m.flagsMisc.x) ? kFwdSunScale : 1.0));
+        sunRgb = max(g9DirColour.xyz, 0.0) * (sunGate * fwdGain * ((SheerCloth(m.flagsMisc.x) || hairAlign) ? kFwdSunScale : 1.0));
 #else
         // Match Legacy combinedAmbient indoors using native outdoor flag (0 indoors, 1 outdoors/patio).
         // Remove natScale^2 crush and match VToonDeferredOverlay outdoor sun-to-sky bounce.
@@ -526,6 +530,7 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
         if (!hasRealG9Light || direct > 0.05) {
             sunShadowRaw = VToonSunShadowTranslucent(worldPos.xyz, dWorldDx, dWorldDy);
             sunShadowFwd = saturate(sunShadowRaw);
+            if (hairAlign) sunShadowFwd = lerp(1.0, sunShadowFwd, 0.65);  // the weight the opaque overlay gives the hair
         } else {
             sunShadowFwd = direct;
         }

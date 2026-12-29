@@ -844,4 +844,28 @@ ROWS = [
         'bridge.setParameter = [&runtime](const std::string& name, float value) { (void)runtime; (void)name; (void)value; };',
         True,
     ),
+    (
+        'the translucent hair is not lit like the opaque hair',
+        'o cabelo translucido nao e iluminado como o cabelo opaco',
+        'enhanced/vtoon/vtoon_material.hlsl',
+        'const bool hairAlign = hair;',
+        'const bool hairAlign = false;',
+        True,
+    ),
+    (
+        'the bangs take the sun shadow without the weight of the hair',
+        'a franja recebe a sombra do sol sem o peso do cabelo',
+        'enhanced/vtoon/vtoon_material.hlsl',
+        'if (hairAlign) sunShadowFwd = lerp(1.0, sunShadowFwd, 0.65);',
+        'if (hairAlign) sunShadowFwd = lerp(1.0, sunShadowFwd, 1.0);',
+        True,
+    ),
+    (
+        'the bangs lose the sun of the forward pass',
+        'a franja perde o sol do passe forward',
+        'enhanced/vtoon/vtoon_material.hlsl',
+        '((SheerCloth(m.flagsMisc.x) || hairAlign) ? kFwdSunScale : 1.0)',
+        '(SheerCloth(m.flagsMisc.x) ? kFwdSunScale : 1.0)',
+        True,
+    ),
 ]
