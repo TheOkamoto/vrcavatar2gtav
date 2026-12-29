@@ -419,6 +419,12 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     }
     else if (overlayProbe == 13u) shaded = (acos(saturate(dot(n, view))) / 0.7853982).xxx;  // the angle of the normal from the view ray of the pixel
     else if (overlayProbe == 12u) shaded = (((slotIdx >> 3u) & 1u) ? 1.0 : 0.03).xxx;  // bit 3 of the material slot
+    else if (overlayProbe == 17u) {
+        // a grey ramp over the screen height, written to the light buffer AFTER the exposure scale: 2^-7 at the top row to 2^6 (the clamp below) at the bottom. What the photo shows
+        // on the avatar's pixels is what the game's tone mapping makes of each value (the curve the skin and the highlights go through), read from a screenshot.
+        const float rampExposure = hasRealG9Light ? max(g9Misc[14].z, 0.001) : 1.0;
+        shaded = (exp2(lerp(-7.0, 6.0, saturate((float(px.y) + 0.5) / max(g9Misc[15].y, 1.0)))) / rampExposure).xxx;
+    }
     if (!all(isfinite(shaded))) {
 #ifdef DEF_CB_PROBE
         defCbOut.InterlockedAdd(diagBase + 80u, 1u);
@@ -480,5 +486,20 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
 
     // Match Legacy MainDeferredOverlay return scale (globalScalars3.z from misc_globals b4[14].z).
     float expScale = hasRealG9Light ? max(g9Misc[14].z, 0.001) : 1.0;
-    return float4(clamp(max(shaded * expScale, 0.0), 0.0, 64.0), 0.0);
+    float3 written = clamp(max(shaded * expScale, 0.0), 0.0, 64.0);
+    // The game tone-maps every channel on its own, and for what is written to the light buffer it does about display = 1 - exp(-kToneRate * value) (the grey ramp of overlay_probe 17,
+    // read from the photos at the airport and at the house, 13h: 0.17 fits within 0.012; the unit of the exponential is what matters, not its exact shape). A pale skin in the sun
+    // is written as 18 12 10: the peak channel is squeezed by the shoulder of the curve and the lower ones are not, so it is shown 0.95 0.85 0.79 where the Unity shows the albedo
+    // 0.96 0.63 0.50 (the belly of the Shinra: 251 208 188 in the Unity, 250 240 231 in the game). The skin keeps the colour ratios the shading gave it at the brightness the game
+    // shows for its PEAK channel, and each channel is written with the inverse of the curve for that target: the peak channel is the same value as before, the others come down to
+    // where the display puts the ratio back. Dim light is in the linear stretch of the curve, where this changes nothing. Only with the game's own light (the probe harness has none)
+    // and not with overlay_probe 18 (the old output, for the A/B).
+    if (hasRealG9Light && (isSkin || isFace) && overlayProbe != 18u) {
+        const float kToneRate = 0.17;
+        const float peak = max(max(written.r, written.g), max(written.b, 1e-4));
+        const float shown = 1.0 - exp(-kToneRate * peak);
+        const float3 want = min(shown * (written / peak), 0.995);
+        written = min(-log(1.0 - want) * (1.0 / kToneRate), 64.0);
+    }
+    return float4(written, 0.0);
 }

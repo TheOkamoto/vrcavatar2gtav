@@ -101,7 +101,7 @@ struct Opacity {
                 UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"fur", 1, ini.c_str())), 0, 8)),
                 UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"alpha_probe", 0, ini.c_str())), 0, 5)),
                 GetPrivateProfileIntW(L"Global", L"translucent_sun_shadow", 1, ini.c_str()) != 0,
-                UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"overlay_probe", 0, ini.c_str())), 0, 16))};
+                UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"overlay_probe", 0, ini.c_str())), 0, 31))};  // 5 bits (bits 24..28 of unityHair): 17 is the grey ramp
     }
 };
 } // namespace vtoon_gen9
