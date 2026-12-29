@@ -137,6 +137,23 @@ def _tex_entry(tex_envs: dict, prop_key: str):
     return (tex_path if tex_path and os.path.isfile(tex_path) else ""), entry
 
 
+def apply_gradation_map(srgb_255, gradient_row, strength: float):
+    """lilToon `lilGradationMap` (Main Gradation) on colours in sRGB 0..255: each channel looks itself up in its own channel of the gradient,
+    sampled along the middle row with bilinear filtering and clamping (texel centres at (i + 0.5) / width), and the result is mixed by `strength`."""
+    if strength <= 0.0 or gradient_row is None or len(gradient_row) == 0:
+        return srgb_255
+    width = len(gradient_row)
+    position = numpy.clip(numpy.clip(srgb_255 / 255.0, 0.0, 1.0) * width - 0.5, 0.0, width - 1.0)
+    lower = numpy.floor(position).astype(numpy.int32)
+    upper = numpy.minimum(lower + 1, width - 1)
+    weight = position - lower
+    looked_up = numpy.empty_like(position)
+    for channel in range(3):
+        column = gradient_row[:, channel].astype(numpy.float32)
+        looked_up[..., channel] = column[lower[..., channel]] * (1.0 - weight[..., channel]) + column[upper[..., channel]] * weight[..., channel]
+    return srgb_255 + (looked_up - srgb_255) * min(float(strength), 1.0)
+
+
 def layers_signature(parsed_mat: dict) -> tuple:
     """Everything the Main 2nd / 3rd bake reads from a parsed material, as a hashable value (empty when no layer is baked).
 
@@ -147,6 +164,10 @@ def layers_signature(parsed_mat: dict) -> tuple:
     colors = parsed_mat.get("colors", {}) or {}
     tex_envs = parsed_mat.get("tex_envs", {}) or {}
     parts = []
+    gradation = float(floats.get("_MainGradationStrength", 0.0))
+    if gradation > 0.0:  # Main Gradation changes the base colour too
+        gradient_path = str(((tex_envs.get("_MainGradationTex") or {}).get("path")) or "").lower()
+        parts.append(("gradation", round(gradation, 4), gradient_path))
     for layer_name in LAYER_NAMES:
         if not layer_is_bakeable(floats, layer_name):
             continue

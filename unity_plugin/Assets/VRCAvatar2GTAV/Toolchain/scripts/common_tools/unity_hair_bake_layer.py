@@ -62,6 +62,7 @@ _USED_MATERIAL_TEX_PROPS = frozenset(
         "_BaseMap",
         "_BaseColorMap",
         "_MainColorAdjustMask",
+        "_MainGradationTex",
         "_Main2ndTex",
         "_Main3rdTex",
         "_Main2ndBlendMask",
@@ -1088,6 +1089,15 @@ def composite_unity_material_textures(
     raw_main_rgb = base_arr[..., :3]
     hsvg_vec = colors.get("_MainTexHSVG", [0.0, 1.0, 1.0, 1.0])
     toned_rgb = _apply_liltoon_hsvg(raw_main_rgb, hsvg_vec, numpy_mod)
+    # lilToon Main Gradation (lilGradationMap): after the tone correction and under the same colour adjust mask
+    import vtoon_main_layers
+    gradation_entry = tex_envs.get("_MainGradationTex")
+    if float(floats.get("_MainGradationStrength", 0.0)) > 0.0 and gradation_entry and gradation_entry.get("path") and os.path.isfile(gradation_entry["path"]):
+        with pil_image.open(gradation_entry["path"]) as gradient_opened:
+            gradient_pixels = numpy_mod.array(gradient_opened.convert("RGBA"), dtype=numpy_mod.float32)
+        middle = gradient_pixels.shape[0] // 2
+        gradient_row = gradient_pixels[max(middle - 1, 0):middle + 1].mean(axis=0) if gradient_pixels.shape[0] % 2 == 0 else gradient_pixels[middle]
+        toned_rgb = vtoon_main_layers.apply_gradation_map(toned_rgb, gradient_row, float(floats["_MainGradationStrength"]))
     adj_entry = tex_envs.get("_MainColorAdjustMask")
     if adj_entry and adj_entry.get("path") and os.path.isfile(adj_entry["path"]):
         adj_img, adj_scale, adj_off = _load_slot_rgba(("_MainColorAdjustMask",), (255, 255, 255, 255))
@@ -1101,8 +1111,6 @@ def composite_unity_material_textures(
     alpha_channel = base_arr[..., 3:4]
 
     # lilToon Main Color 2nd / 3rd (decal, angle, copy/flip, mask, alpha mode) in linear space: vtoon_main_layers.py
-    import vtoon_main_layers
-
     base_lin, alpha_channel = vtoon_main_layers.bake_main_layers(base_lin, alpha_channel, mat_info, preserve_alpha, force_iris_normal_2nd)
 
     # Apply diffuse-multiply MatCap2nd (e.g. Lueur Body Pinkpresetreal warm.png / Miltina cool.png)

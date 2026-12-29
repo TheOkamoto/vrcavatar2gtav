@@ -1765,6 +1765,14 @@ CASES = [
         True,
     ),
     Case(
+        'a non-metal material may join a metal slot again (the radio and the rings of Molly turn black)',
+        'um material sem metal volta a poder entrar num slot metálico (o rádio e os anéis da Molly ficam pretos)',
+        'scripts/common_tools/vtoon_slot_variants.py',
+        '_metal_state(slot_one) == 1 and _metal_state(slot_two) == 0:',
+        'False and _metal_state(slot_one) == 1 and _metal_state(slot_two) == 0:',
+        True,
+    ),
+    Case(
         'the atlas tile key no longer carries the signature of the Main 2nd / 3rd layers',
         'a chave do quadrado do atlas deixa de levar a assinatura das camadas Main 2nd / 3rd',
         'scripts/common_tools/universal_atlas_builder.py',

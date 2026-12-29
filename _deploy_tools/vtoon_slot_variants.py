@@ -10,6 +10,7 @@ different own MatCap texture (`matcap_tex`, vtoon_matcap2nd.py) never count as i
 Generic: only the slot fields built from lilToon properties, nothing per avatar.
 """
 
+import os
 from typing import Any, Dict, List, Sequence
 
 FREE_SLOT_INDICES = tuple(range(9, 16))
@@ -46,7 +47,18 @@ _TOGGLE_MISMATCH_PENALTIES = (
 )
 
 
+# Enhanced (CS-17): metallic is what zeroes the diffuse colour in the shader (lilToon Reflection), so a non-metal material that joins a metal slot
+# turns black (the radio, the cat and the EEG sticker of Molly). One way only: a metal material that joins a plain slot merely loses its shine,
+# while pushing it into a metal slot made the tights of Wade and Maude glossier than in Unity, whose metal reflects no environment.
+_NON_METAL_IN_METAL_SLOT_PENALTY = 40.0
+
+
+def _metal_state(slot_fields: Dict[str, Any]) -> int | None:
+    return _feature_toggle_state(slot_fields, "reflection_metallic", 0.5)
+
+
 def slot_settings_distance(slot_one: Dict[str, Any], slot_two: Dict[str, Any]) -> float:
+    """`slot_one` is the slot (its owner's settings) and `slot_two` the material that would join it."""
     """Relative difference summed over the numeric slot fields (HDR colours count by ratio, not by raw size)."""
     total_dist = 0.0
     second_off = all(float(slot.get("shadow_2nd_alpha", 1.0)) <= 0.001 for slot in (slot_one, slot_two))
@@ -60,6 +72,8 @@ def slot_settings_distance(slot_one: Dict[str, Any], slot_two: Dict[str, Any]) -
         for val_one, val_two in zip(nums_one, nums_two):
             total_dist += abs(val_one - val_two) / (1.0 + max(abs(val_one), abs(val_two)))
     # Separate incompatible shader toggles when overflow merges two materials into one slot
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1" and _metal_state(slot_one) == 1 and _metal_state(slot_two) == 0:
+        total_dist += _NON_METAL_IN_METAL_SLOT_PENALTY
     for field_key, penalty, threshold in _TOGGLE_MISMATCH_PENALTIES:
         state_one = _feature_toggle_state(slot_one, field_key, threshold)
         state_two = _feature_toggle_state(slot_two, field_key, threshold)
