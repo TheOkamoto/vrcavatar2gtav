@@ -2332,4 +2332,12 @@ CASES = [
         '                pass',
         True,
     ),
+    Case(
+        'the bake of the layers goes back to _MainTex and _BaseMap only',
+        'o bake das camadas volta a usar só _MainTex e _BaseMap',
+        'scripts/common_tools/vtoon_main_layers.py',
+        '    main_entry = main_texture_entry(tex_envs)',
+        '    main_entry = tex_envs.get("_MainTex") or tex_envs.get("_BaseMap") or {}',
+        True,
+    ),
 ]

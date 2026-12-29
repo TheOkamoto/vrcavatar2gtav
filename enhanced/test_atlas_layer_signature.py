@@ -134,6 +134,10 @@ class LayerSignatureTest(unittest.TestCase):
             with patch.dict(os.environ, {"VRC2GTAV_BUILD_GEN9": "0"}):
                 tex["_MainTex"]["path"] = ""
                 self.assertEqual(layers.main_texture_entry(tex)["scale"], (9.0, 9.0))  # the Legacy: _MainTex whether it has a file or not, as it always was
+        # and the bake of the layers really asks for it (agy, round 4: the helper alone proved nothing about the bake)
+        source = (Path(layers.__file__)).read_text(encoding="utf-8")
+        bake = source[source.index("def bake_main_layers("):]
+        self.assertIn("main_entry = main_texture_entry(tex_envs)", bake[:1500])
 
 
 if __name__ == "__main__":
