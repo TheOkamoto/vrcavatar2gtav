@@ -599,7 +599,19 @@ def parse_unity_material_file(
     if render_queue < 0:
         render_queue = 3000 if alpha_mode == "transparent" else (2450 if alpha_mode == "cutout" else 2000)
 
-    return {
+    # lilToon "TwoPass" shaders draw the front faces twice (pre pass FORWARD_BACK, then FORWARD): the sheer bake of the Enhanced edition needs the pre pass settings
+    pre_pass: Optional[Dict[str, Any]] = None
+    if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+        parent_pre = parent_info.get("pre_pass") or {}
+        pre_pass = {
+            "cull": _float_prop("_PreCull", float(parent_pre.get("cull", 2.0))),
+            "cutoff": _float_prop("_PreCutoff", float(parent_pre.get("cutoff", 0.5))),
+            "out_type": _float_prop("_PreOutType", float(parent_pre.get("out_type", 0.0))),
+            "src_blend": _float_prop("_PreSrcBlend", float(parent_pre.get("src_blend", 1.0))),
+            "dst_blend": _float_prop("_PreDstBlend", float(parent_pre.get("dst_blend", 10.0))),
+            "colour": list(_color_prop("_PreColor", tuple(parent_pre.get("colour") or (1.0, 1.0, 1.0, 1.0)))),
+        }
+    material_info = {
         "name": mat_name,
         "raw_name": mat_name,
         "mat_path": str(mat_path),
@@ -629,6 +641,9 @@ def parse_unity_material_file(
         "render_queue": render_queue,
         "is_body_alpha_overlay": is_body_alpha_overlay,
     }
+    if pre_pass is not None:
+        material_info["pre_pass"] = pre_pass
+    return material_info
 
 
 def _collect_scoped_scene_mat_guids(
@@ -1105,6 +1120,12 @@ def build_universal_avatar_atlas(
                 layers_anchor = project_dir / "Assets" if (project_dir / "Assets").is_dir() else project_dir
                 dedup_key += (vtoon_main_layers.layers_signature(
                     hair_bake_layer.parse_unity_material(Path(mat_info["mat_path"]), unity_assets_root=layers_anchor)),)
+            if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+                import blender_sheer_garment_layer
+
+                two_pass_cutoff = blender_sheer_garment_layer.two_pass_cutoff(mat_info)
+                if two_pass_cutoff is not None:  # a fabric the shader draws twice must not share a tile with one it draws once
+                    dedup_key += ("two_pass", two_pass_cutoff)
             resolved_main_tex = main_tex
         else:
             dedup_key = ("__solid_color__", tint_rgb, alpha_sig, raw_mat_path)
@@ -1134,6 +1155,8 @@ def build_universal_avatar_atlas(
                     "cull_mode": mat_info.get("cull_mode", 2.0),
                     "cutoff": mat_info.get("cutoff", 0.5),
                     "mat_path": mat_info.get("mat_path", ""),
+                    "shader_guid": mat_info.get("shader_guid", ""),
+                    "pre_pass": mat_info.get("pre_pass"),
                     "materials": [mat_name],
                 }
             )
@@ -1371,6 +1394,9 @@ def build_universal_avatar_atlas(
             "cutoff": float(entry_data.get("cutoff", 0.5)),
             "mat_path": entry_data.get("mat_path", ""),
         }
+        if entry_data.get("pre_pass") is not None:  # only the Enhanced builder reads the pre pass of the material (VRC2GTAV_BUILD_GEN9)
+            region_spec["shader_guid"] = str(entry_data.get("shader_guid", ""))
+            region_spec["pre_pass"] = entry_data["pre_pass"]
         if entry_data["main_tex"] != "__SOLID_COLOR__":
             tex_stem_low = Path(entry_data["main_tex"]).stem.lower()
             uv_regions_by_tex_stem[tex_stem_low] = region_spec

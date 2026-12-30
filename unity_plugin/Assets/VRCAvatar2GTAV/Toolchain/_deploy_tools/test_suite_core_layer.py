@@ -1079,6 +1079,7 @@ def test_code_quality_and_mirror_sync() -> bool:
         (common_dir / "unity_hair_helper.py", deploy_dir / "unity_hair_helper.py"),
         (common_dir / "blender_hair_helper.py", deploy_dir / "blender_hair_helper.py"),
         (common_dir / "blender_alpha_seam_layer.py", deploy_dir / "blender_alpha_seam_layer.py"),
+        (common_dir / "blender_sheer_garment_layer.py", deploy_dir / "blender_sheer_garment_layer.py"),
         (common_dir / "outline_hull_layer.py", deploy_dir / "outline_hull_layer.py"),
         (common_dir / "blendshape_helper.py", deploy_dir / "blendshape_helper.py"),
         (common_dir / "texture_calibration_helper.py", deploy_dir / "texture_calibration_helper.py"),

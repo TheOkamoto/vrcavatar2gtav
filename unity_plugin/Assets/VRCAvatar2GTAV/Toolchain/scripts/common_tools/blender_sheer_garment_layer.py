@@ -72,6 +72,13 @@ def find_soft_sheer_slots(
 
 # Texels at or above this alpha are drawn as they are (3% see-through does not show).
 SEE_THROUGH_MAX_ALPHA = 0.97
+# The Lite twotrans shaders (ltsl, with and without outline): both of their passes clip with _Cutoff (lil_pass_forward_lite.hlsl), the pre pass ignores _PreColor and _PreCutoff
+TWO_PASS_LITE_SHADER_GUIDS = frozenset({"82226adb1a0b8c4418f574cfdcf523da", "62df797f407281640a224388953448cc"})
+# lilToon shaders that draw the front faces twice (the pre pass FORWARD_BACK, then FORWARD): lts, ltsl and lts_tess "twotrans", with and without outline
+TWO_PASS_SHADER_GUIDS = frozenset({
+    "6a77405f7dfdc1447af58854c7f43f39", "9cf054060007d784394b8b0bb703e441",
+    "7e398ea50f9b70045b1774e05b46a39f", "7e61dbad981ad4f43a03722155db1c6a",
+}) | TWO_PASS_LITE_SHADER_GUIDS
 # How far under the fabric (metres) to look for the surface that shows through it.
 SEE_THROUGH_DEPTH_M = 0.12
 # The ray starts this far under the fabric so it does not hit the garment itself.
@@ -96,12 +103,54 @@ def _linear_to_srgb(lin_arr: Any) -> Any:
     return numpy_mod.where(lin_arr <= 0.0031308, lin_arr * 12.92, 1.055 * lin_arr ** (1.0 / 2.4) - 0.055)
 
 
+def two_pass_cutoff(region: Optional[Dict[str, Any]]) -> Optional[float]:
+    """The alpha from which a slot's lilToon material blends its front faces twice with the same colour, None for every other material.
+
+    The pre pass keeps the texels with alpha >= _PreCutoff and the main pass the ones with alpha >= _Cutoff, so the layer under a sheer fabric shows
+    through (1 - alpha) ** 2 only where both keep the texel (from the higher cutoff up), not (1 - alpha). The Lite shaders clip both passes with _Cutoff.
+    Needs `shader_guid`, `cutoff` and `pre_pass` of the atlas region (`pre_pass` is only written by the Enhanced builder).
+    """
+    if not region or str(region.get("shader_guid", "")).lower() not in TWO_PASS_SHADER_GUIDS:
+        return None
+    pre_pass = region.get("pre_pass")
+    if not isinstance(pre_pass, dict):
+        return None
+    front_twice = pre_pass.get("cull") != 1.0 and region.get("cull_mode", 2.0) != 1.0  # 1 = the front faces are culled
+    normal_blend = pre_pass.get("src_blend") == 1.0 and pre_pass.get("dst_blend") == 10.0
+    if not front_twice or not normal_blend:
+        return None
+    main_cutoff = float(region.get("cutoff", 0.5))
+    if str(region.get("shader_guid", "")).lower() in TWO_PASS_LITE_SHADER_GUIDS:
+        return main_cutoff
+    pre_colour = pre_pass.get("colour") or (1.0, 1.0, 1.0, 1.0)
+    if pre_pass.get("out_type") != 0.0 or any(abs(float(item) - 1.0) > 0.001 for item in pre_colour):
+        return None
+    return max(float(pre_pass.get("cutoff", 0.5)), main_cutoff)
+
+
+def two_pass_alpha(texel_alpha: Any, texel_slots: Any, pre_cutoffs: Dict[int, float]) -> Any:
+    """The alpha that a fabric drawn twice leaves over what lies under it: 1 - (1 - alpha) ** 2 where the pre pass keeps the texel.
+
+    `texel_alpha` is a (texels, 1) float array, `texel_slots` the slot of every texel. Under the cutoff of its slot one pass clips the texel, so
+    the fabric is blended once and the alpha stays; a slot that is not in `pre_cutoffs` is drawn once.
+    """
+    import numpy as numpy_mod
+
+    cutoff_arr = numpy_mod.array([pre_cutoffs.get(int(item), 2.0) for item in texel_slots], dtype=numpy_mod.float32)[:, None]  # 2.0 = one pass only
+    return numpy_mod.where(texel_alpha >= cutoff_arr, 1.0 - (1.0 - texel_alpha) ** 2, texel_alpha)
+
+
 def bake_see_through(
-    mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int], slot_queues: Optional[Dict[int, int]] = None
+    mesh_obj: Any,
+    atlas_image: Any,
+    sheer_slots: Sequence[int],
+    slot_queues: Optional[Dict[int, int]] = None,
+    pre_cutoffs: Optional[Dict[int, float]] = None,
 ) -> Tuple[int, Set[int]]:
     """Bake every sheer slot (see `_bake_group`), the ones with the lower render queue first so that a sheer layer sees the baked layer under it.
 
     `slot_queues` maps a slot to the Unity render queue of its material. Without it (or with one queue) all slots are one group, as before.
+    `pre_cutoffs` maps a slot whose material draws its front faces twice (`two_pass_cutoff`) to the alpha from which it does; without it every slot is mixed once, as before.
     A slot that could not be baked stays out of the surfaces the layers above look at, as before.
     """
     slots = sorted({int(slot_idx) for slot_idx in sheer_slots})
@@ -115,13 +164,22 @@ def bake_see_through(
     baked_slots: Set[int] = set()
     for queue_value in sorted({queue_of(slot_idx) for slot_idx in slots}):
         group = [slot_idx for slot_idx in slots if queue_of(slot_idx) == queue_value]
-        texels, group_baked = _bake_group(mesh_obj, atlas_image, group, set(slots) - baked_slots)
+        if pre_cutoffs:
+            texels, group_baked = _bake_group(mesh_obj, atlas_image, group, set(slots) - baked_slots, pre_cutoffs)
+        else:
+            texels, group_baked = _bake_group(mesh_obj, atlas_image, group, set(slots) - baked_slots)
         total_texels += texels
         baked_slots |= group_baked
     return total_texels, baked_slots
 
 
-def _bake_group(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int], unbaked_sheer_slots: Set[int]) -> Tuple[int, Set[int]]:
+def _bake_group(
+    mesh_obj: Any,
+    atlas_image: Any,
+    sheer_slots: Sequence[int],
+    unbaked_sheer_slots: Set[int],
+    pre_cutoffs: Optional[Dict[int, float]] = None,
+) -> Tuple[int, Set[int]]:
     """Mix what lies under each translucent texel of the sheer slots into its colour and make it opaque.
 
     `unbaked_sheer_slots` are the sheer slots (these ones and the others) that no bake made opaque yet: their triangles are neither a surface
@@ -250,6 +308,8 @@ def _bake_group(mesh_obj: Any, atlas_image: Any, sheer_slots: Sequence[int], unb
         under_arr = numpy_mod.array([colour_item for colour_item in under_colours if colour_item is not None], dtype=numpy_mod.float32)
         sel_rows, sel_cols = row_idx[has_under], col_idx[has_under]
         texel_alpha = pixel_arr[sel_rows, sel_cols, 3:4]
+        if pre_cutoffs:
+            texel_alpha = two_pass_alpha(texel_alpha, slot_idx_arr[keep_mask][has_under], pre_cutoffs)
         # blend in linear light like Unity's linear colour space; the atlas pixels are sRGB-encoded
         fabric_lin = _srgb_to_linear(pixel_arr[sel_rows, sel_cols, :3])
         mixed_lin = fabric_lin * texel_alpha + _srgb_to_linear(under_arr) * (1.0 - texel_alpha)

@@ -1854,7 +1854,16 @@ def apply_atlas_uv_and_alpha_routing(
             )
         )
         sheer_queues = {sheer_slot: _render_queue_of(slot_regions.get(sheer_slot)) for sheer_slot in sheer_slots}
-        baked_texels, baked_slots = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots, slot_queues=sheer_queues)
+        pre_cutoffs: Dict[int, float] = {}
+        if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
+            for sheer_slot in sheer_slots:
+                pre_cutoff = blender_sheer_garment_layer.two_pass_cutoff(slot_regions.get(sheer_slot))
+                if pre_cutoff is not None:
+                    pre_cutoffs[sheer_slot] = pre_cutoff
+        if pre_cutoffs:
+            baked_texels, baked_slots = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots, slot_queues=sheer_queues, pre_cutoffs=pre_cutoffs)
+        else:
+            baked_texels, baked_slots = blender_sheer_garment_layer.bake_see_through(joined_mesh_obj, atlas_img, sheer_slots, slot_queues=sheer_queues)
         if baked_slots:
             atlas_img.save()
             cached_alpha_grid, _atlas_width, _atlas_height = extract_atlas_alpha_grid(atlas_img)
@@ -1863,6 +1872,8 @@ def apply_atlas_uv_and_alpha_routing(
             sheer_mat = Path(str(slot_regions.get(sheer_slot, {}).get("mat_path", "") or "")).stem
             if sheer_slot in baked_slots:
                 alpha_thresholds[sheer_slot] = 0.0
+                if sheer_slot in pre_cutoffs:
+                    print(f"[VToon] Sheer slot {sheer_slot} is drawn twice by its lilToon shader (TwoPass, from alpha {pre_cutoffs[sheer_slot]:g} up): the bake mixed the fabric twice.", flush=True)
                 print(f"[VToon] Sheer garment '{sheer_mat or sheer_slot}' stays in the opaque pass (see-through baked, no ped_alpha split).", flush=True)
             else:
                 print(f"[VToon] Sheer garment '{sheer_mat or sheer_slot}' hangs loose, keeps the ped_alpha split.", flush=True)
