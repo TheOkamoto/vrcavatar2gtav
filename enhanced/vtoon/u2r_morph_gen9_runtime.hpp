@@ -149,7 +149,9 @@ public:
         }
         // A present callback that is registered but never called leaves the meshes unposed (they come without the baked pose): so the runtime watches it. When the
         // script has published a couple of seconds' worth of frames and OnPresent has not run once, the script thread takes over, as the first version did.
-        if (presentDriven_.load()) {
+        // The attempt to attach the hook of Present may take long (the gate of Streamline waits 1.5 s, 10 s, 60 s, or has no limit): while it is pending the script frames are not counted (audit 68 round 2)
+        const std::atomic<bool>* const attachDone = presentAttachDone_.load(std::memory_order_acquire);
+        if (presentDriven_.load() && (!attachDone || attachDone->load(std::memory_order_acquire))) {
             ++published_;
             if (presentCalls_.load() == 0 && published_ >= 240) {
                 presentDriven_.store(false);
@@ -159,6 +161,7 @@ public:
         if (!presentDriven_.load()) OnPresent();
     }
     void SetPresentDriven(bool driven) { presentDriven_.store(driven); }
+    void WatchPresentAttach(const std::atomic<bool>* done) { presentAttachDone_.store(done, std::memory_order_release); }  // true when the attempt to attach the present hook is over
     // From the hook of ExecuteCommandLists, once per pair (thread, queue): who submits work where.
     void NoteExecute(ID3D12CommandQueue* queue, unsigned long thread, bool presentThread, D3D12_COMMAND_LIST_TYPE type) {
         Say("m2: lists are executed by thread %lu on queue %p (type %d)%s", thread, static_cast<void*>(queue), static_cast<int>(type), presentThread ? ", the thread that presents the game window" : "");
@@ -412,6 +415,8 @@ public:
             announce = slot.saidAddress != address || slot.saidBound != bound;
             slot.saidAddress = address;
             slot.saidBound = bound;
+            if (announce && slot.saidCount >= kMaxSaidPerMesh) announce = false;  // the log opens a file for each line, on the thread that draws, on a disk that may be slow
+            else if (announce) ++slot.saidCount;
         }
         if (!bound && announce) {
             Say("m2: %s mesh %u/%u/%u is at 0x%llX, in no buffer the plugin knows: it is not written", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes,
@@ -731,6 +736,7 @@ private:
         resource->AddRef();
         return resource->Release() == 1u;
     }
+    static constexpr uint32_t kMaxSaidPerMesh = 8;  // lines about the same mesh in the log of the session
     struct Slot {
         size_t avatar{}, mesh{};
         bool usable = false;
@@ -740,6 +746,7 @@ private:
         uint32_t rangeBytes = 0;            // the bytes the mesh occupies in the pool (the key's third number)
         bool saidBound = false;             // ... and whether it was said as bound or as unknown
         uint64_t saidAddress = 0;           // the address the log last said for this mesh (under poolMutex_): one line per address, not one per return
+        uint32_t saidCount = 0;             // how many lines the log said about this mesh (under poolMutex_): a mesh that alternates between addresses wrote 41 thousand lines in 6 minutes (29/12/2026)
         std::atomic<uint64_t> generation{0};
         std::atomic<uint8_t> resync{0};
         u2r_pool_writer::Target target{};
@@ -980,6 +987,7 @@ private:
     Shot shot_, local_;
     uint64_t seenVersion_ = 0;
     std::atomic<bool> presentDriven_{false};
+    std::atomic<const std::atomic<bool>*> presentAttachDone_{nullptr};
     std::atomic<uint64_t> presentHookCalls_{0}, presentHookSkipped_{0};
     long long lastHookQpc_ = 0;
     uint64_t published_ = 0;

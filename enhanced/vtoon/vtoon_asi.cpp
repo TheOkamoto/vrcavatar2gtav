@@ -481,14 +481,14 @@ DWORD WINAPI RunBody(void* module) {
             }
         }
         // The callbacks of the particles and of the wheel are published BEFORE the hook of Present goes in: a failure that turns the overlay off must not be undone by a later configuration (audit 68: Codex 6)
-        if (particlesWanted && vtoon_live::g_m2) {
+        if (particlesWanted && vtoon_live::g_m2 && device && hooksIn) {
             // the sprites are drawn by the hook of Present that the M2 attaches: only with it there the simulation (and its natives) runs
             u2r_particle12::g_failureSink.store(&ParticleFailure, std::memory_order_release);  // the sink before the source: a failure of the first frame finds it
             u2r_particle12::g_frameSource.store(&ParticleFrameSource, std::memory_order_release);
             vtoon_live::g_overlayPresent.store(&OnOverlayPresent, std::memory_order_release);
             vtoon_u2r_host::g_particlesOn.store(true);
         } else if (particlesWanted) {
-            std::fprintf(log, "u2r_particles: no M2 to draw the sprites (m2_morph=0, or no avatar with a morph file): the particles are off\n");
+            std::fprintf(log, "u2r_particles: no M2 or no hook of Present to draw the sprites (m2_morph=0, no avatar with a morph file, or the hooks did not go in): the particles are off\n");
         }
         if (vtoon_u2r_host::g_menuOn.load() && !vtoon_live::g_m2) {
             // the wheel is drawn in the hook of Present that the M2 attaches: without it F7 would open an invisible wheel (slow motion, controls taken). The script of the test
@@ -499,12 +499,12 @@ DWORD WINAPI RunBody(void* module) {
         }
         if (vtoon_live::g_m2 && device && hooksIn) {
             // The queue and the present of the M2 go in now (the pool hook has been in since the start), and the buffers the game created while the files were read go to the runtime
+            // The script thread publishes into the runtime from the moment the frame hook is set, and the watchdog of the runtime counts those publishes against the presents of the hook of Present:
+            // while the attach of that hook is pending (Streamline: 1.5 s, 10 s, 60 s or no limit) the frames are not counted (audit 68, Opus 2 and 4, Codex 2)
+            m2Runtime.WatchPresentAttach(&vtoon_live::m2PresentAttachDone);
             vtoon_live::StartM2(device.Get());
             const vtoon_live::EarlyPoolReport pools = vtoon_live::HandOverEarlyPools();
-            std::fprintf(log, "m2_morph: pools of the game kept while the files were read: %u kept, %u handed over to the runtime, %u already released by the game\n", pools.kept, pools.handed, pools.dropped);
-            // The script thread publishes into the runtime from the moment the frame hook is set, and the runtime's watchdog counts those publishes against the presents the hook of Present reports: with
-            // Streamline loaded the attach of that hook waits (1.5 s and up to about 10 s), so the publishing starts only after the attempt is over (audit 68: Opus 2)
-            for (int waited = 0; waited < 300 && !vtoon_live::m2PresentAttachDone.load(std::memory_order_acquire); ++waited) Sleep(100);
+            std::fprintf(log, "m2_morph: pools of the game kept while the files were read: %u kept, %u handed over to the runtime, %u let go (released by the game, over the limit, or not wanted)\n", pools.kept, pools.handed, pools.dropped);
         }
         if (vtoon_live::g_m2) {
             vtoon_u2r_host::g_frameHook = [](const std::string& ped, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives) { (void)seconds; m2Runtime.Publish(ped, values, natives); };
@@ -652,6 +652,7 @@ DWORD WINAPI Run(void* module) {
     } catch (...) {
         vtoon_live::enabled.store(false);  // an exception after the hooks went in (an allocation that fails while the files are read): the hooks do nothing and the pool hook lets go of what it kept
         vtoon_live::CloseEarlyPools();
+        if (vtoon_live::g_m2) vtoon_live::g_m2->DisableInjection("m2: an exception stopped the start of the plugin: injection stopped");  // and the runtime already published writes nothing
         return 0;
     }
 }

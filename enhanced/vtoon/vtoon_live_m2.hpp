@@ -23,7 +23,11 @@ inline bool EarlyPoolOnlyOurs(ID3D12Resource* resource) {
     return resource->Release() == 1;
 }
 inline void RecordEarlyPool(ID3D12Device* device, void* created, uint64_t width) {
-    if (device != m2EarlyDevice.load(std::memory_order_acquire) || width < (4ull << 20) || width > (512ull << 20)) return;  // the same window the runtime keeps (OnResource)
+    if (width < (4ull << 20) || width > (512ull << 20)) return;  // the same window the runtime keeps (OnResource)
+    // The collection is closed (m2EarlyDevice is null) after g_m2 was published, so whoever read a null g_m2 before and arrives here late still reaches the runtime (audit 68 round 2: Opus 3)
+    ID3D12Device* const early = m2EarlyDevice.load(std::memory_order_acquire);
+    if (early && device != early) return;
+    if (!early && !(g_m2 && g_m2->MatchesDevice(device))) return;
     ID3D12Resource* resource{};
     if (FAILED(static_cast<IUnknown*>(created)->QueryInterface(IID_PPV_ARGS(&resource))) || !resource) return;
     Microsoft::WRL::ComPtr<ID3D12Resource> hold;

@@ -169,12 +169,16 @@ class AuditSixtyEightTest(unittest.TestCase):
         self.assertIn("Start(device.Get(), true, true)) {\n        hooksIn = true;", BODY.replace("\r\n", "\n"))
         self.assertIn("if (vtoon_live::g_m2 && device && hooksIn) {", BODY)
 
-    def test_the_frame_hook_is_set_after_the_present_attach_attempt(self):
+    def test_the_frame_hook_is_set_after_the_hooks_and_the_watchdog_ignores_the_pending_attach(self):
         wiring = BODY[BODY.index("auto wireM2 = [&]() {"):]
         self.assertEqual(1, wiring.count("vtoon_u2r_host::g_frameHook = "))
-        self.assertLess(wiring.index("vtoon_live::StartM2(device.Get());"), wiring.index("m2PresentAttachDone.load(std::memory_order_acquire)"))
-        self.assertLess(wiring.index("m2PresentAttachDone.load(std::memory_order_acquire)"), wiring.index("vtoon_u2r_host::g_frameHook = "))
-        self.assertLess(wiring.index("m2PresentAttachDone.load(std::memory_order_acquire)"), wiring.index("vtoon_live::g_m2Ready.store(true, std::memory_order_release);"))
+        self.assertLess(wiring.index("m2Runtime.WatchPresentAttach(&vtoon_live::m2PresentAttachDone);"), wiring.index("vtoon_live::StartM2(device.Get());"))
+        self.assertLess(wiring.index("vtoon_live::StartM2(device.Get());"), wiring.index("vtoon_u2r_host::g_frameHook = "))
+        self.assertLess(wiring.index("vtoon_live::StartM2(device.Get());"), wiring.index("vtoon_live::g_m2Ready.store(true, std::memory_order_release);"))
+        self.assertNotIn("Sleep(100)", wiring)  # no fixed wait on the init thread: the runtime does not count the frames while the attach is pending
+        runtime = (VTOON / "u2r_morph_gen9_runtime.hpp").read_text(encoding="utf-8")
+        self.assertIn("void WatchPresentAttach(const std::atomic<bool>* done) { presentAttachDone_.store(done, std::memory_order_release); }", runtime)
+        self.assertIn("if (presentDriven_.load() && (!attachDone || attachDone->load(std::memory_order_acquire))) {", runtime)
 
     def test_the_runtime_is_configured_before_publication(self):
         wiring = BODY[BODY.index("auto wireM2 = [&]() {"):]
@@ -222,6 +226,46 @@ class AuditSixtyEightTest(unittest.TestCase):
         record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("struct EarlyPoolReport {")]
         self.assertIn("if (!forward) {", record)
         self.assertIn("if (m2EarlyPools.size() >= kM2EarlyMax) {", record)
+
+
+class StrongerGuardsTest(unittest.TestCase):
+    """The mutations the auditors showed to pass (audit 68 round 2: Opus 2): the exact text of the lines that carry the logic."""
+
+    def test_the_start_names_the_device_the_collection_waits_for(self):
+        self.assertIn("m2EarlyDevice.store(device, std::memory_order_release);", LIVE)
+
+    def test_buffers_are_only_ours_when_one_reference_is_left_and_the_window_is_the_runtime_one(self):
+        self.assertIn("resource->AddRef();\n    return resource->Release() == 1;", LIVE_M2)
+        record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("struct EarlyPoolReport {")]
+        self.assertIn("if (width < (4ull << 20) || width > (512ull << 20)) return;", record)
+        self.assertIn("if (early && device != early) return;", record)
+        self.assertIn("if (!early && !(g_m2 && g_m2->MatchesDevice(device))) return;", record)
+
+    def test_the_direct_hand_over_of_late_buffers_runs_outside_the_lock(self):
+        record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("struct EarlyPoolReport {")]
+        self.assertLess(record.index("// handed over in the meantime: straight to the runtime, outside the lock"), record.index("if (forward && g_m2 && g_m2->MatchesDevice(device)) g_m2->OnResource(resource, width"))
+        self.assertIn("std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> released;  // declared before the lock", record)
+
+    def test_the_hand_over_gives_the_runtime_custom_heap_buffers_and_the_close_only_drops_them(self):
+        take = LIVE_M2[LIVE_M2.index("inline EarlyPoolReport TakeEarlyPools(bool hand) {"):LIVE_M2.index("inline EarlyPoolReport HandOverEarlyPools()")]
+        self.assertIn("entry.second, static_cast<UINT>(D3D12_HEAP_TYPE_CUSTOM));", take)
+        self.assertIn("inline void CloseEarlyPools() { (void)TakeEarlyPools(false); }", LIVE_M2)
+
+    def test_the_particles_and_the_hooks_of_the_m2_need_the_hooks_that_went_in(self):
+        wiring = BODY[BODY.index("auto wireM2 = [&]() {"):]
+        self.assertIn("if (particlesWanted && vtoon_live::g_m2 && device && hooksIn) {", wiring)
+        thrown = BODY[BODY.index("DWORD WINAPI Run(void* module) {"):]
+        self.assertIn('vtoon_live::g_m2->DisableInjection("m2: an exception stopped the start of the plugin: injection stopped");', thrown)
+
+    def test_both_reads_of_the_runtime_pointer_are_acquire_and_the_fur_condition_starts_as_before(self):
+        self.assertEqual(2, LIVE.count("return value.load(std::memory_order_acquire);"))
+        self.assertIn("if (!entry.extended || p.lossy || (vtoon_gen9::g_assetsReady", FUR)
+
+    def test_the_log_of_the_morph_runtime_says_few_lines_about_each_mesh(self):
+        runtime = (VTOON / "u2r_morph_gen9_runtime.hpp").read_text(encoding="utf-8")
+        self.assertIn("static constexpr uint32_t kMaxSaidPerMesh = 8;", runtime)
+        self.assertIn("if (announce && slot.saidCount >= kMaxSaidPerMesh) announce = false;", runtime)
+        self.assertIn("else if (announce) ++slot.saidCount;", runtime)
 
 
 if __name__ == "__main__":
