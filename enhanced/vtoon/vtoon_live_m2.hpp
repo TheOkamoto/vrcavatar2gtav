@@ -107,7 +107,10 @@ inline HRESULT STDMETHODCALLTYPE M2Committed(ID3D12Device* device, const D3D12_H
     if (m2->MatchesDevice(device)) {  // SetDevice ran before this hook was attached: no other global is read
         ID3D12Resource* resource{};
         if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&resource))) && resource) {
-            m2->OnResource(resource, desc->Width, static_cast<UINT>(props->Type));
+            try {
+                m2->OnResource(resource, desc->Width, static_cast<UINT>(props->Type));
+            } catch (...) {  // same rule as the collection above: nothing crosses into the call of the game (audit 68 round 3: agy 2)
+            }
             resource->Release();
         }
     }

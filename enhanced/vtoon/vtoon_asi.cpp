@@ -654,6 +654,7 @@ DWORD WINAPI Run(void* module) {
         vtoon_live::CloseEarlyPools();
         if (vtoon_live::g_m2) vtoon_live::g_m2->DisableInjection("m2: an exception stopped the start of the plugin: injection stopped");  // and the runtime already published writes nothing
         vtoon_u2r_host::g_particlesOn.store(false);  // the sprites have no present hook to draw them any more
+        vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);  // and nothing is drawn over the game any more (agy 4)
         OutputDebugStringA("VToonTrace: an exception stopped the start of the plugin: the hooks are inert (see VToonTrace_u2r.log if the M2 was published)\n");
         return 0;
     }

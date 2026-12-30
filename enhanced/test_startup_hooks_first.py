@@ -308,6 +308,19 @@ class StrongerGuardsTest(unittest.TestCase):
         hook = hook[:hook.index("return hr;\n}")]
         self.assertRegex(hook, r"try \{\s*RecordEarlyPool\(device, \*result, desc->Width\);\s*\} catch \(\.\.\.\) \{")
 
+    def test_the_last_guards_of_the_pool_collection_and_of_the_catch_are_whole(self):
+        record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("struct EarlyPoolReport {")]
+        self.assertIn("hold.Attach(resource);", record)
+        self.assertIn("if (forward && g_m2 && g_m2->MatchesDevice(device)) g_m2->OnResource(resource, width, static_cast<UINT>(D3D12_HEAP_TYPE_CUSTOM));", record)
+        hook = LIVE_M2[LIVE_M2.index("inline HRESULT STDMETHODCALLTYPE M2Committed("):]
+        hook = hook[:hook.index("return hr;\n}")]
+        self.assertRegex(hook, r"try \{\s*m2->OnResource\(resource, desc->Width, static_cast<UINT>\(props->Type\)\);\s*\} catch \(\.\.\.\) \{")
+        runtime = (VTOON / "u2r_morph_gen9_runtime.hpp").read_text(encoding="utf-8")
+        self.assertIn("const std::atomic<bool>* const attachDone = presentAttachDone_.load(std::memory_order_acquire);", runtime)
+        thrown = BODY[BODY.index("DWORD WINAPI Run(void* module) {"):]
+        self.assertIn("if (vtoon_live::g_m2) vtoon_live::g_m2->DisableInjection(", thrown)
+        self.assertIn("vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);", thrown)
+
 
 if __name__ == "__main__":
     unittest.main()
