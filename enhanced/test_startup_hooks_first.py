@@ -329,7 +329,7 @@ class StrongerGuardsTest(unittest.TestCase):
 
     def test_the_cpp_scenarios_start_the_clock_of_the_presents_before_they_draw(self):
         writer = (VTOON / "u2r_pool_writer_safety_test.cpp").read_text(encoding="utf-8")
-        self.assertEqual(2, writer.count("// the clock of the presents starts first: a draw before the first present binds nothing (audit 68 round 4)"))
+        self.assertEqual(2, writer.count("runtime.OnPresent();  // the clock of the presents starts first: a draw before the first present binds nothing (audit 68 round 4)\n            runtime.OnDraw("))
         morph = (VTOON / "u2r_morph_runtime_test.cpp").read_text(encoding="utf-8")
         self.assertEqual(1, morph.count("twins.OnPresent();  // the clock of the presents starts first"))
 
