@@ -16,31 +16,76 @@ inline std::mutex m2EarlyMutex;
 inline bool m2EarlyOpen = false;  // under m2EarlyMutex: the pools are still being kept (the runtime is not there yet)
 inline std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12Resource>, uint64_t>> m2EarlyPools;
 inline constexpr size_t kM2EarlyMax = 32;
+inline std::atomic<unsigned> m2EarlyKept{0}, m2EarlyDropped{0};  // for the log: how many pools were kept, and how many were let go before the hand-over
+// True when only the list holds the buffer: the game let go of it, keeping it would keep the video memory (the same test the runtime uses to prune its own pools)
+inline bool EarlyPoolOnlyOurs(ID3D12Resource* resource) {
+    resource->AddRef();
+    return resource->Release() == 1;
+}
 inline void RecordEarlyPool(ID3D12Device* device, void* created, uint64_t width) {
     if (device != m2EarlyDevice.load(std::memory_order_acquire) || width < (4ull << 20) || width > (512ull << 20)) return;  // the same window the runtime keeps (OnResource)
     ID3D12Resource* resource{};
     if (FAILED(static_cast<IUnknown*>(created)->QueryInterface(IID_PPV_ARGS(&resource))) || !resource) return;
     Microsoft::WRL::ComPtr<ID3D12Resource> hold;
     hold.Attach(resource);  // the reference QueryInterface gave is the one kept
-    std::lock_guard<std::mutex> lock(m2EarlyMutex);
-    if (!m2EarlyOpen) {  // handed over in the meantime: straight to the runtime
-        if (g_m2 && g_m2->MatchesDevice(device)) g_m2->OnResource(resource, width, static_cast<UINT>(D3D12_HEAP_TYPE_CUSTOM));
-        return;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> released;  // declared before the lock: let go after it (a Release can run the game's destructor)
+    bool forward = false;
+    {
+        std::lock_guard<std::mutex> lock(m2EarlyMutex);
+        forward = !m2EarlyOpen;
+        if (!forward) {
+            for (size_t index = 0; index < m2EarlyPools.size();) {
+                if (EarlyPoolOnlyOurs(m2EarlyPools[index].first.Get())) {  // the buffers the game already released go first: the oldest LIVE one is never the victim of the limit (audit 68: Opus 4)
+                    released.push_back(std::move(m2EarlyPools[index].first));
+                    m2EarlyPools.erase(m2EarlyPools.begin() + static_cast<ptrdiff_t>(index));
+                    m2EarlyDropped.fetch_add(1u, std::memory_order_relaxed);
+                } else {
+                    ++index;
+                }
+            }
+            if (m2EarlyPools.size() >= kM2EarlyMax) {
+                released.push_back(std::move(m2EarlyPools.front().first));
+                m2EarlyPools.erase(m2EarlyPools.begin());
+                m2EarlyDropped.fetch_add(1u, std::memory_order_relaxed);
+            }
+            m2EarlyPools.emplace_back(std::move(hold), width);
+            m2EarlyKept.fetch_add(1u, std::memory_order_relaxed);
+        }
     }
-    if (m2EarlyPools.size() >= kM2EarlyMax) m2EarlyPools.erase(m2EarlyPools.begin());
-    m2EarlyPools.emplace_back(std::move(hold), width);
+    // handed over in the meantime: straight to the runtime, outside the lock (OnResource takes locks of its own)
+    if (forward && g_m2 && g_m2->MatchesDevice(device)) g_m2->OnResource(resource, width, static_cast<UINT>(D3D12_HEAP_TYPE_CUSTOM));
 }
-// After g_m2 is set: what the game created while the M2 loaded goes to the runtime, oldest first.
-inline void HandOverEarlyPools() {
+struct EarlyPoolReport {
+    unsigned kept = 0, handed = 0, dropped = 0;
+};
+// Closes the collection. hand = true gives the buffers that are still alive to the runtime (g_m2 set, oldest first); otherwise they are only let go. Our reference of each one is dropped as soon as
+// the runtime has its own, so the pruning of OnResource still sees which pools the game released.
+inline EarlyPoolReport TakeEarlyPools(bool hand) {
     std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12Resource>, uint64_t>> moved;
+    EarlyPoolReport report;
     {
         std::lock_guard<std::mutex> lock(m2EarlyMutex);
         m2EarlyOpen = false;
         moved.swap(m2EarlyPools);
     }
-    if (!g_m2) return;
-    for (auto& entry : moved) g_m2->OnResource(entry.first.Get(), entry.second, static_cast<UINT>(D3D12_HEAP_TYPE_CUSTOM));
+    m2EarlyDevice.store(nullptr, std::memory_order_release);  // the hook leaves at its first test from now on (no QueryInterface, no lock); the runtime takes what the game creates
+    report.kept = m2EarlyKept.exchange(0u, std::memory_order_relaxed);
+    report.dropped = m2EarlyDropped.exchange(0u, std::memory_order_relaxed);
+    for (auto& entry : moved) {
+        if (hand && g_m2 && !EarlyPoolOnlyOurs(entry.first.Get())) {
+            g_m2->OnResource(entry.first.Get(), entry.second, static_cast<UINT>(D3D12_HEAP_TYPE_CUSTOM));
+            ++report.handed;
+        } else {
+            ++report.dropped;
+        }
+        entry.first.Reset();
+    }
+    return report;
 }
+// After g_m2 is set: what the game created while the M2 loaded goes to the runtime.
+inline EarlyPoolReport HandOverEarlyPools() { return TakeEarlyPools(true); }
+// Every way out that leaves the M2 unwired (no avatar, a refused file, an exception) must call this: the pool hook would keep up to 32 buffers of the game for the whole session otherwise.
+inline void CloseEarlyPools() { (void)TakeEarlyPools(false); }
 inline HRESULT STDMETHODCALLTYPE M2Committed(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                              D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) {
     const HRESULT hr = originalM2Committed(device, props, flags, desc, state, clear, riid, result);

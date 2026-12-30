@@ -16,6 +16,7 @@ LIVE = (VTOON / "vtoon_live.hpp").read_text(encoding="utf-8")
 LIVE_M2 = (VTOON / "vtoon_live_m2.hpp").read_text(encoding="utf-8")
 DEFERRED = (VTOON / "vtoon_deferred_draw.hpp").read_text(encoding="utf-8")
 GEN9 = (VTOON / "vtoon_gen9.hpp").read_text(encoding="utf-8")
+FUR = (VTOON / "vtoon_fur_draw.hpp").read_text(encoding="utf-8")
 
 BODY = ASI[ASI.index("DWORD WINAPI RunBody(void* module) {"):]
 
@@ -104,13 +105,15 @@ class EarlyPoolsTest(unittest.TestCase):
         self.assertIn("u2r_morph_rt::Runtime* const m2 = g_m2;", hook)
 
     def test_the_pools_reach_the_runtime_once_wired_and_none_is_lost_between(self):
-        record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("inline void HandOverEarlyPools()")]
-        self.assertIn("if (!m2EarlyOpen) {", record)  # handed over meanwhile: straight to the runtime
+        record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("struct EarlyPoolReport {")]
+        self.assertIn("forward = !m2EarlyOpen;", record)  # handed over meanwhile: straight to the runtime, outside the lock
+        self.assertIn("if (forward && g_m2 && g_m2->MatchesDevice(device)) g_m2->OnResource(resource, width", record)
         self.assertIn("g_m2->OnResource(resource, width", record)
-        handover = LIVE_M2[LIVE_M2.index("inline void HandOverEarlyPools()"):LIVE_M2.index("inline HRESULT STDMETHODCALLTYPE M2Committed(")]
+        handover = LIVE_M2[LIVE_M2.index("inline EarlyPoolReport TakeEarlyPools(bool hand) {"):LIVE_M2.index("inline HRESULT STDMETHODCALLTYPE M2Committed(")]
         self.assertIn("m2EarlyOpen = false;", handover)
         self.assertIn("moved.swap(m2EarlyPools);", handover)
         self.assertIn("g_m2->OnResource(entry.first.Get(), entry.second", handover)
+        self.assertIn("inline EarlyPoolReport HandOverEarlyPools() { return TakeEarlyPools(true); }", handover)
         wired = BODY[BODY.index("vtoon_live::StartM2(device.Get());"):]
         self.assertLess(wired.index("vtoon_live::StartM2(device.Get());"), wired.index("vtoon_live::HandOverEarlyPools();"))
 
@@ -129,6 +132,96 @@ class EarlyPoolsTest(unittest.TestCase):
         self.assertIn("g_m2->SetDevice(device);", body)
         self.assertIn("if (!methods[18].address) methods[18].Attach(device, 27, M2Committed, originalM2Committed);", body)  # not attached twice: the second time it would hook itself
         self.assertIn("methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute)", body)
+
+
+class AuditSixtyEightTest(unittest.TestCase):
+    """What the audit 68 found in the first version of the reorder (Opus): each one is a way the hooks-first order can lose something."""
+
+    def test_the_fur_pipelines_are_built_until_the_files_are_known(self):
+        self.assertIn("(vtoon_gen9::g_assetsReady.load(std::memory_order_acquire) && !vtoon_gen9::furBankMask.load())", FUR)
+        self.assertNotIn("p.lossy || !vtoon_gen9::furBankMask.load()", FUR)
+
+    def test_the_runtime_pointer_is_published_with_release_and_read_with_acquire(self):
+        self.assertIn("inline M2Pointer g_m2;", LIVE)
+        self.assertIn("std::atomic<u2r_morph_rt::Runtime*> value{nullptr};", LIVE)
+        self.assertIn("value.store(runtime, std::memory_order_release);", LIVE)
+        self.assertIn("return value.load(std::memory_order_acquire);", LIVE)
+
+    def test_every_way_out_without_the_morph_runtime_closes_the_collection(self):
+        refused = BODY[BODY.index("if (!loadAssets()) {"):BODY.index("vtoon_gen9::g_assetsReady.store(true")]
+        self.assertIn("vtoon_live::CloseEarlyPools();", refused)
+        wiring = BODY[BODY.index("auto wireM2 = [&]() {"):]
+        self.assertRegex(wiring, r"else \{\s*vtoon_live::CloseEarlyPools\(\);")
+        thrown = BODY[BODY.index("DWORD WINAPI Run(void* module) {"):]
+        self.assertRegex(thrown, r"catch \(\.\.\.\) \{[^}]*vtoon_live::CloseEarlyPools\(\);")
+        self.assertIn("vtoon_live::enabled.store(false);", thrown)
+
+    def test_the_collection_drops_the_buffers_the_game_released(self):
+        record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("struct EarlyPoolReport {")]
+        self.assertIn("if (EarlyPoolOnlyOurs(m2EarlyPools[index].first.Get())) {", record)
+        self.assertLess(record.index("EarlyPoolOnlyOurs("), record.index("if (m2EarlyPools.size() >= kM2EarlyMax) {"))
+        take = LIVE_M2[LIVE_M2.index("inline EarlyPoolReport TakeEarlyPools(bool hand) {"):LIVE_M2.index("inline EarlyPoolReport HandOverEarlyPools()")]
+        self.assertIn("if (hand && g_m2 && !EarlyPoolOnlyOurs(entry.first.Get())) {", take)
+        self.assertIn("entry.first.Reset();", take)
+
+    def test_the_morph_hooks_are_attached_only_when_the_hooks_went_in(self):
+        self.assertIn("bool hooksIn = false;", BODY)
+        self.assertIn("Start(device.Get(), true, true)) {\n        hooksIn = true;", BODY.replace("\r\n", "\n"))
+        self.assertIn("if (vtoon_live::g_m2 && device && hooksIn) {", BODY)
+
+    def test_the_frame_hook_is_set_after_the_present_attach_attempt(self):
+        wiring = BODY[BODY.index("auto wireM2 = [&]() {"):]
+        self.assertEqual(1, wiring.count("vtoon_u2r_host::g_frameHook = "))
+        self.assertLess(wiring.index("vtoon_live::StartM2(device.Get());"), wiring.index("m2PresentAttachDone.load(std::memory_order_acquire)"))
+        self.assertLess(wiring.index("m2PresentAttachDone.load(std::memory_order_acquire)"), wiring.index("vtoon_u2r_host::g_frameHook = "))
+        self.assertLess(wiring.index("m2PresentAttachDone.load(std::memory_order_acquire)"), wiring.index("vtoon_live::g_m2Ready.store(true, std::memory_order_release);"))
+
+    def test_the_runtime_is_configured_before_publication(self):
+        wiring = BODY[BODY.index("auto wireM2 = [&]() {"):]
+        published = wiring.index("vtoon_live::g_m2 = &m2Runtime;")
+        for call in ("m2Runtime.SetPresentDriven(true);", "m2Runtime.EnableCloth(", "m2Runtime.EnablePerfLog(", "m2Runtime.SetDevice(device.Get());"):
+            self.assertLess(wiring.index(call), published, call)
+
+    def test_the_menu_is_decided_before_the_script_of_the_host_starts(self):
+        early = BODY.index('L"m2_morph", 1, (folder + L"VToonTrace.ini").c_str()) == 0 && vtoon_u2r_host::g_menuTestPath.empty())')
+        self.assertLess(early, BODY.index("hostRegistered = vtoon_u2r_host::Register("))
+
+    def test_the_callbacks_of_the_overlays_are_published_before_the_present_hook(self):
+        wiring = BODY[BODY.index("auto wireM2 = [&]() {"):]
+        sink = wiring.index("u2r_particle12::g_failureSink.store(")
+        source = wiring.index("u2r_particle12::g_frameSource.store(")
+        self.assertLess(sink, source)
+        self.assertLess(source, wiring.index("vtoon_live::StartM2(device.Get());"))
+        self.assertLess(wiring.index("vtoon_live::g_overlayPresent.store(&OnOverlayPresent"), wiring.index("vtoon_live::StartM2(device.Get());"))
+
+    def test_the_reloader_starts_after_the_files_are_loaded(self):
+        self.assertEqual(1, BODY.count("CreateThread(nullptr, 0, HotReloadLoop,"))
+        self.assertGreater(BODY.index("CreateThread(nullptr, 0, HotReloadLoop,"), BODY.index("vtoon_gen9::g_assetsReady.store(true"))
+
+    def test_the_success_path_wires_the_morph_runtime_right_after_the_files(self):
+        after = BODY[BODY.index("files of the plugin loaded: the draw hooks may bind them now"):BODY.index("bool reported = false;")]
+        self.assertIn("        wireM2();", after)
+
+    def test_the_collection_keeps_the_candidate_pools_and_leaves_early_when_closed(self):
+        record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("struct EarlyPoolReport {")]
+        self.assertIn("m2EarlyPools.emplace_back(std::move(hold), width);", record)
+        take = LIVE_M2[LIVE_M2.index("inline EarlyPoolReport TakeEarlyPools(bool hand) {"):LIVE_M2.index("inline EarlyPoolReport HandOverEarlyPools()")]
+        self.assertIn("m2EarlyDevice.store(nullptr, std::memory_order_release);", take)
+
+    def test_the_present_log_line_tells_the_truth_only_when_the_hooks_went_in(self):
+        self.assertIn('if (vtoon_live::g_m2 && hooksIn) std::fprintf(log, "m2_morph: hook of IDXGISwapChain::Present', BODY)
+
+    def test_the_runtime_is_published_only_with_loaded_avatars_and_the_draw_hook_asks_for_meshes(self):
+        wiring = BODY[BODY.index("auto wireM2 = [&]() {"):]
+        self.assertIn("if (loaded) {", wiring)
+        self.assertIn("vtoon_live::g_m2 = &m2Runtime;", wiring)
+        self.assertIn("if (g_m2 && g_m2->WantsIndices(indices)) {", LIVE)
+
+    def test_the_early_collection_has_its_limit_and_keeps_only_while_open(self):
+        self.assertIn("inline constexpr size_t kM2EarlyMax = 32;", LIVE_M2)
+        record = LIVE_M2[LIVE_M2.index("inline void RecordEarlyPool("):LIVE_M2.index("struct EarlyPoolReport {")]
+        self.assertIn("if (!forward) {", record)
+        self.assertIn("if (m2EarlyPools.size() >= kM2EarlyMax) {", record)
 
 
 if __name__ == "__main__":

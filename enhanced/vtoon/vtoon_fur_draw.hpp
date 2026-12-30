@@ -12,7 +12,9 @@
 
 inline void BuildPedFur(Device* device, const Graphics& original, const Pipeline& p, Preview& entry, const Graphics& maskCopy) {
     // the ped pipeline the avatar passes use (same gate as BuildPedMain) and only when some avatar brought fur data
-    if (!entry.extended || p.lossy || !vtoon_gen9::furBankMask.load() ||
+    // The pipelines are made when the game creates them, which is now BEFORE the files are read (RunBody): until g_assetsReady the fur data is not known yet, so both fin pipelines are built; when the
+    // files say there is no fur, furBuffer stays null and DrawFurFins draws nothing (without this the fur of every avatar was lost for the whole session, 29/12/2026, audit 68: Opus 1)
+    if (!entry.extended || p.lossy || (vtoon_gen9::g_assetsReady.load(std::memory_order_acquire) && !vtoon_gen9::furBankMask.load()) ||
         !(p.vertexKey == 0x65358D10FECB8982ull && p.pixelKey == 0x8569A4BA5A0C9DEEull)) return;
     Graphics fins = original;
     fins.CachedPSO = {};

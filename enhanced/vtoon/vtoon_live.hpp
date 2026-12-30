@@ -73,8 +73,18 @@ struct Sample {
 };
 inline Sample samples[512]{};
 inline std::atomic<bool> anyDraw{};
-// M2: set by the plugin before Start when VToonTrace.ini says `m2_morph = 1`; null otherwise (every hook below is then inert)
-inline u2r_morph_rt::Runtime* g_m2{};
+// M2: set by the plugin AFTER Start (the hooks go in first and the files of the M2 are read later) when VToonTrace.ini says `m2_morph = 1` and an avatar was loaded; null until then and otherwise
+// (every hook below is then inert). The hooks of the game's threads read it while the init thread writes it: release on the store, acquire on every read (audit 68: Opus 6).
+struct M2Pointer {
+    std::atomic<u2r_morph_rt::Runtime*> value{nullptr};
+    M2Pointer& operator=(u2r_morph_rt::Runtime* runtime) {
+        value.store(runtime, std::memory_order_release);
+        return *this;
+    }
+    operator u2r_morph_rt::Runtime*() const { return value.load(std::memory_order_acquire); }
+    u2r_morph_rt::Runtime* operator->() const { return value.load(std::memory_order_acquire); }
+};
+inline M2Pointer g_m2;
 inline std::atomic<bool> g_m2Ready{false};  // set once the M2 is loaded and wired: the script thread reads this, never the plain pointer above
 // These callbacks run on the game's loader threads. No CRT formatting,
 // allocations, semantic strings or input layout pointer walks here.
