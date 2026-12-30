@@ -30,6 +30,9 @@ jobs:
   validate:
     name: Validate Source, GTA Deploy Blocker Gate & UnityPackage
     runs-on: ubuntu-latest
+    # The mutation check of the suite is most of the run (50 minutes with two workers on 30/12/2026, about 10 more with every push; it uses every core now) and has its own limit of 3 hours
+    # (MUTATION_TIMEOUT_SECONDS); the job limit stays above it so that the check reports its own timeout.
+    timeout-minutes: 240
     steps:
       - name: Checkout repository with full history and tags
         uses: actions/checkout@v7

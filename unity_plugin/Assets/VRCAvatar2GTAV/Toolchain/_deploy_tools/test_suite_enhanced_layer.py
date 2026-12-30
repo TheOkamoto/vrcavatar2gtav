@@ -29,10 +29,10 @@ PROJECT_ROOT = SCRIPT_DIR.parent if SCRIPT_DIR.name == "_deploy_tools" else SCRI
 SUITE_LABEL = "Enhanced edition unit tests"
 FAILURE_LINES_SHOWN = 24
 TEST_TIMEOUT_SECONDS = 1800  # a test that hangs must not hang the whole suite
-MUTATION_TIMEOUT_SECONDS = 5400  # the full mutation check breaks about 370 protections one at a time in copies (about 27 minutes with the machine free): it has its own limit
+MUTATION_TIMEOUT_SECONDS = 10800  # the full mutation check breaks about 460 protections one at a time in copies (about 44 minutes with the machine free; the reduced one of the CI took 50 with two workers and grows about 10 minutes a push): it has its own limit, 3 hours
 MUTATION_MODES = ("off", "reduced", "full")
 UNIT_STEPS = 10   # the bar of the suite moves when a step finishes: the unit tests are cut into ten, whatever their number
-GUARD_STEPS = 500  # the mutation check is the longest part of a full run (about 27 minutes): its share of the bar is cut finer so that the bar visibly moves with it
+GUARD_STEPS = 500  # the mutation check is the longest part of a full run (about 44 minutes): its share of the bar is cut finer so that the bar visibly moves with it
 HEARTBEAT_SECONDS = 20  # while the mutation check runs the suite says that it is alive and how far it is, even when no case ends in that time
 STATUS_END = re.compile(r"\.\.\. (ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)$")
 PROGRESS_OF_MUTATIONS = re.compile(r"^\[ *(\d+)/(\d+)\] ")
@@ -150,7 +150,7 @@ def run_enhanced_unit_tests(project_root: Path = PROJECT_ROOT, timeout: int = TE
 
 
 def mutation_mode(environment=None) -> str:
-    """off | reduced | full. VRC2GTAV_MUTATIONS says. Otherwise a suite of one language checks the critical protections (about a minute), and the run
+    """off | reduced | full. VRC2GTAV_MUTATIONS says. Otherwise a suite of one language checks the critical protections (321 of 417 on 30/12/2026; 50 minutes at the CI with two workers), and the run
     of every combination (tools/suite_all.bat) checks all of them once, in its first combination: the code is the same in the others."""
     environment = os.environ if environment is None else environment
     chosen = environment.get("VRC2GTAV_MUTATIONS", "").strip().lower()

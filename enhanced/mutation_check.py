@@ -4,8 +4,8 @@
 
 Every worker has a COPY of the folders the tests need (`enhanced`, `scripts`, `_deploy_tools` and the two mirrors of the toolchain) in the system's temporary folder: the mutated code is
 written there, the unit tests that talk about it run there, and the checkout is never touched, so the mutations run side by side. A protection the
-tests do not notice is a protection nobody would notice losing: the run fails (exit code 1) and says which. `reduced` is the critical cases (about a
-third), `full` all of them. Run by the suite (`test_suite_enhanced_layer.py`) and by hand."""
+tests do not notice is a protection nobody would notice losing: the run fails (exit code 1) and says which. `reduced` is the critical cases (about three quarters
+of them on 30/12/2026), `full` all of them. Run by the suite (`test_suite_enhanced_layer.py`) and by hand."""
 
 import argparse
 import contextlib
@@ -94,8 +94,8 @@ def related_modules():
     return found
 
 
-def clear_old_copies(max_age_seconds=10800):
-    """The copies of a run that ran out of time stay in the temp folder (about 350 MB each): the ones of runs older than three hours (longer than the limit of a run, 90 minutes,
+def clear_old_copies(max_age_seconds=21600):
+    """The copies of a run that ran out of time stay in the temp folder (about 30 MB each): the ones of runs older than six hours (twice the limit of a run in the suite, three hours,
     so that a run that is still alive is never touched) go before a new run starts."""
     for folder in Path(tempfile.gettempdir()).glob("vrc2gtav_mutations_*"):
         try:
@@ -175,6 +175,13 @@ def worker(copy, jobs, modules, outcomes, total, words, log):
                 log.flush()
 
 
+def default_workers():
+    """The workers of a run that did not say how many: every core on a GitHub runner (nothing else works there and the check is the longest part of the CI),
+    two less than the cores on a machine somebody works at (the check must not freeze it)."""
+    cores = os.cpu_count() or 4
+    return cores if os.environ.get("GITHUB_ACTIONS") == "true" else max(2, cores - 2)
+
+
 def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline=True):
     """Returns (fine, summary line, the lines of what is wrong). `fine` is False when a protection is not noticed, a case no longer matches the code, a run
     failed by itself, the neutral control was noticed or the check did not judge every case it was asked to."""
@@ -188,7 +195,7 @@ def check(mode="full", lang="en", workers=None, only=(), log_path=None, baseline
     if not modules:
         return False, "no test module talks about the code the cases change", ["no tests"]
     started = time.time()
-    workers = max(1, min(workers or max(2, (os.cpu_count() or 4) - 2), 12, len(cases) + 1))
+    workers = max(1, min(workers or default_workers(), 12, len(cases) + 1))
     base = Path(tempfile.mkdtemp(prefix="vrc2gtav_mutations_"))
     log = open(log_path, "a", encoding="utf8") if log_path else None
     jobs, outcomes = queue.Queue(), []

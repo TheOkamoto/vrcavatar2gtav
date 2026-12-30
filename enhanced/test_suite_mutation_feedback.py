@@ -1,15 +1,22 @@
 """The mutation step of the suite must show life (29/12/2026: the bar sat at 99% and nothing moved for the whole minutes of the full mutation check)."""
 
+import os
 from pathlib import Path
 import re
 import sys
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 TOOLS = REPO / "scripts" / "common_tools"
 sys.path.insert(0, str(TOOLS))
 import terminal_progress  # noqa: E402
 import test_suite_enhanced_layer as layer  # noqa: E402
+
+sys.path.insert(0, str(REPO))
+from enhanced import mutation_check  # noqa: E402
+
+WORKFLOW = REPO / ".github" / "workflows" / "ci-release.yml"
 
 LAYER_TEXT = (TOOLS / "test_suite_enhanced_layer.py").read_text(encoding="utf-8")
 
@@ -60,15 +67,19 @@ class MutationFeedbackTest(unittest.TestCase):
             try:
                 old = Path(fake_temp) / "vrc2gtav_mutations_old"
                 recent = Path(fake_temp) / "vrc2gtav_mutations_recent"
+                alive = Path(fake_temp) / "vrc2gtav_mutations_alive"
                 other = Path(fake_temp) / "someone_elses_folder"
-                for folder in (old, recent, other):
+                for folder in (old, recent, alive, other):
                     folder.mkdir()
-                long_ago = time.time() - 4 * 3600
+                long_ago = time.time() - 7 * 3600
                 os.utime(old, (long_ago, long_ago))
                 os.utime(other, (long_ago, long_ago))
+                near_the_limit = time.time() - 3.5 * 3600  # past the limit of the suite (3 hours): the copies of a run that took longer by hand are still not touched
+                os.utime(alive, (near_the_limit, near_the_limit))
                 mutation_check.clear_old_copies()
                 self.assertFalse(old.exists())
                 self.assertTrue(recent.exists())  # a run that is still alive
+                self.assertTrue(alive.exists())
                 self.assertTrue(other.exists())  # only the folders of this tool
             finally:
                 tempfile.tempdir = saved
@@ -82,9 +93,42 @@ class MutationFeedbackTest(unittest.TestCase):
         self.assertNotIn("clear_old_copies()", check_part)  # check() is also called inside the workers: it would find the live copies of its parent
 
     def test_the_mutation_check_has_its_own_longer_time_limit(self):
-        self.assertEqual(layer.MUTATION_TIMEOUT_SECONDS, 5400)
+        self.assertEqual(layer.MUTATION_TIMEOUT_SECONDS, 10800)
         self.assertGreater(layer.MUTATION_TIMEOUT_SECONDS, layer.TEST_TIMEOUT_SECONDS)
         self.assertIn("timeout: int = MUTATION_TIMEOUT_SECONDS", LAYER_TEXT)
+
+    def test_github_runner_works_with_every_core(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), patch.object(mutation_check.os, "cpu_count", return_value=4):
+            self.assertEqual(mutation_check.default_workers(), 4)
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), patch.object(mutation_check.os, "cpu_count", return_value=None):
+            self.assertEqual(mutation_check.default_workers(), 4)  # a runner that does not say its cores counts as four
+
+    def test_machine_somebody_works_at_keeps_two_cores_free(self):
+        with patch.dict(os.environ):
+            os.environ.pop("GITHUB_ACTIONS", None)
+            with patch.object(mutation_check.os, "cpu_count", return_value=16):
+                self.assertEqual(mutation_check.default_workers(), 14)
+            with patch.object(mutation_check.os, "cpu_count", return_value=2):
+                self.assertEqual(mutation_check.default_workers(), 2)  # never under two
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}), patch.object(mutation_check.os, "cpu_count", return_value=8):
+            self.assertEqual(mutation_check.default_workers(), 6)
+
+    def test_check_asks_for_the_default_workers_when_none_is_given(self):
+        text = (REPO / "enhanced" / "mutation_check.py").read_text(encoding="utf-8")
+        self.assertEqual(text.count("workers = max(1, min(workers or default_workers(), 12, len(cases) + 1))"), 1)  # a count: a failed assertIn would print the whole file
+
+    def test_copies_are_kept_for_twice_the_limit_of_the_mutation_check(self):
+        self.assertGreaterEqual(mutation_check.clear_old_copies.__defaults__[0], 2 * layer.MUTATION_TIMEOUT_SECONDS)
+
+    @unittest.skipIf(os.environ.get("VRC2GTAV_MUTATIONS_RUNNING") == "1" and not WORKFLOW.is_file(), "the copies of the mutation check do not carry the workflow")
+    def test_validation_job_of_the_workflow_has_explicit_limit_above_the_mutation_one(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        job = text[text.index("  validate:"):text.index("  release:")]
+        found = re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE)
+        self.assertIsNotNone(found)
+        minutes = int(found.group(1))
+        self.assertGreaterEqual(minutes * 60, layer.MUTATION_TIMEOUT_SECONDS + 600)  # the inner limit speaks first, with a clear message, and the other layers fit after it
+        self.assertLessEqual(minutes, 360)  # GitHub allows no more than six hours
 
     def test_the_progress_label_of_the_deploy_test_stays_out_of_the_bar_of_the_suite(self):
         share = (TOOLS / "test_suite_rpf7_share_layer.py").read_text(encoding="utf-8")
