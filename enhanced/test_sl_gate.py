@@ -94,7 +94,7 @@ class GateWiringTest(unittest.TestCase):
         self.assertIn("Verdict::Cancelled", run)
 
     def test_with_streamline_loaded_the_attach_is_deferred_and_the_execute_hook_goes_first(self):
-        start = squeeze(LIVE[LIVE.index("inline bool Start("):])
+        start = squeeze(LIVE[LIVE.index("inline void StartM2("):])  # the queue and present hooks of the M2 moved from Start to StartM2 (the plugin hooks first and loads the M2 later)
         self.assertIn("m2SlOnDiskAtStart.store(streamlineOnDisk, std::memory_order_release);", start)  # the thread keeps the evidence of Start()
         self.assertIn("if (!StreamlineLoaded() && !streamlineOnDisk) {", start)  # the file in the folder is enough to defer: the module may be loaded by the game a moment later
         branch = start[start.index("Streamline is loaded: its interposer"):]

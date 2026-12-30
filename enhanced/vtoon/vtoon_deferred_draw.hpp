@@ -13,7 +13,7 @@ inline void STDMETHODCALLTYPE DrawNonIndexed(List* list, UINT verts, UINT instan
         }
         if (deferredEnabled && verts == 4u && instances == 1u &&
             vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire) &&
-            vtoon_gen9::masks && vtoon_gen9::profileBuffer && vtoon_gen9::frame.load()) {
+            vtoon_gen9::g_assetsReady.load(std::memory_order_acquire) && vtoon_gen9::masks && vtoon_gen9::profileBuffer && vtoon_gen9::frame.load()) {
             if (const auto* curD = Current(list)) {
                 defPreview = DeferredPreviewFor(*curD);
                 if (defPreview) {

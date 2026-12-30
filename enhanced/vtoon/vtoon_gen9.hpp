@@ -82,6 +82,9 @@ inline Lighting Decode(UINT64 word) {
     return {{s*cp, -c*cp, -std::sin(pitch)}, float((word >> 48) & 1),
             {c,s,0.f}, float((word >> 32) & 65535) / 60.f};
 }
+// True once the buffers that the draw hooks bind (profiles, panels, normal maps, emission, fur) are in the GPU. The hooks of D3D12 go in BEFORE these loads (a 5400 rpm disk takes tens of seconds to
+// read them, and a plugin that hooks after the game has created its pipelines sees none of them: no VToon for the whole session), so until this is set every draw hook leaves the game's draw alone.
+inline std::atomic<bool> g_assetsReady{false};
 inline ComPtr<ID3D12Resource> masks;
 // true when the last upload (UploadBytesBuffer, Upload of the panels) left its data in GPU memory (a failed copy keeps the upload heap copy, which still works)
 inline std::atomic<bool> lastUploadInGpuMemory{false};

@@ -98,7 +98,10 @@ class PoolLifetimeTest(unittest.TestCase):
         self.assertNotIn("GetWindowTextW(window", live)  # it sends WM_GETTEXT to the thread of the window, from inside the present of the game
         self.assertIn("InternalGetWindowText(window, text, 96)", live)
         self.assertIn('!wcscmp(text, L"sgaWindow")', live)
-        self.assertIn("const bool sameDevice = g_m2 && g_m2->MatchesDevice(device);", live)  # no unsynchronised global
+        # no unsynchronised global: the runtime is read once into a local (it is wired while the game runs) and only its own device is compared; before it is there the early recorder compares its own atomic
+        self.assertIn("u2r_morph_rt::Runtime* const m2 = g_m2;", live)
+        self.assertIn("if (m2->MatchesDevice(device)) {", live)
+        self.assertIn("if (device != m2EarlyDevice.load(std::memory_order_acquire)", live)
         self.assertIn("attached = present || present1;", live)
         host = squeeze((VTOON / "u2r_host_gen9.hpp").read_text(encoding="utf-8"))
         self.assertIn("if (frameHook) {", host)  # also with no avatar of ours loaded

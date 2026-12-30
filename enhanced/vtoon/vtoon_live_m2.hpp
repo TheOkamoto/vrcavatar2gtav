@@ -8,15 +8,54 @@ using M2CommittedFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEA
 using M2ExecuteFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
 inline M2CommittedFn originalM2Committed{};
 inline M2ExecuteFn originalM2Execute{};
+// The hooks of D3D12 go in BEFORE the plugin reads its files (RunBody): on a cold 5400 rpm disk that read takes tens of seconds, and the game creates its vertex pools in the first ones. The buffers
+// that can be a pool are kept here, with a reference, until the M2 is loaded and wired; HandOverEarlyPools then gives them to the runtime, as if the runtime had seen them being created.
+inline std::atomic<bool> m2EarlyWanted{false};  // set before Start: the M2 will be wired later, keep the candidate pools meanwhile
+inline std::atomic<ID3D12Device*> m2EarlyDevice{};
+inline std::mutex m2EarlyMutex;
+inline bool m2EarlyOpen = false;  // under m2EarlyMutex: the pools are still being kept (the runtime is not there yet)
+inline std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12Resource>, uint64_t>> m2EarlyPools;
+inline constexpr size_t kM2EarlyMax = 32;
+inline void RecordEarlyPool(ID3D12Device* device, void* created, uint64_t width) {
+    if (device != m2EarlyDevice.load(std::memory_order_acquire) || width < (4ull << 20) || width > (512ull << 20)) return;  // the same window the runtime keeps (OnResource)
+    ID3D12Resource* resource{};
+    if (FAILED(static_cast<IUnknown*>(created)->QueryInterface(IID_PPV_ARGS(&resource))) || !resource) return;
+    Microsoft::WRL::ComPtr<ID3D12Resource> hold;
+    hold.Attach(resource);  // the reference QueryInterface gave is the one kept
+    std::lock_guard<std::mutex> lock(m2EarlyMutex);
+    if (!m2EarlyOpen) {  // handed over in the meantime: straight to the runtime
+        if (g_m2 && g_m2->MatchesDevice(device)) g_m2->OnResource(resource, width, static_cast<UINT>(D3D12_HEAP_TYPE_CUSTOM));
+        return;
+    }
+    if (m2EarlyPools.size() >= kM2EarlyMax) m2EarlyPools.erase(m2EarlyPools.begin());
+    m2EarlyPools.emplace_back(std::move(hold), width);
+}
+// After g_m2 is set: what the game created while the M2 loaded goes to the runtime, oldest first.
+inline void HandOverEarlyPools() {
+    std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12Resource>, uint64_t>> moved;
+    {
+        std::lock_guard<std::mutex> lock(m2EarlyMutex);
+        m2EarlyOpen = false;
+        moved.swap(m2EarlyPools);
+    }
+    if (!g_m2) return;
+    for (auto& entry : moved) g_m2->OnResource(entry.first.Get(), entry.second, static_cast<UINT>(D3D12_HEAP_TYPE_CUSTOM));
+}
 inline HRESULT STDMETHODCALLTYPE M2Committed(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                              D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) {
     const HRESULT hr = originalM2Committed(device, props, flags, desc, state, clear, riid, result);
-    const bool sameDevice = g_m2 && g_m2->MatchesDevice(device);  // SetDevice ran before this hook was attached: no other global is read
-    if (SUCCEEDED(hr) && g_m2 && sameDevice && result && *result && props && desc && props->Type == D3D12_HEAP_TYPE_CUSTOM &&
-        props->CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE && desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+    u2r_morph_rt::Runtime* const m2 = g_m2;  // read once: the M2 is wired while the game runs
+    const bool candidate = SUCCEEDED(hr) && result && *result && props && desc && props->Type == D3D12_HEAP_TYPE_CUSTOM &&
+                           props->CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE && desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+    if (!candidate) return hr;
+    if (!m2) {
+        RecordEarlyPool(device, *result, desc->Width);
+        return hr;
+    }
+    if (m2->MatchesDevice(device)) {  // SetDevice ran before this hook was attached: no other global is read
         ID3D12Resource* resource{};
         if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&resource))) && resource) {
-            g_m2->OnResource(resource, desc->Width, static_cast<UINT>(props->Type));
+            m2->OnResource(resource, desc->Width, static_cast<UINT>(props->Type));
             resource->Release();
         }
     }

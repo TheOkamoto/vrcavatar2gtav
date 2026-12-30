@@ -361,47 +361,6 @@ DWORD WINAPI RunBody(void* module) {
         hostRegistered = vtoon_u2r_host::Register(shv, self, folder + L"VToonTrace_u2r.log");
         std::fprintf(log, "u2r_host=1: animator script %s (log VToonTrace_u2r.log)\n", hostRegistered ? "registered" : "NOT registered: ScriptHookV has no script API");
     }
-    // M2: the vertices of the avatars (blendshapes, toggles, loops) written into the game's vertex pool. Needs the M1 host for the shape values.
-    static u2r_morph_rt::Runtime m2Runtime;
-    if (GetPrivateProfileIntW(L"Global", L"m2_morph", 1, (folder + L"VToonTrace.ini").c_str()) != 0) {
-        if (!hostRegistered) {
-            std::fprintf(log, "m2_morph=1 needs the animator host (u2r_host=1 and its script registered: it supplies the shape values): the vertices are not written\n");
-        } else {
-            char narrow[MAX_PATH]{};
-            WideCharToMultiByte(CP_ACP, 0, folder.c_str(), -1, narrow, MAX_PATH, nullptr, nullptr);
-            const size_t loaded = m2Runtime.Load(std::string(narrow) + "animator_profiles\\", &vtoon_u2r_host::Log);
-            std::fprintf(log, "m2_morph=1: %zu avatars with a morph file and a u2r_gen9_vertices.bin (log VToonTrace_u2r.log)\n", loaded);
-            if (loaded) {
-                vtoon_live::g_m2 = &m2Runtime;
-                // The evaluation and the cloth step run once per PRESENTED frame, as the Legacy does it in Present; the script thread only publishes.
-                using PresentRegister = void (*)(void (*)(void*));
-                const auto registerPresent = reinterpret_cast<PresentRegister>(GetProcAddress(shv, "?presentCallbackRegister@@YAXP6AXPEAX@Z@Z"));
-                if (registerPresent) registerPresent([](void*) { m2Runtime.OnPresent(); });
-                m2Runtime.SetPresentDriven(true);  // the hook of IDXGISwapChain::Present (vtoon_live.hpp) drives it; the runtime hands the work back to the script thread if nothing fires
-                std::fprintf(log, "m2_morph: present callback %s\n", registerPresent ? "registered (the cloth steps once per presented frame)" : "NOT available: the script thread steps it");
-                m2Runtime.EnableCloth(GetPrivateProfileIntW(L"Global", L"m2_cloth", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
-                m2Runtime.EnablePerfLog(GetPrivateProfileIntW(L"Global", L"m2_perf", 0, (folder + L"VToonTrace.ini").c_str()) != 0);
-                vtoon_u2r_host::g_frameHook = [](const std::string& ped, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives) { (void)seconds; m2Runtime.Publish(ped, values, natives); };
-                vtoon_live::g_m2Ready.store(true, std::memory_order_release);  // the whole M2 is wired: the wheel may be drawn
-            }
-        }
-    }
-    if (particlesWanted && vtoon_live::g_m2) {
-        // the sprites are drawn by the hook of Present that the M2 attaches: only with it there the simulation (and its natives) runs
-        u2r_particle12::g_frameSource.store(&ParticleFrameSource, std::memory_order_release);
-        u2r_particle12::g_failureSink.store(&ParticleFailure, std::memory_order_release);
-        vtoon_live::g_overlayPresent.store(&OnOverlayPresent, std::memory_order_release);
-        vtoon_u2r_host::g_particlesOn.store(true);
-    } else if (particlesWanted) {
-        std::fprintf(log, "u2r_particles: no M2 to draw the sprites (m2_morph=0, or no avatar with a morph file): the particles are off\n");
-    }
-    if (vtoon_u2r_host::g_menuOn.load() && !vtoon_live::g_m2) {
-        // the wheel is drawn in the hook of Present that the M2 attaches: without it F7 would open an invisible wheel (slow motion, controls taken). The script of the test
-        // (no screen needed) keeps the menu on: the host ignores the keys while the overlay cannot be drawn (g_overlayUsable), it checks that at every tick
-        std::fprintf(log, "u2r_menu: no M2 to draw the wheel (m2_morph=0, or no avatar with a morph file): the keys are ignored%s\n", vtoon_u2r_host::g_menuTestPath.empty() ? "" : ", the test script still runs");
-        if (vtoon_u2r_host::g_menuTestPath.empty()) vtoon_u2r_host::g_menuOn.store(false);
-        vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);
-    }
     Sleep(1500);
     for (int tick = 0; tick < 1200; ++tick) {
         if (tick >= 4 && GetModuleHandleW(L"D3D12Core.dll")) break;
@@ -418,14 +377,28 @@ DWORD WINAPI RunBody(void* module) {
         std::fprintf(log,"CB probe HRESULT=%08lX\n",probeStatus);
         if (FAILED(probeStatus)) { fclose(log); return 0; }
     } else if (device && materialEnabled) {
+        // Only what needs no file first (the buffers of the light transfer are GPU memory): the hook of RTVs in Start needs them. The files wait until the hooks are in (loadAssets, below).
+        HRESULT xferStatus = vtoon_gen9::InitTransferBuffers(device.Get(), 3840, 2160); // 4K: a smaller buffer cut the character
+        std::fprintf(log,"Light transfer buffers HRESULT=%08lX cap=%ux%u pitch=%u\n",
+            xferStatus, vtoon_gen9::g_transfer.capacityW, vtoon_gen9::g_transfer.capacityH, vtoon_gen9::g_transfer.litPitch);
+        if (SUCCEEDED(xferStatus) && deferredEnabled) {
+            if (startup.defCbProbe) {
+                HRESULT dcbHr = vtoon_gen9::InitDefCbProbe(device.Get());
+                std::fprintf(log, "Def CB probe HRESULT=%08lX\n", dcbHr);
+            }
+        }
+    }
+    // The heavy part, the files of the plugin (about 625 MB beside the ASI): read AFTER the hooks of D3D12 are in. On a cold 5400 rpm disk it takes tens of seconds, and the game creates its pipelines
+    // in that time: a plugin that is not hooked yet sees none of them and VToon stays off for the whole session. Until g_assetsReady is set the draw hooks leave the game's draws alone.
+    auto loadAssets = [&]() -> bool {
+        if (!device || cbProbeEnabled || !materialEnabled) return true;
         // Every avatar is data: VToonTrace_profiles.bin names how many avatars there are and the size and CRC32 of the four blobs it was
         // generated with. The shaders index all of them by avatar bank with no bound, so anything that does not match stops the pass.
         const auto profiles = ReadSidecar(folder + L"VToonTrace_profiles.bin", 4ll << 20);
         vtoon_gen9::ProfileInfo info;
         if (!vtoon_gen9::ParseProfiles(profiles.data(), profiles.size(), info)) {
             std::fprintf(log,"VToonTrace_profiles.bin is missing or malformed (bytes=%zu): VToon stays off\n",profiles.size());
-            fclose(log);
-            return 0;
+            return false;
         }
         const std::wstring blobNames[4] = {L"VToonTrace_panels.bin", L"VToonTrace_normal.bin", L"VToonTrace_bump2nd.bin", L"VToonTrace_emission.bin"};
         std::vector<uint8_t> blobs[4];
@@ -437,20 +410,19 @@ DWORD WINAPI RunBody(void* module) {
             if (!fits || (part == 0 && blobs[0].size() != static_cast<size_t>(vtoon_gen9::kPanelBankBytes) * info.banks)) {
                 std::fprintf(log,"%ls does not belong with VToonTrace_profiles.bin (bytes=%zu, expected %u): VToon stays off\n",
                              blobNames[part].c_str(),blobs[part].size(),info.sizes[part]);
-                fclose(log);
-                return 0;
+                return false;
             }
         }
         HRESULT profileStatus = vtoon_gen9::UploadProfiles(device.Get(),profiles.data(),profiles.size());
         std::fprintf(log,"Avatar profiles HRESULT=%08lX avatars=%u\n",profileStatus,info.banks);
-        if (FAILED(profileStatus)) { fclose(log); return 0; }
+        if (FAILED(profileStatus)) { return false; }
         if (const uint32_t staleBanks = vtoon_gen9::CountBanksWithoutSecondShadow(profiles.data(), profiles.size(), info))
             std::fprintf(log,"profiles: the 2nd shadow strength is 0 in every slot of %u of %u avatars (data files older than this plugin?): "
                          "run the builder again so the data and the plugin match\n",staleBanks,info.banks);
         const auto& panels = blobs[0];
         HRESULT status = vtoon_gen9::Upload(device.Get(),panels.data(),panels.size());
         std::fprintf(log,"Material panels HRESULT=%08lX bytes=%zu banks=%u\n",status,panels.size(),info.banks);
-        if (FAILED(status)) { fclose(log); return 0; }
+        if (FAILED(status)) { return false; }
         const auto& mainNormal = blobs[1];
         const auto& secondBump = blobs[2];
         HRESULT bumpStatus = vtoon_gen9::UploadBumpMaps(
@@ -461,11 +433,11 @@ DWORD WINAPI RunBody(void* module) {
             bumpStatus,
             vtoon_gen9::bumpMaps.mainWidth, vtoon_gen9::bumpMaps.mainHeight, int(vtoon_gen9::bumpMaps.hasMainNormal),
             vtoon_gen9::bumpMaps.secondSize, vtoon_gen9::bumpMaps.secondSlices, int(vtoon_gen9::bumpMaps.hasBumpSecond));
-        if (FAILED(bumpStatus)) { fclose(log); return 0; }
+        if (FAILED(bumpStatus)) { return false; }
         const auto& emission = blobs[3];
         HRESULT emisStatus = vtoon_gen9::UploadEmission(device.Get(), emission.empty() ? nullptr : emission.data(), emission.size());
         std::fprintf(log,"Emission HRESULT=%08lX bytes=%zu\n", emisStatus, emission.size());
-        if (FAILED(emisStatus)) { fclose(log); return 0; }
+        if (FAILED(emisStatus)) { return false; }
         if (info.furSize) { // optional: a fur file that does not belong with the profiles only leaves the avatars without fins
             const auto fur = ReadSidecar(folder + L"VToonTrace_fur.bin", static_cast<long long>(info.furSize) + 1);
             const bool furFits = fur.size() == info.furSize && vtoon_gen9::Crc32(fur.data(), fur.size()) == info.furCrc;
@@ -474,21 +446,68 @@ DWORD WINAPI RunBody(void* module) {
             std::fprintf(log,"Fur HRESULT=%08lX bytes=%zu banks=%08X gpuMemory=%d%s\n", furStatus, fur.size(), vtoon_gen9::furBankMask.load(), int(vtoon_gen9::lastUploadInGpuMemory.load()),
                          furFits ? "" : " (VToonTrace_fur.bin does not belong with VToonTrace_profiles.bin)");
         }
-        HRESULT xferStatus = vtoon_gen9::InitTransferBuffers(device.Get(), 3840, 2160); // 4K: a smaller buffer cut the character
-        std::fprintf(log,"Light transfer buffers HRESULT=%08lX cap=%ux%u pitch=%u\n",
-            xferStatus, vtoon_gen9::g_transfer.capacityW, vtoon_gen9::g_transfer.capacityH, vtoon_gen9::g_transfer.litPitch);
-        if (SUCCEEDED(xferStatus) && deferredEnabled) {
-            if (startup.defCbProbe) {
-                HRESULT dcbHr = vtoon_gen9::InitDefCbProbe(device.Get());
-                std::fprintf(log, "Def CB probe HRESULT=%08lX\n", dcbHr);
+        return true;
+    };
+    // The M2 and what is drawn on top of it (particles, the wheel of the menu) are loaded and wired AFTER the hooks of D3D12 are in: the files are the slow part on a cold disk, and a plugin that
+    // hooks late has missed the pipelines and the vertex pools the game creates in its first seconds (29/12/2026: no VToon and no M2 for a whole session, and a load that stalled).
+    static u2r_morph_rt::Runtime m2Runtime;
+    auto wireM2 = [&]() {
+        // M2: the vertices of the avatars (blendshapes, toggles, loops) written into the game's vertex pool. Needs the M1 host for the shape values.
+        if (GetPrivateProfileIntW(L"Global", L"m2_morph", 1, (folder + L"VToonTrace.ini").c_str()) != 0) {
+            if (!hostRegistered) {
+                std::fprintf(log, "m2_morph=1 needs the animator host (u2r_host=1 and its script registered: it supplies the shape values): the vertices are not written\n");
+            } else {
+                char narrow[MAX_PATH]{};
+                WideCharToMultiByte(CP_ACP, 0, folder.c_str(), -1, narrow, MAX_PATH, nullptr, nullptr);
+                const size_t loaded = m2Runtime.Load(std::string(narrow) + "animator_profiles\\", &vtoon_u2r_host::Log);
+                std::fprintf(log, "m2_morph=1: %zu avatars with a morph file and a u2r_gen9_vertices.bin (log VToonTrace_u2r.log)\n", loaded);
+                if (loaded) {
+                    // The device first: once g_m2 is published the pool hook sends every new buffer straight to the runtime, and it only does so for the device it knows (no buffer is lost between
+                    // the publication and StartM2; the ones the game made before are handed over by HandOverEarlyPools)
+                    if (device) m2Runtime.SetDevice(device.Get());
+                    vtoon_live::g_m2 = &m2Runtime;
+                    // The evaluation and the cloth step run once per PRESENTED frame, as the Legacy does it in Present; the script thread only publishes.
+                    using PresentRegister = void (*)(void (*)(void*));
+                    const auto registerPresent = reinterpret_cast<PresentRegister>(GetProcAddress(shv, "?presentCallbackRegister@@YAXP6AXPEAX@Z@Z"));
+                    if (registerPresent) registerPresent([](void*) { m2Runtime.OnPresent(); });
+                    m2Runtime.SetPresentDriven(true);  // the hook of IDXGISwapChain::Present (vtoon_live.hpp) drives it; the runtime hands the work back to the script thread if nothing fires
+                    std::fprintf(log, "m2_morph: present callback %s\n", registerPresent ? "registered (the cloth steps once per presented frame)" : "NOT available: the script thread steps it");
+                    m2Runtime.EnableCloth(GetPrivateProfileIntW(L"Global", L"m2_cloth", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
+                    m2Runtime.EnablePerfLog(GetPrivateProfileIntW(L"Global", L"m2_perf", 0, (folder + L"VToonTrace.ini").c_str()) != 0);
+                    vtoon_u2r_host::g_frameHook = [](const std::string& ped, const gtav_vtoon::U2RShapeValues& values, double seconds, gtav_vtoon::VToonNativeInvoker& natives) { (void)seconds; m2Runtime.Publish(ped, values, natives); };
+                    vtoon_live::g_m2Ready.store(true, std::memory_order_release);  // the whole M2 is wired: the wheel may be drawn
+                }
             }
         }
-    }
+        if (vtoon_live::g_m2 && device) {
+            // The queue and the present of the M2 go in now (the pool hook has been in since the start), and the buffers the game created while the files were read go to the runtime
+            vtoon_live::StartM2(device.Get());
+            vtoon_live::HandOverEarlyPools();
+        }
+        if (particlesWanted && vtoon_live::g_m2) {
+            // the sprites are drawn by the hook of Present that the M2 attaches: only with it there the simulation (and its natives) runs
+            u2r_particle12::g_frameSource.store(&ParticleFrameSource, std::memory_order_release);
+            u2r_particle12::g_failureSink.store(&ParticleFailure, std::memory_order_release);
+            vtoon_live::g_overlayPresent.store(&OnOverlayPresent, std::memory_order_release);
+            vtoon_u2r_host::g_particlesOn.store(true);
+        } else if (particlesWanted) {
+            std::fprintf(log, "u2r_particles: no M2 to draw the sprites (m2_morph=0, or no avatar with a morph file): the particles are off\n");
+        }
+        if (vtoon_u2r_host::g_menuOn.load() && !vtoon_live::g_m2) {
+            // the wheel is drawn in the hook of Present that the M2 attaches: without it F7 would open an invisible wheel (slow motion, controls taken). The script of the test
+            // (no screen needed) keeps the menu on: the host ignores the keys while the overlay cannot be drawn (g_overlayUsable), it checks that at every tick
+            std::fprintf(log, "u2r_menu: no M2 to draw the wheel (m2_morph=0, or no avatar with a morph file): the keys are ignored%s\n", vtoon_u2r_host::g_menuTestPath.empty() ? "" : ", the test script still runs");
+            if (vtoon_u2r_host::g_menuTestPath.empty()) vtoon_u2r_host::g_menuOn.store(false);
+            vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);
+        }
+        if (vtoon_live::g_m2) std::fprintf(log, "m2_morph: hook of IDXGISwapChain::Present %s\n", vtoon_live::m2PresentHooked.load() ? "attached (the cloth steps once per presented frame)" : (!vtoon_live::m2PresentAttachDone.load() ? "waiting for Streamline to finish starting (the line of the attach is in VToonTrace_u2r.log)" : "NOT attached: the ScriptHookV callback or the script thread drives it"));
+    };
+    // The M2 asks Start to keep the pools the game creates (its files are read later)
+    vtoon_live::m2EarlyWanted.store(GetPrivateProfileIntW(L"Global", L"m2_morph", 1, (folder + L"VToonTrace.ini").c_str()) != 0 && hostRegistered, std::memory_order_release);
     if (device && Start(device.Get(), true, true)) {
         ComPtr<ID3D12RootSignature> signature;
         HRESULT rootStatus = vtoon_dx12::CreateRoot(device.Get(), &signature);
         std::fprintf(log, "trace started, VToon root HRESULT=%08lX\n", rootStatus);
-        if (vtoon_live::g_m2) std::fprintf(log, "m2_morph: hook of IDXGISwapChain::Present %s\n", vtoon_live::m2PresentHooked.load() ? "attached (the cloth steps once per presented frame)" : (!vtoon_live::m2PresentAttachDone.load() ? "waiting for Streamline to finish starting (the line of the attach is in VToonTrace_u2r.log)" : "NOT attached: the ScriptHookV callback or the script thread drives it"));
         if (forwardEnabled) {
             // Started only now that the hooks are in, and pinned so FreeLibrary can never unmap the code under the polling thread.
             HMODULE pinned{};
@@ -518,6 +537,22 @@ DWORD WINAPI RunBody(void* module) {
             dumpPrologue("drawI", reinterpret_cast<void*>(originalDrawInstanced));
             std::fflush(log);
         }
+        // Diagnostic (29/12/2026): startup_load_delay_ms in the ini makes the loads below take that much longer, as a cold 5400 rpm disk does (0 = off, the default). Before the hooks were moved ahead of
+        // the loads it reproduced on demand the blind start (the game creates its pipelines before the hooks are in); now it proves that the plugin still sees them when the disk is slow.
+        const UINT slowDiskMs = GetPrivateProfileIntW(L"Global", L"startup_load_delay_ms", 0, (folder + L"VToonTrace.ini").c_str());
+        if (slowDiskMs) {
+            std::fprintf(log, "startup_load_delay_ms=%u: the loads wait that long first, as a slow disk would\n", slowDiskMs);
+            Sleep(slowDiskMs);
+        }
+        if (!loadAssets()) {
+            vtoon_live::enabled.store(false);  // the hooks stay in (they cannot be taken out of a running game) but do nothing
+            std::fprintf(log, "the files of the plugin were refused: VToon stays off (the hooks are inert)\n");
+            fclose(log);
+            return 0;
+        }
+        vtoon_gen9::g_assetsReady.store(true, std::memory_order_release);
+        std::fprintf(log, "files of the plugin loaded: the draw hooks may bind them now\n");
+        wireM2();
         bool reported = false;
         for (int tick = 0; tick < 600; ++tick) {
             Sleep(500);
@@ -587,6 +622,9 @@ DWORD WINAPI RunBody(void* module) {
         // Limit diagnostics to five minutes. The material pass remains
         // installed for the remainder of the Story Mode session.
         if (!materialEnabled) Stop();
+        } else {
+        // no device or the hooks did not go in: the M2 is still wired as before (its script thread works without the hooks), VToon itself has nothing to draw with
+        wireM2();
     }
     std::fprintf(log, "done draws=%d PSOs=%u\n", int(anyDraw.load()), created.load());
     fclose(log);

@@ -675,7 +675,7 @@ inline void STDMETHODCALLTYPE Draw(List* list, UINT indices, UINT instances, UIN
                     tables = info.tables;
                     if (!tables.Complete(reinterpret_cast<ID3D12RootSignature*>(preview->pipeline->root)) ||
                         !vtoon_gen9::frame.load() ||
-                        (!cbProbeEnabled && (!vtoon_gen9::masks ||
+                        (!cbProbeEnabled && (!vtoon_gen9::g_assetsReady.load(std::memory_order_acquire) || !vtoon_gen9::masks ||
                             !vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire) ||
                             !vtoon_gen9::bumpMaps.mainNormal || !vtoon_gen9::bumpMaps.bumpSecond || !vtoon_gen9::profileBuffer)) ||
                         (cbProbeEnabled && !vtoon_gen9::cbProbe.gpuBuffer)) {
@@ -876,6 +876,43 @@ inline void Stop() {
     }
 }
 #include "vtoon_live_attach.hpp"  // DeferredPresentAttach: the thread that waits for Streamline before the hidden swap chain is made
+// The queue and the present of the M2: hooks that need the runtime, so they go in once it is loaded (the pool of the game is not lost meanwhile: see RecordEarlyPool). Start calls it at once when g_m2
+// is already set (the tests); the plugin calls it after the loads of RunBody.
+inline void StartM2(Device* device) {
+        g_m2->SetDevice(device);
+        if (!methods[18].address) methods[18].Attach(device, 27, M2Committed, originalM2Committed);  // already in when the plugin started before the M2 was loaded
+        ComPtr<ID3D12CommandQueue> dummyQueue;
+        D3D12_COMMAND_QUEUE_DESC queueDesc{};
+        queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        if (SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&dummyQueue)))) {
+            const bool streamlineOnDisk = StreamlineOnDisk();
+            m2SlOnDiskAtStart.store(streamlineOnDisk, std::memory_order_release);
+            if (!StreamlineLoaded() && !streamlineOnDisk) {
+                // no Streamline in this installation: the present first, the execute hook after it: the queue is only ever chosen once the present of the game window can tell (audit 66, Opus 11)
+                m2PresentHooked.store(AttachM2Present(dummyQueue.Get(), methods[20], methods[21]), std::memory_order_release);
+                m2PresentAttachDone.store(true, std::memory_order_release);
+                if (!methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute)) g_m2->NoteQueueNote("the execute hook could not be attached: no queue is chosen and nothing is injected");
+            } else {
+                // Streamline is loaded: its interposer hooks the DXGI factory of every caller, and starting its plugins is not safe to enter twice (vtoon_sl_gate.hpp). The execute
+                // hook has no DXGI call, so it goes first; the present waits on a thread, and ChooseMainQueue waits for m2PresentAttachDone meanwhile.
+                dummyQueue->AddRef();  // the reference of the thread: it releases it
+                m2GateQueue.store(dummyQueue.Get(), std::memory_order_release);
+                m2SlGateCancel.store(false, std::memory_order_release);
+                m2SlGateActive.store(true, std::memory_order_release);
+                const bool executeHooked = methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
+                // without the execute hook nothing counts the lists the unknown builds wait for and no queue is ever chosen: no thread to wait for nothing (Codex N4)
+                if (!executeHooked) g_m2->NoteQueueNote("the execute hook could not be attached: no queue is chosen and nothing is injected");
+                if (executeHooked) m2GateThread = CreateThread(nullptr, 0, DeferredPresentAttach, nullptr, 0, nullptr);
+                if (!m2GateThread) {  // no hook or no thread: no present hook, so no queue is chosen and nothing is injected (the count of lists only names a leader in the log)
+                    m2SlGateActive.store(false, std::memory_order_release);
+                    m2PresentAttachDone.store(true, std::memory_order_release);
+                    if (ID3D12CommandQueue* const queue = m2GateQueue.exchange(nullptr, std::memory_order_acq_rel)) queue->Release();
+                }
+            }
+        } else {
+            m2PresentAttachDone.store(true, std::memory_order_release);
+        }
+}
 inline bool Start(Device* device, bool commands = true, bool libraryTrace = false) {
     if (commands) {
         ComPtr<ID3D12CommandAllocator> allocator;
@@ -911,39 +948,14 @@ inline bool Start(Device* device, bool commands = true, bool libraryTrace = fals
     }
     methods[15].Attach(device, 12, HookCreateCmdList, originalCreateCmdList);
     if (g_m2) {
-        g_m2->SetDevice(device);
-        methods[18].Attach(device, 27, M2Committed, originalM2Committed);
-        ComPtr<ID3D12CommandQueue> dummyQueue;
-        D3D12_COMMAND_QUEUE_DESC queueDesc{};
-        queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if (SUCCEEDED(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&dummyQueue)))) {
-            const bool streamlineOnDisk = StreamlineOnDisk();
-            m2SlOnDiskAtStart.store(streamlineOnDisk, std::memory_order_release);
-            if (!StreamlineLoaded() && !streamlineOnDisk) {
-                // no Streamline in this installation: the present first, the execute hook after it: the queue is only ever chosen once the present of the game window can tell (audit 66, Opus 11)
-                m2PresentHooked.store(AttachM2Present(dummyQueue.Get(), methods[20], methods[21]), std::memory_order_release);
-                m2PresentAttachDone.store(true, std::memory_order_release);
-                if (!methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute)) g_m2->NoteQueueNote("the execute hook could not be attached: no queue is chosen and nothing is injected");
-            } else {
-                // Streamline is loaded: its interposer hooks the DXGI factory of every caller, and starting its plugins is not safe to enter twice (vtoon_sl_gate.hpp). The execute
-                // hook has no DXGI call, so it goes first; the present waits on a thread, and ChooseMainQueue waits for m2PresentAttachDone meanwhile.
-                dummyQueue->AddRef();  // the reference of the thread: it releases it
-                m2GateQueue.store(dummyQueue.Get(), std::memory_order_release);
-                m2SlGateCancel.store(false, std::memory_order_release);
-                m2SlGateActive.store(true, std::memory_order_release);
-                const bool executeHooked = methods[19].Attach(dummyQueue.Get(), 10, M2Execute, originalM2Execute);
-                // without the execute hook nothing counts the lists the unknown builds wait for and no queue is ever chosen: no thread to wait for nothing (Codex N4)
-                if (!executeHooked) g_m2->NoteQueueNote("the execute hook could not be attached: no queue is chosen and nothing is injected");
-                if (executeHooked) m2GateThread = CreateThread(nullptr, 0, DeferredPresentAttach, nullptr, 0, nullptr);
-                if (!m2GateThread) {  // no hook or no thread: no present hook, so no queue is chosen and nothing is injected (the count of lists only names a leader in the log)
-                    m2SlGateActive.store(false, std::memory_order_release);
-                    m2PresentAttachDone.store(true, std::memory_order_release);
-                    if (ID3D12CommandQueue* const queue = m2GateQueue.exchange(nullptr, std::memory_order_acq_rel)) queue->Release();
-                }
-            }
-        } else {
-            m2PresentAttachDone.store(true, std::memory_order_release);
+        StartM2(device);
+    } else if (m2EarlyWanted.load(std::memory_order_acquire)) {
+        {
+            std::lock_guard<std::mutex> lock(m2EarlyMutex);
+            m2EarlyOpen = true;
         }
+        m2EarlyDevice.store(device, std::memory_order_release);
+        methods[18].Attach(device, 27, M2Committed, originalM2Committed);  // keeps the pools the game creates until the M2 is there
     }
     if (materialEnabled && vtoon_gen9::g_transfer.ready.load(std::memory_order_acquire)) {
         methods[13].Attach(device, 20, vtoon_gen9::HookCreateRtv, vtoon_gen9::originalCreateRtv);
