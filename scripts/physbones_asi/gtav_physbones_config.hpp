@@ -48,7 +48,7 @@ struct ColliderCfg {
     bool bonesAsSpheres = false;
 };
 
-/** A collider placed in GTA world space for one rendered frame. */
+/** A collider placed for one rendered frame, in the frame of the matrix given to PlaceCollider: the simulation frame for the solver, the world for the gizmos. */
 struct ColliderWorld {
     int shape = 0;
     Vec3 pointA{};  // sphere centre, capsule end, plane point
@@ -105,7 +105,7 @@ struct PhysBoneChain {
     int activeVariant = -1;
     ChainVariant authored;  // the chain's own parameters while a variant overrides them
 
-    // Runtime Verlet state in GTA world coordinates
+    // Runtime Verlet state: world axes, relative to TrackedPedSlot::simOrigin (see RebaseToSimOrigin in the solver)
     bool initialized = false;
     float stepAccum = 0.0f;
     Vec3 prevEntWorldPos{};
@@ -326,6 +326,9 @@ struct TrackedPedSlot {
     uint32_t lastLoggedNumBones = 0;
     bool loggedFailure = false;
     int heavyScanCooldown = 0;
+    // The chains simulate relative to this point near the ped (world axes), not to the world's origin: see RebaseToSimOrigin in the solver.
+    Vec3 simOrigin{};
+    bool simOriginSet = false;
 };
 
 inline PluginConfig g_cfg{};

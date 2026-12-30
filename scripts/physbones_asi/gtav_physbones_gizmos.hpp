@@ -101,10 +101,12 @@ inline void DrawPedGizmos(const TrackedPedSlot& slot) {
         const int blue = chain.collidedLast ? 40 : 240;
         const size_t count = chain.worldPos.size();
         for (size_t idx = 0; idx < count; ++idx) {
-            if (idx + 1 < count) DrawGizmoLine(chain.worldPos[idx], chain.worldPos[idx + 1], red, green, blue);
+            // the state of the chain is relative to the origin of the simulation of the ped
+            const Vec3 nodeNow = VecAdd(chain.worldPos[idx], slot.simOrigin);
+            if (idx + 1 < count) DrawGizmoLine(nodeNow, VecAdd(chain.worldPos[idx + 1], slot.simOrigin), red, green, blue);
             const float along = count > 1u ? static_cast<float>(idx) / static_cast<float>(count - 1u) : 0.0f;
             const float ball = chain.collisionRadius * CollisionRadiusScale(chain.collisionCurve, along);
-            DrawGizmoRing(chain.worldPos[idx], {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, ball, 10, red, green, blue);
+            DrawGizmoRing(nodeNow, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, ball, 10, red, green, blue);
         }
     }
 }

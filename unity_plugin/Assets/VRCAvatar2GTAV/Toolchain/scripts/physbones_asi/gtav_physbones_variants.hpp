@@ -88,7 +88,7 @@ inline const std::vector<BoneNodeCfg>& SimulatedBones(const PhysBoneChain& chain
 /**
  * The vertices were skinned on the shared bones' rest pose, not on the variant's: each shared bone gets the rotation
  * its variant segment made from rest, about that segment's own pivot. `simPos`/`simRot` are the simulated variant
- * nodes in world space and come back as the shared bones' world transforms; returns how many.
+ * nodes in the simulation frame (world axes, origin near the ped: see TrackedPedSlot::simOrigin) and come back as the shared bones' transforms in that frame; returns how many.
  */
 inline size_t RebindToSharedBones(const PhysBoneChain& chain, const Vec3& parentPos, const Quat& parentRot,
                                   Vec3* simPos, Quat* simRot, size_t simCount) {

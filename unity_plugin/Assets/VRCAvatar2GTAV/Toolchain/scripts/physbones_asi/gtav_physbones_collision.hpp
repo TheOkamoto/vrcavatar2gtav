@@ -19,7 +19,7 @@ inline bool ColliderFinite(Vec3 value) {
     return std::isfinite(value.coord_x) && std::isfinite(value.coord_y) && std::isfinite(value.coord_z);
 }
 
-/** `boneWorld` is the skeleton bone the collider hangs from, already in world space. */
+/** `boneWorld` is the skeleton bone the collider hangs from, in the same frame (origin and world axes) as the chain points it will meet. */
 inline bool PlaceCollider(const ColliderCfg& cfg, const Mat34V& boneWorld, ColliderWorld& out) {
     if (!std::isfinite(cfg.radius) || !std::isfinite(cfg.height) || cfg.radius < 0.0f || cfg.height < 0.0f) return false;
     if (cfg.shape < 0 || cfg.shape > 2) return false;

@@ -48,9 +48,50 @@ inline void BendPoseTowardGravity(const PhysBoneChain& chain, Vec3* posePos, siz
 // ---------------------------------------------------------------------------
 // VRCPhysBone Verlet + Advanced Stiffness Solver
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Simulation origin. float32 is coarse far from the map's origin: one step of the grid is 0.12 mm at |x| 1000..2000 and 0.24 mm at 2000..4000 (the airport
+// is at y -3044). A ribbon whose second bone sits 6.5 mm from the first turns 2 degrees per step of that grid, and a simulation that adds the ped's world
+// position to every point and subtracts the points again every frame rounds each one of them to it: the ribbons of Sophina shook at the airport and not
+// near the map's origin (measured offline on 30/12/2026: the step of the chain was 8..11 times larger at the airport; gtav_physbones_precision_test.cpp keeps the roughness there below 0.01 degrees). The chains therefore simulate in a frame that has the world's axes and
+// an origin near the ped; the origin moves when the ped is more than kSimOriginRebaseDistance away from it (the state of the chains moves with it).
+// ---------------------------------------------------------------------------
+constexpr float kSimOriginRebaseDistance = 32.0f;
+
+inline void ShiftChainState(PhysBoneChain& chain, const Vec3& shift) {
+    for (Vec3& point : chain.worldPos) point = VecAdd(point, shift);
+    for (Vec3& point : chain.prevWorldPos) point = VecAdd(point, shift);
+    for (Vec3& point : chain.prevPosePos) point = VecAdd(point, shift);
+    for (Vec3& point : chain.lastFramePose) point = VecAdd(point, shift);
+    chain.prevEntWorldPos = VecAdd(chain.prevEntWorldPos, shift);
+    chain.prevRootWorldPos = VecAdd(chain.prevRootWorldPos, shift);
+    chain.lastFrameEnt = VecAdd(chain.lastFrameEnt, shift);
+    // prevStepOffset and curStepOffset are node minus root: they do not depend on the origin
+}
+
+/** The entity matrix with its position relative to the simulation origin of the ped (the first call sets the origin where the ped stands). */
+inline Mat34V RebaseToSimOrigin(Vec3& origin, bool& originSet, std::vector<PhysBoneChain>& chains, const Mat34V& entityWorldMtx) {
+    const Vec3 entityPos{entityWorldMtx.col3[0], entityWorldMtx.col3[1], entityWorldMtx.col3[2]};
+    // a corrupt position must never become the origin (it would poison every later frame): the matrix goes back as it came, for the checks of the caller
+    if (!std::isfinite(entityPos.coord_x) || !std::isfinite(entityPos.coord_y) || !std::isfinite(entityPos.coord_z)) return entityWorldMtx;
+    if (!originSet) {
+        origin = entityPos;
+        originSet = true;
+    } else if (VecLen(VecSub(entityPos, origin)) > kSimOriginRebaseDistance) {
+        const Vec3 shift = VecSub(origin, entityPos);  // the points stay where they are in the world: they get the new origin
+        for (PhysBoneChain& chain : chains) ShiftChainState(chain, shift);
+        origin = entityPos;
+    }
+    Mat34V relative = entityWorldMtx;
+    relative.col3[0] = entityPos.coord_x - origin.coord_x;
+    relative.col3[1] = entityPos.coord_y - origin.coord_y;
+    relative.col3[2] = entityPos.coord_z - origin.coord_z;
+    return relative;
+}
+
 /**
  * Advance one PhysBone chain by `deltaTime`, writing updated local matrices,
  * object-space matrices, and local quaternions for all bones in the chain.
+ * `entityWorldMtx` is the entity matrix in the frame the chain state lives in (RebaseToSimOrigin gives it); the outputs are in the ped's own space.
  */
 inline void ComputeChainMatrices(
     PhysBoneChain& chain,
@@ -547,6 +588,8 @@ inline void UpdatePedChainsAndBuildSync(
     outSnap.refIdxA = slot.refA.skelIndex;
     outSnap.refPosA = slot.refA.expectedLocalPos;
     outSnap.parentResetDot = g_cfg.parentResetDot;
+    // everything below simulates and places colliders relative to the origin of the ped (see RebaseToSimOrigin); the trace keeps the world values
+    const Mat34V entityRelMtx = RebaseToSimOrigin(slot.simOrigin, slot.simOriginSet, slot.chains, entityWorldMtx);
 
     for (auto& chain_ref : slot.chains) {
         if (chain_ref.bones.size() < 2 ||
@@ -631,9 +674,11 @@ inline void UpdatePedChainsAndBuildSync(
                     continue;
                 }
                 if (!IsValidMat34(boneObj)) continue;
-                if (PlaceCollider(collider_cfg, MulMat34(entityWorldMtx, boneObj), colliderWorld[colliderCount])) {
-                    if (g_cfg.debugGizmos && debugSeen.insert(collider_cfg.name + "#" + std::to_string(collider_cfg.boneTag)).second) {
-                        slot.debugColliders.push_back(colliderWorld[colliderCount]);
+                if (PlaceCollider(collider_cfg, MulMat34(entityRelMtx, boneObj), colliderWorld[colliderCount])) {
+                    ColliderWorld shownCollider{};
+                    if (g_cfg.debugGizmos && debugSeen.insert(collider_cfg.name + "#" + std::to_string(collider_cfg.boneTag)).second &&
+                        PlaceCollider(collider_cfg, MulMat34(entityWorldMtx, boneObj), shownCollider)) {
+                        slot.debugColliders.push_back(shownCollider);  // the gizmos draw in the world
                     }
                     ++colliderCount;
                 }
@@ -651,7 +696,7 @@ inline void UpdatePedChainsAndBuildSync(
             }
         }
         ComputeChainMatrices(
-            chain_ref, entityWorldMtx, parentObjMtx, deltaTime,
+            chain_ref, entityRelMtx, parentObjMtx, deltaTime,
             localMats, objMats, localQuats, outCount, colliderWorld, colliderCount);
         if (outCount == 0) continue;
 
@@ -688,7 +733,7 @@ inline void UpdatePedChainsAndBuildSync(
             }
             std::ostringstream traceRow;
             traceRow.setf(std::ios::fixed);
-            traceRow.precision(4);
+            traceRow.precision(6);  // micrometres: the ribbons of 6.5 mm turn 0.9 degrees per 0.1 mm, which four decimals cannot show
             const ApplyTraceStats applySeen = g_applyTrace;
             g_applyTrace = ApplyTraceStats{};
             traceRow << GetTickCount64() << ',' << std::hex << slot.modelHash << std::dec << ',' << chain_ref.name << ','
