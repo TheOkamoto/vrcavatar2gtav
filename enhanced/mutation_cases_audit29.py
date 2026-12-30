@@ -1341,14 +1341,6 @@ ROWS = [
         True,
     ),
     (
-        'the meshes seen before the clock of presents started stay authorised to write',
-        'as malhas vistas antes de o relógio de presents começar continuam autorizadas a escrever',
-        'enhanced/vtoon/u2r_morph_gen9_runtime.hpp',
-        '        if (presentCalls_.load(std::memory_order_relaxed) == 0) {\n            for (Slot& slot : slots_) {',
-        '        if (false) {\n            for (Slot& slot : slots_) {',
-        True,
-    ),
-    (
         'the pool hook lets an allocation failure into the game thread',
         'o gancho de pools deixa uma falha de alocação entrar na thread do jogo',
         'enhanced/vtoon/vtoon_live_m2.hpp',
@@ -1386,6 +1378,22 @@ ROWS = [
         'enhanced/vtoon/vtoon_asi.cpp',
         '        vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);  // and nothing is drawn over the game any more (agy 4)\n',
         '',
+        True,
+    ),
+    (
+        'a mesh is bound before the clock of the presents starts',
+        'uma malha é ligada antes de o relógio dos presents começar',
+        'enhanced/vtoon/u2r_morph_gen9_runtime.hpp',
+        '        if (presents == 0u) return;\n',
+        '',
+        True,
+    ),
+    (
+        'the draw hook reads the clock of the presents without acquire',
+        'o gancho de desenho lê o relógio dos presents sem acquire',
+        'enhanced/vtoon/u2r_morph_gen9_runtime.hpp',
+        'const uint64_t presents = presentCalls_.load(std::memory_order_acquire);',
+        'const uint64_t presents = presentCalls_.load(std::memory_order_relaxed);',
         True,
     ),
 ]

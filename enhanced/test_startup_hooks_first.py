@@ -270,6 +270,7 @@ class StrongerGuardsTest(unittest.TestCase):
         hook = LIVE_M2[LIVE_M2.index("inline HRESULT STDMETHODCALLTYPE M2Committed("):]
         hook = hook[:hook.index("return hr;\n}")]
         self.assertIn("if (!candidate) return hr;", hook)
+        self.assertEqual(2, hook.count("return hr;"))  # the one of the test of the candidate and the one of the branch without runtime: no early exit before them
         self.assertLess(hook.index("if (!m2) {"), hook.index("RecordEarlyPool(device, *result, desc->Width);"))
         self.assertIn("m2->OnResource(resource, desc->Width, static_cast<UINT>(props->Type));", hook)
 
@@ -289,19 +290,24 @@ class StrongerGuardsTest(unittest.TestCase):
         self.assertIn("uint32_t& said = slot.saidCount[bound ? 1 : 0];", runtime)
         self.assertIn("else if (announce) lastLine = ++said == kMaxSaidPerMesh;", runtime)
         self.assertIn("if (announce && lastLine) Say(", runtime)
+        self.assertIn('no more %s lines for it in this session", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes, bound ? "bound" : "unbound");', runtime)
 
     def test_exceptions_also_turn_the_particles_off_and_leave_traces(self):
         thrown = BODY[BODY.index("DWORD WINAPI Run(void* module) {"):]
         self.assertIn("vtoon_u2r_host::g_particlesOn.store(false);", thrown)
         self.assertIn("OutputDebugStringA(", thrown)
 
-    def test_the_first_presented_frame_forgets_what_was_seen_before_the_clock_started(self):
+    def test_no_mesh_is_bound_before_the_clock_of_the_presents_starts(self):
         runtime = (VTOON / "u2r_morph_gen9_runtime.hpp").read_text(encoding="utf-8")
-        body = runtime[runtime.index("    void EvaluateFrame() {"):]
-        body = body[:body.index("presentCalls_.fetch_add(1);")]
-        self.assertIn("if (presentCalls_.load(std::memory_order_relaxed) == 0) {", body)
-        self.assertIn("slot.seen.store(0u, std::memory_order_relaxed);", body)
-        self.assertIn("slot.seenTick.store(0u, std::memory_order_relaxed);", body)
+        draw = runtime[runtime.index("    void OnDraw(uint32_t indices"):]
+        draw = draw[:draw.index("uint64_t foundPoolAddress = 0;")]
+        self.assertIn("const uint64_t presents = presentCalls_.load(std::memory_order_acquire);", draw)
+        self.assertIn("if (presents == 0u) return;", draw)
+        self.assertIn("const uint64_t frameStamp = presents + 1u;", draw)
+        self.assertLess(draw.index("if (presents == 0u) return;"), draw.index("slot.seen.exchange("))  # before any visibility is published
+        evaluate = runtime[runtime.index("    void EvaluateFrame() {"):]
+        evaluate = evaluate[:evaluate.index("PruneGoneSlots(frameStamp);")]
+        self.assertNotIn("slot.seen.store(0u", evaluate)  # nothing to forget: nothing was bound
 
     def test_the_collection_of_pools_never_throws_into_the_game_thread(self):
         hook = LIVE_M2[LIVE_M2.index("inline HRESULT STDMETHODCALLTYPE M2Committed("):]
@@ -320,6 +326,12 @@ class StrongerGuardsTest(unittest.TestCase):
         thrown = BODY[BODY.index("DWORD WINAPI Run(void* module) {"):]
         self.assertIn("if (vtoon_live::g_m2) vtoon_live::g_m2->DisableInjection(", thrown)
         self.assertIn("vtoon_live::g_overlayPresent.store(nullptr, std::memory_order_release);", thrown)
+
+    def test_the_cpp_scenarios_start_the_clock_of_the_presents_before_they_draw(self):
+        writer = (VTOON / "u2r_pool_writer_safety_test.cpp").read_text(encoding="utf-8")
+        self.assertEqual(2, writer.count("// the clock of the presents starts first: a draw before the first present binds nothing (audit 68 round 4)"))
+        morph = (VTOON / "u2r_morph_runtime_test.cpp").read_text(encoding="utf-8")
+        self.assertEqual(1, morph.count("twins.OnPresent();  // the clock of the presents starts first"))
 
 
 if __name__ == "__main__":

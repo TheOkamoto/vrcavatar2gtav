@@ -224,14 +224,6 @@ public:
 private:
     // The body of one presented frame; the caller holds presentMutex_.
     void EvaluateFrame() {
-        // The first presented frame: the draw hook knows the meshes from the moment the M2 is wired, but the clock of presents only starts with the hook of Present (the attach of Streamline can take
-        // seconds), so what was seen drawn before is older than it looks. Every mesh must be seen again before it is written (audit 68 round 3: Codex 1)
-        if (presentCalls_.load(std::memory_order_relaxed) == 0) {
-            for (Slot& slot : slots_) {
-                slot.seen.store(0u, std::memory_order_relaxed);
-                slot.seenTick.store(0u, std::memory_order_relaxed);
-            }
-        }
         presentCalls_.fetch_add(1);
         const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
         if (avatars_.empty() || disabled_.load(std::memory_order_acquire)) return;
@@ -383,7 +375,12 @@ public:
             if (slot.address.exchange(address, std::memory_order_relaxed) != address) ReleaseRange(address, bytes);
             return;
         }
-        const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
+        // No mesh is bound before the clock of the presents starts. The draw hook knows the meshes from the moment the M2 is wired, but the hook of Present can come seconds later (the attach of
+        // Streamline waits): what was drawn in between would look recent to the first present, and its bytes may be somebody else's by then. The first present only starts the clock; the next
+        // draw binds the mesh (audit 68 rounds 3 and 4: Codex 1, agy 1)
+        const uint64_t presents = presentCalls_.load(std::memory_order_acquire);
+        if (presents == 0u) return;
+        const uint64_t frameStamp = presents + 1u;
         const uint64_t nowTick = GetTickCount64();
         const uint64_t previousSeen = slot.seen.exchange(frameStamp, std::memory_order_relaxed);
         const uint64_t previousTick = slot.seenTick.exchange(nowTick, std::memory_order_relaxed);
@@ -436,7 +433,7 @@ public:
             Say("m2: %s mesh %u/%u/%u is at pool 0x%llX + %llu", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes,
                 static_cast<unsigned long long>(foundPoolAddress), static_cast<unsigned long long>(foundOffset));
         }
-        if (announce && lastLine) Say("m2: %s mesh %u/%u/%u: no more lines of this kind for it in this session", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes);
+        if (announce && lastLine) Say("m2: %s mesh %u/%u/%u: no more %s lines for it in this session", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes, bound ? "bound" : "unbound");
     }
 
     // Whoever is bound inside [offset, offset + bytes) of this buffer (but `except`) stops writing there: its target goes, its generation goes up, its address is 0.

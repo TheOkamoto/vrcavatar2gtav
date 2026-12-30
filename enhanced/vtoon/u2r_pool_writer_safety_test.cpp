@@ -216,6 +216,7 @@ int main() {
             Expect(runtime.Load(root.string() + "\\", &CaptureLog) == 1u, "loop avatar loads for cap test");
             runtime.SetDevice(rig.device.Get());
             runtime.OnResource(pool.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            runtime.OnPresent();  // the clock of the presents starts first: a draw before the first present binds nothing (audit 68 round 4)
             runtime.OnDraw(mesh.indices, mesh.stride, mesh.bytes, meshAddr);
             runtime.OnPresent();
             ID3D12CommandList* firstList = runtime.Inject();
@@ -287,6 +288,7 @@ int main() {
             Expect(runtime.Load(root.string() + "\\", &CaptureLog) == 1u, "loop avatar loads for signal failure test");
             runtime.SetDevice(rig.device.Get());
             runtime.OnResource(pool.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            runtime.OnPresent();  // the clock of the presents starts first: a draw before the first present binds nothing (audit 68 round 4)
             runtime.OnDraw(mesh.indices, mesh.stride, mesh.bytes, meshAddr);
 
             ComPtr<ID3D12Fence> gate;

@@ -312,6 +312,7 @@ int main() {
             Expect(twins.Load(twinRoot.string() + "\\", &CaptureLog) == 2u, "two avatars with the same mesh key both load");
             twins.SetDevice(rig.device.Get());
             twins.OnResource(poolMain.Get(), poolBytes, D3D12_HEAP_TYPE_CUSTOM);
+            twins.OnPresent();  // the clock of the presents starts first: a draw before the first present binds nothing (audit 68 round 4)
             twins.OnDraw(first.indices, first.stride, first.bytes, mainAddr);
             twins.OnPresent();
             Expect(twins.Inject() == nullptr, "a mesh key shared by two avatars is written for neither");
