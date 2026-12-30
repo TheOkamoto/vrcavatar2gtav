@@ -224,6 +224,14 @@ public:
 private:
     // The body of one presented frame; the caller holds presentMutex_.
     void EvaluateFrame() {
+        // The first presented frame: the draw hook knows the meshes from the moment the M2 is wired, but the clock of presents only starts with the hook of Present (the attach of Streamline can take
+        // seconds), so what was seen drawn before is older than it looks. Every mesh must be seen again before it is written (audit 68 round 3: Codex 1)
+        if (presentCalls_.load(std::memory_order_relaxed) == 0) {
+            for (Slot& slot : slots_) {
+                slot.seen.store(0u, std::memory_order_relaxed);
+                slot.seenTick.store(0u, std::memory_order_relaxed);
+            }
+        }
         presentCalls_.fetch_add(1);
         const uint64_t frameStamp = presentCalls_.load(std::memory_order_relaxed) + 1u;
         if (avatars_.empty() || disabled_.load(std::memory_order_acquire)) return;
@@ -385,6 +393,7 @@ public:
         uint64_t foundOffset = 0;
         bool bound = false;
         bool announce = false;
+        bool lastLine = false;  // the 8th line of its kind about this mesh: the log says that it stops
         Microsoft::WRL::ComPtr<ID3D12Resource> oldPool;
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> overlapped;  // released outside the mutex
         {
@@ -415,8 +424,9 @@ public:
             announce = slot.saidAddress != address || slot.saidBound != bound;
             slot.saidAddress = address;
             slot.saidBound = bound;
-            if (announce && slot.saidCount >= kMaxSaidPerMesh) announce = false;  // the log opens a file for each line, on the thread that draws, on a disk that may be slow
-            else if (announce) ++slot.saidCount;
+            uint32_t& said = slot.saidCount[bound ? 1 : 0];  // "in no buffer" and "is at pool" are counted apart: the second is the one that matters (audit 68 round 3: Opus 2)
+            if (announce && said >= kMaxSaidPerMesh) announce = false;  // the log opens a file for each line, on the thread that draws, on a disk that may be slow
+            else if (announce) lastLine = ++said == kMaxSaidPerMesh;
         }
         if (!bound && announce) {
             Say("m2: %s mesh %u/%u/%u is at 0x%llX, in no buffer the plugin knows: it is not written", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes,
@@ -426,6 +436,7 @@ public:
             Say("m2: %s mesh %u/%u/%u is at pool 0x%llX + %llu", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes,
                 static_cast<unsigned long long>(foundPoolAddress), static_cast<unsigned long long>(foundOffset));
         }
+        if (announce && lastLine) Say("m2: %s mesh %u/%u/%u: no more lines of this kind for it in this session", avatars_[slot.avatar]->ped.c_str(), indices, stride, bytes);
     }
 
     // Whoever is bound inside [offset, offset + bytes) of this buffer (but `except`) stops writing there: its target goes, its generation goes up, its address is 0.
@@ -746,7 +757,7 @@ private:
         uint32_t rangeBytes = 0;            // the bytes the mesh occupies in the pool (the key's third number)
         bool saidBound = false;             // ... and whether it was said as bound or as unknown
         uint64_t saidAddress = 0;           // the address the log last said for this mesh (under poolMutex_): one line per address, not one per return
-        uint32_t saidCount = 0;             // how many lines the log said about this mesh (under poolMutex_): a mesh that alternates between addresses wrote 41 thousand lines in 6 minutes (29/12/2026)
+        uint32_t saidCount[2]{};            // how many lines the log said about this mesh, unbound and bound (under poolMutex_): a mesh that alternates between addresses wrote 41 thousand lines in 6 minutes (29/12/2026)
         std::atomic<uint64_t> generation{0};
         std::atomic<uint8_t> resync{0};
         u2r_pool_writer::Target target{};

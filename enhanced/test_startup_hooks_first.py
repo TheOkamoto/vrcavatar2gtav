@@ -264,8 +264,49 @@ class StrongerGuardsTest(unittest.TestCase):
     def test_the_log_of_the_morph_runtime_says_few_lines_about_each_mesh(self):
         runtime = (VTOON / "u2r_morph_gen9_runtime.hpp").read_text(encoding="utf-8")
         self.assertIn("static constexpr uint32_t kMaxSaidPerMesh = 8;", runtime)
-        self.assertIn("if (announce && slot.saidCount >= kMaxSaidPerMesh) announce = false;", runtime)
-        self.assertIn("else if (announce) ++slot.saidCount;", runtime)
+        self.assertIn("if (announce && said >= kMaxSaidPerMesh) announce = false;", runtime)
+
+    def test_the_hook_of_the_pools_keeps_its_three_exits_and_the_direct_path(self):
+        hook = LIVE_M2[LIVE_M2.index("inline HRESULT STDMETHODCALLTYPE M2Committed("):]
+        hook = hook[:hook.index("return hr;\n}")]
+        self.assertIn("if (!candidate) return hr;", hook)
+        self.assertLess(hook.index("if (!m2) {"), hook.index("RecordEarlyPool(device, *result, desc->Width);"))
+        self.assertIn("m2->OnResource(resource, desc->Width, static_cast<UINT>(props->Type));", hook)
+
+    def test_the_draw_hook_tells_the_runtime_which_meshes_are_drawn(self):
+        self.assertIn("g_m2->OnDraw(indices, meshDraw->stride, meshDraw->bytes, meshDraw->vertexAddress);", LIVE)
+
+    def test_the_watchdog_of_present_waits_for_the_attach_and_gives_up_after_long_silence(self):
+        runtime = (VTOON / "u2r_morph_gen9_runtime.hpp").read_text(encoding="utf-8")
+        self.assertIn("if (presentCalls_.load() == 0 && published_ >= 240) {\n                presentDriven_.store(false);", runtime)
+        self.assertEqual(3, LIVE.count("m2PresentAttachDone.store(true, std::memory_order_release);"))
+
+    def test_the_menu_line_that_precedes_the_script_of_the_host_is_whole(self):
+        self.assertIn('if (GetPrivateProfileIntW(L"Global", L"m2_morph", 1, (folder + L"VToonTrace.ini").c_str()) == 0 && vtoon_u2r_host::g_menuTestPath.empty()) vtoon_u2r_host::g_menuOn.store(false);', BODY)
+
+    def test_the_log_counts_the_two_kinds_of_line_apart_and_says_when_the_count_stops(self):
+        runtime = (VTOON / "u2r_morph_gen9_runtime.hpp").read_text(encoding="utf-8")
+        self.assertIn("uint32_t& said = slot.saidCount[bound ? 1 : 0];", runtime)
+        self.assertIn("else if (announce) lastLine = ++said == kMaxSaidPerMesh;", runtime)
+        self.assertIn("if (announce && lastLine) Say(", runtime)
+
+    def test_exceptions_also_turn_the_particles_off_and_leave_traces(self):
+        thrown = BODY[BODY.index("DWORD WINAPI Run(void* module) {"):]
+        self.assertIn("vtoon_u2r_host::g_particlesOn.store(false);", thrown)
+        self.assertIn("OutputDebugStringA(", thrown)
+
+    def test_the_first_presented_frame_forgets_what_was_seen_before_the_clock_started(self):
+        runtime = (VTOON / "u2r_morph_gen9_runtime.hpp").read_text(encoding="utf-8")
+        body = runtime[runtime.index("    void EvaluateFrame() {"):]
+        body = body[:body.index("presentCalls_.fetch_add(1);")]
+        self.assertIn("if (presentCalls_.load(std::memory_order_relaxed) == 0) {", body)
+        self.assertIn("slot.seen.store(0u, std::memory_order_relaxed);", body)
+        self.assertIn("slot.seenTick.store(0u, std::memory_order_relaxed);", body)
+
+    def test_the_collection_of_pools_never_throws_into_the_game_thread(self):
+        hook = LIVE_M2[LIVE_M2.index("inline HRESULT STDMETHODCALLTYPE M2Committed("):]
+        hook = hook[:hook.index("return hr;\n}")]
+        self.assertRegex(hook, r"try \{\s*RecordEarlyPool\(device, \*result, desc->Width\);\s*\} catch \(\.\.\.\) \{")
 
 
 if __name__ == "__main__":

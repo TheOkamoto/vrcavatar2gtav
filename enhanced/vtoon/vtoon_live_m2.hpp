@@ -98,7 +98,10 @@ inline HRESULT STDMETHODCALLTYPE M2Committed(ID3D12Device* device, const D3D12_H
                            props->CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE && desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
     if (!candidate) return hr;
     if (!m2) {
-        RecordEarlyPool(device, *result, desc->Width);
+        try {
+            RecordEarlyPool(device, *result, desc->Width);
+        } catch (...) {  // an allocation that fails here must not cross into the game's call: the pool is only not kept (audit 68 round 3: Codex 5)
+        }
         return hr;
     }
     if (m2->MatchesDevice(device)) {  // SetDevice ran before this hook was attached: no other global is read
