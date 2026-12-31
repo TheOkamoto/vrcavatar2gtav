@@ -33,6 +33,17 @@ static uint vtoonActivePanelBase = 0u;
 #include "vtoon_wet_gen9.hlsli"
 #include "vtoon_buffer_core.hlsli"
 #include "vtoon_profile_data.hlsli"
+#ifdef VTOON_DAMAGE
+#if !defined(VTOON_USE_TBN) || defined(VTOON_FUR)
+#error VTOON_DAMAGE belongs to the tangent-frame variant without fur: TEXCOORD7 follows the tangent inputs, and the fins already declare it
+#endif
+// the wounds and the blood of the game's ped shader on the mask colour the overlay lights from (vtoon_damage_gen9.hlsli)
+#define VTOON_DAMAGE_PED g9PedWater
+#include "vtoon_damage_gen9.hlsli"
+#define VTOON_DAMAGE_INPUT , float4 damageUv : TEXCOORD7
+#else
+#define VTOON_DAMAGE_INPUT
+#endif
 #ifdef VTOON_USE_TBN
 #include "vtoon_bump_gen9.hlsli"
 #include "vtoon_tbn_inputs.hlsli"
@@ -59,7 +70,7 @@ static uint vtoonActivePanelBase = 0u;
 [earlydepthstencil]
 #ifdef VTOON_USE_TBN
 void MainMaskOnly(float4 pos : SV_Position, VTOON_UV_NORMAL,
-                  VTOON_TBN_INPUTS VTOON_FUR_INPUT) {
+                  VTOON_TBN_INPUTS VTOON_FUR_INPUT VTOON_DAMAGE_INPUT) {
 #else
 void MainMaskOnly(float4 pos : SV_Position, VTOON_UV_NORMAL VTOON_FUR_INPUT) {
 #endif
@@ -121,6 +132,10 @@ void MainMaskOnly(float4 pos : SV_Position, VTOON_UV_NORMAL VTOON_FUR_INPUT) {
     n = ApplyVToonNormalMapsBank(n, tangent, bitangent, uv, float4(uvAlongX, uvAlongY), mainBump, bumpMode, charBank);
 #endif
 
+#ifdef VTOON_DAMAGE
+    // before the colour is packed: the overlay lights this pixel from the mask, so the blood has to be in it
+    VToonPedDamage(damageUv, tangent, bitangent, skin || face, base, n);
+#endif
     uint packedBase = uint(round(saturate(base.r) * 255.0)) |
                       (uint(round(saturate(base.g) * 255.0)) << 8) |
                       (uint(round(saturate(base.b) * 255.0)) << 16) |

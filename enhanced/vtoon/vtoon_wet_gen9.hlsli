@@ -4,7 +4,7 @@
 cbuffer Gen9DrawMatrices : register(b2, space0) { float4 g9DrawMtx[16]; };
 cbuffer Gen9DrawMisc     : register(b5, space0) { float4 g9DrawMisc[32]; };
 cbuffer Gen9PedConstants : register(b7, space0) { float4 g9PedConst[16]; };
-cbuffer Gen9PedWater     : register(b9, space0) { float4 g9PedWater[16]; };
+cbuffer Gen9PedWater     : register(b9, space0) { float4 g9PedWater[18]; };
 
 float VToonPedWetness(float pixelY, float strength) {
     const float feet = VToonHeightFromScreen(g9DrawMtx[11], g9DrawMtx[10], pixelY, g9DrawMisc[15].y) + kVToonPedOriginAboveFeet;

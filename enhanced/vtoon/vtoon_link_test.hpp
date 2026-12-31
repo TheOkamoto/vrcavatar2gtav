@@ -57,17 +57,20 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     // game cbuffers: misc and lighting globals (b5, b6) and, for the wetness of the mask pass, the matrices (b2), ped constants (b7) and
     // water (b9). Table 0 holds the textures: the atlas and the four sun-shadow cascades (t14); table 1 the cbuffers: b2..b9 like a ped
     // draw does, a spare one and the sun shadow constants (b16); table 2 the comparison sampler of the cascades (s10, space 1), which
-    // the translucent shader reads the way the game's own does.
-    D3D12_DESCRIPTOR_RANGE textures[2]{}, buffers[3]{}, samplers[1]{};
+    // the translucent shader reads the way the game's own does, and the bindless sampler array of the game (s0, space 2) the wounds read.
+    // Table 0 also holds the damage texture (t8) the wounds of the game's ped shader are looked up in.
+    D3D12_DESCRIPTOR_RANGE textures[3]{}, buffers[3]{}, samplers[2]{};
     textures[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 1, 0};
     textures[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 14, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
+    textures[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
     buffers[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 8, 2, 0, 0};
     buffers[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 10, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
     buffers[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 16, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
     samplers[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 10, 1, 0};
+    samplers[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, UINT_MAX, 0, 2, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
     D3D12_ROOT_PARAMETER params[3]{};
     const D3D12_DESCRIPTOR_RANGE* tables[3]{textures, buffers, samplers};
-    const UINT counts[3]{2, 3, 1};
+    const UINT counts[3]{3, 3, 2};
     for (UINT idx = 0; idx < 3; ++idx) {
         params[idx].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[idx].DescriptorTable = {counts[idx], tables[idx]};
@@ -78,16 +81,20 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     if (FAILED(D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
         FAILED(vtoon_gen9::Extend(device, blob->GetBufferPointer(), blob->GetBufferSize(), &root))) return false;
 
-    ComPtr<ID3D12PipelineState> parity, forward, mask, maskTbn, maskTilted;
-    const HRESULT linked[5]{
+    ComPtr<ID3D12PipelineState> parity, forward, mask, maskTbn, maskTilted, parityWounds, maskWounds;
+    const HRESULT linked[7]{
         Pipeline(device, root.Get(), g_parityTbn, sizeof(g_parityTbn), parity),
         Pipeline(device, root.Get(), g_forwardTbn, sizeof(g_forwardTbn), forward,
                  {g_linkAlphaVs, sizeof(g_linkAlphaVs)}),
         Pipeline(device, root.Get(), g_maskOnly, sizeof(g_maskOnly), mask),
         Pipeline(device, root.Get(), g_maskOnlyTbn, sizeof(g_maskOnlyTbn), maskTbn),
-        Pipeline(device, root.Get(), g_maskTbnTest, sizeof(g_maskTbnTest), maskTilted)};
-    std::printf("tangent shaders link with the game's vertex layouts: parity=%d forward=%d mask=%d maskTbn=%d\n",
-                int(SUCCEEDED(linked[0])), int(SUCCEEDED(linked[1])), int(SUCCEEDED(linked[2])), int(SUCCEEDED(linked[3])));
+        Pipeline(device, root.Get(), g_maskTbnTest, sizeof(g_maskTbnTest), maskTilted),
+        // the variants that carry the game's blood and wounds read TEXCOORD7 after the tangent frame, t8, b3 and the bindless samplers
+        Pipeline(device, root.Get(), g_parityTbnDamage, sizeof(g_parityTbnDamage), parityWounds),
+        Pipeline(device, root.Get(), g_maskOnlyTbnDamage, sizeof(g_maskOnlyTbnDamage), maskWounds)};
+    std::printf("tangent shaders link with the game's vertex layouts: parity=%d forward=%d mask=%d maskTbn=%d parityWounds=%d maskWounds=%d\n",
+                int(SUCCEEDED(linked[0])), int(SUCCEEDED(linked[1])), int(SUCCEEDED(linked[2])), int(SUCCEEDED(linked[3])),
+                int(SUCCEEDED(linked[5])), int(SUCCEEDED(linked[6])));
     for (HRESULT result : linked)
         if (FAILED(result)) return false;
 
@@ -125,6 +132,22 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     auto readback = Buffer(device, maskBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!staging || !panels || !entries || !readback) return false;
+    // t8: a 1x1 texture of pure blood, copied in the same list as the atlas
+    D3D12_RESOURCE_DESC damageDesc = texture;
+    damageDesc.Width = damageDesc.Height = 1u;
+    ComPtr<ID3D12Resource> damageTex;
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &damageDesc, D3D12_RESOURCE_STATE_COPY_DEST,
+                                               nullptr, IID_PPV_ARGS(&damageTex)))) return false;
+    auto damageStaging = Buffer(device, 256u, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!damageStaging) return false;
+    {
+        void* texel{};
+        if (FAILED(damageStaging->Map(0, nullptr, &texel))) return false;
+        const uint8_t blood[4]{255u, 0u, 0u, 0u};
+        std::memset(texel, 0, 256u);
+        std::memcpy(texel, blood, 4u);
+        damageStaging->Unmap(0, nullptr);
+    }
     void* cpu{};
     if (FAILED(staging->Map(0, nullptr, &cpu))) return false;
     std::memset(cpu, 0x80, size_t(atlasBytes));
@@ -133,12 +156,12 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     std::memset(cpu, 0, size_t(panelBytes));
     panels->Unmap(0, nullptr);
 
-    // Heap of views: slots 0 and 1 are table 0 (the atlas and the cascades of t14), slots 2..11 the ten cbuffers of table 1. The sampler of
+    // Heap of views: slots 0 to 2 are table 0 (the atlas, the cascades of t14 and the damage texture t8), slots 3..12 the ten cbuffers of table 1. The sampler of
     // table 2 lives in a heap of its own: a sampler table cannot point into a CBV/SRV/UAV heap.
-    constexpr UINT kViewSlots = 12u, kCbufferFirstSlot = 2u;
+    constexpr UINT kViewSlots = 13u, kCbufferFirstSlot = 3u;
     D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViewSlots,
                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    D3D12_DESCRIPTOR_HEAP_DESC samplerHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC samplerHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     ComPtr<ID3D12DescriptorHeap> views, samplerHeap;
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
     ComPtr<ID3D12CommandQueue> queue;
@@ -162,6 +185,17 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
         D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
         handle.ptr += SIZE_T(step);
         device->CreateShaderResourceView(nullptr, &cascades, handle);
+        D3D12_SHADER_RESOURCE_VIEW_DESC damageView = cascades;  // t8, the damage texture of the game: one texel of pure blood (r 1, g 0, b 0, a 0)
+        damageView.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        handle.ptr += SIZE_T(step);
+        device->CreateShaderResourceView(damageTex.Get(), &damageView, handle);
+        D3D12_SAMPLER_DESC bindless{};  // the first sampler of the game's bindless array (s0, space 2): the index in b3 is 0 here
+        bindless.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        bindless.AddressU = bindless.AddressV = bindless.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        bindless.MaxLOD = D3D12_FLOAT32_MAX;
+        D3D12_CPU_DESCRIPTOR_HANDLE bindlessSlot = samplerHeap->GetCPUDescriptorHandleForHeapStart();
+        bindlessSlot.ptr += SIZE_T(device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER));
+        device->CreateSampler(&bindless, bindlessSlot);
         D3D12_SAMPLER_DESC comparison{};  // s10: the comparison sampler of the cascades
         comparison.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
         comparison.AddressU = comparison.AddressV = comparison.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -178,8 +212,22 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
         std::memset(constants, 0, 256u);
         gameConstants->Unmap(0, nullptr);
     }
+    // b9 of a ped with a wound (the 8th buffer of the table, b2 + 7): 18 vectors, so index 16 is inside; the blood is (0.5, 0.25, 0), the ped's damage weight 1
+    auto pedConstants = Buffer(device, 512u, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!pedConstants) return false;
+    {
+        void* constants{};
+        if (FAILED(pedConstants->Map(0, nullptr, &constants))) return false;
+        auto* floats = static_cast<float*>(constants);
+        std::memset(constants, 0, 512u);
+        floats[6 * 4 + 0] = 0.5f;
+        floats[6 * 4 + 1] = 0.25f;
+        floats[16 * 4 + 0] = 1.0f;
+        pedConstants->Unmap(0, nullptr);
+    }
     for (UINT slot = kCbufferFirstSlot; slot < kViewSlots; ++slot) {
-        D3D12_CONSTANT_BUFFER_VIEW_DESC view{gameConstants->GetGPUVirtualAddress(), 256u};
+        const bool pedSlot = slot == kCbufferFirstSlot + 7u;
+        D3D12_CONSTANT_BUFFER_VIEW_DESC view{(pedSlot ? pedConstants : gameConstants)->GetGPUVirtualAddress(), pedSlot ? 512u : 256u};
         D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
         handle.ptr += SIZE_T(slot) * step;
         device->CreateConstantBufferView(&view, handle);
@@ -191,9 +239,17 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     source.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, kAtlas, kAtlas, 1, kAtlas * 4u};
     target.pResource = atlas.Get();
     list->CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
+    D3D12_TEXTURE_COPY_LOCATION damageSource{}, damageTarget{};
+    damageSource.pResource = damageStaging.Get();
+    damageSource.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    damageSource.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, 1u, 1u, 1, 256u};
+    damageTarget.pResource = damageTex.Get();
+    list->CopyTextureRegion(&damageTarget, 0, 0, 0, &damageSource, nullptr);
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition = {atlas.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    list->ResourceBarrier(1, &barrier);
+    barrier.Transition = {damageTex.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
     list->ResourceBarrier(1, &barrier);
 
     // same order as HLSL cbuffer Scene: viewBack, outdoor, viewRight, hour, flags, bumpiness, bumpMode, mask size
@@ -241,6 +297,11 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     list->RSSetScissorRects(1, &right);
     list->SetPipelineState(mask.Get());
     list->DrawInstanced(3, 1, 0, 0);
+    // the mask with the wounds on pixel (3, 3), whose coordinates the test vertex shader gives a wound (blood in the texture, the weight of the ped 1)
+    const D3D12_RECT wounded{3, 3, 4, 4};
+    list->RSSetScissorRects(1, &wounded);
+    list->SetPipelineState(maskWounds.Get());
+    list->DrawInstanced(3, 1, 0, 0);
     barrier.Transition = {entries.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
     list->ResourceBarrier(1, &barrier);
     list->CopyBufferRegion(readback.Get(), 0, entries.Get(), 0, maskBytes);
@@ -260,7 +321,13 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     const float tiltX = HalfToFloat(withMap[6] & 0xFFFFu), tiltZ = HalfToFloat(withMap[7] & 0xFFFFu);
     const float flatX = HalfToFloat(plain[6] & 0xFFFFu), flatZ = HalfToFloat(plain[7] & 0xFFFFu);
     readback->Unmap(0, nullptr);
-    const bool ok = tiltX > 0.4f && tiltZ > 0.8f && tiltZ < 0.95f && std::fabs(flatX) < 0.01f && flatZ > 0.99f;
+    // entry of pixel (3, 3): the packed colour is the blood (r 128, g 64, b 0, a one level off at most) and not the grey atlas texel the plain mask keeps
+    const UINT woundedColour = words[64u + 15u * 8u] & 0xFFFFFFu;
+    const UINT plainColour = plain[0] & 0xFFFFFFu;
+    const bool woundOk = std::abs(int(woundedColour & 0xFFu) - 128) <= 1 && std::abs(int((woundedColour >> 8) & 0xFFu) - 64) <= 1 &&
+                         (woundedColour >> 16) == 0u && plainColour != woundedColour;
+    std::printf("overlay mask carries the blood of the game's damage texture=%d (packed %06X, plain %06X)\n", int(woundOk), woundedColour, plainColour);
+    const bool ok = tiltX > 0.4f && tiltZ > 0.8f && tiltZ < 0.95f && std::fabs(flatX) < 0.01f && flatZ > 0.99f && woundOk;
     std::printf("overlay mask normal follows the map=%d (x=%.3f z=%.3f, without map x=%.3f z=%.3f)\n",
                 int(ok), tiltX, tiltZ, flatX, flatZ);
     // the draws above ran after the frame-id test counted the debug layer's errors: count again, with the profile bound

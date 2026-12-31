@@ -19,6 +19,7 @@
 #include "vtoon_material.inc"
 #include "vtoon_parity.inc"
 #include "vtoon_parity_tbn.inc"
+#include "vtoon_parity_tbn_damage.inc"
 #include "vtoon_forward.inc"
 #include "vtoon_forward_tbn.inc"
 #include "vtoon_cb_probe.inc"
@@ -28,6 +29,7 @@
 #include "vtoon_deferred_ray.inc"
 #include "vtoon_mask.inc"
 #include "vtoon_mask_tbn.inc"
+#include "vtoon_mask_tbn_damage.inc"
 #include "vtoon_gen9.hpp"
 #include "vtoon_bump_gen9.hpp"
 #include "vtoon_fur_gen9.hpp"
@@ -228,6 +230,7 @@ inline HRESULT ExtendDeferredFor(Device*, uintptr_t, ID3D12RootSignature**, bool
 inline HRESULT ExtendProbeFor(Device*, uintptr_t, ID3D12RootSignature**);
 inline std::atomic<UINT> missedTables{}, alphaDraws{}, splitDraws{};
 inline std::atomic<UINT> tbnPipelines{}, tbnFallbacks{}; // normal-map pipelines created / refused
+inline std::atomic<UINT> woundPipelines{}, woundFallbacks{}; // pipelines that carry the game's blood and wounds created / refused (the draw then keeps the colour without them)
 inline bool forwardEnabled{};
 // F10 reloads the INI while the command lists are being recorded on other threads. A reader takes ONE snapshot per draw and
 // the reload thread fills the next slot of a small ring and publishes it with a release store, so a draw never sees a half
@@ -311,6 +314,7 @@ inline HRESULT BuildForward(Device* device, Graphics copy, Preview& entry) {
 #include "vtoon_overlay_pipelines.hpp"
 #include "vtoon_ped_compare.hpp"
 #include "vtoon_fur_draw.hpp"
+#include "vtoon_mask_pipeline.hpp"
 inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, State* state) {
     if (!previewEnabled || !desc.pRootSignature || !desc.VS.pShaderBytecode ||
         desc.PrimitiveTopologyType != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE ||
@@ -383,7 +387,12 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
         copy.pRootSignature = entry.extended.Get();
         ReadInputLayout(copy.PS, entry.inputs, sizeof(entry.inputs));
         const bool useTbn = parityEnabled && vtoon_gen9::HasTangentInputs(entry.inputs);
-        if (useTbn) copy.PS = {g_parityTbn, sizeof(g_parityTbn)};
+        // the game's vertex shader of a ped with damage also writes the damage coordinates (TEXCOORD7, after the tangent frame)
+        // (the cutscene pair, 22EA2346 / D0BD1ED2, declares TEXCOORD7 too, but its root signature has no t8 and its own pixel shader draws no damage: only the standard pair A takes the variant)
+        const bool useWounds = useTbn && vtoon_gen9::HasDamageInput(entry.inputs) &&
+                               p.vertexKey == 0x65358D10FECB8982ull && p.pixelKey == 0x8569A4BA5A0C9DEEull;
+        if (useWounds) copy.PS = {g_parityTbnDamage, sizeof(g_parityTbnDamage)};
+        else if (useTbn) copy.PS = {g_parityTbn, sizeof(g_parityTbn)};
         else if (parityEnabled) copy.PS = {g_parity, sizeof(g_parity)};
         else copy.PS = {g_material, sizeof(g_material)};
     } else if (litEnabled) copy.PS = {g_lit, sizeof(g_lit)};
@@ -430,6 +439,13 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
     entry.stage = "opaque-tbn";
     entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
     if (FAILED(entry.status) && materialEnabled && parityEnabled &&
+        copy.PS.pShaderBytecode == g_parityTbnDamage) {
+        entry.stage = "opaque-nowounds";  // the draw keeps the normal maps and loses only the blood
+        woundFallbacks.fetch_add(1, std::memory_order_relaxed);
+        copy.PS = {g_parityTbn, sizeof(g_parityTbn)};
+        entry.status = originalCreate(device, &copy, IID_PPV_ARGS(&entry.replacement));
+    }
+    if (FAILED(entry.status) && materialEnabled && parityEnabled &&
         copy.PS.pShaderBytecode == g_parityTbn) {
         entry.stage = "opaque-notbn";
         tbnFallbacks.fetch_add(1, std::memory_order_relaxed);
@@ -438,25 +454,13 @@ inline void BuildPreview(Device* device, Pipeline& p, const Graphics& desc, Stat
     }
     if (SUCCEEDED(entry.status)) {
         entry.stage = "ready";
+        if (copy.PS.pShaderBytecode == g_parityTbnDamage) woundPipelines.fetch_add(1, std::memory_order_relaxed);  // the replay carries the blood (the mask counts its own refusals)
         BuildPedCompare(device, desc, p, entry);
         BuildPedMain(device, desc, p, entry);
         if (materialEnabled && parityEnabled && deferredEnabled) {
             Graphics maskCopy = copy;
-            // the overlay shades from the mask, so the mask needs the normal maps the replacement got
-            const bool tbn = copy.PS.pShaderBytecode == g_parityTbn;
-            if (tbn) maskCopy.PS = {g_maskOnlyTbn, sizeof(g_maskOnlyTbn)};
-            else maskCopy.PS = {g_maskOnly, sizeof(g_maskOnly)};
-            for (auto& rt : maskCopy.BlendState.RenderTarget) {
-                rt.BlendEnable = FALSE;
-                rt.RenderTargetWriteMask = 0;
-            }
-            HRESULT maskStatus = originalCreate(device, &maskCopy, IID_PPV_ARGS(&entry.maskOnly));
-            if (FAILED(maskStatus) && tbn) {
-                maskCopy.PS = {g_maskOnly, sizeof(g_maskOnly)};
-                maskStatus = originalCreate(device, &maskCopy, IID_PPV_ARGS(&entry.maskOnly));
-            } else if (SUCCEEDED(maskStatus) && tbn) {
-                tbnPipelines.fetch_add(1, std::memory_order_relaxed);
-            }
+            // the overlay shades from the mask, so the mask needs the normal maps (and the wounds) the replacement got
+            const HRESULT maskStatus = CreateMaskOnly(device, maskCopy, copy.PS.pShaderBytecode, entry.maskOnly);
             if (FAILED(maskStatus)) entry.maskOnly.Reset();
             else BuildPedFur(device, desc, p, entry, maskCopy);
         }

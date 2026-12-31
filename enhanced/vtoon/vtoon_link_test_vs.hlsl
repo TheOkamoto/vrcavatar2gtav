@@ -21,6 +21,7 @@ GameVertex MainLinkVertex(uint vertex : SV_VertexID) {
     o.normal = float4(0.0, 0.0, 1.0, 0.0);
     o.tangent = float3(1.0, 0.0, 0.0);
     o.bitangent = float3(0.0, 1.0, 0.0);
+    o.extra7 = float4(0.5, 0.5, 0.2, 0.0);  // the damage coordinates of a ped with a wound: u, v, zone scale, zone offset
     return o;
 }
 

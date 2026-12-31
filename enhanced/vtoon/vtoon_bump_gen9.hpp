@@ -392,4 +392,8 @@ inline HRESULT UploadBumpMaps(
 inline bool HasTangentInputs(const char* inputText) {
     return inputText && std::strstr(inputText, "TEXCOORD5@5/") && std::strstr(inputText, "TEXCOORD6@6/");
 }
+// The damage coordinates of the game's ped vertex shader (a ped with blood and wounds: ped.sps), on register 7 right after the tangent frame.
+inline bool HasDamageInput(const char* inputText) {
+    return inputText && std::strstr(inputText, "TEXCOORD7@7/");
+}
 } // namespace vtoon_gen9

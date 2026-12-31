@@ -62,6 +62,7 @@ dxc.exe -T ps_6_0 -HV 2018 -I . -E MainLit -WX "%src%vtoon_lit.hlsl" -Fh vtoon_l
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_material.inc -Vn g_material || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity.inc -Vn g_parity || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_USE_TBN=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity_tbn.inc -Vn g_parityTbn || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_USE_TBN=1 -D VTOON_DAMAGE=1 -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_parity_tbn_damage.inc -Vn g_parityTbnDamage || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 %VTOON_XFER_DEFS% -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward.inc -Vn g_forward || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_PARITY=1 -D VTOON_FORWARD=1 -D VTOON_USE_TBN=1 %VTOON_XFER_DEFS% -E MainMaterial -WX "%src%vtoon_material.hlsl" -Fh vtoon_forward_tbn.inc -Vn g_forwardTbn || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred.inc -Vn g_deferredOverlay || goto failed
@@ -69,6 +70,7 @@ dxc.exe -T ps_6_0 -HV 2018 -I . -D DEF_CB_PROBE=1 -E MainDeferredOverlay -WX "%s
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_NATIVE_RAY=1 -E MainDeferredOverlay -WX "%src%vtoon_deferred.hlsl" -Fh vtoon_deferred_ray.inc -Vn g_deferredOverlayRay || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask.inc -Vn g_maskOnly || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn.inc -Vn g_maskOnlyTbn || goto failed
+dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -D VTOON_DAMAGE=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn_damage.inc -Vn g_maskOnlyTbnDamage || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -D VTOON_TEST_BUMPINESS=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn_test.inc -Vn g_maskTbnTest || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_FUR=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_fur.inc -Vn g_maskOnlyFur || goto failed
 dxc.exe -T ps_6_0 -HV 2018 -I . -D VTOON_USE_TBN=1 -D VTOON_FUR=1 -E MainMaskOnly -WX "%src%vtoon_mask.hlsl" -Fh vtoon_mask_tbn_fur.inc -Vn g_maskOnlyTbnFur || goto failed
@@ -112,6 +114,10 @@ if defined VTOON_NATIVE_DUMP (
   dxc.exe -T vs_6_0 -HV 2018 -E MainPedDiffVs -WX "%src%vtoon_ped_diff_vs.hlsl" -Fh vtoon_ped_diff_vs.inc -Vn g_pedDiffVs || goto failed
   cl.exe %flags% "%src%vtoon_ped_diff_test.cpp" d3d12.lib dxgi.lib || goto failed
   vtoon_ped_diff_test.exe || goto failed
+  rem the wounds the avatar's passes put on a colour (VToonPedDamage) against the same native shader, damage on and off, tattoo off
+  dxc.exe -T ps_6_0 -HV 2018 -I . -E MainDamageProbe -WX "%src%vtoon_damage_probe.hlsl" -Fh vtoon_damage_probe.inc -Vn g_damageProbe || goto failed
+  cl.exe %flags% "%src%vtoon_damage_diff_test.cpp" d3d12.lib dxgi.lib || goto failed
+  vtoon_damage_diff_test.exe || goto failed
 )
 python -X utf8 "%src%..\plugin_manifest.py" stamp VToonTrace.asi --id %build_id% || goto failed
 rmdir "%out%\.build.lock" 2>nul

@@ -80,6 +80,22 @@ static uint vtoonActivePanelBase = 0u;
 #include "vtoon_ped_native_a.hlsli"
 #endif
 
+#if defined(VTOON_DAMAGE) && !(defined(VTOON_PARITY) && defined(VTOON_USE_TBN) && !defined(VTOON_FORWARD))
+#error VTOON_DAMAGE belongs to the opaque tangent-frame variant: TEXCOORD7 follows the tangent inputs
+#endif
+// The wounds and the blood of the game's ped shader on the atlas colour (vtoon_damage_gen9.hlsli): the opaque variant that has the damage input of the
+// game's vertex shader (VTOON_DAMAGE) and the avatar G-buffer shader, whose native pixel shader's colour is replaced by the atlas's.
+#if defined(VTOON_PARITY) && defined(VTOON_USE_TBN) && !defined(VTOON_FORWARD) && (defined(VTOON_DAMAGE) || defined(VTOON_PED_GBUFFER))
+#define VTOON_DAMAGE_ON
+#define VTOON_DAMAGE_PED g9PedWater
+#include "vtoon_damage_gen9.hlsli"
+#endif
+#ifdef VTOON_DAMAGE
+#define VTOON_DAMAGE_INPUT , float4 damageUv : TEXCOORD7
+#else
+#define VTOON_DAMAGE_INPUT
+#endif
+
 #ifdef VTOON_PARITY
 // Identical GBuffer albedo scaling used on opaque pixels and matched on forward light transfer
 // so seams keep 1:1 luminance and hue without per-channel clipping.
@@ -317,12 +333,12 @@ MaterialOutput MainMaterial(float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
                             float3 bitangent : TEXCOORD6, float4 pos : SV_Position) {
 #elif defined(VTOON_PED_GBUFFER)
 // The same opaque avatar body as a function: the shader that replaces the game's draws it only on avatar pixels.
-MaterialOutput PedAvatarBody(float4 pos, float2 uv, float3 normal, float3 tangent, float3 bitangent, out bool avatar) {
+MaterialOutput PedAvatarBody(float4 pos, float2 uv, float3 normal, float3 tangent, float3 bitangent, float4 damageUv, out bool avatar) {
     avatar = true;
 #else
 #ifdef VTOON_USE_TBN
 MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1,
-                            VTOON_TBN_INPUTS) {
+                            VTOON_TBN_INPUTS VTOON_DAMAGE_INPUT) {
 #else
 MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, float3 normal : TEXCOORD1) {
 #endif
@@ -400,6 +416,10 @@ MaterialOutput MainMaterial(float4 pos : SV_Position, float2 uv : TEXCOORD0, flo
     // Match Legacy MainPedGBuffer order: perturb with Main + 2nd normal before hair normal bias.
     // Legacy MainForwardAlpha keeps raw vertex normals on translucent hair.
     n = ApplyVToonNormalMapsBank(n, tangent, bitangent, uv, deriv, bumpiness * VToonMainBumpiness(charBank), bumpMode, charBank);
+#endif
+#ifdef VTOON_DAMAGE_ON
+    // the game's blood, bruise and wound relief on this pixel, where the ped has damage (skin and face: the material kinds the game's own shader calls skin)
+    VToonPedDamage(damageUv, tangent, bitangent, abs(m.flagsMisc.x - 1.0) < 0.5 || abs(m.flagsMisc.x - 2.0) < 0.5, base, n);
 #endif
 #ifdef VTOON_PARITY
     // Same up-facing hair normal bias used by Legacy MainForwardAlpha.
@@ -675,7 +695,7 @@ GBufferOut MainPedGBuffer(PedInput i) {
 GBufferOut MainPedGBuffer(PedInput i) {
     GBufferOut o = NativePedA(i);
     bool avatar;
-    const MaterialOutput m = PedAvatarBody(i.pos, i.uvWet.xy, i.normalTat.xyz, i.tangent, i.bitangent, avatar);
+    const MaterialOutput m = PedAvatarBody(i.pos, i.uvWet.xy, i.normalTat.xyz, i.tangent, i.bitangent, i.damage, avatar);
     if (avatar) {
         o.t0.rgb = m.albedo.rgb;
         o.t2.rgb = 0.0f;

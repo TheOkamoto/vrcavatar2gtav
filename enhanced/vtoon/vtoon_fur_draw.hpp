@@ -27,7 +27,10 @@ inline void BuildPedFur(Device* device, const Graphics& original, const Pipeline
     Graphics mask = maskCopy;
     mask.GS = {g_furGs, sizeof(g_furGs)};
     // the mask pixel shader of the avatar's pass with the fur AO and rim of the fin added (its TBN variant when the base mask has the normal maps)
-    mask.PS = (maskCopy.PS.pShaderBytecode == static_cast<const void*>(g_maskOnlyTbn)) ? D3D12_SHADER_BYTECODE{g_maskOnlyTbnFur, sizeof(g_maskOnlyTbnFur)}
+    // (the base mask with the wounds is a tangent-frame one too: the fins carry no damage of their own, they are fur on top of the garment)
+    const bool tbnMask = maskCopy.PS.pShaderBytecode == static_cast<const void*>(g_maskOnlyTbn) ||
+                         maskCopy.PS.pShaderBytecode == static_cast<const void*>(g_maskOnlyTbnDamage);
+    mask.PS = tbnMask ? D3D12_SHADER_BYTECODE{g_maskOnlyTbnFur, sizeof(g_maskOnlyTbnFur)}
                                                                                     : D3D12_SHADER_BYTECODE{g_maskOnlyFur, sizeof(g_maskOnlyFur)};
     mask.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     entry.furMaskStatus = originalCreate(device, &mask, IID_PPV_ARGS(&entry.furMask));

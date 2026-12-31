@@ -14,6 +14,7 @@ cbuffer DetailLocals : register(b11, space1) { float4 gDetail; }            // x
 cbuffer PedLocals2 : register(b12, space1) { float4 gLocals2; }             // x bumpiness, y fresnel, z falloff scale, w intensity scale
 
 SamplerState gSamplers[] : register(s0, space2);
+#define VTOON_PED_NATIVE_RESOURCES  // t8, b3 and the samplers are declared: vtoon_damage_gen9.hlsli does not declare them again
 SamplerState gTattooSampler : register(s6, space1);
 SamplerState gDetailSampler : register(s7, space1);
 
