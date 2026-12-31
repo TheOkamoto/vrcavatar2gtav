@@ -1025,6 +1025,11 @@ CORE_TRANSLATION_CATALOG: Dict[str, Dict[str, str]] = {
         "ja": "詳細出力が有効です。詳細を隠すには --quiet を使用してください。",
         "pt": "Saída detalhada ativada. Use --quiet para ocultar os detalhes.",
     },
+    "builder.finished_in": {
+        "en": "The builder finished in {seconds} seconds.",
+        "ja": "ビルダーは {seconds} 秒で終了しました。",
+        "pt": "O builder terminou em {seconds} segundos.",
+    },
     "progress.bar_label": {
         "en": "Progress",
         "ja": "進行状況",

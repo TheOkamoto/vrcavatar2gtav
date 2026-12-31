@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import os
+import time
 
 if __package__:
     from . import replace_avatar as gen9
@@ -84,18 +85,32 @@ def run_builder():
             print(gen9.project_i18n.translate("builder.verbosity_notice"), flush=True)
         # PipelineLogger appends stage diagnostics to the same path otherwise,
         # corrupting the live console mirror when the next progress line arrives.
+        started = time.monotonic()  # before the variable of the log is taken away: nothing can leave it missing between the two
         mirror = os.environ.pop("VRC2GTAV_LOG_FILE", None) if gen9.terminal_progress._active else None
+        leaving = None  # a refusal of the installer (`refuse` in replace_avatar) leaves through SystemExit(1): it is the most common way for a run to end badly
         try:
             # the common builder asks `early_preflight` once it knows the peds of the run: before the (long) build, nothing built or written
-            return universal_gtav_cli.main(universal_gtav_builder, destination=destination, preflight=gen9.early_preflight)
+            code = universal_gtav_cli.main(universal_gtav_builder, destination=destination, preflight=gen9.early_preflight)
+        except SystemExit as request:
+            leaving, code = request, None
         except Exception:
             # Record the traceback before the progress context closes its mirror.
             import traceback
             traceback.print_exc(file=sys.stdout)
-            return 1
+            code = 1
         finally:
             if mirror is not None:
                 os.environ["VRC2GTAV_LOG_FILE"] = mirror
+        # the last line of the run, with the bar still pinned (so the mirrored log file gets it): how long the builder took, whatever the outcome.
+        # Only `--help` (0), an error of the arguments (2) and Ctrl+C leave without it: nothing was built.
+        if leaving is None or leaving.code not in (None, 0, 2):
+            if leaving is not None and isinstance(leaving.code, str):  # a refusal with a text: the reason is printed here (the mirrored log gets it), then the time stays the last line
+                print(leaving.code, flush=True)
+                leaving = SystemExit(1)
+            print(gen9.project_i18n.translate("builder.finished_in", seconds=f"{time.monotonic() - started:.1f}"), flush=True)
+        if leaving is not None:
+            raise leaving
+        return code
 
 
 if __name__ == "__main__":

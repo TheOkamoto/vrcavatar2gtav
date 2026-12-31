@@ -97,6 +97,82 @@ class BuilderTest(unittest.TestCase):
                 self.run_cli("--quiet", "--source", "scene.unity", "--target-ped", "player_zero", "--animator-ndmf-bake", "bake.json")
             self.assertNotIn("--quiet", hidden.getvalue())
 
+    def test_the_run_ends_with_how_long_the_builder_took_in_three_languages(self):
+        import vrc2gtav_i18n
+        from i18n_catalog_core_layer import CORE_TRANSLATION_CATALOG as catalog
+        message = catalog["builder.finished_in"]
+        for language in ("en", "ja", "pt"):
+            self.assertIn("{seconds}", message[language], language)
+        expected = {"en": "The builder finished in 12.5 seconds.", "ja": "ビルダーは 12.5 秒で終了しました。", "pt": "O builder terminou em 12.5 segundos."}
+        previous = vrc2gtav_i18n.get_active_language()
+        self.addCleanup(vrc2gtav_i18n.set_active_language, previous)
+        for language, text in expected.items():
+            for arguments in ((), ("--quiet",)):  # the detail may be hidden, the line with the time is not
+                shown = io.StringIO()
+                clock = unittest.mock.Mock()
+                clock.monotonic.side_effect = [100.0, 112.5]  # the clock of the builder module alone: nothing else of the process is touched
+                with patch.dict(builder.os.environ, {"VRC2GTAV_VERBOSE": ""}), patch.object(builder, "time", clock):
+                    with contextlib.redirect_stdout(shown):
+                        self.run_cli("--lang", language, *arguments, "--source", "scene.unity", "--target-ped", "player_zero", "--animator-ndmf-bake", "bake.json")
+                lines = [line for line in shown.getvalue().splitlines() if line.strip()]
+                self.assertEqual(lines[-1], text, (language, arguments))  # the last line of the run, in the language asked for
+
+    def test_failed_run_also_says_how_long_the_builder_took(self):
+        shown = io.StringIO()
+        clock = unittest.mock.Mock()
+        clock.monotonic.side_effect = [5.0, 8.0]
+        with patch.object(builder.universal_gtav_cli, "main", side_effect=RuntimeError("boom")), patch.object(builder, "time", clock):
+            with contextlib.redirect_stdout(shown):
+                with patch.object(sys, "argv", ["builder.py"]):
+                    self.assertEqual(builder.main(), 1)
+        self.assertIn("boom", shown.getvalue())  # the traceback comes first
+        self.assertEqual([line for line in shown.getvalue().splitlines() if line.strip()][-1],
+                         builder.gen9.project_i18n.translate("builder.finished_in", seconds="3.0"))
+
+    def test_refusal_that_leaves_through_system_exit_says_the_time_and_keeps_its_code(self):
+        for code, says in ((1, True), (3, True), (0, False), (2, False), (None, False)):  # a text is the next test
+            shown = io.StringIO()
+            clock = unittest.mock.Mock()
+            clock.monotonic.side_effect = [1.0, 4.5]
+            with patch.object(builder.universal_gtav_cli, "main", side_effect=SystemExit(code)), patch.object(builder, "time", clock):
+                with contextlib.redirect_stdout(shown), patch.object(sys, "argv", ["builder.py"]):
+                    with self.assertRaises(SystemExit) as caught:
+                        builder.main()
+            self.assertEqual(caught.exception.code, code)  # the exit code of the refusal is untouched
+            line = builder.gen9.project_i18n.translate("builder.finished_in", seconds="3.5")
+            self.assertEqual(line in shown.getvalue(), says, code)
+
+    def test_refusal_with_text_prints_the_reason_before_the_time_and_exits_with_one(self):
+        shown = io.StringIO()
+        clock = unittest.mock.Mock()
+        clock.monotonic.side_effect = [1.0, 4.5]
+        with patch.object(builder.universal_gtav_cli, "main", side_effect=SystemExit("the reason of the refusal")), patch.object(builder, "time", clock):
+            with contextlib.redirect_stdout(shown), patch.object(sys, "argv", ["builder.py"]):
+                with self.assertRaises(SystemExit) as caught:
+                    builder.main()
+        self.assertEqual(caught.exception.code, 1)
+        lines = [line for line in shown.getvalue().splitlines() if line.strip()]
+        self.assertEqual(lines[-2], "the reason of the refusal")
+        self.assertEqual(lines.count("the reason of the refusal"), 1)  # once: the interpreter does not print it again
+        self.assertEqual(lines[-1], builder.gen9.project_i18n.translate("builder.finished_in", seconds="3.5"))
+
+    def test_the_mirrored_log_gets_the_time_as_its_last_line_and_the_variable_comes_back(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            mirror = os.path.join(folder, "builder.log")
+            shown = io.StringIO()
+            clock = unittest.mock.Mock()
+            clock.monotonic.side_effect = [10.0, 17.0]
+            with patch.dict(builder.os.environ, {"VRC2GTAV_LOG_FILE": mirror}), patch.object(builder, "time", clock):
+                with patch.object(builder.gen9.terminal_progress, "_can_pin_line", return_value=True):
+                    with patch.object(builder.universal_gtav_cli, "main", return_value=7), contextlib.redirect_stdout(shown), patch.object(sys, "argv", ["builder.py"]):
+                        self.assertEqual(builder.main(), 7)
+                self.assertEqual(builder.os.environ["VRC2GTAV_LOG_FILE"], mirror)  # taken away during the run, put back after it
+            with open(mirror, encoding="utf-8") as stream:
+                lines = [line for line in stream.read().splitlines() if line.strip()]
+            self.assertTrue(lines, "the mirrored log is empty")
+            self.assertIn(builder.gen9.project_i18n.translate("builder.finished_in", seconds="7.0"), lines[-1])
+
     def test_single(self):
         for language in ("pt", "ja", "en"):
             self.run_cli("--source", "scene.unity", "--target-ped", "player_zero",
