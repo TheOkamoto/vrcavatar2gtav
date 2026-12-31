@@ -1038,6 +1038,7 @@ def test_code_quality_and_mirror_sync() -> bool:
 
     mirror_pairs = [
         (common_dir / "i18n_catalog_core_layer.py", deploy_dir / "i18n_catalog_core_layer.py"),
+        (common_dir / "fitted_garment_helper.py", deploy_dir / "fitted_garment_helper.py"),
         (common_dir / "i18n_catalog_builders_layer.py", deploy_dir / "i18n_catalog_builders_layer.py"),
         (common_dir / "i18n_catalog_tests_physbones_layer.py", deploy_dir / "i18n_catalog_tests_physbones_layer.py"),
         (common_dir / "vrc2gtav_i18n.py", deploy_dir / "vrc2gtav_i18n.py"),

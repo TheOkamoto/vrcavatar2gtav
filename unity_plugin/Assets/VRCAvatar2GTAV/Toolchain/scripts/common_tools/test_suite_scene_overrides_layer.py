@@ -67,6 +67,7 @@ def run_scene_override_checks(print_status_result) -> bool:
     suite_passed &= _neck_yft_checks(print_status_result)
     suite_passed &= _neck_pivot_checks(print_status_result)
     suite_passed &= _neck_choker_checks(print_status_result)
+    suite_passed &= _fitted_under_skin_checks(print_status_result)
     suite_passed &= _mesh_asset_checks(print_status_result)
     return suite_passed & print_status_result(
         "Prefab instance m_RemovedGameObjects hide the deleted parts (mixed hair assets keep only the parts left in the scene)",
@@ -1062,6 +1063,503 @@ def _neck_choker_checks(print_status_result) -> bool:
         passed = bool(found) and float(found.group(1)) >= 0.9 and float(found.group(2)) >= 300
         detail = found.group(0) if found else (result.stdout + result.stderr)[-600:]
     return print_status_result("A choker that is part of the body mesh is recognised as hugging the neck", passed, detail)
+
+
+_FITTED_SUNK_PROBE = r"""
+import sys, math, bpy
+sys.path.insert(0, sys.argv[sys.argv.index("--") + 1])
+import fitted_garment_helper as helper
+import outline_hull_layer
+from mathutils import Vector
+
+TURNS, ROWS = 24, [0.1 * row for row in range(11)]
+
+
+def tube(radius, rows=ROWS):
+    verts = [(radius * math.cos(math.tau * turn / TURNS), radius * math.sin(math.tau * turn / TURNS), height) for height in rows for turn in range(TURNS)]
+    faces = [(row * TURNS + turn, row * TURNS + (turn + 1) % TURNS, (row + 1) * TURNS + (turn + 1) % TURNS, (row + 1) * TURNS + turn)
+             for row in range(len(rows) - 1) for turn in range(TURNS)]
+    return verts, faces
+
+
+def make(name, verts, faces, mat_name=None, mat_path=None):
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], faces)
+    item = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(item)
+    if mat_name is not None:
+        material = bpy.data.materials.new(mat_name)
+        material["vrc2gtav_mat_name"] = mat_name
+        material["vrc2gtav_mat_path"] = mat_path or ""
+        mesh.materials.append(material)
+    return item
+
+
+def clear_scene():
+    for stale in list(bpy.data.objects):
+        bpy.data.objects.remove(stale)
+
+
+def sink(verts, rows, turns, radius_from, radius_to):
+    for row in rows:
+        for turn in turns:
+            index = row * TURNS + turn
+            verts[index] = tuple(coord * radius_to / radius_from if axis < 2 else coord for axis, coord in enumerate(verts[index]))
+
+
+def radius_of(item, index):
+    return math.hypot(item.data.vertices[index].co.x, item.data.vertices[index].co.y)
+
+
+def run(label, with_hull=False, tights_buried=False, turn_object=False, shallow=False, two_sheets=False):
+    clear_scene()
+    skin_verts, skin_faces = tube(0.05)
+    if with_hull:  # an inverted outline hull welded into the skin mesh, 0.8 mm over the skin, in its own material
+        hull_verts, hull_faces = tube(0.0508)
+        offset = len(skin_verts)
+        skin_verts, skin_faces = skin_verts + hull_verts, skin_faces + [tuple(reversed([vert + offset for vert in face])) for face in hull_faces]
+    body = make("Body", skin_verts, skin_faces)
+    if with_hull:
+        body.data.materials.append(bpy.data.materials.new("skin"))
+        body.data.materials.append(bpy.data.materials.new("vtoon_outline_hull_0"))
+        for poly in body.data.polygons:
+            poly.material_index = 1 if min(poly.vertices) >= offset else 0
+        print("SKINPOLYS kept=%d all=%d" % (len(helper._skin_triangles_without_hull([body])[0][1]), len(body.data.polygons)))
+    tights_verts, tights_faces = tube(0.053)
+    if tights_buried:  # half of the vertices 5 mm under the skin: too much of the cloth is under it
+        sink(tights_verts, range(len(ROWS)), range(0, TURNS, 2), 0.053, 0.045)
+    elif two_sheets:  # a third of the OUTER sheet sunk (88 of 264), and an inner sheet facing the skin that doubles the vertices of the piece
+        sink(tights_verts, (2, 3, 4, 5), range(22), 0.053, 0.048)
+        inner_verts, inner_faces = tube(0.0515)
+        tights_faces = tights_faces + [tuple(reversed([vert + len(tights_verts) for vert in face])) for face in inner_faces]
+        tights_verts = tights_verts + inner_verts
+    elif shallow:  # 0,2 mm under the skin: not worth moving a garment for
+        sink(tights_verts, (4, 5, 6), (0, 1, 2, 3), 0.053, 0.0498)
+    else:
+        sink(tights_verts, (4, 5, 6), (0, 1, 2, 3), 0.053, 0.048)  # a patch 2 mm under the skin
+    if turn_object:  # the object is turned a quarter: its local normals are not the world ones the skin has
+        tights_verts = [(vert[1], -vert[0], vert[2]) for vert in tights_verts]
+    tights = make("Tights", tights_verts, tights_faces, "Tights", "assets/outfit/tights.mat")
+    if turn_object:
+        tights.rotation_euler = (0.0, 0.0, math.pi / 2)
+        bpy.context.view_layer.update()
+    if shallow:
+        print("SHALLOW states=%d" % len(helper.bring_sunk_garments_out([body], [tights])))
+    hair_verts, hair_faces = tube(0.052)  # as large as tights and just as close to the skin, but rooted in it
+    sink(hair_verts, (3, 4, 5), range(0, TURNS, 4), 0.052, 0.045)
+    hair = make("proc_Mesh", hair_verts, hair_faces, "Blue", "assets/hair/blue.mat")  # the name says nothing: the Unity path of the material does
+    empty = make("Empty", [], [])
+    objs = [body, tights, hair, empty]
+    tight = helper.find_skin_tight_garments(bpy, objs, lambda obj: obj.name == "Body")
+    before = {item.name: [item.data.vertices[vert].co.copy() for vert in range(len(item.data.vertices))] for item in (tights, hair)}
+    world_radius = lambda item, index: math.hypot(*(item.matrix_world @ item.data.vertices[index].co)[:2])
+    helper.separate_fitted_layers(bpy, objs, lambda obj: obj.name == "Body", lambda obj: {"Body": 2000, "Tights": 2450, "proc_Mesh": 2460, "Empty": 2470}[obj.name],
+                                  tight_names=tight | {"Empty"}, is_hair=helper.garment_is_hair)
+    moved = {name: sum(1 for vert, start in enumerate(before[name]) if (bpy.data.objects[name].data.vertices[vert].co - start).length > 1e-9) for name in before}
+    peak = max((tights.data.vertices[vert].co - start).length for vert, start in enumerate(before["Tights"]))
+    print("CASE %s selected=%s tights_moved=%d hair_moved=%d tights_min_radius_mm=%.2f patch_radius_mm=%.2f peak_move_mm=%.2f" % (
+        label, ",".join(sorted(tight)), moved["Tights"], moved["proc_Mesh"], min(world_radius(tights, vert) for vert in range(len(tights.data.vertices))) * 1000,
+        world_radius(tights, 5 * TURNS + 1) * 1000, peak * 1000))
+
+
+run("plain")
+run("hull", with_hull=True)
+run("buried", tights_buried=True)
+helper.SKIN_SUNK_SPILL_M = -0.0019  # the budget of a vertex (its depth, the clearance and the spill) now leaves 0.1 mm over the skin: nobody may go further
+run("limited")
+helper.SKIN_SUNK_SPILL_M = 0.002
+run("turned", turn_object=True)
+run("shallow", shallow=True)
+run("sheets", two_sheets=True)
+
+# the predicate of the builder, as it runs there: the name and path of the Unity material, a mixed piece, and a plain garment
+clear_scene()
+hair_obj = make("proc_Mesh", *tube(0.052), "Blue", "assets/hair/blue.mat")
+body_obj = make("proc_Tights", *tube(0.052), "Tights", "assets/outfit/tights.mat")
+mixed = make("proc_Mixed", *tube(0.052), "Tights", "assets/outfit/tights.mat")
+mixed.data.materials.append(bpy.data.materials.new("Blue.001"))
+mixed.data.materials[1]["vrc2gtav_mat_name"] = "Blue"
+mixed.data.materials[1]["vrc2gtav_mat_path"] = "assets/hair/blue.mat"
+hair_shared = make("proc_Hairline", *tube(0.052), "Main", "assets/outfit/main.mat")
+hair_shared.data.materials[0]["vrc2gtav_src_obj_name"] = "Body"  # the material was first used by the body: it carries that name
+tights_shared = make("proc_Tights", *tube(0.052), "Tights", "assets/outfit/tights.mat")
+tights_shared.data.materials[0]["vrc2gtav_src_obj_name"] = "Hair"  # ...or first by a hair piece
+print("HAIRPRED hair=%d body=%d mixed=%d shared_hair=%d shared_body=%d" % (helper.garment_is_hair(hair_obj), helper.garment_is_hair(body_obj), helper.garment_is_hair(mixed),
+                                                                           helper.garment_is_hair(hair_shared), helper.garment_is_hair(tights_shared)))
+
+# the outline hull of the garment itself, made by the real add_outline_hull_faces: a hull cannot be followed with certainty, so the garment keeps the old behaviour
+clear_scene()
+hull_skin = make("Body", *tube(0.05))
+hull_verts, hull_faces = tube(0.053)
+sink(hull_verts, (4, 5, 6), (0, 1, 2, 3), 0.053, 0.048)
+hull_tights = make("Tights", hull_verts, hull_faces, "TightsMat", "assets/outfit/tights.mat")
+added = outline_hull_layer.add_outline_hull_faces(bpy, [hull_tights], {"TightsMat": {"hull_mat": "vtoon_outline_hull_0", "width_metres": 0.0008}},
+                                                  lambda mat: str(mat.get("vrc2gtav_mat_name", "") or ""))
+before_hull = [vert.co.copy() for vert in hull_tights.data.vertices]
+hull_states = helper.bring_sunk_garments_out([hull_skin], [hull_tights])
+untouched = sum(1 for vert, start in zip(hull_tights.data.vertices, before_hull) if (vert.co - start).length > 1e-9)
+print("HULLCLOTH added=%d states=%d moved=%d" % (added, len(hull_states), untouched))
+
+# a collar of two sheets joined at the edge: the sheet that faces the skin is buried by design and does not follow its neighbours out
+clear_scene()
+collar_skin = make("Body", *tube(0.05))
+outer_verts, outer_faces = tube(0.053)
+sink(outer_verts, (8, 9), (0, 1, 2), 0.053, 0.048)
+inner_verts, inner_faces = tube(0.0515)
+count = len(outer_verts)
+joined_verts = outer_verts + inner_verts[: (len(ROWS) - 1) * TURNS]  # the top row of the inner sheet is the top row of the outer one
+joined_faces = outer_faces + [tuple(reversed([vert + count if vert < (len(ROWS) - 1) * TURNS else vert for vert in face])) for face in inner_faces]
+collar = make("Collar", joined_verts, joined_faces)
+inner_before = {index: collar.data.vertices[index].co.copy() for index in range(count, len(joined_verts))}
+states = helper.bring_sunk_garments_out([collar_skin], [collar])
+report = helper.finish_sunk_garments(states)
+inner_moved = sum(1 for index, start in inner_before.items() if (collar.data.vertices[index].co - start).length > 1e-9)
+print("COLLAR inner_moved=%d sunk=%d" % (inner_moved, report["Collar"]["sunk"] if "Collar" in report else -1))
+
+# the seam: vertices on one spot leave together, by the shorter move, and a twin that is not moving holds the others
+coords = [Vector((0, 0, 0)), Vector((0, 0, 0)), Vector((1, 0, 0)), Vector((1, 0, 0))]
+moves = {0: Vector((0, 0, 0.004)), 1: Vector((0, 0, 0.002)), 2: Vector((0, 0, 0.003))}
+helper._share_seam_moves(helper._seam_groups(coords), moves)
+print("SEAM twins=%.3f,%.3f held=%d" % (moves[0].z, moves[1].z, len(moves) == 2))
+# a move that would turn a face inside out is cut back
+square = [Vector((0, 0, 0)), Vector((1, 0, 0)), Vector((1, 1, 0)), Vector((0, 1, 0))]
+flip = {2: Vector((-2, -2, 0))}
+helper._limit_flipped_faces(square, [[0, 1, 2, 3]], {0: [0], 1: [0], 2: [0], 3: [0]}, flip)
+print("FLIP kept=%.3f" % flip[2].length)
+
+
+def seam_tube(flip_twin_faces):
+    # a tube of cloth whose seam is a second copy of the first column; the faces that end on the copy may be wound the other way
+    clear_scene()
+    skin = make("Body", *tube(0.05))
+    verts, faces = tube(0.053)
+    seam_count = len(ROWS) * TURNS
+    verts = verts + [verts[row * TURNS] for row in range(len(ROWS))]
+    twin = {row * TURNS: seam_count + row for row in range(len(ROWS))}
+    faces = [tuple(twin.get(vert, vert) if (index % TURNS == TURNS - 1 and corner in (1, 2)) else vert for corner, vert in enumerate(face))
+             for index, face in enumerate(faces)]
+    sink(verts, (4, 5, 6), (0, 1, 2), 0.053, 0.048)
+    for row in (4, 5, 6):
+        verts[seam_count + row] = verts[row * TURNS]
+    cloth = make("Tights", verts, faces)
+    if flip_twin_faces:
+        for poly in cloth.data.polygons:
+            if any(vert >= seam_count for vert in poly.vertices):
+                poly.flip()
+        cloth.data.update()
+    return skin, cloth, seam_count
+
+
+skin, cloth, seam_count = seam_tube(True)
+helper.finish_sunk_garments(helper.bring_sunk_garments_out([skin], [cloth]))
+gap = max((cloth.data.vertices[row * TURNS].co - cloth.data.vertices[seam_count + row].co).length for row in (4, 5, 6))
+print("SEAMRUN gap_mm=%.3f" % (gap * 1000))
+
+# faces the pass itself turned over, or collapsed, are taken back (the seam twin with them), and only the part the pass moved: a displacement that came from
+# somewhere else (here 0,7 mm along z, as the layer separation would add) stays
+for label, mode in (("turned", "over"), ("collapsed", "onto"), ("far", "beyond")):
+    skin, cloth, seam_count = seam_tube(False)
+    states = helper.bring_sunk_garments_out([skin], [cloth])
+    spot = 5 * TURNS
+    start = states["Tights"]["origin"][spot].copy()
+    # as if the pass had carried one side of a seam over its neighbour (30 mm), or exactly onto it
+    carried = {"over": Vector((0.0, 0.03, 0.0)), "beyond": Vector((0.0, 0.12, 0.0))}.get(mode, cloth.data.vertices[spot + 1].co - cloth.data.vertices[spot].co)
+    known = Vector((0.0, 0.0, 0.0007))  # NOT in the pass's total
+    helper._move_vertices(cloth, {spot: carried + known, seam_count + 5: known})  # both sides of the seam get the 0,7 mm
+    states["Tights"]["total"][spot] = states["Tights"]["total"].get(spot, Vector((0.0, 0.0, 0.0))) + carried
+    report = helper.finish_sunk_garments(states)
+    gap = max((cloth.data.vertices[row * TURNS].co - cloth.data.vertices[seam_count + row].co).length for row in (4, 5, 6))
+    still_in = sum(1 for vert in cloth.data.vertices if helper._depth_under_skin(states["Tights"]["skin_tree"], vert.co, 0.012)[1] is not None)
+    print("GIVEBACK %s gap_mm=%.3f from_start_mm=%.3f mine=%d under=%d known_kept_mm=%.3f below=%d" % (
+        label, gap * 1000, (cloth.data.vertices[spot].co - start).length * 1000, report["Tights"]["turned"], still_in,
+        (cloth.data.vertices[spot].co - start).z * 1000, report["Tights"]["below_layer"]))
+
+# what the layer separation does stays: a suit over sunk tights ends over them, not under
+clear_scene()
+layer_skin = make("Body", *tube(0.05))
+under_verts, under_faces = tube(0.053)
+sink(under_verts, (4, 5, 6), (0, 1, 2, 3), 0.053, 0.048)
+under_cloth = make("Tights", under_verts, under_faces, "Tights", "assets/outfit/tights.mat")
+over_verts, over_faces = tube(0.0535)  # half a millimetre over the tights: the layer separation lifts it to 1,2 mm
+sink(over_verts, (2,), (0,), 0.0535, 0.0492)  # and two vertices of it sank under the skin, so the pass works on it too
+sink(over_verts, (7,), (12,), 0.0535, 0.0492)
+over_cloth = make("Suit", over_verts, over_faces, "Suit", "assets/outfit/suit.mat")
+queue = {"Body": 2000, "Tights": 3000, "Suit": 4000}
+helper.separate_fitted_layers(bpy, [layer_skin, under_cloth, over_cloth], lambda obj: obj.name == "Body", lambda obj: queue[obj.name],
+                              tight_names={"Tights", "Suit"}, is_hair=helper.garment_is_hair)
+margin = min(radius_of(over_cloth, vert) - radius_of(under_cloth, vert) for vert in range(len(ROWS) * TURNS))
+print("LAYERS margin_mm=%.3f" % (margin * 1000))
+
+# a vertex that only one side of a seam wants to move: the seam holds it from the start, so no move is cut (the share before the cuts)
+skin, cloth, seam_count = seam_tube(False)
+real_depth = helper._outer_depth_under_skin
+real_limit = helper._limit_flipped_faces
+cut_total = [0]
+helper._limit_flipped_faces = lambda *arguments: (lambda cut: (cut_total.__setitem__(0, cut_total[0] + cut), cut)[1])(real_limit(*arguments))
+helper._outer_depth_under_skin = lambda tree, garment, index, point: (0.012, Vector((0.0, 1.0, 0.0))) if index == 5 * TURNS and abs(point.y) < 1e-9 else (0.0, None)
+helper.finish_sunk_garments(helper.bring_sunk_garments_out([skin], [cloth]))
+helper._outer_depth_under_skin = real_depth
+helper._limit_flipped_faces = real_limit
+gap = max((cloth.data.vertices[row * TURNS].co - cloth.data.vertices[seam_count + row].co).length for row in (4, 5, 6))
+print("ONESIDE cuts=%d gap_mm=%.3f" % (cut_total[0], gap * 1000))
+
+# both sides of a seam want the same sideways move, and the faces of only one of them would turn over: that side is cut, and the seam is shared again after the cuts
+skin, cloth, seam_count = seam_tube(False)
+twin_spot = seam_count + 5
+helper._outer_depth_under_skin = lambda tree, garment, index, point: (0.012, Vector((0.0, 1.0, 0.0))) if index in (5 * TURNS, twin_spot) and abs(point.y) < 1e-9 else (0.0, None)
+report = helper.finish_sunk_garments(helper.bring_sunk_garments_out([skin], [cloth]))
+helper._outer_depth_under_skin = real_depth
+gap = (cloth.data.vertices[5 * TURNS].co - cloth.data.vertices[twin_spot].co).length
+print("TWOSIDE cuts=%d gap_mm=%.3f moved=%d" % (report["Tights"]["flips_cut"], gap * 1000, report["Tights"]["moved"] > 0))
+
+# a plan that needs more than one round of giving back (two neighbours carried toward each other), and the rest of the garment keeps its correction
+clear_scene()
+plan_skin = make("Body", *tube(0.05))
+plan_verts, plan_faces = tube(0.053)
+sink(plan_verts, (8, 9), (6, 7, 8, 9), 0.053, 0.048)  # an independent patch, really sunk
+plan_cloth = make("Tights", plan_verts, plan_faces)
+real_depth = helper._outer_depth_under_skin
+tangent_one = Vector((math.sin(math.tau / TURNS), -math.cos(math.tau / TURNS), 0.0))
+helper._outer_depth_under_skin = lambda tree, garment, index, point: ((0.012, Vector((0.0, 1.0, 0.0))) if index == 5 * TURNS else (0.012, tangent_one) if index == 5 * TURNS + 1
+                                                                       else real_depth(tree, garment, index, point))
+plan_states = helper.bring_sunk_garments_out([plan_skin], [plan_cloth])
+plan_moved = (plan_cloth.data.vertices[5 * TURNS].co - Vector((0.053, 0.0, 0.5))).length * 1000 if plan_states else -1.0
+print("PLANBACK planned=%d neighbour_mm=%.2f patch_mm=%.2f" % (len(plan_states), plan_moved, radius_of(plan_cloth, 8 * TURNS + 7) * 1000))
+rounds_kept = helper.SKIN_SUNK_GIVE_BACK_ROUNDS
+helper.SKIN_SUNK_GIVE_BACK_ROUNDS = 0  # no room to give back: the garment must stay EXACTLY as it was
+clear_scene()
+plan_skin = make("Body", *tube(0.05))
+plan_verts, plan_faces = tube(0.053)
+sink(plan_verts, (8, 9), (6, 7, 8, 9), 0.053, 0.048)
+plan_cloth = make("Tights", plan_verts, plan_faces)
+plan_before = [vert.co.copy() for vert in plan_cloth.data.vertices]
+plan_states = helper.bring_sunk_garments_out([plan_skin], [plan_cloth])
+helper.SKIN_SUNK_GIVE_BACK_ROUNDS = rounds_kept
+print("PLANSKIP planned=%d changed=%d" % (len(plan_states), sum(1 for vert, start in zip(plan_cloth.data.vertices, plan_before) if (vert.co - start).length > 1e-9)))
+helper._outer_depth_under_skin = real_depth
+
+# the 25% guard counts EVERY buried outer vertex, not only the deep ones: 88 of 264, one of them 1,5 mm deep
+clear_scene()
+share_skin = make("Body", *tube(0.05))
+share_verts, share_faces = tube(0.053)
+sink(share_verts, (2, 3, 4, 5), range(22), 0.053, 0.0498)  # 88 vertices 0,2 mm under the skin
+sink(share_verts, (3,), (4,), 0.053, 0.0485)  # one of them 1,5 mm
+share_cloth = make("Tights", share_verts, share_faces)
+print("SHARE88 states=%d" % len(helper.bring_sunk_garments_out([share_skin], [share_cloth])))
+
+# a chain of inversions that needs several rounds of giving back (the guard is off, so the moves are raw), and an independent correction elsewhere in the garment
+clear_scene()
+chain_skin = make("Body", *tube(0.05))
+chain_verts, chain_faces = tube(0.053)
+sink(chain_verts, (8, 9), (6, 7, 8, 9), 0.053, 0.048)
+chain_cloth = make("Tights", chain_verts, chain_faces)
+real_depth = helper._outer_depth_under_skin
+real_limit = helper._limit_flipped_faces
+chain_ids = tuple(5 * TURNS + step for step in range(2, 6))
+def tangent_of(index):
+    angle = math.tau * (index % TURNS) / TURNS
+    return Vector((-math.sin(angle), math.cos(angle), 0.0))
+helper._outer_depth_under_skin = lambda tree, garment, index, point: (0.03, tangent_of(index)) if index in chain_ids else real_depth(tree, garment, index, point)
+helper._limit_flipped_faces = lambda *arguments: 0
+chain_states = helper.bring_sunk_garments_out([chain_skin], [chain_cloth])
+helper._outer_depth_under_skin = real_depth
+helper._limit_flipped_faces = real_limit
+print("PLANCHAIN planned=%d patch_mm=%.2f" % (len(chain_states), radius_of(chain_cloth, 8 * TURNS + 7) * 1000))
+
+# the residual is counted by the INITIAL outer set: four vertices put 2 mm under the skin afterwards, one of them with a normal that no longer agrees
+skin, cloth, seam_count = seam_tube(False)
+residual_states = helper.bring_sunk_garments_out([skin], [cloth])
+inward = {}
+for vert in (1 * TURNS + 3, 2 * TURNS + 9, 9 * TURNS + 14, 10 * TURNS + 20):
+    spot_now = cloth.data.vertices[vert].co
+    inward[vert] = Vector((-spot_now.x, -spot_now.y, 0.0)).normalized() * 0.0035
+helper._move_vertices(cloth, inward)
+real_normal = helper._world_normal
+helper._world_normal = lambda garment, index: -real_normal(garment, index) if index == 1 * TURNS + 3 else real_normal(garment, index)
+residual_report = helper.finish_sunk_garments(residual_states)
+helper._world_normal = real_normal
+print("RESIDUAL still=%d lost=%d" % (residual_report["Tights"]["still_under"], residual_report["Tights"]["lost_agreement"]))
+
+# the population of the 25% guard includes what is deeper than the reach: 12 vertices 13 mm deep and one 1,5 mm deep, of 48 (27%)
+clear_scene()
+small_skin = make("Body", *tube(0.05, [0.0, 0.1]))
+small_verts, small_faces = tube(0.053, [0.0, 0.1])
+sink(small_verts, (0,), range(12), 0.053, 0.037)
+sink(small_verts, (1,), (4,), 0.053, 0.0485)
+small_cloth = make("Tights", small_verts, small_faces)
+area_kept = helper.SECOND_SKIN_MIN_AREA_M2
+helper.SECOND_SKIN_MIN_AREA_M2 = 0.0
+print("SHARE13 states=%d" % len(helper.bring_sunk_garments_out([small_skin], [small_cloth])))
+helper.SECOND_SKIN_MIN_AREA_M2 = area_kept
+
+# what is deeper than the reach is counted from its own initial set: one vertex 15 mm deep stays, and the report says so
+clear_scene()
+deep_skin = make("Body", *tube(0.05))
+deep_verts, deep_faces = tube(0.053)
+sink(deep_verts, (4, 5, 6), (0, 1, 2, 3), 0.053, 0.048)
+sink(deep_verts, (2,), (10,), 0.053, 0.035)
+deep_cloth = make("Tights", deep_verts, deep_faces)
+deep_report = helper.finish_sunk_garments(helper.bring_sunk_garments_out([deep_skin], [deep_cloth]))
+print("BEYOND counted=%d of=%d" % (deep_report["Tights"]["beyond"], 1))
+
+# the post-condition: a corrected garment whose result is not valid (here a face turned over by something other than the pass) goes back WHOLE to its initial coordinates
+clear_scene()
+undo_skin = make("Body", *tube(0.05))
+undo_verts, undo_faces = tube(0.053)
+sink(undo_verts, (4, 5, 6), (0, 1, 2, 3), 0.053, 0.048)
+sink(undo_verts, (8, 9), (10, 11, 12, 13), 0.053, 0.048)  # an independent correction of 4 mm elsewhere
+undo_cloth = make("Tights", undo_verts, undo_faces)
+undo_initial = {"Tights": helper._snapshot(undo_cloth)}
+undo_states = helper.bring_sunk_garments_out([undo_skin], [undo_cloth])
+helper._move_vertices(undo_cloth, {5 * TURNS + 1: Vector((0.0, 0.03, 0.0))})  # what the layer separation might do to the corrected patch: carry a vertex over its neighbour
+undo_report = helper.finish_sunk_garments(undo_states, None, undo_initial, ["Tights"])
+print("UNDONE differing=%d marked=%d" % (sum(1 for vert, start in zip(undo_cloth.data.vertices, undo_initial["Tights"]["local"]) if (vert.co - start).length > 1e-9), "Tights (undone)" in undo_report))
+
+# the same damage FAR from the corrected patch is what the layer separation alone always did to the rest of the garment: left alone, and the correction stays
+clear_scene()
+far_skin = make("Body", *tube(0.05))
+far_verts, far_faces = tube(0.053)
+sink(far_verts, (4, 5, 6), (0, 1, 2, 3), 0.053, 0.048)
+far_cloth = make("Tights", far_verts, far_faces)
+far_initial = {"Tights": helper._snapshot(far_cloth)}
+far_states = helper.bring_sunk_garments_out([far_skin], [far_cloth])
+helper._move_vertices(far_cloth, {2 * TURNS + 20: Vector((0.0, 0.03, 0.0))})
+far_report = helper.finish_sunk_garments(far_states, None, far_initial, ["Tights"])
+print("FARDAMAGE undone=%d patch_mm=%.2f" % ("Tights (undone)" in far_report, (far_cloth.data.vertices[5 * TURNS + 1].co - far_initial["Tights"]["local"][5 * TURNS + 1]).length * 1000.0))
+
+
+def over_scene(order, vertex_move=None, seam_open=False, suit_sunk=False):
+    # tights with a sunk patch, a clean suit over them (optionally with a seam), and a step after the layer loop that damages the suit
+    clear_scene()
+    skin = make("Body", *tube(0.05))
+    under_verts, under_faces = tube(0.053)
+    sink(under_verts, (4, 5, 6), (0, 1, 2, 3), 0.053, 0.048)
+    under = make("Tights", under_verts, under_faces)
+    over_verts, over_faces = tube(0.0545)
+    count = len(ROWS) * TURNS
+    if suit_sunk:  # the suit has two vertices under the skin too: both garments are corrected, one drawn over the other
+        sink(over_verts, (2,), (0,), 0.0545, 0.0492)
+        sink(over_verts, (7,), (12,), 0.0545, 0.0492)
+    if seam_open:
+        over_verts = over_verts + [over_verts[row * TURNS] for row in range(len(ROWS))]
+        twin = {row * TURNS: count + row for row in range(len(ROWS))}
+        over_faces = [tuple(twin.get(vert, vert) if (index % TURNS == TURNS - 1 and corner in (1, 2)) else vert for corner, vert in enumerate(face))
+                      for index, face in enumerate(over_faces)]
+    over = make("Suit", over_verts, over_faces)
+    start = [vert.co.copy() for vert in over.data.vertices]
+    objects = {"Body": skin, "Tights": under, "Suit": over}
+    real_loop = helper._separate_from_under_layers
+    def damaging_loop(*arguments):
+        result = real_loop(*arguments)
+        if arguments[2].name == "Suit" and arguments[8] == 0:  # only once, after its first pass
+            if vertex_move is not None:
+                helper._move_vertices(arguments[2], {vertex_move[0]: vertex_move[1]})
+            if seam_open:
+                helper._move_vertices(arguments[2], {count + 5: Vector((over.data.vertices[count + 5].co.x, over.data.vertices[count + 5].co.y, 0.0)).normalized() * 0.001})
+        return result
+    helper._separate_from_under_layers = damaging_loop
+    reports = []
+    real_finish = helper.finish_sunk_garments
+    helper.finish_sunk_garments = lambda *arguments: (reports.append(real_finish(*arguments)), reports[-1])[1]
+    helper.separate_fitted_layers(bpy, [objects[name] for name in order], lambda obj: obj.name == "Body",
+                                  lambda obj: {"Body": 2000, "Tights": 3000, "Suit": 4000}[obj.name], tight_names={"Tights", "Suit"}, is_hair=helper.garment_is_hair)
+    helper._separate_from_under_layers = real_loop
+    helper.finish_sunk_garments = real_finish
+    suit_back = sum(1 for vert, first in zip(over.data.vertices, start) if (vert.co - first).length > 1e-9)
+    return suit_back, radius_of(under, 5 * TURNS + 1) * 1000, reports
+
+
+suit_inverted, tights_kept, _reports = over_scene(["Body", "Tights", "Suit"], vertex_move=(5 * TURNS + 7, tangent_of(5 * TURNS + 7) * 0.03))
+print("OVERFACES suit_changed=%d tights_mm=%.2f" % (suit_inverted, tights_kept))
+suit_open, tights_kept, _reports = over_scene(["Body", "Tights", "Suit"], seam_open=True)
+print("OVERSEAM suit_changed=%d tights_mm=%.2f" % (suit_open, tights_kept))
+first_order = over_scene(["Body", "Tights", "Suit"], suit_sunk=True)[2]
+second_order = over_scene(["Body", "Suit", "Tights"], suit_sunk=True)[2]
+pick = lambda reports: sorted((name, tuple(sorted(values.items()))) for report in reports for name, values in report.items())
+print("ORDER same=%d" % (pick(first_order) == pick(second_order)))
+
+# a move that would carry a vertex over its neighbour: the faces would turn over, so the move is cut back
+clear_scene()
+fold_skin = make("Body", *tube(0.05))
+fold = make("Tights", *tube(0.053))
+real_depth = helper._outer_depth_under_skin
+helper._outer_depth_under_skin = lambda tree, garment, index, point: (0.012, Vector((0.0, 1.0, 0.0))) if index == 5 * TURNS and abs(point.y) < 1e-9 else (0.0, None)  # once, sideways, 14 mm
+report = helper.finish_sunk_garments(helper.bring_sunk_garments_out([fold_skin], [fold]))
+helper._outer_depth_under_skin = real_depth
+print("FOLDRUN cut=%d turned=%d collapsed=%d" % (report["Tights"]["flips_cut"] if "Tights" in report else -1, report["Tights"]["turned"] if "Tights" in report else -1, report["Tights"]["other_invalid"] if "Tights" in report else -1))
+"""
+
+
+def _fitted_under_skin_checks(print_status_result) -> bool:
+    """Tights that sank into the skin come back out by a bounded move; hair, a skin or cloth with an outline hull, seams and buried cloth do not trip it."""
+    blender_exe = _find_blender_exe()
+    if not blender_exe:
+        return print_status_result("A skin-tight garment that sank into the skin is brought back out (NOT RUN: Blender was not found)", True, "blender=skipped (not found)")
+    with tempfile.TemporaryDirectory(prefix="u2r_sunk_") as probe_dir:
+        script = Path(probe_dir) / "sunk_probe.py"
+        script.write_text(_FITTED_SUNK_PROBE, encoding="utf-8")
+        result = subprocess.run(
+            [blender_exe, "-b", "--factory-startup", "--python", str(script), "--", str(Path(__file__).resolve().parent)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False,
+        )
+    output = result.stdout
+    cases = {found.group(1): found for found in re.finditer(
+        r"CASE (\w+) selected=(\S*) tights_moved=(\d+) hair_moved=(\d+) tights_min_radius_mm=([0-9.]+) patch_radius_mm=([0-9.]+) peak_move_mm=([0-9.]+)", output)}
+    lines = {key: re.search(pattern, output) for key, pattern in {
+        "seam": r"SEAM twins=([0-9.]+),([0-9.]+) held=(\d)", "flip": r"FLIP kept=([0-9.]+)", "seamrun": r"SEAMRUN gap_mm=([0-9.]+)",
+        "fold": r"FOLDRUN cut=(-?\d+) turned=(-?\d+) collapsed=(-?\d+)", "hairpred": r"HAIRPRED hair=(\d) body=(\d) mixed=(\d) shared_hair=(\d) shared_body=(\d)",
+        "hullcloth": r"HULLCLOTH added=(\d+) states=(\d+) moved=(\d+)", "collar": r"COLLAR inner_moved=(\d+) sunk=(-?\d+)",
+        "giveback_turned": r"GIVEBACK turned gap_mm=([0-9.]+) from_start_mm=([0-9.]+) mine=(\d+) under=(\d+) known_kept_mm=(-?[0-9.]+) below=(-?\d+)", "giveback_far": r"GIVEBACK far gap_mm=([0-9.]+) from_start_mm=([0-9.]+) mine=(\d+) under=(\d+) known_kept_mm=(-?[0-9.]+) below=(-?\d+)", "planback": r"PLANBACK planned=(\d+) neighbour_mm=(-?[0-9.]+) patch_mm=([0-9.]+)", "planskip": r"PLANSKIP planned=(\d+) changed=(\d+)", "share88": r"SHARE88 states=(\d+)", "undone": r"UNDONE differing=(\d+) marked=(\d)", "fardamage": r"FARDAMAGE undone=(\d) patch_mm=([0-9.]+)", "overfaces": r"OVERFACES suit_changed=(\d+) tights_mm=([0-9.]+)", "overseam": r"OVERSEAM suit_changed=(\d+) tights_mm=([0-9.]+)", "order": r"ORDER same=(\d)", "planchain": r"PLANCHAIN planned=(\d+) patch_mm=([0-9.]+)", "residual": r"RESIDUAL still=(\d+) lost=(\d+)", "share13": r"SHARE13 states=(\d+)", "beyond": r"BEYOND counted=(\d+) of=(\d+)", "giveback_collapsed": r"GIVEBACK collapsed gap_mm=([0-9.]+) from_start_mm=([0-9.]+) mine=(\d+) under=(\d+) known_kept_mm=(-?[0-9.]+) below=(-?\d+)",
+        "twoside": r"TWOSIDE cuts=(-?\d+) gap_mm=([0-9.]+) moved=(\d)", "layers": r"LAYERS margin_mm=(-?[0-9.]+)", "oneside": r"ONESIDE cuts=(-?\d+) gap_mm=([0-9.]+)", "skinpolys": r"SKINPOLYS kept=(\d+) all=(\d+)", "shallow": r"SHALLOW states=(\d+)",
+    }.items()}
+    passed = len(cases) == 7 and all(lines.values())
+    if passed:
+        for label in ("plain", "hull", "turned"):  # the patch (2 mm under) comes out to 2 mm over the skin; nobody goes further than depth + clearance + spill
+            found = cases[label]
+            passed = passed and int(found.group(3)) > 0 and float(found.group(6)) >= 51.8 and float(found.group(7)) <= 6.1
+        passed = passed and cases["plain"].group(3) == cases["hull"].group(3) == cases["turned"].group(3)  # the hull does not make the cloth look sunk; a turned object is the same
+        passed = passed and all(int(cases[label].group(4)) == 0 for label in cases if label not in ("sheets", "shallow"))  # hair (found by the Unity path of its material) is never moved by the pass (the layer loop may lift it over a thicker piece)
+        passed = passed and int(cases["buried"].group(3)) == 0  # too much of the cloth under the skin: left as it is
+        passed = passed and lines["shallow"].group(1) == "0"  # sunk by 0,2 mm only: the pass does not start (the old layer loop still has its say)
+        passed = passed and int(cases["sheets"].group(3)) == 0  # 88 of 264 outer vertices (a third) under the skin, even with an inner sheet: left as it is
+        passed = passed and float(cases["limited"].group(6)) < 51.5  # the budget is a hard limit
+        hairpred = lines["hairpred"]
+        passed = passed and hairpred.groups() == ("1", "0", "1", "1", "0")  # one hair material is enough; a plain garment is not hair
+        skinpolys = lines["skinpolys"]
+        passed = passed and int(skinpolys.group(1)) * 2 == int(skinpolys.group(2))  # the skin without its hull
+        hullcloth = lines["hullcloth"]
+        passed = passed and int(hullcloth.group(1)) > 0 and hullcloth.group(2) == "0" and hullcloth.group(3) == "0"  # a garment with an outline hull is not touched
+        passed = passed and lines["collar"].group(1) == "0" and int(lines["collar"].group(2)) > 0  # the sheet facing the skin does not follow the neighbours out
+        seam = lines["seam"]
+        passed = passed and abs(float(seam.group(1)) - 0.002) < 1e-6 and abs(float(seam.group(2)) - 0.002) < 1e-6 and seam.group(3) == "1"
+        passed = passed and float(lines["seamrun"].group(1)) < 0.001
+        for key in ("giveback_turned", "giveback_collapsed", "giveback_far"):  # what the pass carried goes back (with the seam twin), clean, and not all the way
+            giveback = lines[key]
+            passed = passed and float(giveback.group(1)) < 0.001 and 1.5 < float(giveback.group(2)) < 5.0 and giveback.group(3) == "0" and giveback.group(4) == "0"
+            passed = passed and abs(float(giveback.group(5)) - 0.7) < 0.05  # the 0,7 mm that did not come from the pass is still there: only the pass's part is taken back
+            passed = passed and giveback.group(6) == "-1"  # no layer below to compare with: "not evaluated", not 0
+        passed = passed and float(lines["layers"].group(1)) >= 0.9  # the suit that the layer separation lifted over the tights stays over them
+        passed = passed and lines["oneside"].group(1) == "0" and float(lines["oneside"].group(2)) < 0.001
+        passed = passed and lines["twoside"].group(3) == "1" and float(lines["twoside"].group(2)) < 0.001  # the cut side holds the other: the seam is shared again after the cuts
+        passed = passed and lines["fardamage"].group(1) == "0" and float(lines["fardamage"].group(2)) >= 1.0  # damage far from the corrected patch is the layer separation's own: the correction stays
+        passed = passed and lines["undone"].groups() == ("0", "1")  # a corrected layer that ends invalid is back to its initial coordinates, all of them
+        passed = passed and lines["overfaces"].group(1) == "0" and float(lines["overfaces"].group(2)) >= 51.8  # a clean layer over it with a turned face: undone, the tights stay corrected
+        passed = passed and lines["overseam"].group(1) == "0" and float(lines["overseam"].group(2)) >= 51.8  # and one whose seam opened more than 0,3 mm
+        passed = passed and lines["order"].group(1) == "1"  # the reports do not depend on the order of the objects
+        planback = lines["planback"]  # two neighbours carried at each other: the plan is made clean, the other region of the garment keeps its correction
+        passed = passed and planback.group(1) == "1" and float(planback.group(3)) >= 51.8 and 0.5 < float(planback.group(2)) < 12.0
+        passed = passed and lines["planskip"].group(1) == "0" and lines["planskip"].group(2) == "0"  # no room to give back: the garment stays exactly as it was
+        passed = passed and lines["share88"].group(1) == "0"  # 88 of 264 buried outer vertices (33%), only one of them deep: still too much of it under the skin
+        passed = passed and lines["planchain"].group(1) == "1" and float(lines["planchain"].group(2)) >= 51.8  # a chain of inversions needs several rounds: undone, and the independent correction stays
+        passed = passed and lines["residual"].groups() == ("4", "1")  # four vertices still under the skin, one of them with a normal that lost the agreement
+        passed = passed and lines["share13"].group(1) == "0"  # 13 of 48 buried (12 of them deeper than the reach): too much of it under the skin
+        passed = passed and lines["beyond"].group(1) == "1"  # the vertex deeper than the reach is counted from its own set
+        fold = lines["fold"]
+        passed = passed and int(fold.group(1)) > 0 and fold.group(2) == "0" and fold.group(3) == "0"
+        passed = passed and float(lines["flip"].group(1)) < 1.0
+    detail = " | ".join(found.group(0) for found in list(cases.values()) + [value for value in lines.values() if value])
+    return print_status_result("A skin-tight garment that sank into the skin is brought back out by a bounded move; hair and buried cloth stay", passed,
+                               detail or (output + result.stderr)[-600:])
 
 
 def _neck_pivot_checks(print_status_result) -> bool:

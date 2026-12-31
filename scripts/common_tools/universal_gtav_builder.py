@@ -1104,7 +1104,7 @@ def run_in_blender_build(manifest_path: Path) -> None:
     mesh_objs = [proc_obj for proc_obj in processed_objs if getattr(proc_obj, "type", None) == "MESH" and getattr(proc_obj, "data", None) is not None
                  and not u2r_morph_export.loads_hidden(proc_obj)]
     fitted_garment_helper.separate_fitted_layers(
-        bpy, mesh_objs, blendshape_helper.is_body_or_face_skin_mesh, _unity_layer_queue, tight_names=skin_tight_names,
+        bpy, mesh_objs, blendshape_helper.is_body_or_face_skin_mesh, _unity_layer_queue, tight_names=skin_tight_names, is_hair=fitted_garment_helper.garment_is_hair,
     )
     if os.environ.get("VRC2GTAV_BUILD_GEN9") == "1":
         # The Enhanced tells vertices apart by position: the chest conform and the layers above leave a copy of a mesh where its source is, so the copy
