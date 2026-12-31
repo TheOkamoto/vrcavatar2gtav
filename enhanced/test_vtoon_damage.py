@@ -48,6 +48,8 @@ class DamageOnAvatarTest(unittest.TestCase):
         self.assertLess(call, material.index("EvaluateLilToonSurface(base*base"))
         # the avatar G-buffer shader takes the damage of its own interpolant
         self.assertIn("PedAvatarBody(i.pos, i.uvWet.xy, i.normalTat.xyz, i.tangent, i.bitangent, i.damage, avatar);", material)
+        self.assertIn("#if defined(VTOON_PARITY) && defined(VTOON_USE_TBN) && !defined(VTOON_FORWARD) && (defined(VTOON_DAMAGE) || defined(VTOON_PED_GBUFFER))\n#define VTOON_DAMAGE_ON", material)
+        self.assertIn("VToonPedDamage(damageUv, tangent, bitangent, abs(m.flagsMisc.x - 1.0) < 0.5 || abs(m.flagsMisc.x - 2.0) < 0.5, base, n);", material)
         self.assertIn("float4 damageUv : TEXCOORD7", material)
         self.assertIn("float4 damageUv : TEXCOORD7", mask)
 
@@ -78,6 +80,9 @@ class DamageOnAvatarTest(unittest.TestCase):
         pipeline = read("vtoon_mask_pipeline.hpp")
         self.assertIn("CreateMaskOnly(device, maskCopy, copy.PS.pShaderBytecode, entry.maskOnly)", live)
         self.assertIn("maskCopy.PS = {g_maskOnlyTbn, sizeof(g_maskOnlyTbn)};", pipeline[pipeline.index("FAILED(status) && wounds"):])
+        self.assertIn("p.vertexKey == 0x65358D10FECB8982ull && p.pixelKey == 0x8569A4BA5A0C9DEEull;", live[live.index("const bool useWounds"):live.index("const bool useWounds") + 400])
+        self.assertIn("if (copy.PS.pShaderBytecode == g_parityTbnDamage) woundPipelines.fetch_add", live)  # the replay that carries the blood is counted, overlay or not
+        self.assertIn("const bool tbn = wounds || replacement == g_parityTbn;", read("vtoon_mask_pipeline.hpp"))  # two refusals in a row still reach the plain mask
         self.assertIn("inline bool HasDamageInput", read("vtoon_bump_gen9.hpp"))
         self.assertIn('"TEXCOORD7@7/"', read("vtoon_bump_gen9.hpp"))
         fur = read("vtoon_fur_draw.hpp")

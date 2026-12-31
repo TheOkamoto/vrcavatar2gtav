@@ -290,7 +290,7 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     list->RSSetViewports(1, &viewport);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     // left half with the normal-map mask, right half with the plain one
-    const D3D12_RECT left{0, 0, 2, 4}, right{2, 0, 4, 4};
+    const D3D12_RECT left{0, 0, 2, 4}, right{2, 0, 3, 4};  // pixel column 3 is for the wounded mask alone (no two draws write one entry)
     list->RSSetScissorRects(1, &left);
     list->SetPipelineState(maskTilted.Get());
     list->DrawInstanced(3, 1, 0, 0);
@@ -320,12 +320,12 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     const UINT* plain = words + 64u + 2u * 8u;
     const float tiltX = HalfToFloat(withMap[6] & 0xFFFFu), tiltZ = HalfToFloat(withMap[7] & 0xFFFFu);
     const float flatX = HalfToFloat(plain[6] & 0xFFFFu), flatZ = HalfToFloat(plain[7] & 0xFFFFu);
-    readback->Unmap(0, nullptr);
     // entry of pixel (3, 3): the packed colour is the blood (r 128, g 64, b 0, a one level off at most) and not the grey atlas texel the plain mask keeps
     const UINT woundedColour = words[64u + 15u * 8u] & 0xFFFFFFu;
     const UINT plainColour = plain[0] & 0xFFFFFFu;
+    readback->Unmap(0, nullptr);  // after the last read of the mapped words
     const bool woundOk = std::abs(int(woundedColour & 0xFFu) - 128) <= 1 && std::abs(int((woundedColour >> 8) & 0xFFu) - 64) <= 1 &&
-                         (woundedColour >> 16) == 0u && plainColour != woundedColour;
+                         (woundedColour >> 16) == 0u && plainColour == 0x808080u;
     std::printf("overlay mask carries the blood of the game's damage texture=%d (packed %06X, plain %06X)\n", int(woundOk), woundedColour, plainColour);
     const bool ok = tiltX > 0.4f && tiltZ > 0.8f && tiltZ < 0.95f && std::fabs(flatX) < 0.01f && flatZ > 0.99f && woundOk;
     std::printf("overlay mask normal follows the map=%d (x=%.3f z=%.3f, without map x=%.3f z=%.3f)\n",

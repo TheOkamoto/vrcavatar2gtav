@@ -69,8 +69,12 @@ int main(int argc, char** argv) {
     const auto nativePs = folder.empty() ? std::vector<uint8_t>{} : ReadAll(folder + "\\vtoon_native_8569A4BA5A0C9DEE.dxil");
     const auto nativeVs = folder.empty() ? std::vector<uint8_t>{} : ReadAll(folder + "\\vtoon_native_65358D10FECB8982.dxil");
     if (nativePs.empty() || nativeVs.empty()) {
-        std::puts("SKIP wounds differential test: set VTOON_NATIVE_DUMP to the folder with the game's vtoon_native_*.dxil");
-        return 0;
+        if (folder.empty()) {
+            std::puts("SKIP wounds differential test: set VTOON_NATIVE_DUMP to the folder with the game's vtoon_native_*.dxil");
+            return 0;
+        }
+        std::printf("FAIL wounds differential: no vtoon_native_*.dxil in %s\n", folder.c_str());  // a folder that was asked for and is empty is not a pass
+        return 21;
     }
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> adapter;
@@ -134,7 +138,7 @@ int main(int argc, char** argv) {
         queue->Signal(fence.Get(), ++fenceValue);
         HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         fence->SetEventOnCompletion(fenceValue, ev);
-        WaitForSingleObject(ev, 60000);
+        if (WaitForSingleObject(ev, 60000) != WAIT_OBJECT_0) { std::puts("FAIL wounds differential: the GPU did not finish"); std::exit(22); }
         CloseHandle(ev);
     };
 
@@ -311,11 +315,12 @@ int main(int argc, char** argv) {
         list->Reset(allocator.Get(), nullptr);
         ID3D12DescriptorHeap* heaps[] = {views.Get(), samplers.Get()};
         list->SetDescriptorHeaps(2, heaps);
-        const float clear[4] = {0.25f, 0.5f, 0.75f, 0.125f};
+        // each side is cleared to its own colour, so a draw that covers nothing cannot look like two equal results
+        const float clearNative[4] = {0.25f, 0.5f, 0.75f, 0.125f}, clearProbe[4] = {0.75f, 0.1f, 0.4f, 0.9f};
         for (int s = 0; s < 2; ++s) {
             D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
             rtv.ptr += SIZE_T(s * 5) * rtvStep;
-            for (int k = 0; k < 5; ++k) { D3D12_CPU_DESCRIPTOR_HANDLE h = rtv; h.ptr += SIZE_T(k) * rtvStep; list->ClearRenderTargetView(h, clear, 0, nullptr); }
+            for (int k = 0; k < 5; ++k) { D3D12_CPU_DESCRIPTOR_HANDLE h = rtv; h.ptr += SIZE_T(k) * rtvStep; list->ClearRenderTargetView(h, s == 0 ? clearNative : clearProbe, 0, nullptr); }
             list->SetGraphicsRootSignature(root.Get());
             D3D12_GPU_DESCRIPTOR_HANDLE g0 = samplers->GetGPUDescriptorHandleForHeapStart();
             D3D12_GPU_DESCRIPTOR_HANDLE g1 = views->GetGPUDescriptorHandleForHeapStart(), g2 = g1;
