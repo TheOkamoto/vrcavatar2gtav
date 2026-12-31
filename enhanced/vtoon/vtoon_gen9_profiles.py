@@ -25,7 +25,7 @@ def character_key(ped_name):
 # the key `skin_hue_restore` in the [Global] section of its GTAVVToon.ini (an explicit choice; the builder keeps the keys it does not know when it writes the file again, so the key stays for
 # the next build into the same folder); this table by the name of the AVATAR, as the builder wrote it in the build manifest of the package (2_blender/<ped>_build_manifest.json), never by the
 # GTA slot, so another avatar installed in the slot of Karin does not inherit her setting (the name must match exactly, "Karin (1)" does not: use the key of the ini for those); else 1. The profile holds 1 - value in the third lane of the second lighting vector: a profile
-# written before this existed holds 0 there, which is the full restoration.
+# written before this existed holds 0 there, which is the full weight of the avatar (the plugin then multiplies it by the global skin_hue_restore of VToonTrace.ini, 0.5 by default).
 SKIN_HUE_RESTORE = {"karin": 0.0}
 
 

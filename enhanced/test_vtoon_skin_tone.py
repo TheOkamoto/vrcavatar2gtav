@@ -49,7 +49,7 @@ class SkinToneTest(unittest.TestCase):
         self.assertAlmostEqual(after[0], before[0], places=6)
 
     def test_every_avatar_without_any_setting_gets_the_full_restoration_and_zero_keeps_the_old_output(self):
-        """Karin (31/12/2026): the old output was porcelain, the restoration made the face peach; every other avatar keeps what was calibrated."""
+        """Karin (31/12/2026): the old output was porcelain, the restoration made the face peach; every other avatar keeps what was calibrated (with the global skin_hue_restore of VToonTrace.ini at 1; its default is 0.5)."""
         for written in ([18.0, 12.0, 10.0], [12.0, 9.5, 8.3], [9.0, 5.0, 4.0]):
             self.assertEqual(keep_hue(written), keep_hue_full(written))  # a profile written before the setting holds 0 in the lane: the full restoration
             self.assertEqual(keep_hue(written, 1.0), list(written))  # skin_hue_restore = 0: what the game wrote, with its own curve
@@ -117,7 +117,7 @@ class SkinToneTest(unittest.TestCase):
         self.assertIn("const float shown = 1.0 - exp(-kToneRate * peak);", end)
         self.assertIn("const float3 want = min(shown * (written / peak), 0.995);", end)
         self.assertIn("const float3 kept = min(-log(1.0 - want) * (1.0 / kToneRate), 64.0);", end)
-        self.assertIn("written = lerp(written, kept, saturate(1.0 - charLight1.z));", end)  # the weight is a setting of the avatar, 0 in the lane is the full restoration
+        self.assertIn("written = lerp(written, kept, saturate(1.0 - charLight1.z) * skinRestore);", end)  # the weight is a setting of the avatar, 0 in the lane is the full restoration
         self.assertNotIn("smoothstep", end)  # a weight per pixel drew patches on the face of Karin
         self.assertIn("return float4(written, 0.0);", end)
         self.assertAlmostEqual(RATE, 0.17, places=6)

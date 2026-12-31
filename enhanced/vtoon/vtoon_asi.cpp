@@ -219,10 +219,10 @@ DWORD WINAPI HotReloadLoop(void* argument) {
             PublishOpacity(fresh);
             FILE* out = _wfsopen(paths->log.c_str(), L"a", _SH_DENYNO);
             if (out) {
-                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d translucent_sun_shadow=%d alpha_light_transfer=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) flat_light=%.2f rain_wetness=%.2f fur=%u alpha_probe=%u overlay_probe=%u restart-only: hair_zwrite=%d deferred_pass=%u\n",
+                std::fprintf(out, "F10 #%u %s: alpha_boost=%.4f hair_unity_alpha=%d translucent_sun_shadow=%d alpha_light_transfer=%d bump_mode=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) flat_light=%.2f skin_hue_restore=%.2f rain_wetness=%.2f fur=%u alpha_probe=%u overlay_probe=%u restart-only: hair_zwrite=%d deferred_pass=%u\n",
                              count, readable ? "reloaded" : "INI unreadable, kept the current values", fresh.boost, fresh.unityHair,
                              int(fresh.translucentSunShadow), int(fresh.alphaLightTransfer), fresh.bumpMode, fresh.deferredGain, int(fresh.outline), fresh.outlinePx, fresh.outlineDepth,
-                             int(fresh.outlineDistance), fresh.outlineScale, fresh.flatLight, fresh.rainWetness, fresh.furMode,
+                             int(fresh.outlineDistance), fresh.outlineScale, fresh.flatLight, fresh.skinHueRestore, fresh.rainWetness, fresh.furMode,
                              fresh.alphaProbe, fresh.overlayProbe, fresh.writeHair, fresh.deferredPass);
                 std::fclose(out);
             }
@@ -315,10 +315,10 @@ DWORD WINAPI RunBody(void* module) {
         PublishOpacity(startup);
         dumpNative = startup.dumpNative;
         deferredEnabled = !cbProbeEnabled && !vtoon_gen9::g_defProbeEnabled && startup.deferredOverlay;
-        std::fprintf(log,"alpha_boost=%.4f hair_unity_alpha=%d translucent_sun_shadow=%d alpha_light_transfer=%d hair_zwrite=%d bump_mode=%u deferred_overlay=%d deferred_pass=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f)\n",
+        std::fprintf(log,"alpha_boost=%.4f hair_unity_alpha=%d translucent_sun_shadow=%d alpha_light_transfer=%d hair_zwrite=%d bump_mode=%u deferred_overlay=%d deferred_pass=%u deferred_gain=%.3f outline=%d(px=%.2f,d=%.3f,distance=%d,scale=%.2f) skin_hue_restore=%.2f\n",
                      startup.boost,startup.unityHair,int(startup.translucentSunShadow),int(startup.alphaLightTransfer),startup.writeHair,startup.bumpMode,
                      int(deferredEnabled),startup.deferredPass,startup.deferredGain,int(startup.outline),startup.outlinePx,startup.outlineDepth,
-                     int(startup.outlineDistance),startup.outlineScale);
+                     int(startup.outlineDistance),startup.outlineScale,startup.skinHueRestore);
         // a probe left on in the ini changes what is drawn: say so at start
         if (startup.alphaProbe || startup.overlayProbe)
             std::fprintf(log,"WARNING: alpha_probe=%u overlay_probe=%u are ON, the shading is not the normal one\n",startup.alphaProbe,startup.overlayProbe);

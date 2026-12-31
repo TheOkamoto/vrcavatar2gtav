@@ -494,7 +494,7 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
     // shows for its PEAK channel, and each channel is written with the inverse of the curve for that target: the peak channel is the same value as before, the others come down to
     // where the display puts the ratio back. Dim light is in the linear stretch of the curve, where this changes nothing. Only with the game's own light (the probe harness has none)
     // and not with overlay_probe 18 (the old output, for the A/B).
-    // The weight is a setting of the AVATAR (31/12/2026, Karin): `charLight1.z` holds 1 - skin_hue_restore, and a profile that has none holds 0, that is the full restoration (nothing changes for any avatar
+    // The weight is a setting of the AVATAR (31/12/2026, Karin): `charLight1.z` holds 1 - skin_hue_restore, and a profile that has none holds 0, that is the full weight of the avatar; the global skin_hue_restore of VToonTrace.ini (0.5 by default, bits 16..23 of unityHair) multiplies it below (nothing changes, besides that global, for any avatar
     // that was calibrated). A very pale skin is shown by the Unity the way its clipping makes it, nearly white with a hint of pink, and keeping the ratios of a light that is a little warm turned the face of Karin
     // peach and orange on the cheeks; her `skin_hue_restore` is 0 (the output of before the restoration). A weight that came from the chroma of each pixel was tried and drew patches on the face
     // wherever the texture crossed the limit, so the choice is made per avatar, where the texture cannot make it flicker.
@@ -504,7 +504,9 @@ float4 MainDeferredOverlay(float4 pos : SV_Position) : SV_Target0 {
         const float shown = 1.0 - exp(-kToneRate * peak);
         const float3 want = min(shown * (written / peak), 0.995);
         const float3 kept = min(-log(1.0 - want) * (1.0 / kToneRate), 64.0);
-        written = lerp(written, kept, saturate(1.0 - charLight1.z));
+        // skin_hue_restore (VToonTrace.ini, F10, bits 16..23 of unityHair) multiplies the weight of the avatar: 1 = as calibrated, lower = paler
+        const float skinRestore = float((unityHair >> 16) & 255u) * (1.0 / 255.0);
+        written = lerp(written, kept, saturate(1.0 - charLight1.z) * skinRestore);
     }
     return float4(written, 0.0);
 }

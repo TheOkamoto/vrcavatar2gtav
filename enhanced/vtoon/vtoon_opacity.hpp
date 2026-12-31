@@ -32,6 +32,7 @@ struct Opacity {
     UINT alphaProbe{0u};        // translucent pass probe (F10): 0 off, 1 unlit albedo, 2 alpha forced to 1, 3 raw texel alpha as grey, 4 no opacity compensation, 5 the sun shadow as grey
     bool translucentSunShadow{true};  // the sun shadow of the game's cascades on the translucent pass, as in the Legacy (vtoon_sunshadow_gen9.hlsli); 0 lights it with the sun, the old behaviour
     UINT overlayProbe{0u};      // overlay probe (F10): 0 off, 1 unlit albedo, 2 the LUT mask panel, 3 the shadow panel, 4 the feature panel, 5 no MatCap, 6 no rim light, 7 neither, 8 no main MatCap only, 9 no 2nd MatCap only, 10 LUT mask blue zero, 11 bits 0..2 of the material slot as red, green, blue, 12 bit 3 of the slot as white, 13 the angle between the normal and the camera as grey (1.0 = 45 degrees), 14 angle between the native ray and the rebuilt one (1.0 = 5 degrees), 15 no sun shadow, 16 no natural occlusion
+    float skinHueRestore{0.5f}; // how much of the colour ratios of the shading the skin and the face get back (vtoon_deferred.hlsl), multiplied by the setting of each avatar (Karin: 0); 1 = as calibrated against the Unity, lower = paler; bits 16..23 of unityHair
 
     static float ParseBoost(const wchar_t* text) {
         wchar_t* end{};
@@ -75,6 +76,8 @@ struct Opacity {
         GetPrivateProfileStringW(L"Global",L"rain_wetness",L"1",rainBuf,256,ini.c_str());
         wchar_t flatBuf[256]{};
         GetPrivateProfileStringW(L"Global",L"flat_light",L"1",flatBuf,256,ini.c_str());
+        wchar_t skinBuf[256]{};
+        GetPrivateProfileStringW(L"Global",L"skin_hue_restore",L"0.5",skinBuf,256,ini.c_str());
         const int rawBump = GetPrivateProfileIntW(L"Global",L"bump_mode",3,ini.c_str());
         const UINT clampedBump = (rawBump >= 0 && rawBump <= 3) ? static_cast<UINT>(rawBump) : 3u;
         const int rawDefPass = GetPrivateProfileIntW(L"Global", L"deferred_pass", 1, ini.c_str());
@@ -101,7 +104,8 @@ struct Opacity {
                 UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"fur", 1, ini.c_str())), 0, 8)),
                 UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"alpha_probe", 0, ini.c_str())), 0, 5)),
                 GetPrivateProfileIntW(L"Global", L"translucent_sun_shadow", 1, ini.c_str()) != 0,
-                UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"overlay_probe", 0, ini.c_str())), 0, 31))};  // 5 bits (bits 24..28 of unityHair): 17 is the grey ramp
+                UINT(std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Global", L"overlay_probe", 0, ini.c_str())), 0, 31)),  // 5 bits (bits 24..28 of unityHair): 17 is the grey ramp
+                ParseClamped(skinBuf, 0.5f, 0.f, 1.f)};  // the last field of the struct: it is initialised by position
     }
 };
 } // namespace vtoon_gen9

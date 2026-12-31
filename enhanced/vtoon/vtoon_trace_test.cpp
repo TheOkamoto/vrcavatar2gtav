@@ -313,6 +313,11 @@ int main() {
         const Opacity flatHalf = load("[Global]\r\nflat_light = 0.5\r\n");
         const Opacity flatHigh = load("[Global]\r\nflat_light = 7\r\n");
         const Opacity shadowOff = load("[Global]\r\ntranslucent_sun_shadow = 0\r\n");
+        const Opacity skinZero = load("[Global]\r\nskin_hue_restore = 0\r\n");
+        const Opacity skinThird = load("[Global]\r\nskin_hue_restore = 0.3\r\n");
+        const Opacity skinHigh = load("[Global]\r\nskin_hue_restore = 7\r\n");
+        const Opacity skinLow = load("[Global]\r\nskin_hue_restore = -2\r\n");
+        const Opacity skinText = load("[Global]\r\nskin_hue_restore = abc\r\n");
         const std::string longRemark(400, 'x');  // far past the 255 characters the value buffers hold
         const Opacity commented = load(("[Global]\r\noutline_scale = 0.5 ; " + longRemark + "\r\n").c_str());
         const Opacity switchedOff = load(("[Global]\r\nrain_wetness = 0 ; " + longRemark + "\r\n").c_str());
@@ -325,6 +330,9 @@ int main() {
         if (commented.outlineScale != 0.5f) return 71;
         if (fresh.rainWetness != 1.f || soaked.rainWetness != 1.5f || dry.rainWetness != 0.f) return 72;
         if (fresh.flatLight != 1.f || bare.flatLight != 1.f || flatOff.flatLight != 0.f || flatHalf.flatLight != 0.5f || flatHigh.flatLight != 1.f) return 75;
+        // skin_hue_restore: 0.5 when the ini says nothing (or says something that is not a number), the written value inside 0..1, the nearest limit outside it
+        if (bare.skinHueRestore != 0.5f || fresh.skinHueRestore != 0.5f || skinText.skinHueRestore != 0.5f || Opacity{}.skinHueRestore != 0.5f) return 85;
+        if (skinZero.skinHueRestore != 0.f || skinThird.skinHueRestore != 0.3f || skinHigh.skinHueRestore != 1.f || skinLow.skinHueRestore != 0.f) return 86;
         if (!fresh.translucentSunShadow || !bare.translucentSunShadow || shadowOff.translucentSunShadow) return 99;  // on like the Legacy, off when the ini says 0
         // an ini without the keys means the configuration the parity was tuned with (the overlay sun at 1.00, the light taken from the
         // opaque neighbour), and the struct defaults say the same
