@@ -26,6 +26,7 @@ class DamageOnAvatarTest(unittest.TestCase):
         self.assertIn("VTOON_DAMAGE_PED[6]", damage)   # blood colour
         self.assertIn("VTOON_DAMAGE_PED[7]", damage)   # bruise tint
         self.assertIn("VTOON_DAMAGE_PED[16]", damage)  # weight, relief strength, layout, step
+        self.assertIn("(skin || damage.b < 1.0f)", damage)  # the relief taps are skipped on clean cloth
         self.assertNotIn("gTattoo", damage)            # the atlas of an avatar has its own tattoos
 
     def test_the_resources_are_declared_once(self):
@@ -96,6 +97,10 @@ class DamageOnAvatarTest(unittest.TestCase):
         # the mask with the wounds is DRAWN: the blood of a one-texel damage texture reaches the packed colour of the overlay mask
         self.assertIn("overlay mask carries the blood of the game's damage texture", link)
         self.assertIn("list->SetPipelineState(maskWounds.Get());", link)
+        # the replay with the wounds is drawn too, with the control of a ped without wounds, and the mask has its own control pixel
+        self.assertIn("replay with the wounds writes the blood", link)
+        self.assertIn("list->SetPipelineState(parityWoundsDraw.Get());", link)
+        self.assertIn("cleanColour == 0x808080u && replayOk", link)
         self.assertIn("o.extra7 = float4(0.5, 0.5, 0.2, 0.0);", read("vtoon_link_test_vs.hlsl"))
 
     def test_the_plugin_log_counts_the_wounds_pipelines(self):

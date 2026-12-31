@@ -275,8 +275,9 @@ int main(int argc, char** argv) {
         // ped shared: the damage weight is NEGATIVE with damage on (the native shader's tattoo is off then); detail, wetness and the scale are off
         const float weight = lr(0.2f, 1.0f);  // a positive weight turns the tattoo on: the tattoo texture of this test is neutral (below)
         b9[16 * 4 + 0] = damage ? ((local() & 1u) ? weight : -weight) : 0.0f;
-        b9[16 * 4 + 1] = damageBump ? lr(0.2f, 1.5f) : 0.0f;
-        b9[16 * 4 + 2] = (wholeRot ? 1.0f : 0.0f) + (bloodRot ? 0.5f : 0.0f);  // the integer part is the tattoo layout: it must not turn the blood
+        b9[16 * 4 + 1] = damageBump ? ((local() & 1u) ? lr(0.2f, 1.5f) : -lr(0.2f, 1.5f)) : 0.0f;  // either sign: the shader only asks for != 0
+        // the fraction that turns the blood is above 0.1: 0.5 and 0.125 turn it, 0 and 0.0625 do not
+        b9[16 * 4 + 2] = (wholeRot ? 1.0f : 0.0f) + (bloodRot ? ((local() & 1u) ? 0.5f : 0.125f) : ((local() & 1u) ? 0.0625f : 0.0f));  // the integer part is the tattoo layout: it must not turn the blood
         b9[16 * 4 + 3] = lr(0.001f, 0.02f) + (bigStep ? 1.0f : 0.0f);
         b9[3 * 4 + 2] = 0.0f;
         b9[4 * 4 + 0] = 1.0f;

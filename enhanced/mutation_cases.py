@@ -1673,3 +1673,8 @@ try:
 except ImportError:
     from mutation_cases_audit30 import ROWS as AUDIT30_ROWS
 CASES.extend(Case(*row) for row in AUDIT30_ROWS)
+try:
+    from enhanced.mutation_cases_audit75 import ROWS as AUDIT75_ROWS
+except ImportError:
+    from mutation_cases_audit75 import ROWS as AUDIT75_ROWS
+CASES.extend(Case(*row) for row in AUDIT75_ROWS)

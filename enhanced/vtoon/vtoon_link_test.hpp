@@ -45,6 +45,24 @@ inline HRESULT Pipeline(ID3D12Device* device, ID3D12RootSignature* root, const v
     return device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&out));
 }
 
+// The same, with the colour writes on (the pipelines above write nothing): for the draws whose pixels the test reads back
+inline HRESULT WritingPipeline(ID3D12Device* device, ID3D12RootSignature* root, const void* pixel, SIZE_T pixelSize,
+                               ComPtr<ID3D12PipelineState>& out) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = root;
+    desc.VS = {g_linkVs, sizeof(g_linkVs)};
+    desc.PS = {pixel, pixelSize};
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.SampleMask = UINT_MAX;
+    desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 4;
+    for (UINT idx = 0; idx < 4; ++idx) desc.RTVFormats[idx] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.SampleDesc.Count = 1;
+    return device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&out));
+}
+
 inline float HalfToFloat(UINT half) {
     const UINT sign = (half >> 15) & 1u, exponent = (half >> 10) & 31u, mantissa = half & 1023u;
     const float value = exponent ? std::ldexp(float(mantissa + 1024u), int(exponent) - 25)
@@ -81,7 +99,7 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     if (FAILED(D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
         FAILED(vtoon_gen9::Extend(device, blob->GetBufferPointer(), blob->GetBufferSize(), &root))) return false;
 
-    ComPtr<ID3D12PipelineState> parity, forward, mask, maskTbn, maskTilted, parityWounds, maskWounds;
+    ComPtr<ID3D12PipelineState> parity, forward, mask, maskTbn, maskTilted, parityWounds, maskWounds, parityWoundsDraw;
     const HRESULT linked[7]{
         Pipeline(device, root.Get(), g_parityTbn, sizeof(g_parityTbn), parity),
         Pipeline(device, root.Get(), g_forwardTbn, sizeof(g_forwardTbn), forward,
@@ -95,6 +113,7 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     std::printf("tangent shaders link with the game's vertex layouts: parity=%d forward=%d mask=%d maskTbn=%d parityWounds=%d maskWounds=%d\n",
                 int(SUCCEEDED(linked[0])), int(SUCCEEDED(linked[1])), int(SUCCEEDED(linked[2])), int(SUCCEEDED(linked[3])),
                 int(SUCCEEDED(linked[5])), int(SUCCEEDED(linked[6])));
+    if (FAILED(WritingPipeline(device, root.Get(), g_parityTbnDamage, sizeof(g_parityTbnDamage), parityWoundsDraw))) return false;
     for (HRESULT result : linked)
         if (FAILED(result)) return false;
 
@@ -156,9 +175,9 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     std::memset(cpu, 0, size_t(panelBytes));
     panels->Unmap(0, nullptr);
 
-    // Heap of views: slots 0 to 2 are table 0 (the atlas, the cascades of t14 and the damage texture t8), slots 3..12 the ten cbuffers of table 1. The sampler of
+    // Heap of views: slots 0 to 2 are table 0 (the atlas, the cascades of t14 and the damage texture t8), slots 3..12 the ten cbuffers of table 1, slots 13..22 the same ten with a ped without wounds in b9 (the control). The sampler of
     // table 2 lives in a heap of its own: a sampler table cannot point into a CBV/SRV/UAV heap.
-    constexpr UINT kViewSlots = 13u, kCbufferFirstSlot = 3u;
+    constexpr UINT kViewSlots = 23u, kCbufferFirstSlot = 3u, kCleanFirstSlot = 13u;
     D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViewSlots,
                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     D3D12_DESCRIPTOR_HEAP_DESC samplerHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
@@ -225,9 +244,20 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
         floats[16 * 4 + 0] = 1.0f;
         pedConstants->Unmap(0, nullptr);
     }
+    auto cleanPedConstants = Buffer(device, 512u, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);  // the same ped with the damage weight 0
+    if (!cleanPedConstants) return false;
+    {
+        void* constants{};
+        if (FAILED(cleanPedConstants->Map(0, nullptr, &constants))) return false;
+        std::memset(constants, 0, 512u);
+        static_cast<float*>(constants)[6 * 4 + 0] = 0.5f;
+        cleanPedConstants->Unmap(0, nullptr);
+    }
     for (UINT slot = kCbufferFirstSlot; slot < kViewSlots; ++slot) {
-        const bool pedSlot = slot == kCbufferFirstSlot + 7u;
-        D3D12_CONSTANT_BUFFER_VIEW_DESC view{(pedSlot ? pedConstants : gameConstants)->GetGPUVirtualAddress(), pedSlot ? 512u : 256u};
+        const bool clean = slot >= kCleanFirstSlot;
+        const bool pedSlot = slot == kCbufferFirstSlot + 7u || slot == kCleanFirstSlot + 7u;
+        ID3D12Resource* source = pedSlot ? (clean ? cleanPedConstants.Get() : pedConstants.Get()) : gameConstants.Get();
+        D3D12_CONSTANT_BUFFER_VIEW_DESC view{source->GetGPUVirtualAddress(), pedSlot ? 512u : 256u};
         D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
         handle.ptr += SIZE_T(slot) * step;
         device->CreateConstantBufferView(&view, handle);
@@ -298,10 +328,55 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     list->SetPipelineState(mask.Get());
     list->DrawInstanced(3, 1, 0, 0);
     // the mask with the wounds on pixel (3, 3), whose coordinates the test vertex shader gives a wound (blood in the texture, the weight of the ped 1)
-    const D3D12_RECT wounded{3, 3, 4, 4};
+    const D3D12_RECT wounded{3, 3, 4, 4}, woundedClean{3, 2, 4, 3};
     list->RSSetScissorRects(1, &wounded);
     list->SetPipelineState(maskWounds.Get());
     list->DrawInstanced(3, 1, 0, 0);
+    // the control: the same mask and wound coordinates with a ped whose damage weight is 0 (table 1 of the second copy): the colour stays the atlas's
+    D3D12_GPU_DESCRIPTOR_HANDLE cleanTables = views->GetGPUDescriptorHandleForHeapStart();
+    cleanTables.ptr += UINT64(step) * kCleanFirstSlot;
+    list->SetGraphicsRootDescriptorTable(1, cleanTables);
+    list->RSSetScissorRects(1, &woundedClean);
+    list->DrawInstanced(3, 1, 0, 0);
+    // the replay with the wounds (the overlay on: the colour it writes for the lights of the game is the atlas colour squared and back): the blood pixel, then the control
+    D3D12_RESOURCE_DESC targetDesc = texture;
+    targetDesc.Width = targetDesc.Height = 4u;
+    targetDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    targetDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    ComPtr<ID3D12Resource> targets[4];
+    ComPtr<ID3D12DescriptorHeap> targetHeap;
+    D3D12_DESCRIPTOR_HEAP_DESC targetHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4u, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    if (FAILED(device->CreateDescriptorHeap(&targetHeapDesc, IID_PPV_ARGS(&targetHeap)))) return false;
+    const UINT targetStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_CPU_DESCRIPTOR_HANDLE targetViews[4];
+    for (UINT idx = 0; idx < 4; ++idx) {
+        if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &targetDesc, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                   nullptr, IID_PPV_ARGS(&targets[idx])))) return false;
+        targetViews[idx] = targetHeap->GetCPUDescriptorHandleForHeapStart();
+        targetViews[idx].ptr += SIZE_T(idx) * targetStep;
+        device->CreateRenderTargetView(targets[idx].Get(), nullptr, targetViews[idx]);
+        const float black[4]{0.f, 0.f, 0.f, 0.f};
+        list->ClearRenderTargetView(targetViews[idx], black, 0, nullptr);
+    }
+    auto targetReadback = Buffer(device, 4u * 256u, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!targetReadback) return false;
+    list->OMSetRenderTargets(4, targetViews, FALSE, nullptr);
+    list->SetGraphicsRoot32BitConstant(4, 1u << 10, 15);  // reservedTwo bit 10: the overlay is on, the replay writes the unlit colour
+    list->SetPipelineState(parityWoundsDraw.Get());
+    const D3D12_RECT replayClean{1, 0, 2, 1}, replayWounded{0, 0, 1, 1};
+    list->RSSetScissorRects(1, &replayClean);  // still on the table of the ped without wounds
+    list->DrawInstanced(3, 1, 0, 0);
+    list->SetGraphicsRootDescriptorTable(1, cbvTables);
+    list->RSSetScissorRects(1, &replayWounded);
+    list->DrawInstanced(3, 1, 0, 0);
+    barrier.Transition = {targets[0].Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    list->ResourceBarrier(1, &barrier);
+    D3D12_TEXTURE_COPY_LOCATION replaySource{}, replayCopy{};
+    replaySource.pResource = targets[0].Get();
+    replayCopy.pResource = targetReadback.Get();
+    replayCopy.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    replayCopy.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, 4u, 4u, 1, 256u};
+    list->CopyTextureRegion(&replayCopy, 0, 0, 0, &replaySource, nullptr);
     barrier.Transition = {entries.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
     list->ResourceBarrier(1, &barrier);
     list->CopyBufferRegion(readback.Get(), 0, entries.Get(), 0, maskBytes);
@@ -320,12 +395,27 @@ inline bool CheckNormalMaps(ID3D12Device* device) {
     const UINT* plain = words + 64u + 2u * 8u;
     const float tiltX = HalfToFloat(withMap[6] & 0xFFFFu), tiltZ = HalfToFloat(withMap[7] & 0xFFFFu);
     const float flatX = HalfToFloat(plain[6] & 0xFFFFu), flatZ = HalfToFloat(plain[7] & 0xFFFFu);
+    // the control and the replay: read below with the mask (same fence)
     // entry of pixel (3, 3): the packed colour is the blood (r 128, g 64, b 0, a one level off at most) and not the grey atlas texel the plain mask keeps
     const UINT woundedColour = words[64u + 15u * 8u] & 0xFFFFFFu;
     const UINT plainColour = plain[0] & 0xFFFFFFu;
+    const UINT cleanColour = words[64u + 11u * 8u] & 0xFFFFFFu;  // pixel (3, 2): the mask with wound coordinates and a ped without wounds
     readback->Unmap(0, nullptr);  // after the last read of the mapped words
+    void* replayWords{};
+    if (FAILED(targetReadback->Map(0, nullptr, &replayWords))) return false;
+    const auto* texels = static_cast<const uint16_t*>(replayWords);
+    float bloodPixel[3], cleanPixel[3];
+    for (UINT channel = 0; channel < 3; ++channel) {
+        bloodPixel[channel] = HalfToFloat(texels[channel]);        // pixel (0, 0): 4 half channels per pixel
+        cleanPixel[channel] = HalfToFloat(texels[4u + channel]);   // pixel (1, 0)
+    }
+    targetReadback->Unmap(0, nullptr);
+    const bool replayOk = std::fabs(bloodPixel[0] - 0.5f) < 0.02f && std::fabs(bloodPixel[1] - 0.25f) < 0.02f && bloodPixel[2] < 0.02f &&
+                          std::fabs(cleanPixel[0] - 0.5f) < 0.02f && std::fabs(cleanPixel[1] - 0.5f) < 0.02f && std::fabs(cleanPixel[2] - 0.5f) < 0.02f;
+    std::printf("replay with the wounds writes the blood (%.3f %.3f %.3f) and, for a ped without wounds, the atlas (%.3f %.3f %.3f)=%d\n",
+                bloodPixel[0], bloodPixel[1], bloodPixel[2], cleanPixel[0], cleanPixel[1], cleanPixel[2], int(replayOk));
     const bool woundOk = std::abs(int(woundedColour & 0xFFu) - 128) <= 1 && std::abs(int((woundedColour >> 8) & 0xFFu) - 64) <= 1 &&
-                         (woundedColour >> 16) == 0u && plainColour == 0x808080u;
+                         (woundedColour >> 16) == 0u && plainColour == 0x808080u && cleanColour == 0x808080u && replayOk;
     std::printf("overlay mask carries the blood of the game's damage texture=%d (packed %06X, plain %06X)\n", int(woundOk), woundedColour, plainColour);
     const bool ok = tiltX > 0.4f && tiltZ > 0.8f && tiltZ < 0.95f && std::fabs(flatX) < 0.01f && flatZ > 0.99f && woundOk;
     std::printf("overlay mask normal follows the map=%d (x=%.3f z=%.3f, without map x=%.3f z=%.3f)\n",
