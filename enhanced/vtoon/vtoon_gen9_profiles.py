@@ -20,6 +20,40 @@ def character_key(ped_name):
     return low
 
 
+# How much of the colour ratios of the shading the skin and the face get back at the end of the deferred overlay (vtoon_deferred.hlsl): 1 for every avatar, as calibrated against the Unity
+# on the belly of the Shinra; a very pale skin is shown by the Unity nearly white, and for Karin (31/12/2026) the restoration turned the face peach. The value of an avatar is, in this order:
+# the key `skin_hue_restore` in the [Global] section of its GTAVVToon.ini (an explicit choice; the builder keeps the keys it does not know when it writes the file again, so the key stays for
+# the next build into the same folder); this table by the name of the AVATAR, as the builder wrote it in the build manifest of the package (2_blender/<ped>_build_manifest.json), never by the
+# GTA slot, so another avatar installed in the slot of Karin does not inherit her setting (the name must match exactly, "Karin (1)" does not: use the key of the ini for those); else 1. The profile holds 1 - value in the third lane of the second lighting vector: a profile
+# written before this existed holds 0 there, which is the full restoration.
+SKIN_HUE_RESTORE = {"karin": 0.0}
+
+
+def avatar_name_of(ped, ped_name):
+    """The name of the avatar that the builder wrote in the build manifest of the package, lower case ("" when the file is missing or cannot be read)."""
+    try:
+        manifest = json.loads((Path(ped) / "2_blender" / f"{ped_name}_build_manifest.json").read_text(encoding="utf-8-sig"))
+        return str(manifest.get("avatar_name", "")).strip().casefold()
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def skin_hue_restore(ini, avatar_name, ped_name=""):
+    """The weight of the restoration of the skin tone for this avatar, 0 to 1 (1 when nothing says otherwise); `ped_name` is only for the message."""
+    fallback = SKIN_HUE_RESTORE.get(str(avatar_name).strip().casefold(), 1.0)
+    text = ini["Global"].get("skin_hue_restore", "").split(";")[0].split("#")[0].strip() if "Global" in ini else ""
+    if not text:
+        return fallback
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        print(f"Ped {ped_name}: skin_hue_restore = {text!a} is not a finite number; using {fallback}")
+        return fallback
+    return min(max(value, 0.0), 1.0)
+
+
 def literal(values):
     if not all(math.isfinite(component) for component in values):
         raise ValueError("non-finite VToon parameter")
@@ -364,6 +398,11 @@ def _emit_char_block(ped, ped_name):
     bump2nd_path = resolve_bump2nd_path(package, ini, char_section)
     light0_values = vector_values(ini["Global"], "daylight_scale min_world_lum max_world_lum sun_soft_cap")
     light1_values = vector_values(ini["Global"], "ambient_boost shadow_scale")
+    avatar_name = avatar_name_of(ped, ped_name)
+    restore = skin_hue_restore(ini, avatar_name, ped_name)
+    if restore != 1.0:  # the log says who got the setting (an avatar name that does not match the table exactly gets the full restoration without a word)
+        print(f"Ped {ped_name}: skin_hue_restore = {restore} (avatar {avatar_name!a})")
+    light1_values[2] = 1.0 - restore  # charLight1.z: how much of the restoration of the skin tone this avatar does NOT get (0 = all of it)
     light0, light1 = literal(light0_values), literal(light1_values)
     presets, preset_values = {}, {}
     for field, keys in FIELDS.items():
@@ -507,6 +546,7 @@ def deduplicate_bank_blocks(blocks):
             raise ValueError(
                 f"{first['ped_name']} and {blk['ped_name']} share character id {char_id} "
                 f"but have different VToon data ({', '.join(diff)}); rebuild both from the same avatar"
+                + ("; the lighting values of the two must match: check the [Global] keys of the two GTAVVToon.ini (skin_hue_restore included) and the avatar_name of the two 2_blender build manifests" if "global_lighting" in diff else "")
             )
     return unique
 

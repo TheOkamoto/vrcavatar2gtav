@@ -8,6 +8,7 @@ except ImportError:  # the data files of the VToon need Pillow; a machine withou
     raise _unittest_guard.SkipTest("Pillow is not installed")
 
 from pathlib import Path
+import json
 import sys
 import tempfile
 import unittest
@@ -298,6 +299,50 @@ class SharedBankProfilesTest(unittest.TestCase):
                 profiles._emit_char_block(cutscene, "cs_amandatownley"),
             ]
             with self.assertRaisesRegex(ValueError, "panels"):
+                profiles.deduplicate_bank_blocks(blocks)
+
+    def name_the_avatar(self, folder, ped_name, avatar_name):
+        # The builder writes the name of the avatar in 2_blender/<ped>_build_manifest.json
+        manifest = Path(folder) / ped_name / "2_blender"
+        manifest.mkdir(parents=True, exist_ok=True)
+        (manifest / f"{ped_name}_build_manifest.json").write_text(json.dumps({"ped_name": ped_name, "avatar_name": avatar_name}), encoding="utf-8")
+
+    def test_the_skin_tone_setting_follows_the_avatar_and_not_the_slot_of_the_game(self):
+        # Karin (31/12/2026): the third lane of the second lighting vector holds 1 - skin_hue_restore; another avatar in the slot of Karin and an avatar without a name keep the full restoration.
+        with tempfile.TemporaryDirectory() as folder:
+            karin = self.make_vtoon_package(folder, "ig_lamardavis", 12)
+            other = self.make_vtoon_package(folder, "ig_denise", 8)
+            nameless = self.make_vtoon_package(folder, "player_zero", 1)
+            self.name_the_avatar(folder, "ig_lamardavis", "Karin")
+            self.name_the_avatar(folder, "ig_denise", "Karin")  # the same avatar in another slot gets the same setting: it is the avatar that counts
+            self.assertEqual(profiles._emit_char_block(karin, "ig_lamardavis")["light1_values"][2], 1.0)
+            self.assertEqual(profiles._emit_char_block(other, "ig_denise")["light1_values"][2], 1.0)
+            self.assertEqual(profiles._emit_char_block(nameless, "player_zero")["light1_values"][2], 0.0)
+            self.name_the_avatar(folder, "ig_lamardavis", "Shinano Seraphim MOD")  # another avatar in the slot of Karin
+            self.assertEqual(profiles._emit_char_block(karin, "ig_lamardavis")["light1_values"][2], 0.0)
+            (Path(folder) / "ig_lamardavis" / "2_blender" / "ig_lamardavis_build_manifest.json").write_text("{not json", encoding="utf-8")
+            self.assertEqual(profiles._emit_char_block(karin, "ig_lamardavis")["light1_values"][2], 0.0)  # a manifest that cannot be read is no name
+
+    def test_the_ini_key_of_the_skin_tone_setting_reaches_the_block_and_the_variants_must_agree(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ingame = self.make_vtoon_package(folder, "ig_lamardavis", 12)
+            cutscene = self.make_vtoon_package(folder, "cs_lamardavis", 12)
+            self.name_the_avatar(folder, "ig_lamardavis", "Karin")
+            self.name_the_avatar(folder, "cs_lamardavis", "Karin")
+            blocks = [profiles._emit_char_block(ingame, "ig_lamardavis"), profiles._emit_char_block(cutscene, "cs_lamardavis")]
+            self.assertEqual([block["light1_values"][2] for block in blocks], [1.0, 1.0])
+            self.assertEqual(len(profiles.deduplicate_bank_blocks(blocks)), 1)  # ig_ and cs_ of the same avatar share one bank
+            ini_path = ingame / "5_rpf_package" / "GTAVVToon.ini"
+            ini_path.write_text(ini_path.read_text(encoding="utf-8").replace("[Global]\n", "[Global]\nskin_hue_restore = 0.25\n", 1), encoding="utf-8")
+            self.assertAlmostEqual(profiles._emit_char_block(ingame, "ig_lamardavis")["light1_values"][2], 0.75, places=6)  # the lane holds 1 - the key
+            blocks = [profiles._emit_char_block(ingame, "ig_lamardavis"), profiles._emit_char_block(cutscene, "cs_lamardavis")]
+            with self.assertRaisesRegex(ValueError, r"global_lighting.*skin_hue_restore included"):  # the key on one variant only is refused, and the message says what to do
+                profiles.deduplicate_bank_blocks(blocks)
+            ini_path.write_text(ini_path.read_text(encoding="utf-8").replace("skin_hue_restore = 0.25\n", "", 1), encoding="utf-8")
+            self.name_the_avatar(folder, "cs_lamardavis", "Karin (1)")  # the same slot character, but a name that is not the one of the table
+            blocks = [profiles._emit_char_block(ingame, "ig_lamardavis"), profiles._emit_char_block(cutscene, "cs_lamardavis")]
+            self.assertEqual([block["light1_values"][2] for block in blocks], [1.0, 0.0])
+            with self.assertRaisesRegex(ValueError, r"global_lighting.*and the avatar_name of the two 2_blender build manifests"):  # and the message names the real cause
                 profiles.deduplicate_bank_blocks(blocks)
 
 
