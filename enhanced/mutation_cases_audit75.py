@@ -47,6 +47,14 @@ ROWS = [
         True,
     ),
     (
+        'the relief of the wound is computed on a degenerate tangent frame without a check: a NaN normal goes to the mask',
+        'o relevo do ferimento é calculado num referencial de tangente degenerado sem checagem: uma normal NaN vai para a máscara',
+        DAMAGE,
+        'if (isfinite(bentSquared) && bentSquared > 1e-12f) normal = bent * rsqrt(bentSquared);',
+        'normal = bent * rsqrt(bentSquared);',
+        True,
+    ),
+    (
         'the wounds variant is made for every ped pipeline with TEXCOORD7, the cutscene pair (no t8 in its root signature) included',
         'a variante com ferimentos é feita para todo pipeline de ped com TEXCOORD7, inclusive o par de cutscene (sem t8 na assinatura raiz)',
         LIVE,

@@ -24,7 +24,8 @@
 #include "vtoon_ped_diff_vs.inc"
 
 using Microsoft::WRL::ComPtr;
-constexpr UINT kSize = 64, kSamplers = 8, kCases = 1024;  // every combination of the ten binary flags
+static const float kDegenerateNormal[3] = {0.3f, -0.5f, 0.81240384f};  // unit: 0.09 + 0.25 + 0.66 (the normal the degenerate cases give every corner)
+constexpr UINT kSize = 64, kSamplers = 8, kCases = 1024, kDegenerate = 64;  // every combination of the ten binary flags, then cases with a tangent frame of no length
 
 static std::vector<uint8_t> ReadAll(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
@@ -254,7 +255,10 @@ int main(int argc, char** argv) {
     auto fillCase = [&](UINT n) {
         std::mt19937 local(2000 + n);
         auto lr = [&](float lo, float hi) { return lo + (hi - lo) * (float(local() & 0xFFFFFF) / float(0x1000000)); };
-        const bool damage = n & 1, damageBump = n & 2, bloodRot = n & 4, negZ = n & 8, negW = n & 16, zeroWeight = n & 32;
+        // the last kDegenerate cases: damage and the relief on, tangent and bitangent of length 0, one normal for the four corners: the game's own shader gives NaN where
+        // the relief gradient is 1 or more (normalize of a zero vector), the avatar's function must give back that normal, finite
+        const bool degenerate = n >= kCases;
+        const bool damage = degenerate || (n & 1), damageBump = degenerate || (n & 2), bloodRot = n & 4, negZ = n & 8, negW = n & 16, zeroWeight = (n & 32) && !degenerate;
         const bool smallZone = n & 64, bigStep = n & 128, farUv = n & 256, wholeRot = n & 512;
         // b3: sampler indices, b5: misc, b6: lighting, b7, b9: ped, b11, b12
         auto* b3 = reinterpret_cast<uint32_t*>(cbuffers[{0, 3}].cpu);
@@ -275,7 +279,7 @@ int main(int argc, char** argv) {
         // ped shared: the damage weight is NEGATIVE with damage on (the native shader's tattoo is off then); detail, wetness and the scale are off
         const float weight = lr(0.2f, 1.0f);  // a positive weight turns the tattoo on: the tattoo texture of this test is neutral (below)
         b9[16 * 4 + 0] = damage ? ((local() & 1u) ? weight : -weight) : 0.0f;
-        b9[16 * 4 + 1] = damageBump ? ((local() & 1u) ? lr(0.2f, 1.5f) : -lr(0.2f, 1.5f)) : 0.0f;  // either sign: the shader only asks for != 0
+        b9[16 * 4 + 1] = degenerate ? 1.5f : (damageBump ? ((local() & 1u) ? lr(0.2f, 1.5f) : -lr(0.2f, 1.5f)) : 0.0f);  // either sign: the shader only asks for != 0
         // the fraction that turns the blood is above 0.1: 0.5 and 0.125 turn it, 0 and 0.0625 do not
         b9[16 * 4 + 2] = (wholeRot ? 1.0f : 0.0f) + (bloodRot ? ((local() & 1u) ? 0.5f : 0.125f) : ((local() & 1u) ? 0.0625f : 0.0f));  // the integer part is the tattoo layout: it must not turn the blood
         b9[16 * 4 + 3] = lr(0.001f, 0.02f) + (bigStep ? 1.0f : 0.0f);
@@ -294,9 +298,11 @@ int main(int argc, char** argv) {
             v[0] = x[c]; v[1] = y[c]; v[2] = 0.5f; v[3] = 1.0f;
             v[4] = lr(0, 1); v[5] = lr(0, 1); v[6] = 0.0f; v[7] = lr(0.5f, 1.5f);   // uv, wet (off), tattoo scale
             unit(v + 8); v[11] = lr(-0.5f, 0.5f);                                    // normal, tattoo offset
+            if (degenerate) { v[8] = kDegenerateNormal[0]; v[9] = kDegenerateNormal[1]; v[10] = kDegenerateNormal[2]; }
             v[12] = lr(0, 1); v[13] = lr(0, 1); v[14] = lr(0, 1); v[15] = lr(0.3f, 1.0f);
             v[16] = lr(-1, 1); v[17] = lr(-1, 1); v[18] = lr(-1, 1); v[19] = 0;
             unit(v + 20); v[23] = 0; unit(v + 24); v[27] = 0;                        // tangent, bitangent
+            if (degenerate) for (int idx = 20; idx < 28; ++idx) v[idx] = 0.0f;
             v[28] = farUv ? lr(-3, 6) : lr(0, 3); v[29] = farUv ? lr(-3, 6) : lr(0, 3);  // damage uv (the shader takes the fraction)
             const float zone = smallZone ? lr(0.01f, 0.12f) : lr(0.16f, 0.5f);       // the native shader tells a big zone from a small one at 0.15
             // a ped without wounds still has its damage zones: the weight of the ped alone must switch the block off (half of the cases without damage keep the zone)
@@ -308,9 +314,9 @@ int main(int argc, char** argv) {
         }
     };
 
-    UINT64 mismatchPixels[5]{}, worstBytes[5]{}, oneStep[5]{};
+    UINT64 mismatchPixels[5]{}, worstBytes[5]{}, oneStep[5]{}, degenerateWrong = 0;
     UINT casesWithDifference = 0;
-    for (UINT n = 0; n < kCases; ++n) {
+    for (UINT n = 0; n < kCases + kDegenerate; ++n) {
         fillCase(n);
         allocator->Reset();
         list->Reset(allocator.Get(), nullptr);
@@ -360,6 +366,34 @@ int main(int argc, char** argv) {
         readback->Map(0, nullptr, &mapped);
         const auto* bytes = static_cast<const uint8_t*>(mapped);
         bool different = false;
+        if (n >= kCases) {  // degenerate case: only the probe is judged, its normal must be the one that came in (finite, unit), at every pixel
+            auto decode = [](const uint8_t* texel, float* out) {
+                const unsigned fine = texel[3];
+                out[0] = float(texel[2]) + float((fine >> 5) & 7u) / 8.0f;
+                out[1] = float(texel[1]) + float((fine >> 2) & 7u) / 8.0f;
+                out[2] = float(texel[0]) + float(fine & 3u) / 4.0f;
+            };
+            const uint8_t* probeNormal = bytes + UINT64(5 + 1) * kSize * kSize * 4;
+            for (UINT px = 0; px < kSize * kSize; ++px) {
+                float got[3];
+                decode(probeNormal + px * 4, got);
+                // what the game's encoding gives that normal: the whole part goes to an 8-bit UNORM target as whole / 256 (a byte of whole * 255 / 256), the fraction to the alpha byte
+                float want[3];
+                for (int axis = 0; axis < 3; ++axis) {
+                    const float scaled = kDegenerateNormal[axis] * 128.0f + 128.0f, whole = std::floor(scaled), steps = axis == 2 ? 4.0f : 8.0f;
+                    want[axis] = std::floor(whole / 256.0f * 255.0f + 0.5f) + std::floor((scaled - whole) * steps) / steps;
+                }
+                const bool bad = std::fabs(got[0] - want[0]) > 0.3f || std::fabs(got[1] - want[1]) > 0.3f || std::fabs(got[2] - want[2]) > 0.6f;
+                if (bad) {
+                    ++degenerateWrong;
+                    if (!different) std::printf("degenerate case %u pixel (%u,%u): probe normal %.2f %.2f %.2f\n", n, px % kSize, px / kSize, got[0], got[1], got[2]);
+                    different = true;
+                }
+            }
+            readback->Unmap(0, nullptr);
+            if (different) ++casesWithDifference;
+            continue;
+        }
         for (int k = 0; k < 2; ++k) {
             const uint8_t* nat = bytes + UINT64(k) * kSize * kSize * 4;
             const uint8_t* rep = bytes + UINT64(5 + k) * kSize * kSize * 4;
@@ -408,6 +442,8 @@ int main(int argc, char** argv) {
                     worstBytes[k], oneStep[k]);
         if (mismatchPixels[k]) fail = true;
     }
+    std::printf("  degenerate tangent frame: %llu pixels without the normal that came in\n", degenerateWrong);
+    if (degenerateWrong) fail = true;
     std::puts(fail ? "FAIL wounds differential" : "PASS wounds differential: the colour and the normal (decoded) within one quantisation step of the game's own shader, in every case");
     return fail ? 20 : 0;
 }

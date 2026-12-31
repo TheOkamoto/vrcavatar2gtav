@@ -22,7 +22,7 @@ Texture2D<float4> gDamage : register(t8, space0);
 
 // albedo: the colour in the encoding of the G-buffer (gamma), normal: the world normal of the pixel before the damage relief. Returns false
 // (and changes nothing) where the ped has no damage on this pixel: the game's own condition, the product of the ped's damage weight and the
-// zone weight of the vertex.
+// zone weight of the vertex. A tangent frame that is not finite or has no length leaves the normal as it was.
 bool VToonPedDamage(float4 damageUv, float3 tangent, float3 bitangent, bool skin, inout float3 albedo, inout float3 normal) {
     const float4 config = VTOON_DAMAGE_PED[16];
     if ((config.x * damageUv.z) == 0.0f) return false;
@@ -61,7 +61,9 @@ bool VToonPedDamage(float4 damageUv, float3 tangent, float3 bitangent, bool skin
         const bool negW = damageUv.w < 0.0f;
         const float tangentOffset = (negZ || negW) ? gV : gU;
         const float bitangentOffset = negZ ? -gU : (negW ? gU : gV);
-        normal = normalize(tangentOffset * tangent + bitangentOffset * bitangent + gZ * normal);
+        const float3 bent = tangentOffset * tangent + bitangentOffset * bitangent + gZ * normal;
+        const float bentSquared = dot(bent, bent);
+        if (isfinite(bentSquared) && bentSquared > 1e-12f) normal = bent * rsqrt(bentSquared);  // the game's normalize, without turning a degenerate frame into NaN
     } else if (config.y != 0.0f) {
         normal = normalize(normal);  // what the game computes with zero gradients
     }

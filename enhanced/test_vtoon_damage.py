@@ -27,6 +27,7 @@ class DamageOnAvatarTest(unittest.TestCase):
         self.assertIn("VTOON_DAMAGE_PED[7]", damage)   # bruise tint
         self.assertIn("VTOON_DAMAGE_PED[16]", damage)  # weight, relief strength, layout, step
         self.assertIn("(skin || damage.b < 1.0f)", damage)  # the relief taps are skipped on clean cloth
+        self.assertIn("if (isfinite(bentSquared) && bentSquared > 1e-12f) normal = bent * rsqrt(bentSquared);", damage)  # a degenerate tangent frame never makes a NaN normal
         self.assertNotIn("gTattoo", damage)            # the atlas of an avatar has its own tattoos
 
     def test_the_resources_are_declared_once(self):
@@ -88,6 +89,12 @@ class DamageOnAvatarTest(unittest.TestCase):
         self.assertIn('"TEXCOORD7@7/"', read("vtoon_bump_gen9.hpp"))
         fur = read("vtoon_fur_draw.hpp")
         self.assertIn("g_maskOnlyTbnDamage", fur)  # the fins of a draw with wounds still use the tangent-frame fur mask
+
+    def test_the_differential_has_degenerate_tangent_frame_cases(self):
+        diff = read("vtoon_damage_diff_test.cpp")
+        self.assertIn("kDegenerate = 64", diff)
+        self.assertIn("if (degenerate) for (int idx = 20; idx < 28; ++idx) v[idx] = 0.0f;", diff)  # tangent and bitangent of length 0
+        self.assertIn("degenerate tangent frame: %llu pixels without the normal that came in", diff)
 
     def test_the_link_test_covers_the_new_variants(self):
         link = read("vtoon_link_test.hpp")
