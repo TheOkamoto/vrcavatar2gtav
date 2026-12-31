@@ -342,6 +342,7 @@ DWORD WINAPI RunBody(void* module) {
         if (GetPrivateProfileIntW(L"Global", L"m2_morph", 1, (folder + L"VToonTrace.ini").c_str()) == 0 && vtoon_u2r_host::g_menuTestPath.empty()) vtoon_u2r_host::g_menuOn.store(false);
         vtoon_u2r_host::g_poseOn.store(GetPrivateProfileIntW(L"Global", L"u2r_pose", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
         vtoon_u2r_host::g_vanillaEmotes.store(GetPrivateProfileIntW(L"Global", L"u2r_emote_fallback", 0, (folder + L"VToonTrace.ini").c_str()) != 0);
+        u2r_pose_job::g_chainsAlways.store(GetPrivateProfileIntW(L"Global", L"u2r_chains_always", 1, (folder + L"VToonTrace.ini").c_str()) != 0);
         if (vtoon_u2r_host::g_poseOn.load()) u2r_morph_rt::g_clothPoseSnapshot.store(&u2r_pose_job::ClothPoseSnapshot, std::memory_order_release);  // the cloth reads the finished pose of an animation frame
         if (vtoon_u2r_host::g_poseOn.load()) std::fprintf(log, "u2r_pose=1: the body pose of the animations is written after the game's pose job (exe+22D6C00, VToonAnimatorSkeleton of the Legacy)\n");
         if (vtoon_u2r_host::g_menuOn.load()) {

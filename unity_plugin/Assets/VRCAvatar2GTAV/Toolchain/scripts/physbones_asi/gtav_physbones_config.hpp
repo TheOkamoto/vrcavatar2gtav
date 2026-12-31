@@ -119,6 +119,11 @@ struct PhysBoneChain {
     std::vector<Vec3> worldPos;
     std::vector<Vec3> prevWorldPos;
     std::vector<float> segLengths;
+    // what is drawn of a very short chain is smoothed (SmoothShortChainOffsets in the solver): its offsets from the root in the frame of the parent bone, after each of the two stages
+    std::vector<Vec3> smoothFirst;
+    std::vector<Vec3> smoothSecond;
+    bool smoothReady = false;
+    float contactWeight = 0.0f;  // 1 while a collider holds the chain: it is drawn as simulated, not smoothed (the simulation solved the collider and the cone limit on the right side)
 };
 
 /** Rest-pose and closed-eyelid delta transform for one native/custom blink bone. */
@@ -230,6 +235,10 @@ struct PluginConfig {
     std::vector<BlinkProfile> blinkProfiles;
     std::vector<MouthProfile> mouthProfiles;
     std::vector<ConstraintCfg> constraints;
+    // What is DRAWN of every chain goes through two exponential stages of at least this many seconds (in the frame of the parent bone: see SmoothShortChainOffsets in the solver). The skeleton of
+    // the game is updated in steps and every bone shares a vibration of ~0.1 mm between 3 and 15 Hz that the soft springs of the hair turn into 0.5 to 1.7 mm at the tips; 30 ms keeps the slow swing
+    // (1 to 3 Hz at about 90%) and takes about 40% off that band. `draw_smoothing_ms` in [General] changes it; 0 turns the smoothing off: every chain is drawn as it was simulated, bit for bit (above 0, the very short chains are smoothed longer).
+    float drawSmoothSeconds = 0.03f;
 };
 
 /** How many frames between two simulations of a ped `distance` metres from the camera (1 = every frame). */
@@ -265,6 +274,7 @@ struct ResolvedSkeleton {
     int off1 = -1;
     int off2 = -1;
     int off3 = -1;
+    uint64_t generation = 0;  // one more for every skeleton the plugin resolves: told apart from another ped that took the same addresses (see gtav_physbones_job_owner.hpp)
 };
 
 /** Lock-free-friendly snapshot applied continuously by the sub-frame sync worker thread. */
@@ -291,6 +301,7 @@ struct SyncSnapshot {
     Vec3 simParentPos[kMaxSyncNodes]{};  // object-space parent position the chain was simulated from (debug trace)
     Mat34V simParentObj[kMaxSyncNodes]{};  // the validated parent matrix of the chain's first node (see SafeApplySyncSnapshot)
     uint8_t simParentValid[kMaxSyncNodes]{};
+    uint64_t skelGeneration = 0;  // `generation` of the resolved skeleton of the slot
 };
 
 /** Batch of active sync snapshots across all tracked peds (`<= kMaxTrackedPeds`). */
@@ -509,6 +520,9 @@ inline bool LoadIniConfig(const std::string& iniPath, PluginConfig& outCfg) {
                 outCfg.velocityScale = static_cast<float>(std::atof(val.c_str()));
             } else if (key == "max_delta_time") {
                 outCfg.maxDeltaTime = static_cast<float>(std::atof(val.c_str()));
+            } else if (key == "draw_smoothing_ms") {
+                float millis = 0.0f;
+                if (ParseUnitLimit(val.c_str(), 0.0f, 200.0f, millis)) outCfg.drawSmoothSeconds = millis * 0.001f;  // a bad value keeps the default
             } else if (key == "parent_reset_dot") {
                 ParseUnitLimit(val.c_str(), -1.0f, 1.0f, outCfg.parentResetDot);  // a bad value keeps the default
             } else if (key == "parent_reject_rot_dot") {

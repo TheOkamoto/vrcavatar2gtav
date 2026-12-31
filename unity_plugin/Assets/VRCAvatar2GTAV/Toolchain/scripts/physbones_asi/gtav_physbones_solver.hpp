@@ -88,6 +88,70 @@ inline Mat34V RebaseToSimOrigin(Vec3& origin, bool& originSet, std::vector<PhysB
     return relative;
 }
 
+// ---------------------------------------------------------------------------
+// Short chains. The skeleton of the game is updated in steps (the pose of a bone stays for a few frames and then jumps by 0.1 to 0.2 mm, and every bone shares a
+// vibration of about 0.1 mm between 3 and 15 Hz): nobody sees it on a body, but a ribbon whose second bone sits 6.5 mm from the first turns about one degree per
+// jump, and the ribbons of Sophina (shoes, neck, waist) buzzed at 3 to 15 Hz wherever the ped stood. What is DRAWN of a chain whose first segment is shorter than
+// kShortChainLength is therefore smoothed: its offsets from the root, in the frame of the parent bone (so a turn of the body is never smoothed), go through two
+// exponential stages whose time constant is kShortChainSmoothTau scaled down to nothing as the segment gets to kShortChainLength. The soft springs of the hair turn the same vibration into
+// 0.5 to 1.7 mm at the tips, so EVERY chain is smoothed by at least g_cfg.drawSmoothSeconds (30 ms; `draw_smoothing_ms` in the ini, 0 turns the smoothing off: the chains are drawn exactly as they were simulated, bit for bit).
+// Measured offline with the real trajectory of the parent bone: the slow swing (< 1 Hz) stays at 99%, 1 to 3 Hz at 80..90%, 3 to 15 Hz falls to a third (ribbons) and to half (hair).
+// ---------------------------------------------------------------------------
+constexpr float kShortChainLength = 0.03f;
+constexpr float kShortChainSmoothTau = 0.06f;
+
+/** The time of a frame as the chains use it: 0 for a time that is not finite or not positive, never above `max_delta_time` (0.05 s when the ini value is not finite or not positive). */
+inline float ValidChainStep(float deltaTime) {
+    if (!std::isfinite(deltaTime) || deltaTime <= 0.0f) return 0.0f;
+    const float limit = (std::isfinite(g_cfg.maxDeltaTime) && g_cfg.maxDeltaTime > 0.0f) ? g_cfg.maxDeltaTime : 0.05f;
+    return deltaTime > limit ? limit : deltaTime;
+}
+
+/** A drawn direction held inside the cone of `maxAngle` radians around `limitAxis` (the smoothing averages poses that are valid one by one, and an average of cones is not a cone); one opposite to the axis has no tangent to follow and goes to the axis. */
+inline Vec3 ClampDrawnConeDirection(const Vec3& dir, const Vec3& limitAxis, float maxAngle) {
+    if (maxAngle < 0.0f) return dir;
+    const float cosine = (std::max)(-1.0f, (std::min)(1.0f, VecDot(dir, limitAxis)));
+    if (std::acos(cosine) <= maxAngle) return dir;
+    Vec3 tangent = VecSub(dir, VecScale(limitAxis, cosine));
+    tangent = VecSub(tangent, VecScale(limitAxis, VecDot(tangent, limitAxis)));  // near 180 degrees the subtraction above cancels: what is left of the axis in it is taken out again before it is normalised
+    if (VecLen(tangent) <= 1e-6f) return limitAxis;
+    return VecNorm(VecAdd(VecScale(limitAxis, std::cos(maxAngle)), VecScale(VecNorm(tangent), std::sin(maxAngle))));
+}
+
+/** Smooths what is drawn of the chain (see above); false (nothing changed) when `draw_smoothing_ms = 0` turned it off. */
+inline bool SmoothShortChainOffsets(PhysBoneChain& chain, Vec3* renderPos, size_t node_count, const Quat& parentRot, float deltaTime) {
+    if (g_cfg.drawSmoothSeconds <= 0.0f) {
+        chain.smoothReady = false;  // `draw_smoothing_ms = 0`: every chain is drawn as simulated, the short ones too; a later change starts from what is drawn then
+        return false;
+    }
+    const float segment = chain.segLengths.empty() ? 1.0f : chain.segLengths[0];
+    const float shortTau = segment < kShortChainLength ? kShortChainSmoothTau * (1.0f - segment / kShortChainLength) : 0.0f;
+    const float tau = shortTau > g_cfg.drawSmoothSeconds ? shortTau : g_cfg.drawSmoothSeconds;
+    if (tau <= 1e-4f) {
+        chain.smoothReady = false;
+        return false;
+    }
+    const Quat inverse = QuatConj(parentRot);
+    const float step = ValidChainStep(deltaTime);  // a bad ini value or a nan time never reaches the stages
+    const float alpha = 1.0f - std::exp(-step / tau);  // the same smoothing at any frame rate
+    if (!chain.smoothReady || chain.smoothFirst.size() != node_count || chain.smoothSecond.size() != node_count) {
+        chain.smoothFirst.assign(node_count, Vec3{});
+        chain.smoothSecond.assign(node_count, Vec3{});
+        for (size_t idx = 1; idx < node_count; ++idx) {
+            chain.smoothFirst[idx] = QuatRotateVec(inverse, VecSub(renderPos[idx], renderPos[0]));
+            chain.smoothSecond[idx] = chain.smoothFirst[idx];
+        }
+        chain.smoothReady = true;
+    }
+    for (size_t idx = 1; idx < node_count; ++idx) {
+        const Vec3 local = QuatRotateVec(inverse, VecSub(renderPos[idx], renderPos[0]));
+        chain.smoothFirst[idx] = VecAdd(chain.smoothFirst[idx], VecScale(VecSub(local, chain.smoothFirst[idx]), alpha));
+        chain.smoothSecond[idx] = VecAdd(chain.smoothSecond[idx], VecScale(VecSub(chain.smoothFirst[idx], chain.smoothSecond[idx]), alpha));
+        renderPos[idx] = VecAdd(renderPos[0], QuatRotateVec(parentRot, chain.smoothSecond[idx]));
+    }
+    return true;
+}
+
 /**
  * Advance one PhysBone chain by `deltaTime`, writing updated local matrices,
  * object-space matrices, and local quaternions for all bones in the chain.
@@ -155,12 +219,13 @@ inline void ComputeChainMatrices(
         chain.lastFrameEnt = entWorldPos;
         chain.prevRootWorldPos = posePos[0];
         chain.smoothedRootVel = {0.0f, 0.0f, 0.0f};
+        chain.smoothReady = false;  // a chain that starts again draws from where the simulation puts it, not from where it was
+        chain.contactWeight = 0.0f;
+        chain.collidedLast = false;
         chain.stepAccum = 0.0f;
         chain.initialized = true;
     } else {
-        float clampedDt = (deltaTime < 0.0f)
-                              ? 0.0f
-                              : (deltaTime > g_cfg.maxDeltaTime ? g_cfg.maxDeltaTime : deltaTime);
+        float clampedDt = ValidChainStep(deltaTime);
         const float accumBefore = chain.stepAccum;
         chain.stepAccum += clampedDt;
         if (chain.stepAccum > 3.0f * kFixedPhysDt) chain.stepAccum = 3.0f * kFixedPhysDt;
@@ -371,15 +436,33 @@ inline void ComputeChainMatrices(
                                    VecScale(VecSub(chain.curStepOffset[idx], chain.prevStepOffset[idx]), blend));
         renderPos[idx] = VecAdd(posePos[0], offset);
     }
+    // What the simulation drew, kept before the smoothing: the simulation already solved the collider and the cone limit on the right side, and the smoothing, which lags behind, must not undo that.
+    Vec3 simulatedPos[kMaxBonesPerChain]{};
+    for (size_t idx = 0; idx < node_count; ++idx) simulatedPos[idx] = renderPos[idx];
+    const bool drawnSmoothed = SmoothShortChainOffsets(chain, renderPos, node_count, parentWorldRot, deltaTime);
+    if (drawnSmoothed) {
+        // in contact with a collider the drawn chain goes back to the simulated one (quickly in, slowly out; a large lag that built up before the first contact can still show as one correction on that frame): it is not filtered then, the collider holds it
+        const float wanted = chain.collidedLast ? 1.0f : 0.0f;
+        const float ease = wanted > chain.contactWeight ? 0.008f : 0.10f;
+        chain.contactWeight += (wanted - chain.contactWeight) * (1.0f - std::exp(-ValidChainStep(deltaTime) / ease));
+        for (size_t idx = 1; idx < node_count; ++idx) renderPos[idx] = VecAdd(renderPos[idx], VecScale(VecSub(simulatedPos[idx], renderPos[idx]), chain.contactWeight));
+    } else {
+        chain.contactWeight = 0.0f;
+    }
     // directions come from the simulated chain, positions from the real bone lengths
     Vec3 renderDir[kMaxBonesPerChain]{};
     for (size_t idx = 0; idx + 1 < node_count; ++idx) renderDir[idx] = VecNorm(VecSub(renderPos[idx + 1], renderPos[idx]));
     Quat worldRotOut[kMaxBonesPerChain]{};
     for (size_t idx = 0; idx + 1 < node_count; ++idx) {
-        const Vec3 curDir = renderDir[idx];
+        Vec3 curDir = renderDir[idx];
         Quat expParentRot = (idx == 0) ? parentWorldRot : worldRotOut[idx - 1];
         Quat restNodeRot = QuatNorm(QuatMul(expParentRot, simBones[idx].localRot));
         Vec3 restSegDir = VecNorm(QuatRotateVec(restNodeRot, simBones[idx + 1].localPos));
+        if (drawnSmoothed && chain.limitType > 0) {  // the average of poses that respect their cones does not: the cone of every joint is held again, in order, on the corrected parent
+            const Vec3 limitAxis = VecNorm(QuatRotateVec(restNodeRot, simBones[idx].limitAxisLocal));
+            const float maxDeg = onHead ? U2RSimMaxAngle(simBones[idx].maxAngleDeg, simBones[idx].joints, node_count - 1) : simBones[idx].maxAngleDeg;
+            curDir = ClampDrawnConeDirection(curDir, limitAxis, maxDeg * (kPi / 180.0f));
+        }
         renderPos[idx + 1] = VecAdd(renderPos[idx], VecScale(curDir, chain.segLengths[idx]));
         Quat aimDelta = QuatFromTwoVectors(restSegDir, curDir);
         worldRotOut[idx] = QuatNorm(QuatMul(aimDelta, restNodeRot));
@@ -578,6 +661,7 @@ inline void UpdatePedChainsAndBuildSync(
     std::set<std::string> debugSeen;
     outSnap.crSkeleton = reinterpret_cast<uint64_t>(slot.skel.crSkeleton);
     outSnap.skelDataPtr = slot.skel.skelDataPtr;
+    outSnap.skelGeneration = slot.skel.generation;
     outSnap.localMatrices = reinterpret_cast<uint64_t>(slot.skel.localMatrices);
     outSnap.objectMatrices = reinterpret_cast<uint64_t>(slot.skel.objectMatrices);
     outSnap.defaultTransforms = reinterpret_cast<uint64_t>(slot.skel.defaultTransforms);
@@ -902,7 +986,8 @@ inline void UpdatePedChainsAndBuildSync(
 
 inline void PublishSyncSnapshotList(const SyncSnapshotList& nextList) {
     EnterCriticalSection(&g_syncLock);
-    g_syncStateList = nextList;
+    CopySnapshotList(g_syncStateList, nextList);
+    PublishJobHints(g_syncStateList);
     InterlockedExchange64(&g_lastPublishMs, static_cast<LONG64>(GetTickCount64()));
     LeaveCriticalSection(&g_syncLock);
 }
@@ -910,6 +995,8 @@ inline void PublishSyncSnapshotList(const SyncSnapshotList& nextList) {
 inline void ClearSyncSnapshot() {
     EnterCriticalSection(&g_syncLock);
     g_syncStateList.slotCount = 0;
+    PublishJobHints(g_syncStateList);
+    for (OwnedPed& entry : g_ownedPeds) entry = OwnedPed{};  // a ped that comes back at the same addresses starts without a hold
     LeaveCriticalSection(&g_syncLock);
 }
 

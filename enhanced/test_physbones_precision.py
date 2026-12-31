@@ -134,5 +134,100 @@ class SimOriginProofTest(unittest.TestCase):
         self.assertNotIn("FAIL", done.stdout)
 
 
+class ShortChainSmoothingWiringTest(unittest.TestCase):
+    """CS-25: what is drawn of a chain shorter than 3 cm is smoothed in the frame of its parent (the proof that it works is the C++ test; this keeps the code wired to it)."""
+
+    def test_the_helper_smooths_two_stages_in_the_frame_of_the_parent_and_leaves_long_chains_alone(self):
+        code = code_only(SOLVER)
+        self.assertIn("constexpr float kShortChainLength = 0.03f;", code)
+        self.assertIn("constexpr float kShortChainSmoothTau = 0.06f;", code)
+        helper = body_of(code, "inline bool SmoothShortChainOffsets(")
+        self.assertIn("const float shortTau = segment < kShortChainLength ? kShortChainSmoothTau * (1.0f - segment / kShortChainLength) : 0.0f;", helper)
+        self.assertIn("const float tau = shortTau > g_cfg.drawSmoothSeconds ? shortTau : g_cfg.drawSmoothSeconds;", helper)  # every chain has the floor of the ini
+        self.assertIn("if (g_cfg.drawSmoothSeconds <= 0.0f) {\n        chain.smoothReady = false;", helper)  # draw_smoothing_ms = 0 is a real switch: every chain, the short ones too, is drawn as simulated
+        self.assertLess(helper.index("g_cfg.drawSmoothSeconds <= 0.0f"), helper.index("const float shortTau"))
+        self.assertIn("if (tau <= 1e-4f) {\n        chain.smoothReady = false;\n        return false;", helper)  # nothing to smooth: nothing is drawn differently, and the state is cleared
+        self.assertIn("const float step = ValidChainStep(deltaTime);", helper)  # a nan time or a bad ini limit never reaches the stages
+        valid = body_of(code, "inline float ValidChainStep(")
+        self.assertIn("if (!std::isfinite(deltaTime) || deltaTime <= 0.0f) return 0.0f;", valid)
+        self.assertIn("(std::isfinite(g_cfg.maxDeltaTime) && g_cfg.maxDeltaTime > 0.0f) ? g_cfg.maxDeltaTime : 0.05f", valid)
+        self.assertIn("float clampedDt = ValidChainStep(deltaTime);", code)  # the simulation takes its step the same way
+        self.assertTrue(helper.rstrip().endswith("return true;"))
+        self.assertIn("const Quat inverse = QuatConj(parentRot);", helper)  # the frame of the parent: a turn of the body is never smoothed
+        self.assertIn("const float alpha = 1.0f - std::exp(-step / tau);", helper)  # the same smoothing at any frame rate
+        self.assertIn("chain.smoothFirst[idx] = VecAdd(chain.smoothFirst[idx], VecScale(VecSub(local, chain.smoothFirst[idx]), alpha));", helper)
+        self.assertIn("chain.smoothSecond[idx] = VecAdd(chain.smoothSecond[idx], VecScale(VecSub(chain.smoothFirst[idx], chain.smoothSecond[idx]), alpha));", helper)
+        self.assertIn("renderPos[idx] = VecAdd(renderPos[0], QuatRotateVec(parentRot, chain.smoothSecond[idx]));", helper)
+        self.assertIn("if (!chain.smoothReady || chain.smoothFirst.size() != node_count || chain.smoothSecond.size() != node_count) {", helper)  # the first frame starts from what is drawn
+
+    def test_the_solver_draws_through_the_helper_and_any_chain_that_starts_again_starts_clean(self):
+        compute = body_of(code_only(SOLVER), "inline void ComputeChainMatrices(")
+        self.assertEqual(compute.count("const bool drawnSmoothed = SmoothShortChainOffsets(chain, renderPos, node_count, parentWorldRot, deltaTime);\n    if (drawnSmoothed) {"), 1)
+        self.assertLess(compute.index("SmoothShortChainOffsets("), compute.index("renderDir[idx] = VecNorm("))  # before the directions are taken from the drawn points
+        self.assertLess(compute.index("simulatedPos[idx] = renderPos[idx];"), compute.index("SmoothShortChainOffsets("))  # what the simulation drew is kept before the smoothing
+        # in contact with a collider the drawn chain goes back to the simulated one, which solved the collider and the cone limit on the right side (a second collision of the lagging drawn pose pushed it to the wrong side)
+        self.assertNotIn("CollideChain(chain, colliders, colliderCount, drawn", compute)
+        self.assertIn("const float wanted = chain.collidedLast ? 1.0f : 0.0f;", compute)
+        self.assertIn("const float ease = wanted > chain.contactWeight ? 0.008f : 0.10f;", compute)  # quickly in, slowly out
+        self.assertIn("chain.contactWeight += (wanted - chain.contactWeight) * (1.0f - std::exp(-ValidChainStep(deltaTime) / ease));", compute)
+        self.assertIn("renderPos[idx] = VecAdd(renderPos[idx], VecScale(VecSub(simulatedPos[idx], renderPos[idx]), chain.contactWeight));", compute)
+        self.assertIn("    } else {\n        chain.contactWeight = 0.0f;\n    }", compute)  # smoothing off: nothing to blend
+        # the average of poses that respect their cones is not a cone: the cone of every joint of a smoothed chain is held again, in order, on the corrected parent
+        final = compute[compute.index("Quat worldRotOut[kMaxBonesPerChain]{};"):]
+        final = final[: final.index("worldRotOut[node_count - 1] =")]
+        self.assertIn("if (drawnSmoothed && chain.limitType > 0) {", final)
+        self.assertIn("curDir = ClampDrawnConeDirection(curDir, limitAxis, maxDeg * (kPi / 180.0f));", final)
+        self.assertIn("const Vec3 limitAxis = VecNorm(QuatRotateVec(restNodeRot, simBones[idx].limitAxisLocal));", final)
+        self.assertLess(final.index("Quat restNodeRot ="), final.index("ClampDrawnConeDirection("))
+        self.assertLess(final.index("ClampDrawnConeDirection("), final.index("renderPos[idx + 1] = VecAdd(renderPos[idx], VecScale(curDir, chain.segLengths[idx]));"))
+        clamp = body_of(code_only(SOLVER), "inline Vec3 ClampDrawnConeDirection(")
+        self.assertIn("if (VecLen(tangent) <= 1e-6f) return limitAxis;", clamp)  # a direction opposite to the axis has no tangent: it goes to the axis
+        self.assertIn("tangent = VecSub(tangent, VecScale(limitAxis, VecDot(tangent, limitAxis)));", clamp)  # near 180 degrees the first subtraction is rounding: what is left of the axis is taken out again
+        self.assertLess(clamp.index("VecDot(tangent, limitAxis)"), clamp.index("VecLen(tangent) <= 1e-6f"))
+        self.assertIn("if (std::acos(cosine) <= maxAngle) return dir;", clamp)
+        self.assertIn("chain.contactWeight = 0.0f;\n        chain.collidedLast = false;", compute[: compute.index("chain.initialized = true;")])  # a chain that starts again starts free
+        self.assertIn("chain.smoothReady = false;", compute[: compute.index("chain.initialized = true;")])  # the start again branch
+
+    def test_the_floor_is_one_key_of_the_ini_with_thirty_milliseconds_as_the_default(self):
+        config = code_only(CONFIG)
+        self.assertIn("float drawSmoothSeconds = 0.03f;", config)
+        self.assertIn('} else if (key == "draw_smoothing_ms") {', config)
+        self.assertIn("if (ParseUnitLimit(val.c_str(), 0.0f, 200.0f, millis)) outCfg.drawSmoothSeconds = millis * 0.001f;", config)  # a bad value (a word, an empty text, 30xyz, 0,05) keeps the default
+        self.assertNotIn("atof(val.c_str())));\n                outCfg.drawSmoothSeconds", config)
+
+    def test_the_new_field_of_the_plugin_config_is_the_last_one(self):
+        plugin = body_of(code_only(CONFIG), "struct PluginConfig", "\n};\n")
+        self.assertTrue(plugin.rstrip().endswith("float drawSmoothSeconds = 0.03f;"))
+
+    def test_the_chain_keeps_the_smoothing_state_at_the_end_of_its_struct(self):
+        chain = body_of(code_only(CONFIG), "struct PhysBoneChain", "\n};\n")
+        self.assertTrue(chain.rstrip().endswith("std::vector<Vec3> smoothFirst;\n    std::vector<Vec3> smoothSecond;\n    bool smoothReady = false;\n    float contactWeight = 0.0f;"))
+
+    def test_the_cpp_test_proves_the_smoothing_the_golden_values_and_the_frame(self):
+        for text in (
+            "with draw_smoothing_ms = 0 a chain of 68 mm comes out as it did before the smoothing (golden values)",
+            "an ear of 68 mm keeps its slow swing with the smoothing of 30 ms for every chain (95% to 105% of before)",
+            "and a pose that changes in steps makes it buzz five times less (roughness below a fifth of before)",
+            "the slow swing stays after the smoothing (95%% to 105%% of before)",
+            "a pose that changes in steps no longer makes it buzz (roughness below a tenth of before)",
+            "a turn of the body is not smoothed (the offsets are smoothed in the frame of the parent)",
+            "a chain of 68 mm is not touched when draw_smoothing_ms is 0",
+            "a short chain (6.5 mm) is not touched either when draw_smoothing_ms is 0 (the switch is real)",
+            "a nan time or a negative limit does not poison the stages",
+            "the drawn chain stays out of a collider that moves with another bone, smoothing on",
+            "the drawn chain never bends past the cone limit that the simulation keeps, a collider or not",
+            "a nan or negative frame time in the middle of the run never reaches the chain",
+            "a chain that starts again forgets the contact",
+            "the second joint of a smoothed chain of three bones stays inside its cone like the simulated one",
+            "both runs of the three bones chain gave all their finite samples",
+            "the cone projection keeps what is inside and brings back what is opposite or almost opposite to the axis",
+            "the smoothing is the same at 60 and at 144 frames per second",
+            "{0.294255016, 0.344604734, 0.891437919}",
+            "const double oldSwing[2] = {1.370869, 4.150580};",
+            "const double oldBuzz[2] = {0.368457, 0.472479};",
+        ):
+            self.assertIn(text, CPP_TEST)
+
+
 if __name__ == "__main__":
     unittest.main()

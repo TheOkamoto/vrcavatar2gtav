@@ -599,6 +599,8 @@ void ScriptMain() {
                     continue;
                 }
 
+                static uint64_t skeletonGenerations = 0;  // only the script thread resolves skeletons
+                slot.skel.generation = ++skeletonGenerations;
                 slot.hasSkel = true;
                 slot.heavyScanCooldown = 0;
                 slot.loggedFailure = false;
@@ -703,6 +705,12 @@ extern "C" __declspec(dllexport) void U2RApplyPhysBonesNow() {
 // when it stops, so the thread takes the chains back at once instead of leaving them without a writer.
 extern "C" __declspec(dllexport) void U2RReleasePhysBonesHook() {
     InterlockedExchange64(&gtav_physbones::g_lastHookApplyMs, 0);
+}
+
+// A host that follows the pose jobs of the peds (the Enhanced) calls this right after EACH job with the argument of the job (its first words point into the object matrices of the ped):
+// the chains of that ped are written now, and the 1 ms thread leaves that ped alone for two seconds after the last call. The peds whose jobs nobody follows stay with the thread.
+extern "C" __declspec(dllexport) void U2RApplyPhysBonesForJob(uint64_t jobArgument) {
+    gtav_physbones::ApplySyncForJob(jobArgument);
 }
 
 BOOL APIENTRY DllMain(HMODULE hInstance, DWORD reason, LPVOID /*reserved*/) {

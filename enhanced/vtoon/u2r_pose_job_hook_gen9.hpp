@@ -34,7 +34,7 @@ inline std::atomic<unsigned> g_playerRuns{0};     // the calls whose argument ho
 inline std::atomic<bool> g_installed{false};
 // While an animation plays the chains of PhysBones are written right after the body pose, as the Legacy's hook does always: the job of the game leaves the bones of the chains where its own
 // (idle) pose has them, and until the PhysBones thread overwrites them the ears, the hair and the face parts that hang from the moved head are stretched between the two poses.
-// Outside an animation nothing changes: the PhysBones threads keep writing the chains as they were validated.
+// Outside an animation the chains of each ped are written after ITS job: see g_chainsAlways below.
 inline std::atomic<bool> g_chainsAfterPose{false};
 // GTAVPhysBones.asi's thread sleeps for two seconds after every apply from the hook: when an animation stops the hook hands the writing back (U2RReleasePhysBonesHook) on every player job for
 // 2.5 s (a job that was already running can write the mark once more).
@@ -51,6 +51,33 @@ inline void ReleasePhysBonesHook() {
     }
     release();
 }
+// Whenever no animation plays on the player, the chains of PhysBones of the ped of EACH pose job are written right after that job (VToonTrace.ini `u2r_chains_always`, on by default), as the
+// Legacy's hook does always: the job and the foot IK of the game leave the bones of the chains at the idle pose until somebody writes them, and the ribbons of the feet alternated between that
+// and the pose of the 1 ms thread (30/12/2026, video at 144 fps: 0.072 -> 0.021 px per frame, the level of a rigid piece). The ped is told by the address of its matrices in the first words of
+// the argument of the job, so the chains of any ped with an avatar are written after ITS job and of nobody else; the thread of GTAVPhysBones.asi keeps the peds that no job follows.
+inline std::atomic<bool> g_chainsAlways{true};
+inline std::atomic<void (*)(uint64_t)> g_applyJobFn{nullptr};  // read by every job thread: published once, with release
+inline std::atomic<bool> g_applyJobMissing{false};             // the plugin is loaded (and pinned) but is an older one without the export: nothing more to look for
+inline std::atomic<ULONGLONG> g_applyJobNextProbeMs{0u};      // the loader of Windows is asked at most once a second while the plugin is not there yet
+inline void ApplyJobChains(uint64_t argument) {
+    void (*apply)(uint64_t) = g_applyJobFn.load(std::memory_order_acquire);
+    if (!apply) {  // not resolved yet (the plugin may load after this one, or be an older one without the export)
+        if (g_applyJobMissing.load(std::memory_order_acquire)) return;
+        const ULONGLONG nowMs = GetTickCount64();
+        ULONGLONG nextMs = g_applyJobNextProbeMs.load(std::memory_order_relaxed);
+        if (nowMs < nextMs || !g_applyJobNextProbeMs.compare_exchange_strong(nextMs, nowMs + 1000u, std::memory_order_relaxed)) return;
+        HMODULE physModule = nullptr;
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, "GTAVPhysBones.asi", &physModule) || !physModule) return;  // pinned: the address below stays valid
+        apply = reinterpret_cast<void (*)(uint64_t)>(GetProcAddress(physModule, "U2RApplyPhysBonesForJob"));
+        if (!apply) {
+            g_applyJobMissing.store(true, std::memory_order_release);
+            return;
+        }
+        g_applyJobFn.store(apply, std::memory_order_release);
+    }
+    apply(argument);
+}
+
 // The script thread says the animation stopped (the jobs also hand the chains back for 2.5 s, but only the ones that match the player: a ped that vanished leaves none)
 inline void NoteActionStopped() {
     g_releaseUntil.store(GetTickCount64() + 2500u, std::memory_order_relaxed);
@@ -132,14 +159,17 @@ inline bool HoldsPlayerMatrices(uint64_t arg) {
 inline uint64_t Detour(uint64_t one, uint64_t two, uint64_t three, uint64_t four, uint64_t five, uint64_t six, uint64_t seven, uint64_t eight) {
     const uint64_t result = g_original(one, two, three, four, five, six, seven, eight);
     g_calls.fetch_add(1, std::memory_order_relaxed);
+    bool playerPlaying = false;  // an animation plays on the player: its job writes the chains in the old way below
     if (HoldsPlayerMatrices(one)) {
         g_playerRuns.fetch_add(1, std::memory_order_relaxed);
         const bool playing = g_chainsAfterPose.load(std::memory_order_relaxed);
+        playerPlaying = playing;
         if (playing) g_releaseUntil.store(GetTickCount64() + 2500u, std::memory_order_relaxed);
         else if (GetTickCount64() < g_releaseUntil.load(std::memory_order_relaxed)) ReleasePhysBonesHook();
         gtav_vtoon::U2RPoseHook::Instance().RunAfterPass(playing);
         if (playing) CopyPlayerMatrices();
     }
+    if (!playerPlaying && g_chainsAlways.load(std::memory_order_relaxed)) ApplyJobChains(one);  // the ped of this job, whoever it is
     return result;
 }
 

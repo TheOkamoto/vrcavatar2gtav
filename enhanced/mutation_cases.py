@@ -1668,3 +1668,8 @@ try:
 except ImportError:  # `mutation_check.py` runs from the folder of the edition, with it on the path
     from mutation_cases_audit29 import ROWS as AUDIT29_ROWS
 CASES.extend(Case(*row) for row in AUDIT29_ROWS)
+try:
+    from enhanced.mutation_cases_audit30 import ROWS as AUDIT30_ROWS
+except ImportError:
+    from mutation_cases_audit30 import ROWS as AUDIT30_ROWS
+CASES.extend(Case(*row) for row in AUDIT30_ROWS)

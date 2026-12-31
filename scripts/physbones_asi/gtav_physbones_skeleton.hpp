@@ -9,7 +9,9 @@
  */
 
 #include "gtav_physbones_config.hpp"
+#include "gtav_physbones_job_owner.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -37,13 +39,16 @@ struct VrcAnimPoseSharedView {
     Mat34V objMats[kVrcAnimMaxBones];
 };
 
+// Asked by the script thread and, with g_syncLock held, by the threads that write the chains. Probes are throttled to one reservation per 500 ms; only ONE mapped view is published and a concurrent probe
+// that loses the publication unmaps its own view.
 inline const VrcAnimPoseSharedView* GetVrcAnimPoseSharedView() {
-    static const VrcAnimPoseSharedView* s_viewPtr = nullptr;
-    static uint64_t s_lastProbeMs = 0ull;
-    if (!s_viewPtr) {
-        const uint64_t nowMs = GetTickCount64();
-        if (nowMs - s_lastProbeMs < 500ull) return nullptr;
-        s_lastProbeMs = nowMs;
+    static std::atomic<const VrcAnimPoseSharedView*> s_viewPtr{nullptr};
+    static std::atomic<uint64_t> s_lastProbeMs{0ull};
+    const VrcAnimPoseSharedView* current = s_viewPtr.load(std::memory_order_acquire);
+    if (!current) {
+        uint64_t seenMs = s_lastProbeMs.load(std::memory_order_acquire);
+        const uint64_t nowMs = GetTickCount64();  // after the stored time: a newer tick written in between can not wrap the difference
+        if (nowMs < seenMs || nowMs - seenMs < 500ull || !s_lastProbeMs.compare_exchange_strong(seenMs, nowMs, std::memory_order_acq_rel, std::memory_order_relaxed)) return nullptr;
         char mapName[80]{};
         std::snprintf(mapName, sizeof(mapName), "Local\\VRC2GTAV_AnimPoseShared_%lu", GetCurrentProcessId());
         HANDLE mapHandle = OpenFileMappingA(FILE_MAP_READ, FALSE, mapName);
@@ -51,9 +56,14 @@ inline const VrcAnimPoseSharedView* GetVrcAnimPoseSharedView() {
         const void* mappedPtr = MapViewOfFile(mapHandle, FILE_MAP_READ, 0u, 0u, sizeof(VrcAnimPoseSharedView));
         CloseHandle(mapHandle);
         if (!mappedPtr) return nullptr;
-        s_viewPtr = reinterpret_cast<const VrcAnimPoseSharedView*>(mappedPtr);
+        current = reinterpret_cast<const VrcAnimPoseSharedView*>(mappedPtr);
+        const VrcAnimPoseSharedView* already = nullptr;
+        if (!s_viewPtr.compare_exchange_strong(already, current, std::memory_order_acq_rel)) {  // another thread mapped it first: its view stays, this one goes
+            UnmapViewOfFile(mappedPtr);
+            current = already;
+        }
     }
-    return s_viewPtr;
+    return current;
 }
 
 inline float GetVrcAnimGameTimeScale() {
@@ -357,13 +367,66 @@ inline void ApplySyncFromHook() {
     for (int slot_idx = 0; IsSnapshotFresh() && slot_idx < g_syncStateList.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
         if (g_syncStateList.slots[slot_idx].active) SafeApplySyncSnapshot(g_syncStateList.slots[slot_idx]);
     }
+    InterlockedExchange64(&g_lastHookApplyMs, static_cast<LONG64>(GetTickCount64()));  // inside the lock: the thread asks again once it holds it
     LeaveCriticalSection(&g_syncLock);
-    InterlockedExchange64(&g_lastHookApplyMs, static_cast<LONG64>(GetTickCount64()));
+}
+
+/** A published snapshot list is copied only as far as it is used: the whole list is 1.3 MB and was copied every frame and every millisecond with the lock held. */
+inline void CopySnapshotList(SyncSnapshotList& target, const SyncSnapshotList& source) {
+    const int count = source.slotCount < 0 ? 0 : (source.slotCount > kMaxTrackedPeds ? kMaxTrackedPeds : source.slotCount);
+    for (int idx = 0; idx < count; ++idx) target.slots[idx] = source.slots[idx];
+    target.slotCount = count;
+}
+
+/**
+ * Called by the host right after a pose job: writes the chains of the ped the job belongs to (the one snapshot whose object matrices the argument points into) and of nobody else.
+ * A job that points into the matrices of two peds is not told apart and writes none (the thread of 1 ms keeps them); a write that failed does not make the ped followed.
+ */
+inline void ApplySyncForJobAt(uint64_t argument, LONG64 generationAtStart, LONG hintsAtStart) {
+    uint64_t words[kJobWords]{};
+    const int wordCount = ReadJobWords(argument, words);
+    if (wordCount <= 0 || !JobMayMatchAnyPed(words, wordCount)) return;
+    EnterCriticalSection(&g_syncLock);
+    if ((hintsAtStart & 1) != 0 || ReadAcquire(&g_jobHintSeq) != hintsAtStart) {  // the peds changed while the job waited: the candidates it saw are not the ones that are there (a ped that went away may have been the other one)
+        LeaveCriticalSection(&g_syncLock);
+        return;
+    }
+    const SyncSnapshot* chosen = nullptr;
+    bool ambiguous = false;
+    if (IsSnapshotFresh()) {
+        for (int slot_idx = 0; slot_idx < g_syncStateList.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
+            const SyncSnapshot& snap = g_syncStateList.slots[slot_idx];
+            if (!snap.active || !JobBelongsToPed(words, wordCount, snap.objectMatrices, snap.numBones)) continue;
+            if (chosen) ambiguous = true;
+            else chosen = &snap;
+        }
+    }
+    // told apart among ALL the candidates first (a ped that appeared while the job waited for the lock is still a candidate: the argument is not the one of a single ped), and only then: a ped
+    // published after this job began is not the ped of the job
+    if (!ambiguous && chosen && static_cast<LONG64>(chosen->skelGeneration) > generationAtStart) chosen = nullptr;
+    if (ambiguous) {
+        // not told apart: nobody is written by this job, and no ped it may belong to stays followed (the thread of 1 ms takes them back at once)
+        for (int slot_idx = 0; slot_idx < g_syncStateList.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
+            const SyncSnapshot& snap = g_syncStateList.slots[slot_idx];
+            if (snap.active && static_cast<LONG64>(snap.skelGeneration) <= generationAtStart && JobBelongsToPed(words, wordCount, snap.objectMatrices, snap.numBones))
+                ReleaseOwnedPed(g_ownedPeds, kMaxOwnedPeds, snap.objectMatrices, snap.skelGeneration);
+        }
+    } else if (chosen) {
+        if (IsSnapshotFresh() && SafeApplySyncSnapshot(*chosen))
+            NoteOwnedPed(g_ownedPeds, kMaxOwnedPeds, chosen->objectMatrices, chosen->skelGeneration, static_cast<LONG64>(GetTickCount64()));
+        else
+            ReleaseOwnedPed(g_ownedPeds, kMaxOwnedPeds, chosen->objectMatrices, chosen->skelGeneration);  // refused: the thread of 1 ms may try again right away
+    }
+    LeaveCriticalSection(&g_syncLock);
+}
+
+inline void ApplySyncForJob(uint64_t argument) {
+    const LONG hintsAtStart = ReadAcquire(&g_jobHintSeq);  // both before the argument is read
+    ApplySyncForJobAt(argument, ReadAcquire64(&g_publishedGeneration), hintsAtStart);
 }
 
 /** Sub-frame sync worker running alongside the ScriptHookV fiber loop. */
 inline DWORD WINAPI SyncThreadProc(LPVOID /*param*/) {
-    static SyncSnapshotList localCopy{};
     while (InterlockedCompareExchange(&g_stopSyncThread, 0, 0) == 0) {
         // the hook writes at the right moment of the frame; writing from here as well would race the game again
         // (2 s outlasts ordinary hitches, so a stall does not wake this thread just as the game resumes)
@@ -372,17 +435,17 @@ inline DWORD WINAPI SyncThreadProc(LPVOID /*param*/) {
             Sleep(1);
             continue;
         }
+        // Who is followed is decided and the chains are written with the lock held: a host that wrote one instant ago can not be overwritten by a decision taken before it wrote.
         EnterCriticalSection(&g_syncLock);
-        localCopy = g_syncStateList;
-        LeaveCriticalSection(&g_syncLock);
-
-        for (int slot_idx = 0;
-             IsSnapshotFresh() && slot_idx < localCopy.slotCount && slot_idx < kMaxTrackedPeds;
-             ++slot_idx) {
-            if (localCopy.slots[slot_idx].active) {
-                SafeApplySyncSnapshot(localCopy.slots[slot_idx]);
+        const LONG64 nowMs = static_cast<LONG64>(GetTickCount64());
+        const LONG64 hookNow = InterlockedCompareExchange64(&g_lastHookApplyMs, 0, 0);
+        if (hookNow == 0 || nowMs - hookNow >= 2000) {
+            for (int slot_idx = 0; IsSnapshotFresh() && slot_idx < g_syncStateList.slotCount && slot_idx < kMaxTrackedPeds; ++slot_idx) {
+                const SyncSnapshot& snap = g_syncStateList.slots[slot_idx];
+                if (snap.active && !SlotOwnedByHost(snap.objectMatrices, snap.skelGeneration, g_ownedPeds, kMaxOwnedPeds, nowMs)) SafeApplySyncSnapshot(snap);
             }
         }
+        LeaveCriticalSection(&g_syncLock);
         Sleep(1);
     }
     return 0;
